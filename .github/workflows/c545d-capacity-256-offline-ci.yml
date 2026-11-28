@@ -1,0 +1,45 @@
+name: C545D offline full capacity and heap audit
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-capacity-256-offline-ci.yml'
+      - 'tests/audit_c545d_capacity_256_compare.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify resource capacity and prefixed-log fixtures
+        run: |
+          set -euo pipefail
+          python3 tests/audit_c545d_gio_256_block_trend.py --selftest
+          python3 tests/audit_c545d_capacity_256_ci.py --selftest
+          python3 tests/audit_c545d_capacity_256_compare.py --selftest
+  actual:
+    needs: fixtures
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Audit exact successful native result
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run=46158971431
+          job=141021777526
+          sha=6e544327f3a9b5a7e9a8b9816f358ecfa6b90364
+          gh api "repos/taku077/c545d-recorder/actions/runs/$run" > "$RUNNER_TEMP/run.json"
+          jq -e --arg sha "$sha" '.head_sha == $sha and .status == "completed" and .conclusion == "success"' "$RUNNER_TEMP/run.json" >/dev/null
+          gh api "repos/taku077/c545d-recorder/actions/jobs/$job" > "$RUNNER_TEMP/job.json"
+          jq -e --argjson run "$run" --arg sha "$sha" '.run_id == $run and .head_sha == $sha and .conclusion == "success"' "$RUNNER_TEMP/job.json" >/dev/null
+          trap 'rm -f "$RUNNER_TEMP/capacity-private.log"' EXIT
+          gh run view "$run" --repo taku077/c545d-recorder --job "$job" --log > "$RUNNER_TEMP/capacity-private.log"
+          python3 tests/audit_c545d_capacity_256_compare.py --input "$RUNNER_TEMP/capacity-private.log"
