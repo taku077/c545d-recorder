@@ -1,0 +1,43 @@
+name: C545D offline rebuild heap phase V2 audit
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-rebuild-heap-phase-v2-offline-ci.yml'
+      - 'tests/audit_c545d_rebuild_heap_phase_v2_compare.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify independent rebuild heap phase V2 summary fixtures
+        run: |
+          set -euo pipefail
+          python3 tests/audit_c545d_rebuild_heap_phase_v2_ci.py --selftest
+          python3 tests/audit_c545d_rebuild_heap_phase_v2_compare.py --selftest
+  actual:
+    needs: fixtures
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Audit exact successful native result
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run=46165762338
+          job=141042846627
+          sha=b9092d8976b642f90d637654427fb332096a0f5d
+          gh api "repos/taku077/c545d-recorder/actions/runs/$run" > "$RUNNER_TEMP/run.json"
+          jq -e --arg sha "$sha" '.head_sha == $sha and .status == "completed" and .conclusion == "success"' "$RUNNER_TEMP/run.json" >/dev/null
+          gh api "repos/taku077/c545d-recorder/actions/jobs/$job" > "$RUNNER_TEMP/job.json"
+          jq -e --argjson run "$run" --arg sha "$sha" '.run_id == $run and .head_sha == $sha and .conclusion == "success"' "$RUNNER_TEMP/job.json" >/dev/null
+          trap 'rm -f "$RUNNER_TEMP/rebuild-private.log"' EXIT
+          gh run view "$run" --repo taku077/c545d-recorder --job "$job" --log > "$RUNNER_TEMP/rebuild-private.log"
+          python3 tests/audit_c545d_rebuild_heap_phase_v2_compare.py --input "$RUNNER_TEMP/rebuild-private.log"
