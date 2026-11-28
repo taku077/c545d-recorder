@@ -3,17 +3,21 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `9a7bef128c50011e4942facc7ed24e055d39e121`
-- **PR updated at (UTC):** `2026-11-28T13:09:02Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/9a7bef128c50011e4942facc7ed24e055d39e121/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `232019e6bb6c60d92d7ce3c2c9a6e8442bbd5d61`
+- **PR updated at (UTC):** `2026-11-28T13:09:24Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/232019e6bb6c60d92d7ce3c2c9a6e8442bbd5d61/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46148162924](https://github.com/taku077/c545d-recorder/actions/runs/46148162924) |
+| C545D active development handoff auto-refresh | in_progress | [#46148194641](https://github.com/taku077/c545d-recorder/actions/runs/46148194641) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-11-28 JST — **counter calibration SUCCESS reproduces HeapSummary discrepancy independently of GLib**
+
+- [#46148123702 SUCCESS](https://github.com/taku077/c545d-recorder/actions/runs/46148123702) job140988550083 exact 6ea5deb4. MSVC /W4 /WX compile and actual native API test passed. Direct VM 0→1→2 PrivateUsage and MEM_PRIVATE +1048576 then -1048576, isolated HeapSummary allocated/committed unchanged. Bulk 16384×128 allocation reported allocated2097152 B, committed2596864; free all except128 reduced allocated to16384 but committed unchanged; sham1s all recorded counters unchanged. Per-private-heap HeapOptimizeResources point5→6 PrivateUsage3457024→3366912 (-90112 B), VirtualQuery MEM_PRIVATE2936832→2846720 (-90112), MEM_RESERVE +90112, mapped/image unchanged, allocation-base-equal-heap-handle committed61440→49152 (-12288), HeapSummary allocated16384, committed2596864 and reserved3317760 all unchanged. Thus actual page state changes and process private commit decrease can coexist with unchanged HeapSummary even in known isolated heap case; independent reproduction of GIO metric pattern, not proof of exact reason HeapSummary reports unchanged or allocation owner of all GIO bytes. No GLib rebuild or host measurement. Next prefer PrivateUsage plus actual VirtualQuery state transitions for reclaimability, preserve HeapSummary as separate metric; if additional ownership measurement is warranted, use focused phase/VM census with exact boundary and no repeat of broad graph/registry/stack tests. Existing GIO adjusted post-API remaining +507904 B still unclassified; no production forced trim, recorder frozen2dc42121, 72h report not supplied, GIO HOLD.
 
 ### UPDATE 2026-11-28 JST — **reclaim experiment PASS; private commit drops but HeapSummary unchanged; independent counter calibration launched**
 
