@@ -1,0 +1,77 @@
+name: C545D native package path safety and parity
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-native-path-parity-ci.yml'
+      - 'tests/patch_c545d_native_path_safety_ci.py'
+      - 'tests/c545d_native_path_parity_ci.cpp'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify exact pinned Combo path safety overlay
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/glib"
+          git clone --depth 1 --branch 2.82.4 https://github.com/GNOME/glib.git "$src"
+          test "$(git -C "$src" rev-parse HEAD)" = ca20e4ac71864f08e980dc044ac96c06d5482b37
+          app="$src/gio/gwin32appinfo.c"
+          parser="$src/gio/gwin32packageparser.c"
+          python3 tests/patch_glib_appinfo_weak_backrefs.py "$app"
+          python3 tests/patch_glib_uwp_api_isolation.py "$app" "$parser"
+          python3 tests/patch_glib_uwp_native_path_diagnostic.py "$parser"
+          python3 tests/patch_glib_uwp_displayname_cache_diagnostic.py "$parser"
+          python3 tests/patch_glib_uwp_bridge_dedicated_integration_diagnostic.py "$parser"
+          python3 tests/patch_glib_appinfo_lazy_package_epoch_diagnostic.py "$app" "$parser"
+          python3 tests/patch_glib_appinfo_monitor_worker_diagnostic.py "$app"
+          python3 tests/patch_glib_appinfo_native_spontaneous_diagnostic.py "$app" "$parser"
+          python3 tests/patch_c545d_gio_displayname_frame_ci.py "$parser"
+          python3 tests/patch_c545d_native_path_safety_ci.py --source "$parser"
+          test "$(git -C "$src" diff --name-only | sort | paste -sd, -)" = "gio/gwin32appinfo.c,gio/gwin32packageparser.c"
+          git -C "$src" diff --check
+          echo 'C545D_PATH_PREFLIGHT_PASS,source_pinned=1,native_runtime=0,release_HOLD=1'
+
+  parity:
+    needs: source
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Compile shared path helper and test exact current-user package paths
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows'){throw 'isolated runner required'}
+          $root=Join-Path $env:RUNNER_TEMP 'c545d-path-parity'
+          New-Item -ItemType Directory $root | Out-Null
+          py tests/patch_c545d_native_path_safety_ci.py --header (Join-Path $root 'c545d_path_helper.h')
+          if($LASTEXITCODE -ne 0){throw 'Shared helper generation failed'}
+          $exe=Join-Path $root 'path-parity.exe'
+          & cl.exe /nologo /std:c++17 /EHsc /W4 /MD /O2 "/I$root" tests/c545d_native_path_parity_ci.cpp "/Fe:$exe" /link windowsapp.lib kernel32.lib
+          if($LASTEXITCODE -ne 0){throw 'Native path probe compilation failed'}
+          $out=Join-Path $root 'stdout.txt'
+          $err=Join-Path $root 'stderr.txt'
+          $p=Start-Process $exe -WorkingDirectory $root -RedirectStandardOutput $out -RedirectStandardError $err -PassThru
+          try{
+            if(!$p.WaitForExit(120000)){throw 'Native path probe timed out'}
+            if((Get-Item $out).Length -gt 4096){throw 'Output bound'}
+            $rows=@(Get-Content $out)
+            foreach($row in $rows){
+              if($row -notmatch '^C545D_PATH_(FIXTURE_PASS,positive=1,negative=14,balanced=1|FIXTURE_FAIL,case=\d+,calls=\d+,allocs=\d+,frees=\d+|PARITY,seen=\d+,match=\d+,mismatch=\d+,native_fail=\d+,original_fail=\d+,enumeration_fail=\d+|PARITY_PASS,exact=1,graph_proven=0,memory_proven=0,release_HOLD=1)$'){throw 'Unexpected probe output'}
+              Write-Host $row
+            }
+            if($p.ExitCode -ne 0 -or $rows.Count -ne 3 -or $rows[0] -cne 'C545D_PATH_FIXTURE_PASS,positive=1,negative=14,balanced=1' -or $rows[2] -cne 'C545D_PATH_PARITY_PASS,exact=1,graph_proven=0,memory_proven=0,release_HOLD=1'){throw 'Native path parity not qualified'}
+            if($rows[1] -notmatch '^C545D_PATH_PARITY,seen=([1-9]\d*),match=([1-9]\d*),mismatch=0,native_fail=0,original_fail=0,enumeration_fail=0$' -or [int]$Matches[1] -ne [int]$Matches[2] -or [int]$Matches[1] -gt 512){throw 'Native count parity failed'}
+          }finally{
+            if(!$p.HasExited){Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue}
+            Remove-Item -LiteralPath $out,$err -Force -ErrorAction SilentlyContinue
+          }
