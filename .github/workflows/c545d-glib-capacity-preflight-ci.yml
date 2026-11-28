@@ -1,0 +1,42 @@
+name: C545D source-owned container capacity preflight
+on:
+  push:
+    branches: [investigate/c545d-status-only-monitor-20261120]
+    paths:
+      - '.github/workflows/c545d-glib-capacity-preflight-ci.yml'
+      - 'tests/patch_c545d_glib_capacity_ci.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  capacity-formula:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Extract exact source-owned capacity helpers and qualify arithmetic
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $src=Join-Path $env:RUNNER_TEMP 'glib-capacity'
+          git clone --depth 1 --branch 2.82.4 https://github.com/GNOME/glib.git $src
+          if($LASTEXITCODE -ne 0){throw 'source clone failed'}
+          if((git -C $src rev-parse HEAD) -ne 'ca20e4ac71864f08e980dc044ac96c06d5482b37'){throw 'source identity mismatch'}
+          $c=Join-Path $env:RUNNER_TEMP 'capacity-test.c'
+          py tests/patch_c545d_glib_capacity_ci.py "$src/glib/ghash.c" "$src/glib/garray.c" --harness $c
+          if($LASTEXITCODE -ne 0){throw 'capacity source check failed'}
+          git -C $src diff --check
+          if($LASTEXITCODE -ne 0){throw 'source diff check failed'}
+          foreach($mode in @('small','wide')){
+            $exe=Join-Path $env:RUNNER_TEMP "capacity-$mode.exe"
+            $flags=@('/nologo','/TC','/std:c11','/W4','/WX','/MD','/O2')
+            if($mode -eq 'small'){$flags+='/DUSE_SMALL_ARRAYS=1'}
+            & cl.exe @flags $c "/Fe:$exe"
+            if($LASTEXITCODE -ne 0){throw "capacity compile failed: $mode"}
+            & $exe
+            if($LASTEXITCODE -ne 0){throw "capacity formula failed: $mode"}
+          }
+          Write-Host 'C545D_CAPACITY_PREFLIGHT_PASS,formula_modes=2,new_exports=0,live_glib=0,release_HOLD=1'
