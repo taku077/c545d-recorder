@@ -1,0 +1,28 @@
+name: C545D heap counter calibration
+on:
+  push:
+    branches: [investigate/c545d-status-only-monitor-20261120]
+    paths:
+      - '.github/workflows/c545d-heap-counter-calibration-ci.yml'
+      - 'tests/heap_reclaim_counter_calibration.c'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  calibrate:
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Calibrate heap and virtual memory metrics without GLib rebuild
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $exe=Join-Path $env:RUNNER_TEMP 'heap-counter-calibration.exe'
+          & cl.exe /nologo /TC /W4 /WX /MD /O2 tests/heap_reclaim_counter_calibration.c "/Fe:$exe" /link psapi.lib
+          if($LASTEXITCODE -ne 0){throw 'Calibration compile failed'}
+          & $exe
+          if($LASTEXITCODE -ne 0){throw "Calibration test failed: $LASTEXITCODE"}
