@@ -1,0 +1,38 @@
+name: C545D offline graph resource contrast audit
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-gio-graph-resource-audit-ci.yml'
+      - 'tests/audit_c545d_gio_graph_resource_compare.py'
+      - 'tests/audit_c545d_gio_256_block_trend.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Audit parser fixtures and negative cases
+        run: |
+          python3 tests/audit_c545d_gio_256_block_trend.py --selftest
+          python3 tests/audit_c545d_gio_graph_lifetime_ci.py --selftest
+          python3 tests/audit_c545d_gio_graph_resource_compare.py --selftest
+      - name: Verify exact completed native graph run and audit existing numeric summaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run=46143977670
+          job=140975867092
+          sha=2626974faa88bec181cfb7febf424514b718247d
+          gh api "repos/taku077/c545d-recorder/actions/runs/$run" > "$RUNNER_TEMP/run.json"
+          jq -e --arg sha "$sha" '.head_sha == $sha and .status == "completed" and .conclusion == "success"' "$RUNNER_TEMP/run.json" >/dev/null
+          gh api "repos/taku077/c545d-recorder/actions/jobs/$job" > "$RUNNER_TEMP/job.json"
+          jq -e --argjson run "$run" --arg sha "$sha" '.run_id == $run and .head_sha == $sha and .conclusion == "success"' "$RUNNER_TEMP/job.json" >/dev/null
+          trap 'rm -f "$RUNNER_TEMP/graph-private.log"' EXIT
+          gh run view "$run" --repo taku077/c545d-recorder --job "$job" --log > "$RUNNER_TEMP/graph-private.log"
+          python3 tests/audit_c545d_gio_graph_resource_compare.py --input "$RUNNER_TEMP/graph-private.log"
