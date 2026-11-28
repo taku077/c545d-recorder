@@ -3,18 +3,22 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `e4b2f0b4b51ba9d0f96bcf82b1401bc7c904b8cf`
-- **PR updated at (UTC):** `2026-11-28T15:11:40Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/e4b2f0b4b51ba9d0f96bcf82b1401bc7c904b8cf/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `038e8cd7d65156b868f7f8c642a4431a8c2f3955`
+- **PR updated at (UTC):** `2026-11-28T15:12:10Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/038e8cd7d65156b868f7f8c642a4431a8c2f3955/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46158566492](https://github.com/taku077/c545d-recorder/actions/runs/46158566492) |
-| C545D capacity smoke offline audit | success | [#46158563608](https://github.com/taku077/c545d-recorder/actions/runs/46158563608) |
+| C545D active development handoff auto-refresh | in_progress | [#46158610415](https://github.com/taku077/c545d-recorder/actions/runs/46158610415) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-11-29 JST — **capacity dual DLL build PASS; independent short smoke contrast audit prepared**
+
+- Resumed exact PR62/main 588854f5. [#46158225666](https://github.com/taku077/c545d-recorder/actions/runs/46158225666) job141019479278 exact 17c22bb1 source/PDB preflight and full native build step SUCCESS (includes both PDB identity and exact core1899/GIO2047 export name sets); four short smoke arms runtime step in progress at latest check. No actual capacity result yet; no repeat native build. Verified pinned public headers ghash.h/garray.h declare both getter functions without pure/const attributes; not evidence of actual runtime capture. GLib https://docs.gtk.org/glib/threads.html and Microsoft https://learn.microsoft.com/en-us/windows/win32/dlls/using-thread-local-storage-in-a-dynamic-link-library ; TlsGetValue2 is Win11 24H2+, retain TlsGetValue with LastError restoration for Win10.
+- [b25bf440](https://github.com/taku077/c545d-recorder/commit/b25bf44086cdd3873c66de6015d0343e14241a68) independent offline published-summary parser: mandatory dual export marker, exact four-arm order/exit0, 6 roots only in enabled modes, endpoint/extrema bounds, cache activation, 114 rows per enabled arm and completion marker. Reports two registry-control contrasts, two on-off contrasts of PrivateUsage/handles/notifications/elapsed ms, 12 root capacity span/endpoint rows and final PASS. Fixtures exercise original raw audit all4 arms and 6 negative cases, independent parser stable/growth and 6 negative cases; growth accepted as evidence. Does not independently reconstruct unprinted raw points. Fixed order/single child per condition, no actual CPU or HeapSummary in smoke, not overhead equivalence proof. [e4b2f0b4](https://github.com/taku077/c545d-recorder/commit/e4b2f0b4b51ba9d0f96bcf82b1401bc7c904b8cf) [#46158563608](https://github.com/taku077/c545d-recorder/actions/runs/46158563608) offline fixture qualification: SUCCESS job141020518606, raw arms4/negative6, offline positive2/negative6 actual log. Actual job dispatch-only with mandatory exact successful native run/job/SHA; not yet performed. Next check native result and actual log, if success trigger only offline audit by enabling actual job on push if dispatch unavailable; if native failure identify exact gate before changes. No new Windows build or production changes. No attribution of residual to container capacity yet. Recorder frozen2dc42121, actual 72h report not supplied, GIO HOLD, no host action.
 
 ### UPDATE 2026-11-29 JST — **matched GLib/GIO capacity integration implemented; short four-arm native smoke launched**
 
