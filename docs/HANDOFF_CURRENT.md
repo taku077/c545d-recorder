@@ -2,6 +2,11 @@
 
 <!-- CURRENT_HANDOFF_START: update this block, not only append to the archive -->
 
+### UPDATE 2026-11-28 JST — **container capacity native formula preflight PASS**
+
+- [#46153963743 SUCCESS](https://github.com/taku077/c545d-recorder/actions/runs/46153963743) job141006411142 exact 01a582ed, actual logs CAPACITY_SOURCE_PASS types2 negative4 new_exports0 live_glib0, CAPACITY_FORMULA_PASS small_arrays1 and0 each hash_cases10 ptr_cases4, CAPACITY_PREFLIGHT_PASS formula_modes2 new_exports0 live_glib0 release_HOLD1. MSVC native extracted formula arithmetic passed all 28 cases plus four negative source checks. No real container or GIO measurement yet. Next design and qualify scoped observation from GLib source, retain original ABI/export inventory and compare rebuilt-core matched control; no host work.
+
+
 ### UPDATE 2026-11-28 JST — **source-owned container capacity formula preflight started**
 
 - Resumed exact PR62/main 759f01c9, actual offline payload/resource audit #46153585326 both jobs SUCCESS. All 42 edge-weighted logical metrics stable at all 259 sampled points in both arms; no need to repeat graph/payload/registry/VM census. Current residual allocated owner still unproved.
