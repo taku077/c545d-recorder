@@ -1,3 +1,7 @@
+### UPDATE 2026-11-29 JST — **corrected UWP internal heap phase source preflight SUCCESS**
+
+- [#46167345792 SUCCESS](https://github.com/taku077/c545d-recorder/actions/runs/46167345792) job141047704331 exact aa8b4106: actual C545D_UWP_HEAP_SOURCE_PASS scans3 packages_max64 points11 positive1 negative6 native_runtime0 and PREFLIGHT_PASS source_pinned1 release_HOLD1. Next strict numeric per-scan/package audit, before-audit evidence retention and bounded cached native comparison. Source transform only; no MSVC runtime, no identified individual allocation owner, no new improvement percentage. GIO HOLD, no host action.
+
 ### UPDATE 2026-11-29 JST — **UWP phase source preflight anchor failure corrected**
 
 - [#46167281992 FAILURE](https://github.com/taku077/c545d-recorder/actions/runs/46167281992) job141047511860 exact 8f781fb1 stopped at combined HRESULT/PackageManager declaration anchor, which existing Combo overlays have changed. [aa8b4106](https://github.com/taku077/c545d-recorder/commit/aa8b4106696ca5c3127a685ebccbb0561ee4b8ee) inserts diagnostics before invariant PackageManager HSTRING declaration instead; no existing declaration removed. Corrected source CI not yet verified. Next check exact new source CI before native work; no new measurements or production changes, no host action, GIO HOLD.
