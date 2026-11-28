@@ -2,6 +2,11 @@
 
 <!-- CURRENT_HANDOFF_START: update this block, not only append to the archive -->
 
+### UPDATE 2026-11-28 JST — **actual offline payload/resource cross-audit PASS**
+
+- [#46153585326 SUCCESS](https://github.com/taku077/c545d-recorder/actions/runs/46153585326) exact 895e0006, fixture job141005265054 and actual job141005301963 both SUCCESS. Actual numeric log verified six PAYLOAD_STABILITY rows with all seven spans0 and changed0 in both arms, three resource contrasts identical to native values below, and PAYLOAD_RESOURCE_AUDIT_PASS arms2 roots6 metrics7 ownership_proven0. No new native run. Next prioritize unmeasured backing capacity or non-graph allocation ownership; first design bounded source-owned diagnostics and qualification rather than repeat already completed counts. No production change, no host work.
+
+
 ### UPDATE 2026-11-28 JST — **payload census SUCCESS; all 42 logical metrics stable; actual offline audit triggered**
 
 - Resumed exact PR62/main 0f8e9867. [#46152352384 SUCCESS](https://github.com/taku077/c545d-recorder/actions/runs/46152352384) job141001534566 exact 1484b1b7: native source/PDB/MSVC and two cached 256-cycle arms passed; actual markers PAYLOAD_AUDIT_PASS samples259 roots6 metrics7 each and COMPARE_PASS. All six extrema vectors min=max and changed_samples0 in BOTH arms, identical across arms: root0 extensions 383:2491:440:9236:0:7473:0; root1 urls 49:500:72:1609:0:2000:0; root2 apps_by_id 39:2284:146:1053:21:16330:3; root3 apps_by_exe 8:105:84:439:10:3462:2; root4 fake_apps 76:3073:303:1944:115:43546:0; root5 handlers 390:8714:0:0:534:198705:342. Order roots:root_key_bytes:nested_entries:nested_key_bytes:verbs:string_bytes:icon_slots. 21756 scalar observations, all corresponding metrics stable at sampled points. Edge-weighted logical bytes, not actual capacity/unique allocations, equal-length content can differ, no individual identity or continuous monitoring. Native job elapsed per arm 241010/350745 ms; instrumentation impacts performance, not causal comparison.
