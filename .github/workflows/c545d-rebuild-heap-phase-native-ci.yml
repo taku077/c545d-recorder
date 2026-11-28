@@ -4,7 +4,7 @@ on:
     branches: ['investigate/c545d-status-only-monitor-20261120']
     paths:
       - '.github/workflows/c545d-rebuild-heap-phase-native-ci.yml'
-      - 'tests/audit_c545d_rebuild_heap_phase_ci.py'
+      - 'tests/audit_c545d_rebuild_heap_phase_v2_ci.py'
       - 'tests/patch_c545d_rebuild_heap_phase_ci.py'
   workflow_dispatch:
 permissions:
@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Validate rebuild heap phase fixtures before native build
-        run: python3 tests/audit_c545d_rebuild_heap_phase_ci.py --selftest
+        run: python3 tests/audit_c545d_rebuild_heap_phase_v2_ci.py --selftest
   rebuild-smoke:
     needs: fixtures
     runs-on: windows-2022
@@ -195,7 +195,7 @@ jobs:
           New-Item -ItemType Directory $root | Out-Null
           $source=Join-Path $root 'c545d_gio_preinit_probe.c'
           Copy-Item tests/gio_appinfo_key_handle_probe.c $source
-          py tests/audit_c545d_rebuild_heap_phase_ci.py --patch $source
+          py tests/audit_c545d_rebuild_heap_phase_v2_ci.py --patch $source
           if($LASTEXITCODE -ne 0){throw 'Rebuild child patch failed'}
           py tests/patch_c545d_gio_resource_stages_ci.py $source
           if($LASTEXITCODE -ne 0){throw 'Stage patch failed'}
@@ -291,8 +291,13 @@ jobs:
                 $envRows=@(Get-Content -LiteralPath $out|Where-Object {$_ -match '^C545D_256_CHILD_ENV,'})
                 if($envRows.Count -ne 1 -or $envRows[0] -cne 'C545D_256_CHILD_ENV,cache=1,checked=23,bad=0'){throw 'actual probe environment unqualified'}
                 Write-Host $envRows[0]
-                $phase=@(& py tests/audit_c545d_rebuild_heap_phase_ci.py --input $out --arm $arm)
-                $expected=if($arm -eq 0){23}else{55}
+                $evidence=@(& py tests/audit_c545d_rebuild_heap_phase_v2_ci.py --input $out --evidence)
+                if($LASTEXITCODE -ne 0 -or $evidence.Count -lt 1 -or $evidence.Count -gt 400){throw 'Numeric evidence scope failed'}
+                Write-Host "C545D_REBUILD_V2_EVIDENCE_BEGIN,arm=$arm,rows=$($evidence.Count)"
+                foreach($row in $evidence){Write-Host $row}
+                Write-Host "C545D_REBUILD_V2_EVIDENCE_END,arm=$arm"
+                $phase=@(& py tests/audit_c545d_rebuild_heap_phase_v2_ci.py --input $out --arm $arm)
+                $expected=if($arm -eq 0){24}else{56}
                 if($LASTEXITCODE -ne 0 -or $phase.Count -ne $expected){throw 'Rebuild heap phase audit failed'}
                 foreach($row in $phase){Write-Host $row}
                 $rows=@(& py tests/audit_c545d_capacity_smoke_ci.py $out --mode 0 --arm $arm)
@@ -305,4 +310,4 @@ jobs:
             }
           }
           if((Get-FileHash $env:C545D_EXPECTED_GLIB_DLL).Hash -ne $hashes[0] -or (Get-FileHash $env:C545D_EXPECTED_GIO_DLL).Hash -ne $hashes[1]){throw 'Candidate changed'}
-          Write-Host 'C545D_REBUILD_COMPARE_PASS,arms=2,cycles=16,same_dll_pair=1,ownership_proven=0,release_HOLD=1'
+          Write-Host 'C545D_REBUILD_V2_COMPARE_PASS,arms=2,cycles=16,same_dll_pair=1,ownership_proven=0,release_HOLD=1'
