@@ -11,7 +11,8 @@
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| Same-SHA CI not found | unknown | - |
+| C545D active development handoff auto-refresh | in_progress | [#46176706598](https://github.com/taku077/c545d-recorder/actions/runs/46176706598) |
+| C545D native package path 256-cycle comparison | in_progress | [#46176703810](https://github.com/taku077/c545d-recorder/actions/runs/46176703810) |
 
 ## Current development findings from the active PR
 
