@@ -1,0 +1,44 @@
+name: C545D offline parser ownership audit
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-parser-ownership-offline-ci.yml'
+      - 'tests/audit_c545d_parser_ownership_compare.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify independent ownership summary fixtures
+        run: |
+          set -euo pipefail
+          python3 tests/audit_c545d_parser_ownership_ci.py --selftest
+          python3 tests/audit_c545d_parser_ownership_compare.py --selftest
+  actual:
+    needs: fixtures
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Audit exact successful native result
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run=46161788218
+          job=141030530762
+          sha=f2df664b4b0c580c19c4e4f464bdee6bd86c05bc
+          gh api "repos/taku077/c545d-recorder/actions/runs/$run" > "$RUNNER_TEMP/run.json"
+          jq -e --arg sha "$sha" '.head_sha == $sha and .status == "completed" and .conclusion == "success"' "$RUNNER_TEMP/run.json" >/dev/null
+          gh api "repos/taku077/c545d-recorder/actions/jobs/$job" > "$RUNNER_TEMP/job.json"
+          jq -e --argjson run "$run" --arg sha "$sha" '.run_id == $run and .head_sha == $sha and .conclusion == "success"' "$RUNNER_TEMP/job.json" >/dev/null
+          trap 'rm -f "$RUNNER_TEMP/ownership-private.log"' EXIT
+          gh run view "$run" --repo taku077/c545d-recorder --job "$job" --log > "$RUNNER_TEMP/ownership-private.log"
+          python3 tests/audit_c545d_parser_ownership_compare.py --input "$RUNNER_TEMP/ownership-private.log"
