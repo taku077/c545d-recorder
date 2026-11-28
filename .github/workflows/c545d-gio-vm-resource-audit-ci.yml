@@ -32,10 +32,7 @@ jobs:
           sha=8bcc246488f462a429e2a780e4dc5c3732662e7d
           gh api "repos/taku077/c545d-recorder/actions/runs/$run" > "$RUNNER_TEMP/run.json"
           jq -e --arg sha "$sha" '.head_sha == $sha' "$RUNNER_TEMP/run.json" >/dev/null
-          if ! jq -e '.status == "completed" and .conclusion == "success"' "$RUNNER_TEMP/run.json" >/dev/null; then
-            echo 'C545D_VM_RESOURCE_ACTUAL_PENDING,actual_audit=0'
-            exit 0
-          fi
+          jq -e '.status == "completed" and .conclusion == "success"' "$RUNNER_TEMP/run.json" >/dev/null
           gh api "repos/taku077/c545d-recorder/actions/jobs/$job" > "$RUNNER_TEMP/job.json"
           jq -e --argjson run "$run" --arg sha "$sha" '.run_id == $run and .head_sha == $sha and .conclusion == "success"' "$RUNNER_TEMP/job.json" >/dev/null
           trap 'rm -f "$RUNNER_TEMP/vm-private.log"' EXIT
