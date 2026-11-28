@@ -1,3 +1,7 @@
+### UPDATE 2026-11-29 JST — **XML audit fixtures PASS; native smoke in progress**
+
+- [#46163381420](https://github.com/taku077/c545d-recorder/actions/runs/46163381420) exact 3b8fc9af: fixtures job141035455004 SUCCESS, actual C545D_XML_AUDIT_SELFTEST_PASS positive4 negative7. Windows job141035487937 setup/checkout/MSVC success; source/PDB preflight in progress at check. Build and actual measurements pending. Next inspect exact job result and both arms' XML conservation residuals before any new build. No new memory improvement or balance claimed, no host action, GIO HOLD.
+
 ### UPDATE 2026-11-29 JST — **XML cumulative/window lifetime audit and bounded native workflow introduced**
 
 - Resumed exact PR62/main b4765470; previous XML source preflight SUCCESS and auto-refresh #46162939658 job141034083768 SUCCESS. Prior COM/HSTRING and capacity evidence unchanged; no repeat. Microsoft https://learn.microsoft.com/en-us/previous-versions/windows/desktop/ms752891(v=vs.85) confirms SetInput(NULL) releases prior input; this is ownership context only, no change to original reader behavior. https://learn.microsoft.com/ja-jp/windows/win32/api/unknwn/nf-unknwn-iunknown-release .
