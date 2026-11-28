@@ -3,17 +3,21 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `53b13e85f4aae4febb7029ae9c5a95816782cc09`
-- **PR updated at (UTC):** `2026-11-28T12:25:57Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/53b13e85f4aae4febb7029ae9c5a95816782cc09/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `45a00dfe633349b619bb095c91f66043ace9ae05`
+- **PR updated at (UTC):** `2026-11-28T12:26:11Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/45a00dfe633349b619bb095c91f66043ace9ae05/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46144628791](https://github.com/taku077/c545d-recorder/actions/runs/46144628791) |
+| C545D active development handoff auto-refresh | in_progress | [#46144648214](https://github.com/taku077/c545d-recorder/actions/runs/46144648214) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-11-28 JST — **COM cleanup native fragment preflight PASS**
+
+- [#46144590738 SUCCESS](https://github.com/taku077/c545d-recorder/actions/runs/46144590738) job140977717774 exact e2d0e992. Actual numeric markers verified source selftest, pinned overlay, MSVC /W4 /WX and native real COM fresh STA/caller STA/caller MTA/pre-init failure paths; full parser runtime and memory root cause not proven. Candidate remains independent, no host change. Graph #46143977670 still measuring at last check; next evaluate actual graph counts and resources, do not duplicate.
 
 ### UPDATE 2026-11-28 JST — **graph native build PASS; separate COM failure-path guard prepared**
 
