@@ -35,8 +35,8 @@ static unsigned births, deaths, stat_name, stat_noname, stat_other, reads;
 ''')
     a='  if (get_name)\n    {'
     s=once(s,a,'  if (get_name) ++stat_name;\n  else ++stat_noname;\n'+a)
-    a='    default:\n      return E_INVALIDFLAG;'
-    s=once(s,a,'    default:\n      ++stat_other;\n      return E_INVALIDFLAG;')
+    a='    default:\n      return STG_E_INVALIDFLAG;'
+    s=once(s,a,'    default:\n      ++stat_other;\n      return STG_E_INVALIDFLAG;')
     a='  if (!ReadFile (self->file_handle, output_data, bytes_to_read, &bytes_read, NULL))'
     s=once(s,a,'  ++reads;\n'+a)
     a='  g_free (self);'
