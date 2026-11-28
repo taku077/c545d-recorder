@@ -3,17 +3,21 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `e1f81edace086876098129b07e69773dbc445997`
-- **PR updated at (UTC):** `2026-11-28T14:14:20Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/e1f81edace086876098129b07e69773dbc445997/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `759f01c9051f9e5180c46ce29fdf638a2f5231b2`
+- **PR updated at (UTC):** `2026-11-28T14:14:37Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/759f01c9051f9e5180c46ce29fdf638a2f5231b2/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46153625496](https://github.com/taku077/c545d-recorder/actions/runs/46153625496) |
+| C545D active development handoff auto-refresh | in_progress | [#46153651076](https://github.com/taku077/c545d-recorder/actions/runs/46153651076) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-11-28 JST — **actual offline payload/resource cross-audit PASS**
+
+- [#46153585326 SUCCESS](https://github.com/taku077/c545d-recorder/actions/runs/46153585326) exact 895e0006, fixture job141005265054 and actual job141005301963 both SUCCESS. Actual numeric log verified six PAYLOAD_STABILITY rows with all seven spans0 and changed0 in both arms, three resource contrasts identical to native values below, and PAYLOAD_RESOURCE_AUDIT_PASS arms2 roots6 metrics7 ownership_proven0. No new native run. Next prioritize unmeasured backing capacity or non-graph allocation ownership; first design bounded source-owned diagnostics and qualification rather than repeat already completed counts. No production change, no host work.
 
 ### UPDATE 2026-11-28 JST — **payload census SUCCESS; all 42 logical metrics stable; actual offline audit triggered**
 
@@ -46,12 +50,6 @@
 ### UPDATE 2026-11-28 JST — **graph payload source preflight PASS**
 
 - [#46151517370 SUCCESS](https://github.com/taku077/c545d-recorder/actions/runs/46151517370) job140998975172 exact 6f917eb8, actual log C545D_GRAPH_PAYLOAD_PATCH_PASS roots6 edge_weighted1 logical_bytes_only1 extra_refs0 raw_addresses0 negative3 and C545D_GRAPH_PAYLOAD_PREFLIGHT_PASS native_windows0 payload_measured0 release_HOLD1. Pinned source application and diff check pass only. Native compilation, numeric audit and measurements still pending. Next verify source semantics and prepare a bounded measurement with explicit scope/coverage; no host action.
-
-### UPDATE 2026-11-28 JST — **integrated safety regression SUCCESS; graph payload census source preflight started**
-
-- Resumed exact PR62/main 495c869e. [#46150625309 SUCCESS](https://github.com/taku077/c545d-recorder/actions/runs/46150625309) job140996265984 exact 8f607079. Actual log source guard COM and Stat PASS, integrated 5-file diff, pinned GLib/MSVC/PDB/SDK 2047 exports PASS. Real localized event controller passed loaded DLL path, FR→EN→FR and prequery monitor 1/2/3, cleanup executed. Same candidate file hash media and splitmux gate PASS: synthetic MP4 58931 B, 2560x720@15fps, AAC48000 mono, x264 medium Q24, left/right means 0/253, two avdec_h264 RTP decoders, EOS finalized; splitmux 5 fragments duration sum6.231s, async_finalize=false, all segments AV decodable. C545D_SAFETY_INTEGRATED_PASS same_candidate=1 real_package_events=1 synthetic_media=1 splitmux=1 host_tested=0 release_HOLD=1. No production change, actual RTSP/one-hour/long-duration synchronization/Japanese Win10 and host remain unqualified; localized and media flags not completely identical. These safety guards do not establish memory improvement.
-- Reviewed older uncached ETW and sparse HeapWalk evidence as previously recorded; no current exact owner of +12518 B raw allocated. Microsoft allocation/free/realloc tracing and loss counters https://learn.microsoft.com/en-us/windows/win32/memory/memory-management-tracing-events and https://learn.microsoft.com/en-us/windows/win32/api/evntrace/ns-evntrace-event_trace_properties ; real-time consumption https://learn.microsoft.com/en-us/windows/win32/etw/consuming-events . Cannot silently equate size bucket or old uncached owner with current cached residual. Avoid blind ETW retry.
-- [dfeda95d](https://github.com/taku077/c545d-recorder/commit/dfeda95d3b70f5fe169b98f4a6ffa9babd0c3ee3) adds separate CI-only source payload census at get_all existing mutex, six roots extensions/urls/apps_by_id/apps_by_exe/fake_apps/handlers, 7 numeric metrics per root (root entries/key logical bytes, nested entries/key logical bytes, verb edges, logical field-string bytes incl terminators, nonnull icon slots). Traversal deliberately edge-weighted, duplicates possible across roots and verb edges; excludes interior executable_basename alias, does not recursively walk backedges. No new refs, temporary hash tables or per-object tracking storage, no raw strings or addresses. Logging/traversal may perturb timing; not actual allocator sizes/capacity/unique block identity or all non-GObject allocations. Distinct from already stable object counts; tests whether current live graph content can grow with stable counts. [6f917eb8](https://github.com/taku077/c545d-recorder/commit/6f917eb86c350b302526d279374796db22af7aa0) [#46151517370](https://github.com/taku077/c545d-recorder/actions/runs/46151517370) lightweight source preflight in progress; applies to prior pinned Combo source chain, not native measurement or proof. Next verify preflight actual result and source semantics (root table readiness, null values, UTF16 termination, edge weighting), build strict numeric audit before targeted native run only if justified. Do not repeat broad 256/ETW blindly. Need actual owner evidence beyond logical payload if stable; source census not substitute for allocation identities. Recorder frozen2dc42121, actual 72h host result not supplied, GIO HOLD, no user action.
 
 Older UPDATE sections remain at the exact-commit source link above; do not treat their omission here as forgotten validation.
 
