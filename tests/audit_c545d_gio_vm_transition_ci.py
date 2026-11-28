@@ -13,6 +13,13 @@ HELPER=r'''
 static CVSnapshot c545d_cv[3];
 static unsigned c545d_cv_last, c545d_cv_prev;
 static int c545d_cv_started;
+static void c545d_cv_prepare(void)
+{
+    volatile unsigned char *p=(volatile unsigned char *)c545d_cv;
+    size_t i;
+    /* Fault all instrumentation storage before baseline/GIO work. */
+    for(i=0;i<sizeof(c545d_cv);i++) p[i]=0;
+}
 static int c545d_cv_capture(unsigned index)
 {
     unsigned slot;
@@ -41,6 +48,8 @@ def patch(s,header):
     need("c545d_cv_capture" not in s and "cv_snapshot" in header,"identity")
     a="static int c545d_reclaim_snapshot(int index)\n{"
     s=once(s,a,header+"\n"+HELPER+"\n"+a+"\n    if (!c545d_cv_capture((unsigned)index+258)) return 0;")
+    a='    c545d_stage("main",0);'
+    s=once(s,a,a+"\n    c545d_cv_prepare();")
     a='    c545d_stage("vm_end",0);'
     s=once(s,a,a+"\n    if (!c545d_cv_capture(0)) return 42;")
     a='            c545d_stage("vm_end",i);'
