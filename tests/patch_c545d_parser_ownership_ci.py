@@ -83,10 +83,11 @@ def patch(s):
     report = """  for (guint c545d_i = 0; c545d_i < 15; c545d_i++)
     g_print ("C545D_PARSER_OWNERSHIP,slot=%u,acquired=%" G_GUINT64_FORMAT
              ",released=%" G_GUINT64_FORMAT ",failed_output=%" G_GUINT64_FORMAT
-             ",result=%d\\n", c545d_i, c545d_own_acq[c545d_i],
+             ",raw_result=%d\\n", c545d_i, c545d_own_acq[c545d_i],
              c545d_own_rel[c545d_i], c545d_own_failed_output[c545d_i], result);
 """
-    body = one(body, "  return result;", report + "  return result;")
+    tail = "  return c545d_ci_package_scan_finished (result, error);"
+    body = one(body, tail, report + tail)
     return s[:start] + body + s[stop:]
 
 def main():
