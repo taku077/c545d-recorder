@@ -1,3 +1,7 @@
+### UPDATE 2026-11-29 JST — **UWP heap audit fixtures PASS; native smoke in progress**
+
+- [#46168725886](https://github.com/taku077/c545d-recorder/actions/runs/46168725886) exact f8d07258: fixture job141052049601 SUCCESS, actual C545D_UWP_HEAP_AUDIT_SELFTEST_PASS positive5 negative8. Windows job141052076131 setup/checkout/MSVC SUCCESS; source/PDB preflight in progress at last check. Native build and measurement pending. Next inspect exact job, preserve/reuse numeric evidence and verify per-scan phase growth; no duplicate build. No new improvement rate, GIO HOLD, no host work.
+
 ### UPDATE 2026-11-29 JST — **UWP internal heap arithmetic audit and bounded native workflow introduced**
 
 - Resumed exact PR62/main 205196d0; auto-refresh #46167390837 job141047852513 SUCCESS. Prior UWP source preflight #46167345792 success. Prior outer V2 +438272 B parser commit interval, no repeat broad lifetime/capacity or ETW. Microsoft https://learn.microsoft.com/en-us/windows/win32/api/heapapi/ns-heapapi-heap_summary and https://learn.microsoft.com/en-us/windows/win32/api/heapapi/nf-heapapi-heapsummary distinguish allocation/commit/reserve, build20348 minimum; isolated Windows runner only.
