@@ -9,13 +9,14 @@ from pathlib import Path
 from statistics import median
 
 STAMP = re.compile(r"^(?:[^\r\n]*?\t)?\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z ")
-BEGIN = re.compile(r"C545D_(256|STACK)_BEGIN,mode=([a-z-]+),arm=(nochange|registry),etw=0,external_handle_census=0,heapwalk=0,heapsummary=1")
-PASS = re.compile(r"C545D_(256|STACK)_ARM_PASS,mode=([a-z-]+),arm=(nochange|registry),elapsed_ms=\d+,etw=0,lineage_proven=0")
+BEGIN = re.compile(r"C545D_(256|STACK|GRAPH)_BEGIN,mode=([a-z-]+),arm=(nochange|registry),etw=0,external_handle_census=0,heapwalk=0,heapsummary=1")
+PASS = re.compile(r"C545D_(256|STACK|GRAPH)_ARM_PASS,mode=([a-z-]+),arm=(nochange|registry),elapsed_ms=\d+,etw=0,lineage_proven=0")
 RESOURCE = re.compile(r"C545D_256_RESOURCE,cycle=(\d+),private=(\d+),handles=(\d+),qpc=(\d+),cpu100ns=(\d+)")
 POINT = re.compile(r"C545D_256_POINT,cycle=(\d+),private=(\d+),handles=(\d+),default_allocated=(\d+),default_committed=(\d+),default_reserved=(\d+),other_allocated=(\d+),other_committed=(\d+),other_reserved=(\d+),heap_count=(\d+),vm_private=(\d+),vm_mapped=(\d+),vm_image=(\d+)")
 CHECKPOINTS = [0, 1, 16, 32, 64, 128, 192, 224, 256, 257, 258]
-MODES = {"256": ("uncached", "event-cache"), "STACK": ("heap-key", "stack-key")}
+MODES = {"256": ("uncached", "event-cache"), "STACK": ("heap-key", "stack-key"), "GRAPH": ("event-cache",)}
 FINAL = {
+    "GRAPH": "C545D_GRAPH_COMPARE_PASS,arms=2,cycles=256,types=6,samples_per_arm=259,etw=0,lineage_proven=0,release_HOLD=1",
     "256": "C545D_256_COMPARE_PASS,arms=4,cycles=256,cross_mode_worker_parity=1,etw=0,lineage_proven=0,release_HOLD=1",
     "STACK": "C545D_STACK_COMPARE_PASS,arms=4,cycles=256,same_dll=1,cross_mode_worker_parity=1,cache_bridge_parity=1,etw=0,lineage_proven=0,release_HOLD=1",
 }
@@ -82,7 +83,7 @@ def report(arms, kind):
         raw_gap = gap(rp[-3])-gap(rp[1])
         ctl_gap = gap(np[-3])-gap(np[1])
         yield f"C545D_COMMIT_ALLOC_GAP,mode={mode},start=1,end=256,raw_delta={raw_gap},control_delta={ctl_gap},adjusted_delta={raw_gap-ctl_gap},ownership_proven=0"
-    yield "C545D_BLOCK_TREND_PASS,arms=4,resources_per_arm=257,heap_points_per_arm=11,blocks_per_mode=8,ownership_proven=0"
+    yield f"C545D_BLOCK_TREND_PASS,arms={len(arms)},resources_per_arm=257,heap_points_per_arm=11,blocks_per_mode=8,ownership_proven=0"
 
 def fixture():
     t = "2026-01-01T00:00:00Z "
