@@ -1,3 +1,7 @@
+### UPDATE 2026-11-29 JST — **independent phase fixture failure corrected; native run continues**
+
+- [#46165042249 FAILURE](https://github.com/taku077/c545d-recorder/actions/runs/46165042249) fixture job141040578289 exact b2285406, primary positive3 negative7 PASS, independent negative fixture accepted. Code inspection identified mutation targeting first cycle1 outer point (nochange, outside unqualified) rather than registry qualified endpoint. [b9b846c9](https://github.com/taku077/c545d-recorder/commit/b9b846c9c278a292cfc4af94cffaffb7bd43ea57) targets last occurrence (registry), adds non-no-op mutation guard and numbered failure evidence. Corrected fixture CI not yet verified. Native #46164812308 job141039900009 still building at check, no actual qualified phase result yet. Next verify corrected offline fixture and native completion; if success enable actual offline audit with exact identity gates. No duplicate native build or host action, no improvement claim, GIO HOLD.
+
 ### UPDATE 2026-11-29 JST — **independent rebuild heap phase summary audit prepared**
 
 - Resumed exact PR62/main 0f9e666e. Native [#46164812308](https://github.com/taku077/c545d-recorder/actions/runs/46164812308) exact 2b7ca877 Windows job141039900009 MSVC and source/PDB preflight SUCCESS; build in progress at check. No qualified phase result yet; no repeat build.
