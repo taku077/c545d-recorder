@@ -1,0 +1,96 @@
+name: C545D standalone real container capacity
+on:
+  push:
+    branches: [investigate/c545d-status-only-monitor-20261120]
+    paths:
+      - '.github/workflows/c545d-glib-capacity-live-ci.yml'
+      - 'tests/patch_c545d_glib_capacity_observation_ci.py'
+      - 'tests/glib_capacity_live_probe_ci.c'
+      - 'tests/audit_c545d_glib_capacity_live_ci.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  standalone:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Build source-pinned diagnostic GLib core only
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'
+          py -m pip install --disable-pip-version-check "meson>=1.4,<1.10" ninja
+          if($LASTEXITCODE -ne 0){throw 'Meson tools failed'}
+          $src=Join-Path $env:RUNNER_TEMP 'glib-capacity-live'
+          git clone --depth 1 --branch 2.82.4 https://github.com/GNOME/glib.git $src
+          if($LASTEXITCODE -ne 0){throw 'Source clone failed'}
+          if((git -C $src rev-parse HEAD).Trim() -ne 'ca20e4ac71864f08e980dc044ac96c06d5482b37'){throw 'Source provenance mismatch'}
+          py tests/patch_c545d_glib_capacity_observation_ci.py "$src/glib/ghash.c" "$src/glib/garray.c"
+          if($LASTEXITCODE -ne 0){throw 'Observation source patch failed'}
+          git -C $src diff --check
+          if($LASTEXITCODE -ne 0){throw 'Source diff failed'}
+          $changed=@(git -C $src diff --name-only | Sort-Object)
+          if($changed.Count -ne 2 -or (Compare-Object $changed @('glib/garray.c','glib/ghash.c'))){throw 'Unexpected source changes'}
+          $sdk=Join-Path $env:RUNNER_TEMP 'gst-1.28.8'
+          $installer=Join-Path $env:RUNNER_TEMP 'sdk.exe'
+          Invoke-WebRequest 'https://gstreamer.freedesktop.org/data/pkg/windows/1.28.8/msvc/gstreamer-1.0-msvc-x86_64-1.28.8.exe' -OutFile $installer -TimeoutSec 180
+          if((Get-Item $installer).Length -lt 15000000){throw 'SDK download truncated'}
+          $p=Start-Process $installer -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/TYPE=devel',"/DIR=$sdk") -PassThru -Wait
+          if($p.ExitCode -ne 0){throw 'SDK install failed'}
+          $reference=Get-Content docs/CORE_GIO_SDK_1288_REFERENCE.json -Raw|ConvertFrom-Json
+          foreach($entry in $reference.dll_sha256.PSObject.Properties){
+            if((Get-FileHash (Join-Path "$sdk/bin" $entry.Name) -Algorithm SHA256).Hash -ne $entry.Value){throw 'SDK dependency provenance mismatch'}
+          }
+          $env:LIB="$sdk/lib;$env:LIB"; $env:INCLUDE="$sdk/include;$env:INCLUDE"
+          $env:PKG_CONFIG_PATH="$sdk/lib/pkgconfig;$env:PKG_CONFIG_PATH"
+          $env:CMAKE_PREFIX_PATH="$sdk;$env:CMAKE_PREFIX_PATH"
+          $env:PATH="$sdk/bin;$env:PATH"
+          $build=Join-Path $env:RUNNER_TEMP 'glib-capacity-build'
+          py -m mesonbuild.mesonmain setup $build $src --backend=ninja -Dtests=false -Dinstalled_tests=false -Ddocumentation=false -Dman=false -Dintrospection=disabled -Dlibmount=disabled -Dselinux=disabled -Dnls=disabled -Dauto_features=disabled -Ddefault_library=shared -Dbuildtype=debugoptimized
+          if($LASTEXITCODE -ne 0){throw 'Configure failed'}
+          py -m mesonbuild.mesonmain compile -C $build -j 4 glib-2.0
+          if($LASTEXITCODE -ne 0){throw 'Core build failed'}
+          $built=@(Get-ChildItem $build -Recurse -File -Filter glib-2.0-0.dll)
+          if($built.Count -ne 1){throw 'Core DLL not unique'}
+          py tests/audit_c545d_private_pdb_guid_age_ci.py --dll $built[0].FullName --pdb-root $build
+          if($LASTEXITCODE -ne 0){throw 'Core PDB identity failed'}
+          "C545D_CAP_CORE=$($built[0].FullName)" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          "C545D_CAP_SDK=$sdk" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Exercise actual containers and check core export names
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:GITHUB_ACTIONS -ne 'true'){throw 'Isolated CI only'}
+          $env:PATH="$env:C545D_CAP_SDK/bin;$env:PATH"
+          $exe=Join-Path $env:RUNNER_TEMP 'capacity-live.exe'
+          $log=Join-Path $env:RUNNER_TEMP 'capacity-live.log'
+          & cl.exe /nologo /TC /W4 /WX /MD /O2 tests/glib_capacity_live_probe_ci.c "/Fe:$exe"
+          if($LASTEXITCODE -ne 0){throw 'Probe compile failed'}
+          $env:C545D_CI_CAPACITY_STANDALONE='1'
+          try{
+            & $exe $env:C545D_CAP_CORE > $log
+            if($LASTEXITCODE -ne 0){throw "Real container probe failed: $LASTEXITCODE"}
+            py tests/audit_c545d_glib_capacity_live_ci.py $log
+            if($LASTEXITCODE -ne 0){throw 'Numeric audit failed'}
+          }finally{
+            Remove-Item Env:C545D_CI_CAPACITY_STANDALONE -ErrorAction SilentlyContinue
+            Remove-Item $log -Force -ErrorAction SilentlyContinue
+          }
+          function GetExports($path){
+            $rows=@(& dumpbin.exe /nologo /exports $path)
+            if($LASTEXITCODE -ne 0){throw 'Export inventory failed'}
+            return ,@($rows | ForEach-Object {
+              if($_ -match '^\s*\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]+\s+(\S+)'){$Matches[1]}
+            } | Sort-Object -Unique)
+          }
+          $official=GetExports "$env:C545D_CAP_SDK/bin/glib-2.0-0.dll"
+          $new=GetExports $env:C545D_CAP_CORE
+          $missing=@($official | Where-Object {$_ -notin $new}).Count
+          $extra=@($new | Where-Object {$_ -notin $official}).Count
+          Write-Host "C545D_CAP_CORE_EXPORTS,official=$($official.Count),built=$($new.Count),missing=$missing,extra=$extra"
+          if(!$official.Count -or $missing -or $extra){throw 'Core export name inventory differs'}
+          Write-Host 'C545D_CAP_LIVE_CI_PASS,core_only=1,new_exports=0,gio_tested=0,release_HOLD=1'
