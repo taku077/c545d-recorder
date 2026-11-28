@@ -1,3 +1,7 @@
+### UPDATE 2026-11-29 JST — **ownership audit fixtures PASS; native smoke in progress**
+
+- [#46161628615](https://github.com/taku077/c545d-recorder/actions/runs/46161628615) exact 1c53c868: fixture job141030004275 SUCCESS, actual C545D_OWN_AUDIT_SELFTEST_PASS positive3 negative7. Windows job141030042622 started; checkout/MSVC setup success, source/PDB contract preflight in progress at check; native build and measurements not yet complete. Next inspect exact job steps/log and both arms' ownership summary before any further build. No measured COM balance or new memory improvement claimed. No host action, GIO HOLD.
+
 ### UPDATE 2026-11-29 JST — **parser ownership numeric audit and matched native smoke workflow introduced**
 
 - Resumed PR62/main 6b2577ac; corrected source preflight #46161307699 success already documented, auto-refresh #46161357669 job141029171773 SUCCESS. Microsoft COM per-interface caller-owned output and Release rules https://learn.microsoft.com/en-us/windows/win32/com/rules-for-managing-reference-counts and https://learn.microsoft.com/en-us/windows/win32/api/unknwn/nf-unknwn-iunknown-release ; HSTRING null/fastpass no-op https://learn.microsoft.com/en-us/windows/win32/api/winstring/nf-winstring-windowsdeletestring . No repeated capacity/graph/registry/payload/ETW.
