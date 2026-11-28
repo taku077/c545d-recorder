@@ -3,18 +3,22 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `1484b1b7190724484e91bac9d603a9fc67e9acfc`
-- **PR updated at (UTC):** `2026-11-28T13:59:47Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/1484b1b7190724484e91bac9d603a9fc67e9acfc/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `547581eb7cae1be12be4be45e3f8d0f09f0edbc2`
+- **PR updated at (UTC):** `2026-11-28T14:00:15Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/547581eb7cae1be12be4be45e3f8d0f09f0edbc2/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46152354009](https://github.com/taku077/c545d-recorder/actions/runs/46152354009) |
-| C545D cached AppInfo graph payload census | in_progress | [#46152352384](https://github.com/taku077/c545d-recorder/actions/runs/46152352384) |
+| C545D active development handoff auto-refresh | in_progress | [#46152397354](https://github.com/taku077/c545d-recorder/actions/runs/46152397354) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-11-28 JST — **graph payload strengthened source preflight PASS; native payload/resource census launched**
+
+- Resumed exact PR62/main ce847a47. Prior integrated safety event/media #46150625309 and payload source preflight #46151517370 SUCCESS; no duplicate regression or graph/registry lifetime census. Reviewed pinned gio/gwin32appinfo.c root-table creation/rebuild and nested map insertion with UTF8 folded keys, graph mutex at get_all; GLib iterator becomes invalid on table mutation https://docs.gtk.org/glib/struct.HashTableIter.html and UTF16 result NUL termination https://docs.gtk.org/glib/func.utf8_to_utf16.html . No direct owner evidence for previous raw +12518 B allocated residual. [7b8da817](https://github.com/taku077/c545d-recorder/commit/7b8da81747d7b5e8838e8c2d842b7d60bdba3a21) improves source overlay by counting gunichar2 code units directly (no wchar_t type assumption), fails closed on missing root/null root key/value or null verb. [#46152312954 SUCCESS](https://github.com/taku077/c545d-recorder/actions/runs/46152312954) job141001413328 exact 7b8da817 actual markers source patch roots6 edge_weighted1 logical_bytes_only1 extra_refs0 raw_addresses0 negative3 and preflight native_windows0 payload_measured0. No native proof yet. Nested keys presumed valid under existing graph ownership; no heap capacity/unique memory accounting or raw content logged.
+- [8d0a137b](https://github.com/taku077/c545d-recorder/commit/8d0a137bac3e1b5feeaf01143ec61d4e93f66c01) strict numeric payload auditor: 259 samples, six roots in order within every get_begin/get_end, all six enum/free/context boundaries, sequence/QPC/metric invariants; reports per root 11 checkpoints, 8 windows, min/max across ALL sampled points and count of changed samples (121 output rows including PASS); positive2/negative6 fixtures, growth deliberately accepted as evidence. Native selftest not yet confirmed. [1484b1b7](https://github.com/taku077/c545d-recorder/commit/1484b1b7190724484e91bac9d603a9fc67e9acfc) separate Windows workflow derived from qualified graph lifetime run; replaces that overlay with payload census only, same previous guarded cache baseline (not new safety-integrated binary), two 256-cycle cached arms nochange/registry, actual env23 and PDB/SDK/export/worker/resource gates retained, 42 metrics per sample, 21756 scalar observations across both arms. No ETW or repeated graph/registry counts. [#46152352384](https://github.com/taku077/c545d-recorder/actions/runs/46152352384) exact 1484b1b7 in progress at check. Native compilation, runtime coverage and actual payload deltas pending. Added traversal/logging can perturb performance; logical bytes edge-weighted and not heap allocations. Next inspect exact run/job, source/build/selftest and actual per-root extrema/deltas, correlate with same-run allocated change. If stable, narrow to other non-graph owners rather than claim no leak; if growth, inspect root/field ownership and validity. No production changes, no forced trim, recorder frozen2dc42121, actual 72h host report not supplied, GIO HOLD, no user action.
 
 ### UPDATE 2026-11-28 JST — **graph payload source preflight PASS**
 
