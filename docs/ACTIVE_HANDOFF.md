@@ -3,16 +3,15 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `375bf4cd7f220fafcbfd7581c61918233e123000`
-- **PR updated at (UTC):** `2026-11-28T18:06:46Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/375bf4cd7f220fafcbfd7581c61918233e123000/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `67fa2fb1d6c6f3b94bf61b33c797e1845a51ce86`
+- **PR updated at (UTC):** `2026-11-28T18:07:19Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/67fa2fb1d6c6f3b94bf61b33c797e1845a51ce86/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46174063963](https://github.com/taku077/c545d-recorder/actions/runs/46174063963) |
-| C545D WinRT metadata heap source preflight | success | [#46174062105](https://github.com/taku077/c545d-recorder/actions/runs/46174062105) |
+| C545D active development handoff auto-refresh | in_progress | [#46174114578](https://github.com/taku077/c545d-recorder/actions/runs/46174114578) |
 
 ## Current development findings from the active PR
 
