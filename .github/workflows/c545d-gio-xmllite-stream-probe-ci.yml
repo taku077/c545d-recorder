@@ -1,0 +1,36 @@
+name: C545D actual XmlLite stream path probe
+on:
+  push:
+    branches: [investigate/c545d-status-only-monitor-20261120]
+    paths:
+      - '.github/workflows/c545d-gio-xmllite-stream-probe-ci.yml'
+      - 'tests/build_c545d_gio_xmllite_stream_probe_ci.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-stream:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Test exact pinned stream with real XmlLite and synthetic manifests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $src=Join-Path $env:RUNNER_TEMP 'glib-xml-stream'
+          git clone --depth 1 --branch 2.82.4 https://github.com/GNOME/glib.git $src
+          if($LASTEXITCODE -ne 0){throw 'source clone failed'}
+          if((git -C $src rev-parse HEAD) -ne 'ca20e4ac71864f08e980dc044ac96c06d5482b37'){throw 'source identity mismatch'}
+          $c=Join-Path $env:RUNNER_TEMP 'xml-stream-test.c'
+          $exe=Join-Path $env:RUNNER_TEMP 'xml-stream-test.exe'
+          py tests/build_c545d_gio_xmllite_stream_probe_ci.py "$src/gio/gwin32file-sync-stream.c" $c
+          if($LASTEXITCODE -ne 0){throw 'source overlay failed'}
+          & cl.exe /nologo /TC /W3 /MD /O2 $c "/Fe:$exe" /link ole32.lib xmllite.lib uuid.lib
+          if($LASTEXITCODE -ne 0){throw 'stream compile failed'}
+          & $exe
+          if($LASTEXITCODE -ne 0){throw "XmlLite probe failed: $LASTEXITCODE"}
+          Write-Host 'C545D_XML_STREAM_PREFLIGHT_PASS,full_glib_build=0,host_changes=0,release_HOLD=1'
