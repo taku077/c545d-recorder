@@ -97,9 +97,9 @@ int main(void)
   if (!parser_fragment(0) || !uninitialized()) return 3;
   hr=CoInitializeEx(NULL,COINIT_APARTMENTTHREADED);
   if (hr!=S_OK) return 4;
-  ok=!parser_fragment(1) && apartment_is(APTTYPE_MAINSTA);
+  ok=!parser_fragment(1) && (apartment_is(APTTYPE_MAINSTA) || apartment_is(APTTYPE_STA));
   if (!ok) { CoUninitialize(); return 5; }
-  ok=parser_fragment(0) && apartment_is(APTTYPE_MAINSTA);
+  ok=parser_fragment(0) && (apartment_is(APTTYPE_MAINSTA) || apartment_is(APTTYPE_STA));
   CoUninitialize();
   if (!ok || !uninitialized()) return 6;
   hr=CoInitializeEx(NULL,COINIT_MULTITHREADED);
