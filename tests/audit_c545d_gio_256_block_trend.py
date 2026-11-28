@@ -9,13 +9,14 @@ from pathlib import Path
 from statistics import median
 
 STAMP = re.compile(r"^(?:[^\r\n]*?\t)?\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z ")
-BEGIN = re.compile(r"C545D_(256|STACK|GRAPH|VM_TRANS|PAYLOAD)_BEGIN,mode=([a-z-]+),arm=(nochange|registry),etw=0,external_handle_census=0,heapwalk=0,heapsummary=1")
-PASS = re.compile(r"C545D_(256|STACK|GRAPH|VM_TRANS|PAYLOAD)_ARM_PASS,mode=([a-z-]+),arm=(nochange|registry),elapsed_ms=\d+,etw=0,lineage_proven=0")
+BEGIN = re.compile(r"C545D_(256|STACK|GRAPH|VM_TRANS|PAYLOAD|CAPACITY)_BEGIN,mode=([a-z-]+),arm=(nochange|registry),etw=0,external_handle_census=0,heapwalk=0,heapsummary=1")
+PASS = re.compile(r"C545D_(256|STACK|GRAPH|VM_TRANS|PAYLOAD|CAPACITY)_ARM_PASS,mode=([a-z-]+),arm=(nochange|registry),elapsed_ms=\d+,etw=0,lineage_proven=0")
 RESOURCE = re.compile(r"C545D_256_RESOURCE,cycle=(\d+),private=(\d+),handles=(\d+),qpc=(\d+),cpu100ns=(\d+)")
 POINT = re.compile(r"C545D_256_POINT,cycle=(\d+),private=(\d+),handles=(\d+),default_allocated=(\d+),default_committed=(\d+),default_reserved=(\d+),other_allocated=(\d+),other_committed=(\d+),other_reserved=(\d+),heap_count=(\d+),vm_private=(\d+),vm_mapped=(\d+),vm_image=(\d+)")
 CHECKPOINTS = [0, 1, 16, 32, 64, 128, 192, 224, 256, 257, 258]
-MODES = {"256": ("uncached", "event-cache"), "STACK": ("heap-key", "stack-key"), "GRAPH": ("event-cache",), "VM_TRANS": ("event-cache",), "PAYLOAD": ("event-cache",)}
+MODES = {"256": ("uncached", "event-cache"), "STACK": ("heap-key", "stack-key"), "GRAPH": ("event-cache",), "VM_TRANS": ("event-cache",), "PAYLOAD": ("event-cache",), "CAPACITY": ("event-cache",)}
 FINAL = {
+    "CAPACITY": "C545D_CAPACITY_COMPARE_PASS,arms=2,cycles=256,roots=6,metrics=6,samples_per_arm=259,etw=0,lineage_proven=0,release_HOLD=1",
     "PAYLOAD": "C545D_PAYLOAD_COMPARE_PASS,arms=2,cycles=256,roots=6,metrics=7,samples_per_arm=259,etw=0,lineage_proven=0,release_HOLD=1",
     "VM_TRANS": "C545D_VM_TRANS_COMPARE_PASS,arms=2,cycles=256,points_per_arm=9,windows_per_arm=15,ownership_proven=0,release_HOLD=1",
     "GRAPH": "C545D_GRAPH_COMPARE_PASS,arms=2,cycles=256,types=6,samples_per_arm=259,etw=0,lineage_proven=0,release_HOLD=1",
