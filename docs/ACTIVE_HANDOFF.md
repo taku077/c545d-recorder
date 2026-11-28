@@ -3,18 +3,23 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `01a582edb1ae897d848d4c78c588a39afe45498f`
-- **PR updated at (UTC):** `2026-11-28T14:18:17Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/01a582edb1ae897d848d4c78c588a39afe45498f/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `4450f6110cb1597b2d92382d4f0c31110fee216e`
+- **PR updated at (UTC):** `2026-11-28T14:18:51Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/4450f6110cb1597b2d92382d4f0c31110fee216e/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46153965952](https://github.com/taku077/c545d-recorder/actions/runs/46153965952) |
-| C545D source-owned container capacity preflight | in_progress | [#46153963743](https://github.com/taku077/c545d-recorder/actions/runs/46153963743) |
+| C545D active development handoff auto-refresh | in_progress | [#46154014177](https://github.com/taku077/c545d-recorder/actions/runs/46154014177) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-11-28 JST — **source-owned container capacity formula preflight started**
+
+- Resumed exact PR62/main 759f01c9, actual offline payload/resource audit #46153585326 both jobs SUCCESS. All 42 edge-weighted logical metrics stable at all 259 sampled points in both arms; no need to repeat graph/payload/registry/VM census. Current residual allocated owner still unproved.
+- Reviewed exact pinned GLib ca20e4ac glib/ghash.c (storage setup/realloc, set alias, small-to-big promotion, remove-all and final unref) and glib/garray.c (GRealPtrArray alloc vs len, maybe_expand, steal, final free). Requested hash backing bytes = size × [sizeof(guint)+key width+(distinct value width or zero for set alias)], pointer array recorded backing capacity = alloc × sizeof(gpointer). These exclude wrapper structs, payload strings, allocator overhead/rounding, and transferred external allocation excess; not actual heap usage. Sources https://github.com/GNOME/glib/blob/ca20e4ac71864f08e980dc044ac96c06d5482b37/glib/ghash.c and https://github.com/GNOME/glib/blob/ca20e4ac71864f08e980dc044ac96c06d5482b37/glib/garray.c ; https://docs.gtk.org/glib/type_func.HashTable.unref.html and https://docs.gtk.org/glib/type_func.PtrArray.unref.html .
+- [2d068f83](https://github.com/taku077/c545d-recorder/commit/2d068f838693d299b9689fcaa9a601746bb08c69) CI-only source overlay adds two static capacity arithmetic helpers within their owning translation units, extracts exact private struct declarations and helper bodies into standalone C test harness with synthetic instances. No copied private struct layout is used to inspect a loaded DLL; no exports/public ABI modifications, no runtime integration yet. Both small-array and wide-only paths, distinct keys/values and alias cases, zero and UINT32_MAX range, ptr-array len changes with unchanged alloc. 14 arithmetic cases per mode, 4 source-anchor negative cases total. [01a582ed](https://github.com/taku077/c545d-recorder/commit/01a582edb1ae897d848d4c78c588a39afe45498f) Windows MSVC x64 /W4 /WX preflight [#46153963743](https://github.com/taku077/c545d-recorder/actions/runs/46153963743) job141006411142 setup and checkout/MSVC setup SUCCESS, extraction/compile/runtime in progress at check. No full GLib build and no live GIO capacity evidence yet. Next verify actual result and qualify observation mechanism in source without extra exports or cross-DLL private casts; integrate only after scope/perturbation and both dependency DLL identity/ABI gates are defined. A rebuilt GLib core would differ from official SDK core and must not be conflated with earlier GIO-only baseline. Do not introduce arbitrary allocator hooks, production DLL replacement or forced trim. Recorder frozen2dc42121, actual 72h report not supplied, GIO HOLD, no user action.
 
 ### UPDATE 2026-11-28 JST — **actual offline payload/resource cross-audit PASS**
 
