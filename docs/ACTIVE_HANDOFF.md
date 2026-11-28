@@ -11,7 +11,8 @@
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| Same-SHA CI not found | unknown | - |
+| C545D active development handoff auto-refresh | in_progress | [#46159436728](https://github.com/taku077/c545d-recorder/actions/runs/46159436728) |
+| C545D offline full capacity and heap audit | success | [#46159434640](https://github.com/taku077/c545d-recorder/actions/runs/46159434640) |
 
 ## Current development findings from the active PR
 
