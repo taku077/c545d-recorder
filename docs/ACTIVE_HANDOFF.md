@@ -11,7 +11,8 @@
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| Same-SHA CI not found | unknown | - |
+| C545D active development handoff auto-refresh | in_progress | [#46174063963](https://github.com/taku077/c545d-recorder/actions/runs/46174063963) |
+| C545D WinRT metadata heap source preflight | success | [#46174062105](https://github.com/taku077/c545d-recorder/actions/runs/46174062105) |
 
 ## Current development findings from the active PR
 
