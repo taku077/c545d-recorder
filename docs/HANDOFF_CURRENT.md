@@ -2,6 +2,11 @@
 
 <!-- CURRENT_HANDOFF_START: update this block, not only append to the archive -->
 
+### UPDATE 2026-11-28 JST — **COM cleanup native fragment preflight PASS**
+
+- [#46144590738 SUCCESS](https://github.com/taku077/c545d-recorder/actions/runs/46144590738) job140977717774 exact e2d0e992. Actual numeric markers verified source selftest, pinned overlay, MSVC /W4 /WX and native real COM fresh STA/caller STA/caller MTA/pre-init failure paths; full parser runtime and memory root cause not proven. Candidate remains independent, no host change. Graph #46143977670 still measuring at last check; next evaluate actual graph counts and resources, do not duplicate.
+
+
 ### UPDATE 2026-11-28 JST — **graph native build PASS; separate COM failure-path guard prepared**
 
 - Resumed exact PR62/main 180aa7ca. [#46143977670](https://github.com/taku077/c545d-recorder/actions/runs/46143977670) job140975867092 exact 2626974f: source/PDB and native build (including graph audit selftest) steps SUCCESS, two-arm measurement still in progress at last check; no actual graph counts yet. Do not duplicate.
