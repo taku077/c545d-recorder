@@ -2,6 +2,11 @@
 
 <!-- CURRENT_HANDOFF_START: update this block, not only append to the archive -->
 
+### UPDATE 2026-11-28 JST — **VM offline fixture audit PASS; native actual log still pending**
+
+- [#46149537223 SUCCESS](https://github.com/taku077/c545d-recorder/actions/runs/46149537223) job140992933755 exact 82e8cad5: actual log confirms block selftest positive1/negative6, VM transition positive1/negative4, reclaim positive1/negative4 and new cross-audit positive1/negative5. ACTUAL_PENDING actual_audit=0 explicitly emitted; native #46148635225 still running at check. Do not claim real VM classification yet. Next check native completion and dispatch only offline audit against exact successful log; no new Windows build or user actions needed.
+
+
 ### UPDATE 2026-11-28 JST — **VM transition native build PASS; offline resource contrast audit prepared**
 
 - Resumed exact PR62/main 9f521a27. [#46148635225](https://github.com/taku077/c545d-recorder/actions/runs/46148635225) job140990091862 exact 8bcc2464: source/PDB and native GLib build SUCCESS, measurement step in progress at latest check, no actual new VM transition or reclaim measurements yet. Do not duplicate the native experiment. Calibration #46148528335 remains qualified.
