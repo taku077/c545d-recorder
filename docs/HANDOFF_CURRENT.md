@@ -2,6 +2,11 @@
 
 <!-- CURRENT_HANDOFF_START: update this block, not only append to the archive -->
 
+### UPDATE 2026-11-29 JST — **cross-DLL TLS scope native preflight PASS**
+
+- [#46157718157 SUCCESS](https://github.com/taku077/c545d-recorder/actions/runs/46157718157) job141017931657 exact 8390a10d: actual MSVC /W4 /WX DLL and child compile passed; C545D_CAP_SCOPE_PASS cross_dll=1 thread_isolation=1 off_scope=1 nested_rejected=1 overflow_rejected=1 reset=1 last_error_preserved=1 live_glib=0. Two threads have separate record buffers; 4097th attempted row rejected by overflow gate and new scope reset verified. This is standalone protocol qualification, not actual GLib/GIO integration or performance qualification. Next integrate controlled slot initialization and explicit graph traversal scope under existing mutex, avoid process-wide logging; account fixed buffer before baseline, qualify actual loaded rebuilt core/GIO and matched controls. No new production exports, host changes or release approval.
+
+
 ### UPDATE 2026-11-29 JST — **standalone real container capacity SUCCESS; bounded cross-DLL TLS scope preflight launched**
 
 - Resumed exact PR62/main 6dd8927b. [#46156928208 SUCCESS](https://github.com/taku077/c545d-recorder/actions/runs/46156928208) job141015528000 exact 09dce5a6. Actual source/build/PDB and real-container numeric audit passed; eight points: hash (nodes:occupied:slots:key_width:value_width:alias:bytes) 0:0:8:4:4:1:64 → 256:256:512:4:4:1:4096 → 256:256:512:4:8:0:8192 → 512:512:1024:8:8:0:20480 → 0:0:8:8:8:0:160. Ptr (len:slots:terminated:bytes) 0:0:1:0 → 256:512:1:4096 → 1:512:1:4096. Direct demonstration equal logical counts can have different recorded backing capacity, and smaller pointer length can retain capacity; NOT evidence present GIO residual belongs to containers. Recorded requested/nominal backing bytes, no allocator metadata, wrapper or payload sizes. Actual SDK GLib export NAME inventories 1899 vs1899 missing0 extra0; not complete ABI/behavior qualification. Live GIO not tested. GLib docs https://docs.gtk.org/glib/data-structures.html (set alias optimization), https://gnome.pages.gitlab.gnome.org/gtk/glib/threads.html (caller synchronization).
