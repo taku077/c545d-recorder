@@ -26,7 +26,12 @@ c545d_payload_u8 (const gchar *s)
 static guint64
 c545d_payload_u16 (const gunichar2 *s)
 {
-  return s ? ((guint64) wcslen (s) + 1) * sizeof (*s) : 0;
+  const gunichar2 *end = s;
+  if (!s)
+    return 0;
+  while (*end)
+    end++;
+  return ((guint64) (end - s) + 1) * sizeof (*s);
 }
 static void
 c545d_payload_map (GHashTable *table, C545DPayload *p)
@@ -50,6 +55,8 @@ c545d_payload_verbs (GPtrArray *verbs, C545DPayload *p)
   for (i = 0; i < verbs->len; i++)
     {
       GWin32AppInfoShellVerb *v = g_ptr_array_index (verbs, i);
+      if (!v)
+        g_error ("C545D graph payload null verb");
       p->string_bytes += c545d_payload_u16 (v->verb_name) +
                          c545d_payload_u8 (v->verb_displayname) +
                          c545d_payload_u16 (v->command) +
@@ -66,9 +73,13 @@ c545d_payload_root (GHashTable *table, guint kind, guint64 seq)
   GHashTableIter iter;
   gpointer key, value;
   C545DPayload p = {0};
+  if (!table)
+    g_error ("C545D graph payload missing root");
   g_hash_table_iter_init (&iter, table);
   while (g_hash_table_iter_next (&iter, &key, &value))
     {
+      if (!key || !value)
+        g_error ("C545D graph payload null root entry");
       p.roots++;
       p.root_key_bytes += c545d_payload_u8 (key);
       switch (kind)
