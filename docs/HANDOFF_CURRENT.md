@@ -1,3 +1,7 @@
+### UPDATE 2026-11-29 JST — **rebuild heap phase fixtures PASS; native run in progress**
+
+- [#46164812308](https://github.com/taku077/c545d-recorder/actions/runs/46164812308) exact 2b7ca877: fixtures job141039873521 SUCCESS, actual log C545D_REBUILD_AUDIT_SELFTEST_PASS positive3 negative7. Windows job141039900009 setup/checkout success, MSVC setup in progress at check, source/PDB preflight/build/runtime pending. Next inspect exact job and qualified phase/outer deltas; do not launch duplicate build or infer owner from phase alone. No new memory improvement claimed, no host action, GIO HOLD.
+
 ### UPDATE 2026-11-29 JST — **first-rebuild phase arithmetic audit and bounded native workflow introduced**
 
 - Resumed exact PR62/main 05a12b96; auto-refresh #46164390995 job141038597654 SUCCESS, previous phase source preflight complete. No repeated XML/COM/graph/registry/capacity/ETW. Microsoft https://learn.microsoft.com/en-us/windows/win32/api/heapapi/ns-heapapi-heap_summary and https://learn.microsoft.com/en-us/windows/win32/api/heapapi/nf-heapapi-heapsummary confirm distinct allocated/committed/reserved and build20348 requirement.
