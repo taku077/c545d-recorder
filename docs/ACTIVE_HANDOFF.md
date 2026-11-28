@@ -3,16 +3,15 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `f68628a7cdc1b7cd142f30a28227cafb2bfc6506`
-- **PR updated at (UTC):** `2026-11-28T13:13:18Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/f68628a7cdc1b7cd142f30a28227cafb2bfc6506/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `6d479c13374a8253de24346c21d608b774887d1a`
+- **PR updated at (UTC):** `2026-11-28T13:14:15Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/6d479c13374a8253de24346c21d608b774887d1a/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46148530415](https://github.com/taku077/c545d-recorder/actions/runs/46148530415) |
-| C545D VM transition calibration | in_progress | [#46148528335](https://github.com/taku077/c545d-recorder/actions/runs/46148528335) |
+| C545D active development handoff auto-refresh | in_progress | [#46148607976](https://github.com/taku077/c545d-recorder/actions/runs/46148607976) |
 
 ## Current development findings from the active PR
 
