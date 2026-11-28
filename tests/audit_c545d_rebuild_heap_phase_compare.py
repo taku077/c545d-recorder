@@ -140,10 +140,11 @@ def selftest():
     need(len(out)==55,"row_count")
     need(sum("commit_positive=48,commit_negative=0" in r for r in out)==4,"growth")
     need(list(summarize("\n".join("job\tstep\t"+r for r in raw.splitlines())))==out,"prefix")
-    for bad in (raw.replace(INV,"",1),raw.replace(DUAL,"",1),raw.replace("point=0,phase=entry","point=1,phase=entry",1),raw.replace("delta=0:0:0","delta=1:0:0",1),raw.replace("peak_allocated=101","peak_allocated=102",1),raw.replace("pre=0:0:0,inside=","pre=0:1:0,inside=",1),raw.replace("cycle=1,values=100:200:400","cycle=1,values=101:200:400",1),raw.replace(FINAL,"",1)):
+    for index,bad in enumerate((raw.replace(INV,"",1),raw.replace(DUAL,"",1),raw.replace("point=0,phase=entry","point=1,phase=entry",1),raw.replace("delta=0:0:0","delta=1:0:0",1),raw.replace("peak_allocated=101","peak_allocated=102",1),raw.replace("pre=0:0:0,inside=","pre=0:1:0,inside=",1),"cycle=1,values=101:200:400".join(raw.rsplit("cycle=1,values=100:200:400",1)),raw.replace(FINAL,"",1)),1):
+        need(bad!=raw,f"fixture {index} unchanged")
         try: audit(bad)
         except ValueError: continue
-        raise ValueError("negative accepted")
+        raise ValueError(f"negative fixture {index} accepted")
     print("C545D_REBUILD_INDEPENDENT_SELFTEST_PASS,positive=3,negative=8")
 
 def main():
