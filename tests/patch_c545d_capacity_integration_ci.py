@@ -33,6 +33,16 @@ c545d_cap_slot (void)
   SetLastError (error);
   return slot;
 }
+static __inline BOOL
+c545d_cap_active (DWORD slot)
+{
+  DWORD error = GetLastError ();
+  C545DCapScope *scope = slot == TLS_OUT_OF_INDEXES ? NULL : TlsGetValue (slot);
+  BOOL active = scope && scope->magic == C545D_CAP_MAGIC &&
+                scope->thread == GetCurrentThreadId ();
+  SetLastError (error);
+  return active;
+}
 '''
 def core(s,name,code,anchor,body,header):
     s=add(s,name,code)
@@ -43,7 +53,7 @@ def patch_hash(s,h):
     return core(s,"_GHashTable",HASH,anchor,r'''
   {
     DWORD slot = c545d_cap_slot ();
-    if (slot != TLS_OUT_OF_INDEXES)
+    if (c545d_cap_active (slot))
       {
         guint64 kw = sizeof (gpointer), vw = sizeof (gpointer);
         C545DCapRow row;
@@ -63,7 +73,7 @@ def patch_array(s,h):
     return core(s,"_GRealPtrArray",ARRAY,anchor,r'''
   {
     DWORD slot = c545d_cap_slot ();
-    if (slot != TLS_OUT_OF_INDEXES)
+    if (c545d_cap_active (slot))
       {
         const GRealPtrArray *a = (const GRealPtrArray *) array;
         C545DCapRow row = {2, a->len, 0, a->alloc, sizeof (gpointer),
@@ -98,6 +108,15 @@ c545d_capacity_report (void)
   GHashTable *tables[] = {extensions, urls, apps_by_id, apps_by_exe, fake_apps, handlers};
   DWORD slot = c545d_cap_slot ();
   guint root;
+  static gboolean prepared;
+  if (!prepared)
+    {
+      volatile unsigned char *p = (volatile unsigned char *) &c545d_capacity_buffer;
+      gsize i;
+      for (i = 0; i < sizeof (c545d_capacity_buffer); i++)
+        p[i] = 0;
+      prepared = TRUE;
+    }
   if (slot == TLS_OUT_OF_INDEXES)
     return;
   ++seq;
