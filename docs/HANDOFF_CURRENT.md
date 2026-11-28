@@ -2,6 +2,11 @@
 
 <!-- CURRENT_HANDOFF_START: update this block, not only append to the archive -->
 
+### UPDATE 2026-11-28 JST — **payload native build and offline fixture tests PASS**
+
+- Native #46152352384 job141001534566 exact 1484b1b7 MSVC build step SUCCESS; measurement step in progress. Offline [#46152645869](https://github.com/taku077/c545d-recorder/actions/runs/46152645869) job141002390593 exact 2fe4352e SUCCESS: actual logs block trend selftest positive1/negative6, payload positive2/negative6, independent cross-audit positive2/negative6 (total 5/18). Actual audit job141002428399 SKIPPED by push-only policy; no native data classification yet. Next exact native completion, then offline actual audit only. No new Windows experiment, no host changes.
+
+
 ### UPDATE 2026-11-28 JST — **payload native source/PDB gate PASS; independent offline contrast audit prepared**
 
 - Resumed exact PR62/main 547581eb. [#46152352384](https://github.com/taku077/c545d-recorder/actions/runs/46152352384) job141001534566 exact 1484b1b7 source/PDB prerequisite SUCCESS, native MSVC build in progress at last check; no actual payload or resource results. Do not duplicate. Previous safety-integrated event/media and payload source preflight remain qualified.
