@@ -1,0 +1,38 @@
+name: C545D IStream Stat path buffer preflight
+on:
+  push:
+    branches: [investigate/c545d-status-only-monitor-20261120]
+    paths:
+      - '.github/workflows/c545d-gio-stream-stat-preflight-ci.yml'
+      - 'tests/patch_c545d_gio_stream_stat_ci.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-fragment:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Verify pinned source and test exact patched Stat with real Win32 API
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $src=Join-Path $env:RUNNER_TEMP 'glib-stream-stat'
+          git clone --depth 1 --branch 2.82.4 https://github.com/GNOME/glib.git $src
+          if($LASTEXITCODE -ne 0){throw 'source clone failed'}
+          if((git -C $src rev-parse HEAD) -ne 'ca20e4ac71864f08e980dc044ac96c06d5482b37'){throw 'source identity mismatch'}
+          $c=Join-Path $env:RUNNER_TEMP 'stream-stat-test.c'
+          $exe=Join-Path $env:RUNNER_TEMP 'stream-stat-test.exe'
+          py tests/patch_c545d_gio_stream_stat_ci.py "$src/gio/gwin32file-sync-stream.c" --harness $c
+          if($LASTEXITCODE -ne 0){throw 'source overlay failed'}
+          git -C $src diff --check
+          if($LASTEXITCODE -ne 0){throw 'source diff check failed'}
+          & cl.exe /nologo /TC /W4 /WX /MD /O2 $c "/Fe:$exe" /link ole32.lib
+          if($LASTEXITCODE -ne 0){throw 'Stat fragment compile failed'}
+          & $exe
+          if($LASTEXITCODE -ne 0){throw 'Stat native test failed'}
+          Write-Host 'C545D_STREAM_STAT_PREFLIGHT_PASS,full_glib_build=0,active_path_proven=0,release_HOLD=1'
