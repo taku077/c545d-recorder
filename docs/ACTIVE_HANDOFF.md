@@ -3,18 +3,24 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `2626974faa88bec181cfb7febf424514b718247d`
-- **PR updated at (UTC):** `2026-11-28T12:18:14Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/2626974faa88bec181cfb7febf424514b718247d/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `180aa7ca5ba456c51f61b1be5eb4cd03633a1ee2`
+- **PR updated at (UTC):** `2026-11-28T12:18:39Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/180aa7ca5ba456c51f61b1be5eb4cd03633a1ee2/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46143979995](https://github.com/taku077/c545d-recorder/actions/runs/46143979995) |
-| C545D cached AppInfo graph lifetime census | in_progress | [#46143977670](https://github.com/taku077/c545d-recorder/actions/runs/46143977670) |
+| C545D active development handoff auto-refresh | in_progress | [#46144012960](https://github.com/taku077/c545d-recorder/actions/runs/46144012960) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-11-28 21:17 JST — **native cached graph census launched, actual results pending**
+
+- Resumed exact PR62/main c31b6cc9; stack key DEFER decision unchanged. Previous graph pinned source preflight #46129015856 SUCCESS, no runtime result at resume.
+- [2bcb8022](https://github.com/taku077/c545d-recorder/commit/2bcb8022f18c8d6be9f9cbb993b544611ee87d33) implements strict raw numeric graph audit: one graph snapshot inside each get_all begin/end, all six enum/free/context substages for indices0–258, monotonic QPC and cumulative births/finalizations, no negative/out-of-range counters, all six classes exercised. 11 point and 8 live-delta windows plus final marker (20 rows), positive2/negative6 selftest including acceptance of growing live counts. Snapshot occurs before creation of wrappers for current call, final sample precedes last free; not an atomic global census or exact byte accounting. GObject dispose can repeat, finalize completes destruction and chains parent: https://docs.gtk.org/gobject/vfunc.Object.dispose.html and https://docs.gtk.org/gobject/vfunc.Object.finalize.html .
+- [2626974f](https://github.com/taku077/c545d-recorder/commit/2626974faa88bec181cfb7febf424514b718247d) separate Windows workflow derived from successful guarded 256, applies lifetime overlay after QPC patch, selftest before native compile, same pinned SDK/PDB/export gates, two cached arms (nochange/registry) only, 256 cycles each, 259 snapshots per arm x6 types=3108 live-count observations, worker/heap/VM audit unchanged, actual child env23 checked, cache and bridge gates unchanged, 600s per-arm cap. Outputs graph audit exit/row count and safe graph summaries, no raw logs uploaded. No new stack comparison, no production changes. [#46143977670](https://github.com/taku077/c545d-recorder/actions/runs/46143977670) in progress at last check; new parser selftest, native build and measurements pending. Workflow source anchors checked post-commit. Added counting/reporting can perturb timings; do not compare absolute CPU as uninstrumented equivalence. 
+- Next inspect exact run/job/HEAD and actual selftest/build results, compare per-class live counts at 1–256 and 192–256 vs nochange, retain positive growth as evidence not parser failure. If stable, narrow residual to non-GObject allocations/COM/allocator rather than claim no leak; if growing, inspect owning class/ref paths before a further measurement. No new host actions; frozen recorder 2dc42121, 72h report not supplied, GIO HOLD. Preserve archive boundary and historical evidence.
 
 ### UPDATE 2026-11-28 JST — **graph lifetime pinned source preflight PASS**
 
@@ -51,14 +57,6 @@
 ### UPDATE 2026-11-28 JST — **stack helper selftest PASS; pinned source anchor mismatch fixed**
 
 - [#46059508392 FAILURE](https://github.com/taku077/c545d-recorder/actions/runs/46059508392) job 140710060336 exact c2eb36e6: actual C helper selftest PASS ascii127/boundary2/nonascii2/case1/empty1/null1/negative_patch3; pinned source and preceding overlays PASS; new patch rejected bridge_race_guard. Dedicated bridge replaces historical direct polls with C545DBridgeEpoch before=c545d_bridge_read_epoch(), before.valid and c545d_bridge_epoch_still_valid(before), comparing generation and locale. This was our incorrect source anchor, not a runtime/cache failure. [135ca05c](https://github.com/taku077/c545d-recorder/commit/135ca05ca3d622172b7179dcf7003de73bd25973) corrects exact expected epoch anchors and synthetic fixture/negative test; preserves both guards and original fallback, store and result ownership. Workflow push triggered by script path; new run not returned yet, verify exact SHA/path. No new native Windows build for candidate. Guarded 256 run #46059020130 native build passed, measurement in progress at last check. No new host work, GIO HOLD.
-
-### UPDATE 2026-11-28 JST — **guarded 256 measurement running; stack-only temporary lookup key candidate prepared**
-
-- Resumed exact PR62/main 00eb7a0d. [#46059020130](https://github.com/taku077/c545d-recorder/actions/runs/46059020130) job 140708458387 exact 90c37773: source/PDB and native build SUCCESS, measurement step in progress at latest check. No new 256 measurements; do not duplicate.
-- Rechecked historical actual uncached two-epoch #46010818919 job 140545549118: registry cycle1 getter-package births 68/22320 requested B, at cycle2 66/13976 B surviving; nongetter package 915/56599 B at cycle1, 32/5554 B surviving at cycle2; other 15195/867230 B then 3/36 B surviving. Getter cycle2 newborn 66/13976 B. These are distinct historical uncached lineage, not proof of owner of current cached residual. Existing ETW timeouts make further broad capture unjustified now. HeapSummary allocated/committed differ and committed contains metadata/free space https://learn.microsoft.com/en-us/previous-versions/windows/desktop/xperf/heap-extents .
-- Source review exact cache overlay plus bridge: each successful lookup allocates UTF8 temporary key via g_utf16_to_utf8 and duplicates owned UTF16 result via g_wcsdup; key freed before second bridge generation poll, result freed at package cleanup or invalidated by second poll. Historical 8224 hits imply at least 8224 temporary keys and owned copies, not a proven leak. Windows Package Full Name max127 chars https://learn.microsoft.com/en-us/windows/win32/appxpkg/identity-constants and identity format https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/package-identity-overview ; conversion ownership https://docs.gtk.org/glib/func.utf16_to_utf8.html .
-- [87b8eb98](https://github.com/taku077/c545d-recorder/commit/87b8eb9891810bff758ed171f076e3b319572af4) + [2840fc9f](https://github.com/taku077/c545d-recorder/commit/2840fc9fc9a9702859c4071349da664da9c3de70) add separate CI-only patch script: bounded 128-byte ASCII stack key, preserves exact byte case and existing hash/equality/store/owned UTF16 value, fallback to original GLib conversion for non-ASCII, NULL or >127 input; free only owned heap key, both event polls unchanged. No runtime/production changes, no heap saving measurement, explicit overlay not yet used in native build. Standalone exact C helper selftest covers all 127 nonzero ASCII values, 127/128 lengths, non-ASCII, surrogate, empty/null and case; three negative anchor tests. [c2eb36e6](https://github.com/taku077/c545d-recorder/commit/c2eb36e67f5d920ff11d13f44760e07a9da2a36f) lightweight Ubuntu preflight runs actual C helper and applies relevant pinned 2.82.4 UWP/cache/bridge patch chain with diff check; not full MSVC build, does not include unrelated Core/phase overlays. [#46059508392](https://github.com/taku077/c545d-recorder/actions/runs/46059508392) in progress, not yet actual pass. No new Windows build started.
-- Next inspect both exact runs, compare 256 raw/control-adjusted and late windows if qualified; if stack preflight passes and residual persists, design a matched cache-only vs stack-key cache comparison with explicit source identity, actual flag/worker parity and cache equivalence, before native localized/event/media regression if justified. Do not conflate churn reduction with lifetime leak elimination. No host work, frozen recorder 2dc42121, actual 72h outcome not supplied, GIO HOLD. Preserve archive boundary and protected historical evidence.
 
 Older UPDATE sections remain at the exact-commit source link above; do not treat their omission here as forgotten validation.
 
