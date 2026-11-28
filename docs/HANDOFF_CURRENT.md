@@ -2,6 +2,11 @@
 
 <!-- CURRENT_HANDOFF_START: update this block, not only append to the archive -->
 
+### UPDATE 2026-11-28 JST — **XmlLite probe source anchor corrected**
+
+- [#46146491828 FAILURE](https://github.com/taku077/c545d-recorder/actions/runs/46146491828) job140983580928 exact 0e30f02f failed before compile in source generation at incorrect E_INVALIDFLAG anchor. Pinned source uses STG_E_INVALIDFLAG; [1633f78e](https://github.com/taku077/c545d-recorder/commit/1633f78ea234d7df8982ac286b112eb6d923a6eb) corrects spelling in both anchor and replacement. No runtime results or actual library failure. [#46146568065](https://github.com/taku077/c545d-recorder/actions/runs/46146568065) exact corrected run in progress, inspect actual compile/runtime logs next. Registry census and Stat fragment are both qualified as recorded below. No production changes or host actions.
+
+
 ### UPDATE 2026-11-28 JST — **registry census SUCCESS; Stat guard native fragment PASS; XmlLite path probe started**
 
 - Resumed exact PR62/main 594d25f0. [#46145340760 SUCCESS](https://github.com/taku077/c545d-recorder/actions/runs/46145340760) job140980120756 exact 7d1d2a49, source preflight, native source/PDB/MSVC/ABI build and both cached 256-cycle arms passed, audit26 rows per arm, 259 snapshots each. All-sample extrema in BOTH arms: key384/384, subkey_iter0/0, value_iter0/0, subkey_copy0/0, value_copy0/0, watch_block6/6. Registry final index258 birth2985840:275028:107586:0:0:521, final2985456:275028:107586:0:0:515. At 256 birth2974268:273962:107169:0:0:519, final2973884:273962:107169:0:0:513. Nochange final births11580:1066:417:0:0:7, finals11196:1066:417:0:0:1. All 8 windows net zero for all counters, including full extrema. Boxed copy paths unused, not qualified; 4 exercised classes/operations stable, not exact handle closure or per-allocation identity, not continuous samples or all memory owners. Cache registry hits8224 misses32 entries32 scans258 errors/injections/evictions0, no genuine invalidation.
