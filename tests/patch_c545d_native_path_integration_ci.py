@@ -15,7 +15,8 @@ def parser(s):
     s=safety(s)
     s=one(s,"struct _xml_sax_state\n{","struct _xml_sax_state\n{\n  guint *c545d_route_callbacks;")
     s=one(s,"  guint native_match = 0, native_mismatch = 0;","  guint native_match = 0, native_mismatch = 0;\n  guint c545d_seen = 0, c545d_original = 0, c545d_parse_ok = 0, c545d_parse_fail = 0, c545d_callbacks = 0;\n  gboolean c545d_force = g_getenv (\"C545D_CI_NATIVE_PATH_FORCE_FAIL\") != NULL;")
-    s=one(s,"      sax->exit_early = FALSE;\n      ","      c545d_seen++;\n      sax->exit_early = FALSE;\n      ")
+    a='      canned_com_error_handler_pkg ("IIterator_get_Current()", package_cleanup);'
+    s=one(s,a,a+"\n      c545d_seen++;")
     a="          native_path = c545d_path_fetch (GetPackagePathByFullName, wcs_full_name,\n                                         g_try_malloc_n, g_free);"
     s=one(s,a,"          native_path = c545d_path_fetch (c545d_force ? NULL : GetPackagePathByFullName, wcs_full_name,\n                                         g_try_malloc_n, g_free);")
     a="          hr = IPackage_get_InstalledLocation (ipackage, &package_install_location);"
