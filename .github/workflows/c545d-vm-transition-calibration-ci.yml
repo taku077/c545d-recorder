@@ -1,0 +1,29 @@
+name: C545D VM transition calibration
+on:
+  push:
+    branches: [investigate/c545d-status-only-monitor-20261120]
+    paths:
+      - '.github/workflows/c545d-vm-transition-calibration-ci.yml'
+      - 'tests/c545d_vm_transition_ci.h'
+      - 'tests/vm_transition_calibration_ci.c'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  calibrate:
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Verify native reserve commit decommit and release transitions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $exe=Join-Path $env:RUNNER_TEMP 'vm-transition-calibration.exe'
+          & cl.exe /nologo /TC /std:c11 /W4 /WX /MD /O2 tests/vm_transition_calibration_ci.c "/Fe:$exe"
+          if($LASTEXITCODE -ne 0){throw 'VM calibration compile failed'}
+          & $exe
+          if($LASTEXITCODE -ne 0){throw "VM calibration failed: $LASTEXITCODE"}
