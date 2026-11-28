@@ -63,8 +63,8 @@ def patch(s):
   C545DUwpSummary c545d_fn = NULL;
   guint c545d_seen = 0;
 '''
-    anchor="  HRESULT hr;\n  HSTRING packagemanager_name = NULL;"
-    s=one(s,anchor,"  HRESULT hr;\n"+decl+"  HSTRING packagemanager_name = NULL;")
+    anchor="  HSTRING packagemanager_name = NULL;"
+    s=one(s,anchor,decl+anchor)
     s=one(s,a,r'''  if (c545d_measure)
     {
       DWORD saved = GetLastError ();
