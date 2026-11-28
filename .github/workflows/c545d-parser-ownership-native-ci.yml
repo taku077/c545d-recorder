@@ -120,7 +120,9 @@ jobs:
           $changed=@(git -C $src diff --name-only | Sort-Object)
           $expected=@('gio/gwin32appinfo.c','gio/gwin32packageparser.c','gio/gwin32registrykey.c','gio/meson.build')
           $expected=@($expected | Sort-Object)
-          if($changed.Count -ne 6 -or (Compare-Object $changed $expected)){throw 'Unexpected source changes'}
+          $diff=@(Compare-Object -ReferenceObject $expected -DifferenceObject $changed -CaseSensitive)
+          Write-Host "C545D_OWN_SOURCE_INVENTORY,expected=$($expected.Count),actual=$($changed.Count),differences=$($diff.Count)"
+          if($changed.Count -ne $expected.Count -or $diff.Count -ne 0){throw 'Unexpected source changes'}
           $sdk=Join-Path $env:RUNNER_TEMP 'gst-1.28.8'
           $installer=Join-Path $env:RUNNER_TEMP 'sdk.exe'
           Invoke-WebRequest 'https://gstreamer.freedesktop.org/data/pkg/windows/1.28.8/msvc/gstreamer-1.0-msvc-x86_64-1.28.8.exe' -OutFile $installer -TimeoutSec 180
