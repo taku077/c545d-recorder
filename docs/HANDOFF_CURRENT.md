@@ -2,6 +2,11 @@
 
 <!-- CURRENT_HANDOFF_START: update this block, not only append to the archive -->
 
+### UPDATE 2026-11-28 JST — **graph payload source preflight PASS**
+
+- [#46151517370 SUCCESS](https://github.com/taku077/c545d-recorder/actions/runs/46151517370) job140998975172 exact 6f917eb8, actual log C545D_GRAPH_PAYLOAD_PATCH_PASS roots6 edge_weighted1 logical_bytes_only1 extra_refs0 raw_addresses0 negative3 and C545D_GRAPH_PAYLOAD_PREFLIGHT_PASS native_windows0 payload_measured0 release_HOLD1. Pinned source application and diff check pass only. Native compilation, numeric audit and measurements still pending. Next verify source semantics and prepare a bounded measurement with explicit scope/coverage; no host action.
+
+
 ### UPDATE 2026-11-28 JST — **integrated safety regression SUCCESS; graph payload census source preflight started**
 
 - Resumed exact PR62/main 495c869e. [#46150625309 SUCCESS](https://github.com/taku077/c545d-recorder/actions/runs/46150625309) job140996265984 exact 8f607079. Actual log source guard COM and Stat PASS, integrated 5-file diff, pinned GLib/MSVC/PDB/SDK 2047 exports PASS. Real localized event controller passed loaded DLL path, FR→EN→FR and prequery monitor 1/2/3, cleanup executed. Same candidate file hash media and splitmux gate PASS: synthetic MP4 58931 B, 2560x720@15fps, AAC48000 mono, x264 medium Q24, left/right means 0/253, two avdec_h264 RTP decoders, EOS finalized; splitmux 5 fragments duration sum6.231s, async_finalize=false, all segments AV decodable. C545D_SAFETY_INTEGRATED_PASS same_candidate=1 real_package_events=1 synthetic_media=1 splitmux=1 host_tested=0 release_HOLD=1. No production change, actual RTSP/one-hour/long-duration synchronization/Japanese Win10 and host remain unqualified; localized and media flags not completely identical. These safety guards do not establish memory improvement.
