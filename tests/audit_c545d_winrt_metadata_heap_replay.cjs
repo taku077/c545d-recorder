@@ -13,7 +13,8 @@ function sub(a,b){return b.map((x,i)=>x-a[i]);}
 function sum(v){return v.reduce((a,b)=>a.map((x,i)=>x+b[i]),[0n,0n,0n]);}
 function fmt(v){return v.join(":");}
 function max(v){return v.reduce((a,b)=>a>b?a:b);}
-function replay(rows,arm){
+function replay(rows,arm,expectedScans=arm?18:1){
+ need(expectedScans===(arm?18:1)||(arm===1&&expectedScans===19),"explicit scan contract");
  const scans=[],cache=[],bridge=[],resources=[];let s=null;
  for(const row of rows){
   let m;
@@ -32,7 +33,7 @@ function replay(rows,arm){
    const [i,c,h,p]=numbers(m.slice(2));need(i===BigInt(resources.length)&&m[1]===(i===0n?"baseline":i===17n?"after_cleanup":i===18n?"settled_cleanup":"cycle")&&h>0n&&p>0n,"resource");resources.push([c,h,p]);
   }else throw Error("unexpected or failed numeric evidence");
  }
- const n=arm?18:1;
+ const n=expectedScans;
  need(!s&&scans.length===(arm?3:1)&&cache.length===n&&bridge.length===n&&resources.length===19,"coverage");
  need(bridge.every((x,i)=>x===i+1)&&cache.every((v,i)=>v[2]>0n&&v[2]<=1024n&&(!i||v[0]>=cache[i-1][0]&&v[1]>=cache[i-1][1]))&&cache.at(-1)[1]>0n&&(!arm||cache.at(-1)[0]>0n),"cache and bridge");
  let prev=0n;const summary=[],events=[];
@@ -72,6 +73,37 @@ function auditLog(raw){
  }
  need(done,"completion");return arms.map(a=>({arm:a.i,evidence:a.n,summaryMatched:a.summary.length,...a.result}));
 }
+
+/* Recovery specifically for the recorded coverage failure; not a CI PASS.
+   Caller must verify run/job/SHA before passing the log. */
+function recoverCoverageFailure(raw){
+ const arms=[],ids=new Set();let a=null,coverageFailure=0;
+ for(const line of raw.split(/\r?\n/)){
+  const stamp=line.match(/^(?:[^\t\r\n]+\t[^\t\r\n]+\t)?\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z /);if(!stamp)continue;
+  const row=line.slice(stamp[0].length);
+  if(row===inv||row===dual){need(!a&&!ids.has(row),"identity");ids.add(row);}
+  else if(row===final)throw Error("not a failed run");
+  else if(row.startsWith("C545D_CAP_SMOKE_BEGIN,")){
+   const i=arms.length;need(i<2&&ids.size===2&&(!a||a.state===5)&&row==="C545D_CAP_SMOKE_BEGIN,mode=0,arm="+i,"arm");
+   a={i,state:0,rows:[],summary:[]};arms.push(a);
+  }else if(row.startsWith("C545D_CAP_SMOKE_EXIT,")){
+   need(a&&a.state===0&&new RegExp("^C545D_CAP_SMOKE_EXIT,mode=0,arm="+a.i+",code=0,elapsed_ms=\\d+$").test(row),"exit");a.state=1;
+  }else if(row.startsWith("C545D_256_CHILD_ENV,")){need(a&&a.state===1&&row===env,"environment");a.state=2;}
+  else if(row.startsWith("C545D_META_EVIDENCE_BEGIN,")){
+   const m=row.match(/^C545D_META_EVIDENCE_BEGIN,arm=(\d+),rows=(\d+)$/);need(a&&a.state===2&&m&&+m[1]===a.i&&+m[2]>0&&+m[2]<=2700,"evidence begin");a.n=+m[2];a.state=3;
+  }else if(row.startsWith("C545D_META_EVIDENCE_END,")){
+   need(a&&a.state===3&&row==="C545D_META_EVIDENCE_END,arm="+a.i&&a.rows.length===a.n,"evidence end");
+   a.result=replay(a.rows,a.i,a.i?19:1);a.state=4;
+  }else if(a&&a.state===3){need(a.rows.length<a.n,"overflow");a.rows.push(row);}
+  else if(/^C545D_META_(SUM|API|PEAK|AUDIT_PASS),/.test(row)){
+   need(a&&a.i===0&&a.state===4,"unexpected summary");a.summary.push(row);
+   if(row.startsWith("C545D_META_AUDIT_PASS,")){need(JSON.stringify(a.summary)===JSON.stringify(a.result.summary),"control summary");a.state=5;}
+  }else if(row==="ValueError: coverage"){need(a&&a.i===1&&a.state===4,"failure order");coverageFailure++;}
+ }
+ need(arms.length===2&&arms[0].state===5&&arms[1].state===4&&coverageFailure===1,"exact failure coverage");
+ return {ciPass:false,finalDllHashGatePassed:false,unexpectedExtraScan:1,arms:arms.map(a=>({arm:a.i,evidence:a.n,...a.result}))};
+}
+
 function fixture(arm){
  const rows=[];for(let i=0;i<19;i++)rows.push("GIO_PROBE,"+(i===0?"baseline":i===17?"after_cleanup":i===18?"settled_cleanup":"cycle")+","+i+",0,20,4096");
  for(let s=1;s<=(arm?18:1);s++){
@@ -102,4 +134,4 @@ if(require.main===module){
  else if(process.argv.length===3){const p=process.argv[2];need(fs.statSync(p).size<=8_000_000,"size");const r=auditLog(fs.readFileSync(p,"utf8"));console.log(JSON.stringify(r.map(({summary,...x})=>x),null,2));}
  else throw Error("usage: node script --selftest | log");
 }
-module.exports={replay,auditLog,selftest};
+module.exports={replay,auditLog,recoverCoverageFailure,selftest};
