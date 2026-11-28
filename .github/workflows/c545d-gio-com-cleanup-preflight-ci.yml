@@ -1,0 +1,57 @@
+name: C545D COM initialization ownership preflight
+on:
+  push:
+    branches: [investigate/c545d-status-only-monitor-20261120]
+    paths:
+      - '.github/workflows/c545d-gio-com-cleanup-preflight-ci.yml'
+      - 'tests/patch_c545d_gio_com_cleanup_ci.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-fragment:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Test guard source anchors and real COM apartment balance without GLib rebuild
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          py tests/patch_c545d_gio_com_cleanup_ci.py --selftest
+          if($LASTEXITCODE -ne 0){throw 'COM guard selftest failed'}
+          $src=Join-Path $env:RUNNER_TEMP 'glib-com-cleanup'
+          git clone --depth 1 --branch 2.82.4 https://github.com/GNOME/glib.git $src
+          if($LASTEXITCODE -ne 0){throw 'source clone failed'}
+          $head=git -C $src rev-parse HEAD
+          if($head -ne 'ca20e4ac71864f08e980dc044ac96c06d5482b37'){throw 'source identity mismatch'}
+          py tests/patch_glib_uwp_api_isolation.py "$src/gio/gwin32appinfo.c" "$src/gio/gwin32packageparser.c"
+          if($LASTEXITCODE -ne 0){throw 'isolation overlay failed'}
+          py tests/patch_glib_uwp_native_path_diagnostic.py "$src/gio/gwin32packageparser.c"
+          if($LASTEXITCODE -ne 0){throw 'native path overlay failed'}
+          py tests/patch_glib_uwp_displayname_cache_diagnostic.py "$src/gio/gwin32packageparser.c"
+          if($LASTEXITCODE -ne 0){throw 'cache overlay failed'}
+          py tests/patch_glib_uwp_bridge_dedicated_integration_diagnostic.py "$src/gio/gwin32packageparser.c"
+          if($LASTEXITCODE -ne 0){throw 'bridge overlay failed'}
+          py tests/patch_glib_appinfo_lazy_package_epoch_diagnostic.py "$src/gio/gwin32appinfo.c" "$src/gio/gwin32packageparser.c"
+          if($LASTEXITCODE -ne 0){throw 'lazy overlay failed'}
+          py tests/patch_glib_appinfo_monitor_worker_diagnostic.py "$src/gio/gwin32appinfo.c"
+          if($LASTEXITCODE -ne 0){throw 'monitor overlay failed'}
+          py tests/patch_glib_appinfo_native_spontaneous_diagnostic.py "$src/gio/gwin32appinfo.c" "$src/gio/gwin32packageparser.c"
+          if($LASTEXITCODE -ne 0){throw 'native event overlay failed'}
+          py tests/patch_c545d_gio_displayname_frame_ci.py "$src/gio/gwin32packageparser.c"
+          if($LASTEXITCODE -ne 0){throw 'getter overlay failed'}
+          $c=Join-Path $env:RUNNER_TEMP 'com-cleanup-test.c'
+          $exe=Join-Path $env:RUNNER_TEMP 'com-cleanup-test.exe'
+          py tests/patch_c545d_gio_com_cleanup_ci.py --patch "$src/gio/gwin32packageparser.c" --harness $c
+          if($LASTEXITCODE -ne 0){throw 'COM source guard failed'}
+          git -C $src diff --check
+          if($LASTEXITCODE -ne 0){throw 'source diff check failed'}
+          & cl.exe /nologo /TC /W4 /WX /MD /O2 $c "/Fe:$exe" /link ole32.lib
+          if($LASTEXITCODE -ne 0){throw 'COM fragment compile failed'}
+          & $exe
+          if($LASTEXITCODE -ne 0){throw 'COM apartment ownership test failed'}
+          Write-Host 'C545D_COM_CLEANUP_PREFLIGHT_PASS,full_glib_build=0,root_cause_proven=0,release_HOLD=1'
