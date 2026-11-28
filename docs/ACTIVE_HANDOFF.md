@@ -3,18 +3,21 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `1633f78ea234d7df8982ac286b112eb6d923a6eb`
-- **PR updated at (UTC):** `2026-11-28T12:49:37Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/1633f78ea234d7df8982ac286b112eb6d923a6eb/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `822fcb9b84b51a65dae03866fc782d0e70d60845`
+- **PR updated at (UTC):** `2026-11-28T12:49:50Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/822fcb9b84b51a65dae03866fc782d0e70d60845/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46146570377](https://github.com/taku077/c545d-recorder/actions/runs/46146570377) |
-| C545D actual XmlLite stream path probe | in_progress | [#46146568065](https://github.com/taku077/c545d-recorder/actions/runs/46146568065) |
+| C545D active development handoff auto-refresh | in_progress | [#46146588297](https://github.com/taku077/c545d-recorder/actions/runs/46146588297) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-11-28 JST — **XmlLite probe source anchor corrected**
+
+- [#46146491828 FAILURE](https://github.com/taku077/c545d-recorder/actions/runs/46146491828) job140983580928 exact 0e30f02f failed before compile in source generation at incorrect E_INVALIDFLAG anchor. Pinned source uses STG_E_INVALIDFLAG; [1633f78e](https://github.com/taku077/c545d-recorder/commit/1633f78ea234d7df8982ac286b112eb6d923a6eb) corrects spelling in both anchor and replacement. No runtime results or actual library failure. [#46146568065](https://github.com/taku077/c545d-recorder/actions/runs/46146568065) exact corrected run in progress, inspect actual compile/runtime logs next. Registry census and Stat fragment are both qualified as recorded below. No production changes or host actions.
 
 ### UPDATE 2026-11-28 JST — **registry census SUCCESS; Stat guard native fragment PASS; XmlLite path probe started**
 
