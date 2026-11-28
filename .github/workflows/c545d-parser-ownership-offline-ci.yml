@@ -22,7 +22,6 @@ jobs:
           python3 tests/audit_c545d_parser_ownership_compare.py --selftest
   actual:
     needs: fixtures
-    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
