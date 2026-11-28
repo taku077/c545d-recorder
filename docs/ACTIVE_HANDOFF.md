@@ -3,16 +3,15 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `b89acc9f17c54cd6e838d285b1813f6c014068a7`
-- **PR updated at (UTC):** `2026-11-28T16:38:27Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/b89acc9f17c54cd6e838d285b1813f6c014068a7/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `f5003ea2999f5d5c2e6dd0cadcdcd0613c60cd0f`
+- **PR updated at (UTC):** `2026-11-28T16:38:49Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/f5003ea2999f5d5c2e6dd0cadcdcd0613c60cd0f/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46166232628](https://github.com/taku077/c545d-recorder/actions/runs/46166232628) |
-| C545D offline rebuild heap phase V2 audit | queued | [#46166230738](https://github.com/taku077/c545d-recorder/actions/runs/46166230738) |
+| C545D active development handoff auto-refresh | in_progress | [#46166264129](https://github.com/taku077/c545d-recorder/actions/runs/46166264129) |
 
 ## Current development findings from the active PR
 
