@@ -3,18 +3,24 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `a1b34eb32c4cad867fb38cb78ff2cbae2dfaa252`
-- **PR updated at (UTC):** `2026-11-28T12:45:30Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/a1b34eb32c4cad867fb38cb78ff2cbae2dfaa252/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `594d25f088ce046371b564cf3628621d08f3ad38`
+- **PR updated at (UTC):** `2026-11-28T12:45:57Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/594d25f088ce046371b564cf3628621d08f3ad38/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46146238143](https://github.com/taku077/c545d-recorder/actions/runs/46146238143) |
-| C545D IStream Stat path buffer preflight | in_progress | [#46146235697](https://github.com/taku077/c545d-recorder/actions/runs/46146235697) |
+| C545D active development handoff auto-refresh | in_progress | [#46146275292](https://github.com/taku077/c545d-recorder/actions/runs/46146275292) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-11-28 JST — **registry native build PASS; independent IStream Stat buffer safety candidate**
+
+- Resumed exact PR62/main 905b3ea7. [#46145340760](https://github.com/taku077/c545d-recorder/actions/runs/46145340760) job140980120756 exact 7d1d2a49: source prerequisite, native source/PDB and MSVC build steps SUCCESS; two-arm census measurement in progress at last check. No registry lifetime counts yet; do not duplicate.
+- Source review pinned GLib ca20e4ac gio/gwin32file-sync-stream.c, used by UWP manifest parser: _file_sync_stream_stat STATFLAG_DEFAULT calls GetFinalPathNameByHandleW(NULL,0) for character count but passes that count directly to byte-based CoTaskMemAlloc, then writes wchar_t[count-1]. Definite source-level insufficient allocation, unchecked NULL and zero second-call result mistakenly accepted by '< buffer_size' before error check. Microsoft https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getfinalpathnamebyhandlew and https://learn.microsoft.com/en-us/windows/win32/api/combaseapi/nf-combaseapi-cotaskmemalloc ; caller owns STATSTG.pwcsName via CoTaskMemFree https://learn.microsoft.com/en-us/windows/win32/api/objidl/ns-objidl-statstg . Actual invocation by XmlLite/recording workload unknown; separate safety issue, not demonstrated residual leak cause. No unsafe original overflow execution.
+- [1108859a](https://github.com/taku077/c545d-recorder/commit/1108859a2d71076f536d41dbbb3ea2cfcc65dd1f) exact-anchor independent CI-only patch checks byte multiplication overflow, allocates wchar_t-sized bytes, NULL guard, rejects zero path result before accepting success and retains retry/free ownership. Extracts exact patched Stat function into Windows harness with real temporary file and Win32/COM calls, controlled allocator/path failure and simulated resize retry, asserts correct byte request and frees, noname path; negative patch cases3. [a1b34eb3](https://github.com/taku077/c545d-recorder/commit/a1b34eb32c4cad867fb38cb78ff2cbae2dfaa252) cheap pinned source+MSVC fragment workflow [#46146235697](https://github.com/taku077/c545d-recorder/actions/runs/46146235697) in progress at check. Actual compile and test pending; not full GLib build, no actual active-path or memory-effect proof. Existing registry experiment unaffected. Separate COM cleanup guard previously qualified, not integrated.
+- Next inspect exact registry census and Stat preflight actual logs, prioritize registry counts and residual attribution; if Stat guard qualifies, retain for future integrated safety regression and ascertain whether actual parser calls STATFLAG_DEFAULT before attributing runtime effects. Avoid broad new measurements and speculative fixes without active-path evidence. Recorder frozen2dc42121, 72h host result not supplied, GIO HOLD, no host work.
 
 ### UPDATE 2026-11-28 JST — **registry ownership census preflight PASS; native measurement queued**
 
