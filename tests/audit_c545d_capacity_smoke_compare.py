@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 from audit_c545d_capacity_smoke_ci import audit as raw_audit
 
-STAMP=re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z ")
+from audit_c545d_gio_256_block_trend import STAMP
 BEGIN=re.compile(r"C545D_CAP_SMOKE_BEGIN,mode=([01]),arm=([01])")
 EXIT=re.compile(r"C545D_CAP_SMOKE_EXIT,mode=([01]),arm=([01]),code=0,elapsed_ms=(\d+)")
 V=r"(\d+(?::\d+){5})"
@@ -100,10 +100,12 @@ def selftest():
     for bad in (raw.replace("seq=1,root=1","seq=1,root=0",1),raw.replace("hash_bytes=64","hash_bytes=1",1),raw.replace("match=1","match=0",1),raw.replace("cycles=16","cycles=64",1),raw.replace("errors=0","errors=1",1),raw.replace("GIO_PROBE,cycle,1,","GIO_PROBE,cycle,0,",1)):
         reject(lambda x:list(raw_audit(x,1,1)),bad)
     need(len(list(report(sample())))==17,"offline_fixture")
+    prefixed="\n".join("capacity-smoke\tQualify four short matched capacity modes in actual GIO\t"+x for x in sample().splitlines())
+    need(list(report(prefixed))==list(report(sample())),"gh_cli_prefix")
     need(any("span=0:0:64:0:0:0" in x for x in report(sample(True))),"growth")
     for bad in (sample().replace(DUAL,"",1),sample().replace("mode=0,arm=0,code=0","mode=0,arm=0,code=1",1),sample().replace("scope_rows=114","scope_rows=113",1),sample().replace("root=0,first=","root=1,first=",1),sample().replace("max=1:0:64:0:1:0","max=1:0:0:0:1:0",1),sample().replace(FINAL,"")):
         reject(parse,bad)
-    print("C545D_CAP_SMOKE_SELFTEST_PASS,raw_arms=4,raw_negative=6,offline_positive=2,offline_negative=6")
+    print("C545D_CAP_SMOKE_SELFTEST_PASS,raw_arms=4,raw_negative=6,offline_positive=3,offline_negative=6")
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("--selftest",action="store_true")
