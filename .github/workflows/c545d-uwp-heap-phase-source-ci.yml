@@ -1,0 +1,37 @@
+name: C545D UWP heap phase source preflight
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-uwp-heap-phase-source-ci.yml'
+      - 'tests/patch_c545d_uwp_heap_phase_ci.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify exact pinned Combo UWP parser heap phase anchors
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/glib"
+          git clone --depth 1 --branch 2.82.4 https://github.com/GNOME/glib.git "$src"
+          test "$(git -C "$src" rev-parse HEAD)" = ca20e4ac71864f08e980dc044ac96c06d5482b37
+          app="$src/gio/gwin32appinfo.c"
+          parser="$src/gio/gwin32packageparser.c"
+          python3 tests/patch_glib_appinfo_weak_backrefs.py "$app"
+          python3 tests/patch_glib_uwp_api_isolation.py "$app" "$parser"
+          python3 tests/patch_glib_uwp_native_path_diagnostic.py "$parser"
+          python3 tests/patch_glib_uwp_displayname_cache_diagnostic.py "$parser"
+          python3 tests/patch_glib_uwp_bridge_dedicated_integration_diagnostic.py "$parser"
+          python3 tests/patch_glib_appinfo_lazy_package_epoch_diagnostic.py "$app" "$parser"
+          python3 tests/patch_glib_appinfo_monitor_worker_diagnostic.py "$app"
+          python3 tests/patch_glib_appinfo_native_spontaneous_diagnostic.py "$app" "$parser"
+          python3 tests/patch_c545d_gio_displayname_frame_ci.py "$parser"
+          python3 tests/patch_c545d_uwp_heap_phase_ci.py "$parser"
+          test "$(git -C "$src" diff --name-only | sort | paste -sd, -)" = "gio/gwin32appinfo.c,gio/gwin32packageparser.c"
+          git -C "$src" diff --check
+          echo 'C545D_UWP_HEAP_PREFLIGHT_PASS,source_pinned=1,scans=3,packages_max=64,points=11,native_runtime=0,release_HOLD=1'
