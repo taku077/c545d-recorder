@@ -1,0 +1,33 @@
+name: C545D capacity scope native preflight
+on:
+  push:
+    branches: [investigate/c545d-status-only-monitor-20261120]
+    paths:
+      - '.github/workflows/c545d-capacity-scope-ci.yml'
+      - 'tests/c545d_capacity_scope_ci.h'
+      - 'tests/c545d_capacity_scope_test_ci.c'
+      - 'tests/c545d_capacity_scope_test_dll.c'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  scope:
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Validate native cross-DLL scope and two-thread isolation
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $dll=Join-Path $env:RUNNER_TEMP 'capacity-scope-test.dll'
+          $exe=Join-Path $env:RUNNER_TEMP 'capacity-scope-test.exe'
+          & cl.exe /nologo /TC /W4 /WX /MD /O2 /LD tests/c545d_capacity_scope_test_dll.c "/Fe:$dll"
+          if($LASTEXITCODE -ne 0){throw 'Test DLL compile failed'}
+          & cl.exe /nologo /TC /W4 /WX /MD /O2 tests/c545d_capacity_scope_test_ci.c "/Fe:$exe"
+          if($LASTEXITCODE -ne 0){throw 'Test child compile failed'}
+          & $exe $dll
+          if($LASTEXITCODE -ne 0){throw "Scope test failed: $LASTEXITCODE"}
