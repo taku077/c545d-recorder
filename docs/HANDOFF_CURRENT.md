@@ -1,3 +1,7 @@
+### UPDATE 2026-11-29 JST — **independent XML audit fixtures PASS**
+
+- [#46163679882](https://github.com/taku077/c545d-recorder/actions/runs/46163679882) exact ab45dd84 fixture job141036381326 SUCCESS: actual logs C545D_XML_AUDIT_SELFTEST_PASS positive4 negative7 and C545D_XML_INDEPENDENT_SELFTEST_PASS positive4 negative9 (total24 fixture checks). Actual job141036414739 SKIPPED by dispatch-only gate. Native #46163381420 job141035487937 build SUCCESS, two-arm runtime still in progress at last check. Next confirm native completion and published numeric rows; only after SUCCESS enable actual offline audit on push preserving exact original run/job/SHA checks. No new native build, no actual XML balance or new improvement percentage claimed, no host work, GIO HOLD.
+
 ### UPDATE 2026-11-29 JST — **XML native build PASS; independent summary audit prepared**
 
 - Resumed exact PR62/main b8dcf4d5; auto-refresh #46163450380 job141035669595 SUCCESS. [#46163381420](https://github.com/taku077/c545d-recorder/actions/runs/46163381420) exact 3b8fc9af Windows job141035487937 source/PDB preflight and full native build steps completed SUCCESS; two matched XML lifetime arms in progress at check. No actual XML count or resource delta claim yet.
