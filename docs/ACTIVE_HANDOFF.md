@@ -3,17 +3,21 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `9c0f7bcd437747ecfecd8183d44827756e3dcadc`
-- **PR updated at (UTC):** `2026-11-28T13:25:41Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/9c0f7bcd437747ecfecd8183d44827756e3dcadc/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `2a3860d0f763910a63c04f448623f261e8267bf2`
+- **PR updated at (UTC):** `2026-11-28T13:25:59Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/2a3860d0f763910a63c04f448623f261e8267bf2/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46149567338](https://github.com/taku077/c545d-recorder/actions/runs/46149567338) |
+| C545D active development handoff auto-refresh | in_progress | [#46149591254](https://github.com/taku077/c545d-recorder/actions/runs/46149591254) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-11-28 JST — **VM offline fixture audit PASS; native actual log still pending**
+
+- [#46149537223 SUCCESS](https://github.com/taku077/c545d-recorder/actions/runs/46149537223) job140992933755 exact 82e8cad5: actual log confirms block selftest positive1/negative6, VM transition positive1/negative4, reclaim positive1/negative4 and new cross-audit positive1/negative5. ACTUAL_PENDING actual_audit=0 explicitly emitted; native #46148635225 still running at check. Do not claim real VM classification yet. Next check native completion and dispatch only offline audit against exact successful log; no new Windows build or user actions needed.
 
 ### UPDATE 2026-11-28 JST — **VM transition native build PASS; offline resource contrast audit prepared**
 
