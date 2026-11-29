@@ -41,12 +41,24 @@
 #define C545D_TELE_FREQ "440"
 #endif
 
+#ifdef C545D_CI_RTSP_SYNC
+#include "c545d_sync_rtsp_source_ci.h"
+#define SYNC_VIDEO " ! identity name=syncv "
+#define SYNC_AUDIO " ! identity name=synca "
+#else
+#define SYNC_VIDEO " "
+#define SYNC_AUDIO " "
+#endif
+
 static void
 on_media_configure(GstRTSPMediaFactory *factory, GstRTSPMedia *media, gpointer user_data)
 {
   const char *mount=(const char*)user_data;
   (void) factory;
   (void) media;
+#ifdef C545D_CI_RTSP_SYNC
+  sync_media(media,strcmp(mount,"stream1")==0);
+#endif
   /* Fixed-safe CI-only evidence of actual RTSP session construction. */
   g_print("C545D_FINITE_RTSP_MEDIA_CONFIGURED,stream=%s,real_camera=0\n", mount);
   fflush(stdout);
@@ -61,19 +73,19 @@ static int run_server(void)
   guint id;
   const char *wide_launch =
     "( videotestsrc is-live=true num-buffers=" C545D_VIDEO_BUFFERS " pattern=" C545D_WIDE_PATTERN " "
-    "! video/x-raw,format=I420,width=1280,height=720,framerate=15/1 "
+    "! video/x-raw,format=I420,width=1280,height=720,framerate=15/1" SYNC_VIDEO
     "! x264enc speed-preset=ultrafast tune=zerolatency key-int-max=30 "
     "! h264parse ! rtph264pay config-interval=1 pt=96 name=pay0 "
     "audiotestsrc is-live=true num-buffers=" C545D_AUDIO_BUFFERS " samplesperbuffer=320 wave=sine freq=" C545D_WIDE_FREQ " "
-    "! audio/x-raw,rate=8000,channels=1 "
+    "! audio/x-raw,rate=8000,channels=1" SYNC_AUDIO
     "! audioconvert ! alawenc ! rtppcmapay pt=8 name=pay1 )";
   const char *tele_launch =
     "( videotestsrc is-live=true num-buffers=" C545D_VIDEO_BUFFERS " pattern=" C545D_TELE_PATTERN " "
-    "! video/x-raw,format=I420,width=1280,height=720,framerate=15/1 "
+    "! video/x-raw,format=I420,width=1280,height=720,framerate=15/1" SYNC_VIDEO
     "! x264enc speed-preset=ultrafast tune=zerolatency key-int-max=30 "
     "! h264parse ! rtph264pay config-interval=1 pt=96 name=pay0 "
     "audiotestsrc is-live=true num-buffers=" C545D_AUDIO_BUFFERS " samplesperbuffer=320 wave=sine freq=" C545D_TELE_FREQ " "
-    "! audio/x-raw,rate=8000,channels=1 "
+    "! audio/x-raw,rate=8000,channels=1" SYNC_AUDIO
     "! audioconvert ! alawenc ! rtppcmapay pt=8 name=pay1 )";
   server = gst_rtsp_server_new();
   gst_rtsp_server_set_address(server, "127.0.0.1");
@@ -81,6 +93,11 @@ static int run_server(void)
   mounts = gst_rtsp_server_get_mount_points(server);
   wide = gst_rtsp_media_factory_new();
   tele = gst_rtsp_media_factory_new();
+#ifdef C545D_CI_RTSP_SYNC
+  sync_clock=gst_system_clock_obtain();
+  gst_rtsp_media_factory_set_clock(wide,sync_clock);
+  gst_rtsp_media_factory_set_clock(tele,sync_clock);
+#endif
   gst_rtsp_media_factory_set_launch(wide, wide_launch);
   gst_rtsp_media_factory_set_launch(tele, tele_launch);
   g_signal_connect(wide, "media-configure", G_CALLBACK(on_media_configure), "stream1");
@@ -111,6 +128,9 @@ int main(int argc, char **argv)
   const char *os=getenv("RUNNER_OS");
   if (!ci || !os || strcmp(ci,"true") != 0 ||
       strcmp(os,"Windows") != 0) return 3;
+#ifdef C545D_CI_RTSP_SYNC
+  if(g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted"))return 3;
+#endif
   if (argc != 2 || strcmp(argv[1],"server") != 0) return 3;
   gst_init(&argc,&argv);
   return run_server();
