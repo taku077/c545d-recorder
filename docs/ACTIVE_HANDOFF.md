@@ -3,15 +3,15 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `c1fa9c9979b0dc63d03bd20f127d09461d44edea`
-- **PR updated at (UTC):** `2026-11-29T14:52:38Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/c1fa9c9979b0dc63d03bd20f127d09461d44edea/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `a78cc768369d3bda3c7aa068bbe634a58cc0774e`
+- **PR updated at (UTC):** `2026-11-29T14:56:45Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/a78cc768369d3bda3c7aa068bbe634a58cc0774e/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46275240039](https://github.com/taku077/c545d-recorder/actions/runs/46275240039) |
+| Same-SHA CI not found | unknown | - |
 
 ## Current development findings from the active PR
 
