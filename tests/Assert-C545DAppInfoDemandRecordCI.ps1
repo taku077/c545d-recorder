@@ -6,8 +6,10 @@ param(
   [Parameter(Mandatory=$true)][string]$OverlayDir,
   [Parameter(Mandatory=$true)][string]$WatchDll,
   [switch]$Residual,
-  [switch]$Lifecycle
+  [switch]$Lifecycle,
+  [switch]$Continuous
 )
+if($Continuous -and (!$Residual -or $Lifecycle)){throw 'Continuous requires Residual without Lifecycle'}
 if($Lifecycle -and !$Residual){throw 'Lifecycle requires Residual'}
 $ErrorActionPreference='Stop'
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Windows' -or
@@ -27,7 +29,7 @@ New-Item -ItemType Directory -Path $root -ErrorAction Stop|Out-Null
 $stock=Join-Path $root 'rtsp-stock-server.exe'
 $clientExe=Join-Path $dir 'c545d-demand-record-client.exe'
 if(Test-Path -LiteralPath $clientExe){throw 'Refuse existing client executable'}
-$keys=@('PATH','GST_TRACERS','GST_DEBUG','C545D_CI_RECORD_RESIDUAL','GST_REGISTRY','GST_PLUGIN_SCANNER','GST_PLUGIN_PATH','GST_PLUGIN_PATH_1_0','GST_PLUGIN_SYSTEM_PATH','GST_PLUGIN_SYSTEM_PATH_1_0')
+$keys=@('PATH','GST_TRACERS','GST_DEBUG','C545D_CI_RECORD_RESIDUAL','C545D_CI_RECORD_CONTINUOUS','GST_REGISTRY','GST_PLUGIN_SCANNER','GST_PLUGIN_PATH','GST_PLUGIN_PATH_1_0','GST_PLUGIN_SYSTEM_PATH','GST_PLUGIN_SYSTEM_PATH_1_0')
 $keys+=@(Get-ChildItem Env:|Where-Object {$_.Name -match '^C545D_(DIAG_|CI_|EXPECTED_|CAPACITY_)'}|ForEach-Object Name)
 $keys+=@('C545D_EXPECTED_GIO_DLL','C545D_EXPECTED_GLIB_DLL','C545D_CI_DEFER_APPINFO','C545D_DIAG_UWP_CACHE_DISPLAYNAME','C545D_DIAG_UWP_CACHE_EVENT_BRIDGE','C545D_DIAG_UWP_C_BRIDGE_DLL','C545D_DIAG_UWP_NATIVE_PATH')
 $keys=@($keys|Sort-Object -Unique)
@@ -99,6 +101,7 @@ try{
       if($defer){$env:C545D_CI_DEFER_APPINFO='1'}
       if($Residual){
         $env:C545D_CI_RECORD_RESIDUAL=$diagnostic
+        if($Continuous){$env:C545D_CI_RECORD_CONTINUOUS='1'}
         if($diagnostic -ceq 'trace'){$env:GST_TRACERS='leaks(log-leaks-on-deinit=false)'}
         Write-Host "C545D_RESIDUAL_ARM_BEGIN,mode=$diagnostic"
       }
@@ -108,6 +111,7 @@ try{
       $child=Start-Process -FilePath $clientExe -ArgumentList $mode -WorkingDirectory $work -RedirectStandardOutput $co -RedirectStandardError $ce -PassThru
       $timeout=85000
       if($Lifecycle){$timeout=255000}
+      if($Continuous){$timeout=220000}
       if(!$child.WaitForExit($timeout)){throw 'Recording client timeout'}
       $code=$child.ExitCode
       $rows=@()
@@ -132,6 +136,11 @@ try{
       foreach($batch in $batches){
       $rows=$batch.rows;$work=$batch.work
       if($Lifecycle){Write-Host "C545D_LIFECYCLE_AUDIT_BEGIN,mode=$diagnostic,epoch=$($batch.epoch)"}
+      $config=@($rows|Where-Object {$_.StartsWith('C545D_CONTINUOUS_CONFIG,')})
+      if($Continuous){
+        if($config.Count -ne 1 -or $config[0] -cne 'C545D_CONTINUOUS_CONFIG,cycles=8,interval_ms=15000,split_ns=20000000000'){throw 'Continuous config gate'}
+        Write-Host $config[0]
+      }elseif($config.Count){throw 'Unexpected continuous mode'}
       $safe=@($rows|Where-Object {$_ -match '^C545D_(DEFER_RECORD_|ROUTE_SCAN,)'})
       foreach($line in $safe){
         if($line -cmatch '^C545D_DEFER_RECORD_(STOP,stage=(send_begin|deadline|bus_eos|wait_after_false)|STOP,stage=send_return,accepted=[01]|BUS_ERROR,domain=[0-5],code=\d+,source=\d+,cycles=\d+)$'){Write-Host $line;continue}
@@ -241,7 +250,9 @@ try{
       $workScans=@($safe[($begin+1)..($safe.Count-1)]|Where-Object {$_.StartsWith('C545D_ROUTE_SCAN,')}).Count
       $clips=@(Get-ChildItem -LiteralPath $work -Filter 'clip_*.mp4' -File|Sort-Object Name)
       $closed=[int]([regex]::Match($done[0],',closed=(\d+),').Groups[1].Value)
-      if($clips.Count -lt 3 -or $clips.Count -ne $closed -or $clips.Count -gt 12){throw 'Fragment coverage'}
+      $minClips=3;$maxDuration=9;$minSeconds=15;$maxSeconds=30;$decodeTimeout=30000
+      if($Continuous){$minClips=6;$maxDuration=25;$minSeconds=125;$maxSeconds=155;$decodeTimeout=60000}
+      if($clips.Count -lt $minClips -or $clips.Count -ne $closed -or $clips.Count -gt 12){throw 'Fragment coverage'}
       # Media checks in separate stock SDK processes, excluded from record resource data.
       $env:PATH="$bin;$($saved['PATH'])"
       $env:GST_REGISTRY=Join-Path $root "audit-$arm.bin"
@@ -258,16 +269,26 @@ try{
         $d=[regex]::Match($info,'(?im)^\s*Duration:\s*(\d+):(\d+):(\d+)\.(\d+)')
         if(!$d.Success){throw 'Missing duration'}
         $duration=3600*[int]$d.Groups[1].Value+60*[int]$d.Groups[2].Value+[int]$d.Groups[3].Value+[double]::Parse('0.'+$d.Groups[4].Value,[Globalization.CultureInfo]::InvariantCulture)
-        if($duration -lt 0.10 -or $duration -gt 9){throw 'Fragment duration out of range'}
+        if($duration -lt 0.10 -or $duration -gt $maxDuration){throw 'Fragment duration out of range'}
         $seconds+=$duration
         $decode=@('-q','filesrc',('location="'+$clip.FullName.Replace('\','/')+'"'),'!','qtdemux','name=d','d.video_0','!','queue','!','h264parse','!','avdec_h264','!','fakesink','sync=false','d.audio_0','!','queue','!','aacparse','!','avdec_aac','!','fakesink','sync=false')
         $p=Start-Process -FilePath $gst -ArgumentList ($decode -join ' ') -WorkingDirectory $work -RedirectStandardOutput (Join-Path $work 'decode.out') -RedirectStandardError (Join-Path $work 'decode.err') -PassThru
-        try{if(!$p.WaitForExit(30000) -or $p.ExitCode -ne 0){throw 'Fragment decode failed'}}finally{Stop-Owned $p}
+        try{if(!$p.WaitForExit($decodeTimeout) -or $p.ExitCode -ne 0){throw 'Fragment decode failed'}}finally{Stop-Owned $p}
       }
-      if($seconds -lt 15 -or $seconds -gt 30){throw 'Aggregate duration out of range'}
+      if($seconds -lt $minSeconds -or $seconds -gt $maxSeconds){throw 'Aggregate duration out of range'}
       $v0=$metrics[0];$v8=$metrics[8];$v9=$metrics[9]
       $dp=$v8.private-$v0.private;$dh=$v8.handles-$v0.handles;$dc=$v8.cpu-$v0.cpu
       $elapsed=[math]::Round(($v8.qpc-$v0.qpc)/$v0.freq,3)
+      if($Continuous){
+        if($elapsed -lt 120 -or $elapsed -gt 150){throw 'Continuous observation interval'}
+        for($i=1;$i -le 8;$i++){
+          $dt=($metrics[$i].qpc-$metrics[$i-1].qpc)/$metrics[0].freq
+          if($dt -lt 14.9 -or $dt -gt 20){throw 'Continuous checkpoint interval'}
+        }
+        $late=$v8.private-$metrics[4].private
+        $lateHandles=$v8.handles-$metrics[4].handles
+        Write-Host "C545D_CONTINUOUS_RESULT,mode=$diagnostic,live_seconds=$elapsed,late_private_delta=$late,late_handles_delta=$lateHandles,after_null_private=$($metrics[10].private),after_null_handles=$($metrics[10].handles)"
+      }
       $entry=@{defer=$defer;mode=$mode;diagnostic=$diagnostic;scans=$scans;workScans=$workScans;private=$dp;handles=$dh;cpu=$dc;elapsed=$elapsed}
       if($Lifecycle){
         $entry.epoch=$batch.epoch
@@ -319,7 +340,11 @@ try{
   }
   if($Residual){
     if($failures -ne 0 -or $arms.Count -ne 2 -or @($arms|Where-Object {$_.scans -ne 0}).Count){throw 'Residual qualification incomplete'}
-    Write-Host 'C545D_RESIDUAL_PASS,arms=2,queue_points_per_arm=11,activity_rows=26,fixture=1,real_TCP_RTSP=1,mp4=1,eos=1,all_fragments_decoded=1,host_tested=0,release_HOLD=1'
+    if($Continuous){
+      Write-Host 'C545D_CONTINUOUS_PASS,arms=2,live_seconds_min=120,split_seconds=20,all_fragments_decoded=1,host_tested=0,release_HOLD=1'
+    }else{
+      Write-Host 'C545D_RESIDUAL_PASS,arms=2,queue_points_per_arm=11,activity_rows=26,fixture=1,real_TCP_RTSP=1,mp4=1,eos=1,all_fragments_decoded=1,host_tested=0,release_HOLD=1'
+    }
     return
   }
   if($failures -ne 0 -or $arms.Count -ne 4){
