@@ -11,7 +11,8 @@
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| Same-SHA CI not found | unknown | - |
+| C545D active development handoff auto-refresh | in_progress | [#46275604086](https://github.com/taku077/c545d-recorder/actions/runs/46275604086) |
+| C545D AAC exact sample boundary diagnostic | in_progress | [#46275602497](https://github.com/taku077/c545d-recorder/actions/runs/46275602497) |
 
 ## Current development findings from the active PR
 
