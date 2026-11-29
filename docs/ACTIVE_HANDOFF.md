@@ -3,16 +3,15 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `7e19626a3651d98b50fd840f40b37e98c7fca869`
-- **PR updated at (UTC):** `2026-11-29T11:27:05Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/7e19626a3651d98b50fd840f40b37e98c7fca869/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `10b3caa2a2e17b52760a4938d78c28129b674f60`
+- **PR updated at (UTC):** `2026-11-29T11:27:37Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/10b3caa2a2e17b52760a4938d78c28129b674f60/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46257301799](https://github.com/taku077/c545d-recorder/actions/runs/46257301799) |
-| C545D dual GUI worker syntax preflight | in_progress | [#46257299579](https://github.com/taku077/c545d-recorder/actions/runs/46257299579) |
+| C545D active development handoff auto-refresh | in_progress | [#46257343071](https://github.com/taku077/c545d-recorder/actions/runs/46257343071) |
 
 ## Current development findings from the active PR
 
