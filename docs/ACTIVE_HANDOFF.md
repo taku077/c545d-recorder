@@ -11,7 +11,8 @@
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| Same-SHA CI not found | unknown | - |
+| C545D active development handoff auto-refresh | in_progress | [#46293176093](https://github.com/taku077/c545d-recorder/actions/runs/46293176093) |
+| C545D audio RTP parser selftests | in_progress | [#46293172744](https://github.com/taku077/c545d-recorder/actions/runs/46293172744) |
 
 ## Current development findings from the active PR
 
