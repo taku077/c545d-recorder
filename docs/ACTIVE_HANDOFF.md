@@ -11,7 +11,8 @@
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| Same-SHA CI not found | unknown | - |
+| C545D active development handoff auto-refresh | in_progress | [#46285643343](https://github.com/taku077/c545d-recorder/actions/runs/46285643343) |
+| C545D asymmetric receive timing and NTP bias | in_progress | [#46285640516](https://github.com/taku077/c545d-recorder/actions/runs/46285640516) |
 
 ## Current development findings from the active PR
 
