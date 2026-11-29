@@ -25,6 +25,45 @@ def execute(args,cwd):
     except subprocess.TimeoutExpired:
         return 2,""
 
+def inspect_boxes(media):
+    """Bounded top-level ISO BMFF scan; presence alone is not validity."""
+    total=media.stat().st_size
+    counts={b"ftyp":0,b"moov":0,b"mdat":0,b"moof":0}
+    pos=0
+    valid=True
+    with media.open("rb") as f:
+        for _ in range(4096):
+            if pos==total:
+                break
+            if total-pos<8:
+                valid=False
+                break
+            f.seek(pos)
+            header=f.read(8)
+            size=int.from_bytes(header[:4],"big")
+            kind=header[4:8]
+            head=8
+            if size==1:
+                ext=f.read(8)
+                if len(ext)!=8:
+                    valid=False
+                    break
+                size=int.from_bytes(ext,"big")
+                head=16
+            elif size==0:
+                size=total-pos
+            if kind==b"uuid":
+                head+=16
+            if size<head or size>total-pos:
+                valid=False
+                break
+            if kind in counts:
+                counts[kind]+=1
+            pos+=size
+        else:
+            valid=pos==total
+    return int(valid and pos==total),counts
+
 def diagnose(sdk,stage,media,role):
     if (os.environ.get("GITHUB_ACTIONS"),os.environ.get("RUNNER_OS"),
         os.environ.get("RUNNER_ENVIRONMENT"))!=("true","Windows","github-hosted"):
@@ -40,6 +79,8 @@ def diagnose(sdk,stage,media,role):
         raise RuntimeError("Invalid media path")
     if media.stat().st_size>128*1024*1024:
         raise RuntimeError("Invalid finite media size")
+    box_ok,boxes=inspect_boxes(media)
+    print(f"C545D_TCP_FRAGMENT_BOXES,role={role},layout_complete={box_ok},ftyp={boxes[b'ftyp']},moov={boxes[b'moov']},mdat={boxes[b'mdat']},moof={boxes[b'moof']}",flush=True)
     gst=(sdk/"gst-launch-1.0.exe").resolve(strict=True)
     discover=(sdk/"gst-discoverer-1.0.exe").resolve(strict=True)
     status,info=execute([discover,"-v",media.as_uri()],stage)
