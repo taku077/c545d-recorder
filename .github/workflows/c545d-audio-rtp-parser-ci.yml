@@ -1,0 +1,21 @@
+name: C545D audio RTP parser selftests
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-audio-rtp-parser-ci.yml'
+      - 'tests/test_c545d_audio_rtp_trace_ci.py'
+      - 'tests/check_c545d_audio_rtp_trace_ci.py'
+      - 'tests/check_c545d_jitter_stage_trace_ci.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  parser:
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test packet identity, clock arithmetic and fail-closed validation
+        shell: pwsh
+        run: python tests/test_c545d_audio_rtp_trace_ci.py
