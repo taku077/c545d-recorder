@@ -82,3 +82,5 @@ jobs:
           }finally{Pop-Location}
           if($positive -ne 1 -or $negative -ne 4){throw 'Fixture coverage'}
           Write-Host 'C545D_MEDIA_TOPOLOGY_FIXTURE_PASS,positive=1,negative=4,stock_sdk=1,real_recording=0,sync_proven=0,release_HOLD=1'
+          # All expected negative native exit codes were explicitly verified above.
+          exit 0
