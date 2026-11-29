@@ -84,6 +84,42 @@ static GstClockTime stage_running(GstPad *pad,GstBuffer *buf){
 /* One read-only signal connection per jitterbuffer, installed at its first
  * input chain. No retained element refs or private payloads. */
 static gint sr_rows=0;
+/* Bounded numeric snapshots; no additional console writes during streaming.
+ * The original diagnostic hooks are unchanged. Flush once after pipeline shutdown. */
+typedef struct {
+  guint kind,ssrc,seq,rtp;
+  guint64 clock;
+  gint64 us;
+} ClockRow;
+#define CLOCK_CAP 2048
+static ClockRow clock_rows[CLOCK_CAP];
+static guint clock_count,clock_dropped;
+static gboolean clock_closed;
+static GMutex clock_lock;
+static void clock_save(guint kind,guint id,guint seq,guint rtp,guint64 clock,gint64 us){
+  g_mutex_lock(&clock_lock);
+  if(!clock_closed&&clock_count<CLOCK_CAP){
+    ClockRow *r=&clock_rows[clock_count++];
+    r->kind=kind;r->ssrc=id;r->seq=seq;r->rtp=rtp;r->clock=clock;r->us=us;
+  }else clock_dropped++;
+  g_mutex_unlock(&clock_lock);
+}
+static void clock_flush(GObject *self,GstClockTime ts,GstElement *e,GstStateChange change,GstStateChangeReturn result){
+  (void)self;(void)ts;
+  if(!GST_IS_PIPELINE(e)||change!=GST_STATE_CHANGE_READY_TO_NULL||result==GST_STATE_CHANGE_FAILURE)return;
+  g_mutex_lock(&clock_lock);
+  if(!clock_closed&&clock_count){
+    clock_closed=TRUE;
+    for(guint i=0;i<clock_count;i++){
+      const ClockRow *r=&clock_rows[i];
+      if(r->kind<2)g_print("C545D_SR_CLOCK_REPORT,kind=%u,ssrc=%u,rtp=%u,clock=%llu,us=%lld\n",r->kind,r->ssrc,r->rtp,(unsigned long long)r->clock,(long long)r->us);
+      else g_print("C545D_SR_CLOCK_PACKET,stage=%s,ssrc=%u,seq=%u,rtp=%u,us=%lld\n",r->kind==2?"jitter_in":"jitter_out",r->ssrc,r->seq,r->rtp,(long long)r->us);
+    }
+    g_print("C545D_SR_CLOCK_FLUSH,rows=%u,dropped=%u,shutdown=1\n",clock_count,clock_dropped);
+    fflush(stdout);
+  }
+  g_mutex_unlock(&clock_lock);
+}
 static void sr_sync(GstElement *e,GstStructure *v,gpointer unused){
   (void)unused;
   if(!safe_name(GST_OBJECT_NAME(e))||g_atomic_int_add(&sr_rows,1)>=512)return;
@@ -104,7 +140,7 @@ static void sr_sync(GstElement *e,GstStructure *v,gpointer unused){
   }
   gint64 observed=g_get_monotonic_time();
   g_object_get(e,"ts-offset",&offset,NULL);
-  if(valid)g_print("C545D_SR_CLOCK_REPORT,kind=1,ssrc=%u,rtp=%u,clock=%llu,us=%lld\n",id,(guint32)sr,(unsigned long long)ntp,(long long)observed);
+  if(valid)clock_save(1,id,0,(guint32)sr,ntp,observed);
   g_print("C545D_RTSP_SR_SYNC,group=%s,valid=%d,ssrc=%u,rate=%u,sr=%llu,ntp=%llu,base=%llu,base_ns=%llu,offset=%lld\n",
     GST_OBJECT_NAME(e),valid,id,rate,(unsigned long long)sr,(unsigned long long)ntp,(unsigned long long)base,(unsigned long long)t,(long long)offset);
 }
@@ -119,7 +155,7 @@ static void sr_input(GstElement *e,GstPad *pad,GstBuffer *b){
     if(gst_rtcp_packet_get_type(&p)==GST_RTCP_TYPE_SR&&safe_name(GST_OBJECT_NAME(e))&&g_atomic_int_add(&sr_rows,1)<512){
       guint32 id=0,rtp=0;guint64 ntp=0;
       gst_rtcp_packet_sr_get_sender_info(&p,&id,&ntp,&rtp,NULL,NULL);
-      g_print("C545D_SR_CLOCK_REPORT,kind=0,ssrc=%u,rtp=%u,clock=%llu,us=%lld\n",id,rtp,(unsigned long long)ntp,(long long)g_get_monotonic_time());
+      clock_save(0,id,0,rtp,ntp,g_get_monotonic_time());
       g_print("C545D_RTSP_SR_WIRE,group=%s,ssrc=%u,rtp=%u,ntp=%llu\n",GST_OBJECT_NAME(e),id,rtp,(unsigned long long)ntp);
     }
   }while(gst_rtcp_packet_move_to_next(&p));
@@ -140,7 +176,7 @@ static void packet_stage(SyncTrace *self,GstPad *pad,GstBuffer *buf,gboolean inp
     if(gst_rtp_buffer_map(buf,GST_MAP_READ,&r)){
       if(gst_rtp_buffer_get_payload_type(&r)==96&&gst_rtp_buffer_get_marker(&r)&&g_atomic_int_add(&self->rtp_rows,1)<12000) {
         if(factory_is(e,"rtpjitterbuffer"))
-          g_print("C545D_SR_CLOCK_PACKET,stage=%s,ssrc=%u,seq=%u,rtp=%u,us=%lld\n",stage,gst_rtp_buffer_get_ssrc(&r),gst_rtp_buffer_get_seq(&r),gst_rtp_buffer_get_timestamp(&r),(long long)g_get_monotonic_time());
+          clock_save(input?2:3,gst_rtp_buffer_get_ssrc(&r),gst_rtp_buffer_get_seq(&r),gst_rtp_buffer_get_timestamp(&r),0,g_get_monotonic_time());
         g_print("C545D_RTP_PACKET,stage=%s,group=%s,ssrc=%u,seq=%u,rtp=%u,pts=%llu,dts=%llu,running=%llu\n",
           stage,GST_OBJECT_NAME(e),gst_rtp_buffer_get_ssrc(&r),gst_rtp_buffer_get_seq(&r),gst_rtp_buffer_get_timestamp(&r),
           (unsigned long long)GST_BUFFER_PTS(buf),(unsigned long long)GST_BUFFER_DTS(buf),(unsigned long long)stage_running(pad,buf));
@@ -242,6 +278,7 @@ static void sync_trace_init(SyncTrace *self){
   if(g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||
      g_strcmp0(g_getenv("RUNNER_OS"),"Windows")||
      g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted"))return;
+  gst_tracing_register_hook(GST_TRACER(self),"element-change-state-post",G_CALLBACK(clock_flush));
   gst_tracing_register_hook(GST_TRACER(self),"pad-push-pre",G_CALLBACK(observe));
   gst_tracing_register_hook(GST_TRACER(self),"pad-push-list-pre",G_CALLBACK(push_list_stage));
   gst_tracing_register_hook(GST_TRACER(self),"pad-chain-pre",G_CALLBACK(chain_stage));

@@ -25,6 +25,7 @@ def audit(source,receiver,minimum=250):
             t=raw[i]["running"]
             hits=[p for p in pp if p["running"]!=NONE and abs(p["running"]-t)<=2]
             if len(hits)==1 and all(key(hits[0]) in v for v in stages.values()):joined[i]=hits[0]
+        print(f"C545D_SR_CLOCK_JOIN,track={track},pay={len(pp)},input={sum(key(p) in stages['jitter_in'] for p in pp)},output={sum(key(p) in stages['jitter_out'] for p in pp)},joined={len(joined)}")
         req(len(joined)>=minimum and len({key(p) for p in joined.values()})==len(joined),"join")
         for p in joined.values():
             req(stages["jitter_in"][key(p)]["us"]<=stages["jitter_out"][key(p)]["us"],"packet_order")
@@ -80,11 +81,16 @@ def main():
     req(s.stat().st_size<=2000000 and r.stat().st_size<=4000000,"size")
     data=r.read_text(encoding="utf-8-sig",errors="replace");marker="GStreamer launching (EOS enabled); attempt="
     req(data.count(marker)==1,"launch")
-    audit(s.read_text(encoding="utf-8-sig",errors="replace"),data.split(marker,1)[1])
+    capture=data.split(marker,1)[1]
+    flush=rows(capture,"C545D_SR_CLOCK_FLUSH",("rows","dropped","shutdown"))
+    count=sum(l.startswith(("C545D_SR_CLOCK_PACKET,","C545D_SR_CLOCK_REPORT,")) for l in capture.splitlines())
+    req(len(flush)==1 and flush[0]["rows"]==count and flush[0]["dropped"]==0 and flush[0]["shutdown"]==1,"flush")
+    print(f"C545D_SR_CLOCK_FLUSH_STATUS,rows={count},dropped=0,shutdown=1")
+    audit(s.read_text(encoding="utf-8-sig",errors="replace"),capture)
 if __name__=="__main__":
     try:main()
     except ValueError as e:
-        print("C545D_SR_CLOCK_FAIL,reason="+(str(e) if str(e) in {"coverage","clock","stage","pay","join","packet_order","report_order","report_coverage","marker_join","positive","negative","host","ownership","size","launch","field","schema","duplicate"} else "invalid"))
+        print("C545D_SR_CLOCK_FAIL,reason="+(str(e) if str(e) in {"coverage","clock","stage","pay","join","flush","packet_order","report_order","report_coverage","marker_join","positive","negative","host","ownership","size","launch","field","schema","duplicate"} else "invalid"))
         sys.exit(3)
     except Exception:
         print("C545D_SR_CLOCK_FAIL,reason=unexpected")

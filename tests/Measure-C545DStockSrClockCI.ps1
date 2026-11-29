@@ -386,9 +386,9 @@ public static class C545DCompareIO {
   Write-Output "C545D_SR_STATUS,complete=$([int]($srRc -eq 0))"
   $clockRows=@(& python tests/check_c545d_sr_clock_trace_ci.py $stage $svrOut $privateOut 2>&1)
   $clockRc=$LASTEXITCODE
-  $clockRows|Where-Object {$_ -cmatch '^C545D_SR_CLOCK_(MARKER,track=[01],index=[012],first_wire_minus_input_us=-?\d+,first_sync_minus_input_us=-?\d+,first_sync_minus_output_us=-?\d+,matched_sync_before_input=\d+,matched_sync_before_output=\d+,hook_transit_us=\d+|COVERAGE,track=[01],joined=\d+,wire=\d+,matched=\d+,qualification_not_implied=1|FAIL,reason=[a-z_]+)$'}|Write-Output
+  $clockRows|Where-Object {$_ -cmatch '^C545D_SR_CLOCK_(MARKER,track=[01],index=[012],first_wire_minus_input_us=-?\d+,first_sync_minus_input_us=-?\d+,first_sync_minus_output_us=-?\d+,matched_sync_before_input=\d+,matched_sync_before_output=\d+,hook_transit_us=\d+|COVERAGE,track=[01],joined=\d+,wire=\d+,matched=\d+,qualification_not_implied=1|JOIN,track=[01],pay=\d+,input=\d+,output=\d+,joined=\d+|FLUSH_STATUS,rows=\d+,dropped=0,shutdown=1|FAIL,reason=[a-z_]+)$'}|Write-Output
   Write-Output "C545D_SR_CLOCK_STATUS,complete=$([int]($clockRc -eq 0))"
-  if($clockRc -ne 0){throw 'SR_CLOCK_TRACE_COVERAGE'}
+  # Preserve independent media and original trace results even if the added chronology is incomplete.
   $phase='AV_TRACE'
   $vr=@(& python tests/check_c545d_recorder_sync_trace_ci.py $stage $privateOut 2>&1)
   $vrc=$LASTEXITCODE
@@ -594,6 +594,7 @@ public static class C545DCompareIO {
     }
   }
   if($traceQualified -ne 1){throw 'SYNC_TRACE_COVERAGE'}
+  if($clockRc -ne 0){throw 'SR_CLOCK_TRACE_COVERAGE'}
   $phase='PASS'
 } catch {
   $known=@('NOT_DISPOSABLE_WINDOWS_CI','UNSAFE_CI_TEMP','REFERENCE_NOT_PINNED',
@@ -601,7 +602,7 @@ public static class C545DCompareIO {
     'OUTPUT_MIRROR_REFUSED','RECORDER_MIRROR_NOT_EXACT','STAGED_EXE_CHANGED',
     'STAGED_GIO_CHANGED','DUMMY_SECRET_SETUP_FAILED','FINITE_RTSP_COMPILE_FAILED',
     'FINITE_RTSP_NOT_READY','RECORDER_LIVE_GATE_NOT_PASSED','MP4_TOO_SMALL',
-    'LIVE_MP4_DISCOVER_FAILED','LIVE_MP4_CAPS_INVALID','LIVE_MP4_DECODE_FAILED','LIVE_MP4_TOPOLOGY_COMPILE_FAILED','LIVE_MP4_TOPOLOGY_FAILED','LIVE_MP4_SOURCE_IDENTITY_FAILED','SYNC_SOURCE_COVERAGE','SYNC_DECODER_COMPILE','SYNC_DECODE_COVERAGE','SYNC_PROVISIONAL_THRESHOLD','SYNC_TRACE_BUILD','SYNC_TRACE_COVERAGE','SYNC_FRAME_TRACE_COVERAGE','SYNC_RTP_TRACE_COVERAGE',
+    'LIVE_MP4_DISCOVER_FAILED','LIVE_MP4_CAPS_INVALID','LIVE_MP4_DECODE_FAILED','LIVE_MP4_TOPOLOGY_COMPILE_FAILED','LIVE_MP4_TOPOLOGY_FAILED','LIVE_MP4_SOURCE_IDENTITY_FAILED','SYNC_SOURCE_COVERAGE','SYNC_DECODER_COMPILE','SYNC_DECODE_COVERAGE','SYNC_PROVISIONAL_THRESHOLD','SYNC_TRACE_BUILD','SR_CLOCK_TRACE_COVERAGE','SYNC_TRACE_COVERAGE','SYNC_FRAME_TRACE_COVERAGE','SYNC_RTP_TRACE_COVERAGE',
     'ORIGINAL_BYTES_CHANGED','EARLY_STOP_MARKER','Recording graph qualification mismatch','Negotiated codec mismatch','Recorder log bound','Unexpected AppInfo route scans','Recording child not qualified','Recorder exit timeout','STAGED_GLIB_CHANGED')
   $reason=if($_.Exception.Message -in $known){$_.Exception.Message}else{'BLOCKED'}
   # Numeric source line and bounded exception class only; no raw error text.
