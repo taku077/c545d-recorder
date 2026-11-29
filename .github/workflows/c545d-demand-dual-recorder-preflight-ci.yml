@@ -1,0 +1,30 @@
+name: C545D demand dual recorder controller syntax preflight
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-demand-dual-recorder-preflight-ci.yml'
+      - 'tests/Assert-C545DDemandDualRecorderLiveCI.ps1'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  controller:
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parse exact-recorder dual integration without recording
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          foreach($path in @('tests/Assert-C545DDemandDualRecorderLiveCI.ps1','tests/Assert-C545DDemandLoadedModulesCI.ps1','tools/New-C545DDemandDualProductionMirrorCI.ps1','Record.ps1')){
+            $tokens=$null;$errors=$null
+            [void][Management.Automation.Language.Parser]::ParseFile((Resolve-Path $path).Path,[ref]$tokens,[ref]$errors)
+            if(@($errors).Count){throw "Syntax invalid: $path"}
+          }
+          $controller=[IO.File]::ReadAllText((Resolve-Path tests/Assert-C545DDemandDualRecorderLiveCI.ps1).Path)
+          foreach($term in @('Assert-C545DDemandLoadedModulesCI','New-C545DDemandDualProductionMirrorCI.ps1','ParentProcessId=','C545D_CI_DEFER_APPINFO','CI_GATE_FAILED_STOP_RECONNECT')){
+            if(!$controller.Contains($term)){throw 'Expected controller gate missing'}
+          }
+          Write-Host 'C545D_DEMAND_DUAL_RECORDER_PREFLIGHT_PASS,syntax=4,static_gates=5,recording=0,native_build=0,release_HOLD=1'
