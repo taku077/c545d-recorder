@@ -242,6 +242,9 @@ try {
         $_.CommandLine -match '\bsplitmuxsink\b' -and $_.CommandLine -match '/stream1\b' -and $_.CommandLine -match '/stream6\b'})
     if($matches.Count -gt 1){throw 'Ambiguous recording child'}
     if($matches.Count -eq 1){
+      if($matches[0].CommandLine -notmatch '\bavdec_h264\b' -or
+         $matches[0].CommandLine -notmatch '\bavenc_aac\b' -or
+         $matches[0].CommandLine -notmatch '\bmax-size-time=3600000000000\b'){throw 'Recording graph qualification mismatch'}
       $recordChild=[Diagnostics.Process]::GetProcessById([int]$matches[0].ProcessId)
       if([math]::Abs(($recordChild.StartTime-$matches[0].CreationDate).TotalSeconds) -gt 1){throw 'Recording child creation mismatch'}
       # RTSP media creation demonstrates this is the live recording stage.
@@ -261,13 +264,18 @@ try {
   }
   if(!$recordProcess.WaitForExit(120000)){throw 'Recorder exit timeout'}
   $recordExit=$recordProcess.ExitCode
+  foreach($log in @($privateOut,$privateErr)){
+    if((Get-Item -LiteralPath $log).Length -gt 4000000){throw 'Recorder log bound'}
+  }
   $text=[IO.File]::ReadAllText($privateOut)
   if($moduleVerified -ne 1){throw 'Recording child not qualified'}
   # The demand flag is inherited from the controller, not observed inside
   # the child. Zero route scans is a separate behavioral gate.
-  $routeCount=[regex]::Matches($text+[IO.File]::ReadAllText($privateErr),'(?m)^C545D_ROUTE_SCAN,').Count
+  $routeCount=[regex]::Matches($text+[Environment]::NewLine+[IO.File]::ReadAllText($privateErr),'C545D_ROUTE_SCAN,').Count
   if($routeCount -ne 0){throw 'Unexpected AppInfo route scans'}
-  Write-Output 'C545D_DEMAND_RECORDER_ENV,requested_defer=1,route_scans=0,loaded_dual=1'
+  if($text -notmatch '(?m)^Decoder: avdec_h264\s*$' -or
+     $text -notmatch '(?m)^Audio: stream1 only, AAC mono 48kHz 192kbps target via avenc_aac \(FFmpeg/libav\) \[synthetic MP4 check PASS\]\s*$'){throw 'Negotiated codec mismatch'}
+  Write-Output 'C545D_DEMAND_RECORDER_ENV,requested_defer=1,route_scans=0,loaded_dual=1,avdec=1,avenc_aac=1,hour_config=1'
   $launchObserved=[int]$text.Contains('GStreamer launching (EOS enabled); attempt=1')
   $policyStop=[int]$text.Contains('Recorder exit policy: stop')
   $eosObserved=[int]$text.Contains('Recording stopped by GUI; GStreamer EOS completed.')
@@ -297,7 +305,7 @@ try {
   if($recordExit -ne 0 -or $launchObserved -ne 1 -or
      $launches -ne 1 -or -not $safeStop -or $markerAtReturn -ne 1 -or
      $wideRequested -ne 1 -or $teleRequested -ne 1 -or $policyStop -ne 1 -or
-     $filesCount -ne 1 -or $actualRtspError -ne 0){
+     $filesCount -ne 1 -or $actualRtspError -ne 0 -or $nativeRc -ne 0 -or $eosObserved -ne 1 -or $reconnectAction -ne 0){
     throw 'RECORDER_LIVE_GATE_NOT_PASSED'
   }
   $phase='MP4_VERIFY'
@@ -338,7 +346,7 @@ try {
     'STAGED_GIO_CHANGED','DUMMY_SECRET_SETUP_FAILED','FINITE_RTSP_COMPILE_FAILED',
     'FINITE_RTSP_NOT_READY','RECORDER_LIVE_GATE_NOT_PASSED','MP4_TOO_SMALL',
     'LIVE_MP4_DISCOVER_FAILED','LIVE_MP4_CAPS_INVALID','LIVE_MP4_DECODE_FAILED',
-    'ORIGINAL_BYTES_CHANGED','EARLY_STOP_MARKER')
+    'ORIGINAL_BYTES_CHANGED','EARLY_STOP_MARKER','Recording graph qualification mismatch','Negotiated codec mismatch','Recorder log bound','Unexpected AppInfo route scans','Recording child not qualified','Recorder exit timeout','STAGED_GLIB_CHANGED')
   $reason=if($_.Exception.Message -in $known){$_.Exception.Message}else{'BLOCKED'}
   Write-Output "C545D_RECORDER_LIVE_RTSP_FAIL,phase=$phase,reason=$reason,real_camera=0,host_modified=0"
   throw 'SANITIZED_CI_LOOPBACK_RECORD_TEST_FAILED'
