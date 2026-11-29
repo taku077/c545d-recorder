@@ -11,6 +11,7 @@
 
 typedef struct {
   GstTracer *tracer;
+  GHashTable *unknown_types;
 } C545DResidual;
 
 static gboolean c545d_residual_open(C545DResidual *r){
@@ -30,6 +31,7 @@ static gboolean c545d_residual_open(C545DResidual *r){
     if(r->tracer)gst_object_unref(r->tracer);
     r->tracer=NULL;return FALSE;
   }
+  r->unknown_types=g_hash_table_new_full(g_str_hash,g_str_equal,g_free,g_free);
   g_signal_emit_by_name(r->tracer,"activity-start-tracking");
   return TRUE;
 }
@@ -63,6 +65,20 @@ static gboolean c545d_residual_objects(C545DResidual *r,guint index,guint *creat
       guint k;
       for(k=0;k<G_N_ELEMENTS(types);k++)if(!strcmp(type,types[k]))break;
       counts[direction][k]++;
+      if(k==G_N_ELEMENTS(types)&&index<100){
+        /* Only registered type identifiers; never object names or paths. */
+        gsize len=strlen(type);
+        if(!len||len>96||strspn(type,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_")!=len||
+           (!g_hash_table_contains(r->unknown_types,type)&&g_hash_table_size(r->unknown_types)>=512)){
+          gst_structure_free(snapshot);return FALSE;
+        }
+        gint64 *net=g_hash_table_lookup(r->unknown_types,type);
+        if(!net){
+          net=g_new0(gint64,1);
+          g_hash_table_insert(r->unknown_types,g_strdup(type),net);
+        }
+        *net+=direction==0?1:-1;
+      }
     }
   }
   gst_structure_free(snapshot);
@@ -72,6 +88,21 @@ static gboolean c545d_residual_objects(C545DResidual *r,guint index,guint *creat
     printf("C545D_RESIDUAL_ACTIVITY,index=%u,direction=%u,total=%u",index,direction,totals[direction]);
     for(guint k=0;k<G_N_ELEMENTS(counts[0]);k++)printf(",t%u=%u",k,counts[direction][k]);
     puts("");
+  }
+  if(index==10){
+    GList *keys=g_hash_table_get_keys(r->unknown_types);
+    keys=g_list_sort(keys,(GCompareFunc)g_strcmp0);
+    guint rows=0;gint64 sum=0;
+    for(GList *p=keys;p;p=p->next){
+      const char *name=p->data;
+      gint64 *net=g_hash_table_lookup(r->unknown_types,name);
+      if(*net){
+        printf("C545D_RESIDUAL_TYPE,name=%s,net=%lld\n",name,(long long)*net);
+        sum+=*net;rows++;
+      }
+    }
+    g_list_free(keys);
+    printf("C545D_RESIDUAL_TYPE_TOTAL,rows=%u,net=%lld\n",rows,(long long)sum);
   }
   fflush(stdout);return TRUE;
 }
@@ -118,5 +149,6 @@ static void c545d_residual_close(C545DResidual *r){
     gst_object_unref(r->tracer);
   }
   r->tracer=NULL;
+  g_clear_pointer(&r->unknown_types,g_hash_table_destroy);
 }
 #endif
