@@ -1,0 +1,45 @@
+name: C545D dual RTSP independent resource and sync audit
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-dual-robust-offline-ci.yml'
+      - 'tests/audit_c545d_dual_robust_log_ci.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python tests/audit_c545d_dual_robust_log_ci.py --selftest
+  actual:
+    needs: fixture
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Audit complete numeric capture even if strict sync failed
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          test "$repo" = taku077/c545d-recorder
+          gh api "repos/$repo/actions/runs/46271919054" | jq -e '.id == 46271919054 and .head_sha == "bfb11fce246b9c6a41143958448a03ecd5a36337" and .status == "completed" and (.conclusion == "success" or .conclusion == "failure")' >/dev/null
+          gh api "repos/$repo/actions/jobs/141374516199" | jq -e '.id == 141374516199 and .run_id == 46271919054 and .name == "stock-dual-robust" and .status == "completed" and (.conclusion == "success" or .conclusion == "failure")' >/dev/null
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          gh run view 46271919054 --repo "$repo" --job 141374516199 --log > "$log"
+          python tests/audit_c545d_dual_robust_log_ci.py "$log"
