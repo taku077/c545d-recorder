@@ -3,16 +3,15 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `a48fa072859dd83870b2920b577908c1fe749a7d`
-- **PR updated at (UTC):** `2026-11-29T19:07:58Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/a48fa072859dd83870b2920b577908c1fe749a7d/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `1fda1a75f4d830fb615f82bdb07e13aa2c7fc9a2`
+- **PR updated at (UTC):** `2026-11-29T19:08:36Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/1fda1a75f4d830fb615f82bdb07e13aa2c7fc9a2/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46299144888](https://github.com/taku077/c545d-recorder/actions/runs/46299144888) |
-| C545D NTP reference metadata drift and bias diagnostic | in_progress | [#46299142117](https://github.com/taku077/c545d-recorder/actions/runs/46299142117) |
+| C545D active development handoff auto-refresh | in_progress | [#46299204968](https://github.com/taku077/c545d-recorder/actions/runs/46299204968) |
 
 ## Current development findings from the active PR
 
