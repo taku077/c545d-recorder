@@ -178,7 +178,14 @@ try {
   $phase='RTSP_BIND'
   $svrOut=Join-Path $stage 'server.stdout'
   $svrErr=Join-Path $stage 'server.stderr'
-  $server=Start-Process -FilePath $exe -ArgumentList 'server' -PassThru -WorkingDirectory $temp -RedirectStandardOutput $svrOut -RedirectStandardError $svrErr
+  # The original controller sanitizes all C545D_* environment variables.
+  # Restore only the validated test mode for the owned server, never recorder.
+  $delayMode=$prior['C545D_PACED_DELAY_MODE']
+  if($delayMode -cnotmatch '^[01]$'){throw 'PACED_DELAY_MODE'}
+  $env:C545D_PACED_DELAY_MODE=$delayMode
+  try {
+    $server=Start-Process -FilePath $exe -ArgumentList 'server' -PassThru -WorkingDirectory $temp -RedirectStandardOutput $svrOut -RedirectStandardError $svrErr
+  } finally {Remove-Item Env:C545D_PACED_DELAY_MODE -ErrorAction SilentlyContinue}
   $ready='C545D_FINITE_RTSP_SERVER,ready=1,loopback_only=1,port=554,streams=2,video_frames_per_stream=330,pcma_buffers_per_stream=550,real_camera=0'
   for($i=0;$i -lt 160;$i++){
     Start-Sleep -Milliseconds 100
@@ -445,7 +452,6 @@ public static class C545DCompareIO {
       $srvStream=$streamReader.ReadToEnd()
     } finally {$readFd.Dispose()}
   }
-  $delayMode=$env:C545D_PACED_DELAY_MODE
   if($delayMode -cnotmatch '^[01]$'){throw 'PACED_DELAY_MODE'}
   $delays=@([regex]::Matches($srvStream,'(?m)^C545D_PACED_DELAY,mode=([01]),index=(\d+),elapsed_us=(\d+)\r?$'))
   if($delays.Count -lt 20 -or $delays.Count -gt 60){throw 'PACED_DELAY_COVERAGE'}
@@ -608,7 +614,7 @@ public static class C545DCompareIO {
   $known=@('NOT_DISPOSABLE_WINDOWS_CI','UNSAFE_CI_TEMP','REFERENCE_NOT_PINNED',
     'OFFICIAL_SDK_CHANGED','CANDIDATE_CHANGED','SOURCE_MIRROR_REFUSED',
     'OUTPUT_MIRROR_REFUSED','RECORDER_MIRROR_NOT_EXACT','STAGED_EXE_CHANGED',
-    'STAGED_GIO_CHANGED','DUMMY_SECRET_SETUP_FAILED','FINITE_RTSP_COMPILE_FAILED',
+    'STAGED_GIO_CHANGED','DUMMY_SECRET_SETUP_FAILED','FINITE_RTSP_COMPILE_FAILED','PACED_DELAY_MODE','PACED_DELAY_COVERAGE',
     'FINITE_RTSP_NOT_READY','RECORDER_LIVE_GATE_NOT_PASSED','MP4_TOO_SMALL',
     'LIVE_MP4_DISCOVER_FAILED','LIVE_MP4_CAPS_INVALID','LIVE_MP4_DECODE_FAILED','LIVE_MP4_TOPOLOGY_COMPILE_FAILED','LIVE_MP4_TOPOLOGY_FAILED','LIVE_MP4_SOURCE_IDENTITY_FAILED','SYNC_SOURCE_COVERAGE','SYNC_DECODER_COMPILE','SYNC_DECODE_COVERAGE','SYNC_PROVISIONAL_THRESHOLD','SYNC_TRACE_BUILD','SYNC_TRACE_COVERAGE','SYNC_FRAME_TRACE_COVERAGE','SYNC_RTP_TRACE_COVERAGE',
     'ORIGINAL_BYTES_CHANGED','EARLY_STOP_MARKER','Recording graph qualification mismatch','Negotiated codec mismatch','Recorder log bound','Unexpected AppInfo route scans','Recording child not qualified','Recorder exit timeout','STAGED_GLIB_CHANGED')
