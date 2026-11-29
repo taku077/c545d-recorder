@@ -21,7 +21,7 @@ jobs:
       - run: python tests/audit_c545d_robust_mux_resource_log_ci.py --selftest
   actual:
     needs: fixture
-    if: github.event_name == 'workflow_dispatch'
+    # Exact source run has completed successfully; audit on push as well.
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
