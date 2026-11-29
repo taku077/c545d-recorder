@@ -9,6 +9,7 @@
 #include <string.h>
 #define N 90
 #define B 30
+static GstClockTime origin_ns=0;
 typedef struct { GstElement *sink[2]; GstElement *jb[2]; GMutex lock; gboolean failed; guint arm; gint received[2][2],handled[2][2]; } Link;
 static GstClockTime nominal(guint i){return gst_util_uint64_scale(i,GST_SECOND,15);}
 static guint32 ssrc(guint t){return 1234+t;}
@@ -69,7 +70,7 @@ static GstBuffer *rtp(guint t,guint i){
   gst_rtp_buffer_set_payload_type(&r,96);gst_rtp_buffer_set_ssrc(&r,ssrc(t));
   gst_rtp_buffer_set_seq(&r,(guint16)(1000+i));gst_rtp_buffer_set_timestamp(&r,90000+i*6000);
   gst_rtp_buffer_set_marker(&r,TRUE);memset(gst_rtp_buffer_get_payload(&r),0,8);gst_rtp_buffer_unmap(&r);
-  GST_BUFFER_PTS(b)=GST_BUFFER_DTS(b)=nominal(i);GST_BUFFER_DURATION(b)=nominal(i+1)-nominal(i);return b;
+  GST_BUFFER_PTS(b)=GST_BUFFER_DTS(b)=origin_ns+nominal(i);GST_BUFFER_DURATION(b)=nominal(i+1)-nominal(i);return b;
 }
 static GstBuffer *report(guint arm,guint t,guint i){
   GstBuffer *b=gst_rtcp_buffer_new(256);GstRTCPBuffer r=GST_RTCP_BUFFER_INIT;GstRTCPPacket p;
@@ -83,7 +84,7 @@ static GstBuffer *report(guint arm,guint t,guint i){
      gst_rtcp_packet_sdes_add_entry(&p,GST_RTCP_SDES_CNAME,(guint8)strlen(cname),(const guint8*)cname);
   gst_rtcp_buffer_unmap(&r);
   if(!ok||!gst_rtcp_buffer_validate(b)){gst_buffer_unref(b);return NULL;}
-  GST_BUFFER_PTS(b)=GST_BUFFER_DTS(b)=nominal(i);
+  GST_BUFFER_PTS(b)=GST_BUFFER_DTS(b)=origin_ns+nominal(i);
   return b;
 }
 static gboolean run(guint arm,gint64 observed[3][2],gint64 out[3][2]){
@@ -167,8 +168,11 @@ static gboolean run(guint arm,gint64 observed[3][2],gint64 out[3][2]){
   if(rb)gst_object_unref(rb);gst_object_unref(p);g_mutex_clear(&l.lock);
   printf("C545D_RTCP_CALIBRATION_ARM,arm=%u,complete=%d,same_cname=%d\n",arm,ok,arm==1);return ok;
 }
-int main(void){
+int main(int argc,char **argv){
   if(g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||g_strcmp0(g_getenv("RUNNER_OS"),"Windows")||g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted"))return 2;
+  if(argc!=2||(strcmp(argv[1],"0")&&strcmp(argv[1],"100000000")))return 2;
+  origin_ns=g_ascii_strtoull(argv[1],NULL,10);
+  printf("C545D_RTCP_ORIGIN,ns=%llu\n",(unsigned long long)origin_ns);
   gst_init(NULL,NULL);gint64 offset[2][3][2]={0},out[2][3][2]={0};gboolean ok=TRUE;
   for(guint arm=0;arm<2;arm++)if(!run(arm,offset[arm],out[arm]))ok=FALSE;
   gint64 peak=0;
