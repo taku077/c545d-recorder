@@ -1,0 +1,78 @@
+name: C545D dual loaded module identity fixture
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-demand-loaded-modules-fixture-ci.yml'
+      - 'tests/Assert-C545DDemandLoadedModulesCI.ps1'
+      - 'tests/c545d_demand_loaded_modules_fixture_ci.c'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  module-fixture:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Verify actual module paths with controller-owned fixture children
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          . (Resolve-Path tests/Assert-C545DDemandLoadedModulesCI.ps1).Path
+          $bin=Join-Path $env:RUNNER_TEMP ('c545d-module-fixture-'+[guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path (Join-Path $bin 'alternate') -ErrorAction Stop|Out-Null
+          $source=Join-Path $bin 'fixture.c'
+          [IO.File]::WriteAllText($source,'__declspec(dllexport) int fixture(void){return 1;}')
+          $dll=Join-Path $bin 'gio-2.0-0.dll'
+          $exe=Join-Path $bin 'fixture.exe'
+          & cl.exe /nologo /W4 /MD /LD $source "/Fo$bin/dll.obj" "/Fe:$dll" /link "/IMPLIB:$bin/dll.lib"
+          if($LASTEXITCODE -ne 0){throw 'Fixture DLL build failed'}
+          Copy-Item -LiteralPath $dll -Destination (Join-Path $bin 'glib-2.0-0.dll')
+          Copy-Item -LiteralPath $dll -Destination (Join-Path $bin 'alternate/glib-2.0-0.dll')
+          & cl.exe /nologo /W4 /MD /TC tests/c545d_demand_loaded_modules_fixture_ci.c "/Fo$bin/child.obj" "/Fe:$exe"
+          if($LASTEXITCODE -ne 0){throw 'Fixture child build failed'}
+          $hash=(Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash
+          $positive=0;$negative=0
+          foreach($mode in @('correct','alternate')){
+            $out=Join-Path $bin "$mode.stdout"
+            $err=Join-Path $bin "$mode.stderr"
+            $p=Start-Process -FilePath $exe -ArgumentList $mode -WorkingDirectory $bin -RedirectStandardOutput $out -RedirectStandardError $err -PassThru
+            try{
+              $ready=$false
+              for($i=0;$i -lt 100 -and !$p.HasExited;$i++){
+                try{
+                  $ready=@(Get-Content -LiteralPath $out -ErrorAction Stop) -ccontains 'C545D_MODULE_FIXTURE_READY'
+                }catch [IO.IOException]{}
+                if($ready){break}
+                Start-Sleep -Milliseconds 100
+              }
+              if(!$ready){throw 'Fixture child not ready'}
+              if($mode -ceq 'correct'){
+                $rows=@(Assert-C545DDemandLoadedModulesCI -Child $p -ExpectedExecutable $exe -ExpectedBin $bin -GioSha256 $hash -GlibSha256 $hash)
+                if($rows.Count -ne 1 -or $rows[0] -cne 'C545D_DEMAND_LOADED_MODULES_PASS,gio=1,glib=1,exe=1,samples=2,disk_hashes=2,host_tested=0'){throw 'Positive fixture missing'}
+                $positive++
+                foreach($pair in @(@{gio=('0'*64);glib=$hash},@{gio=$hash;glib=('0'*64)})){
+                  $rejected=$false
+                  try{Assert-C545DDemandLoadedModulesCI -Child $p -ExpectedExecutable $exe -ExpectedBin $bin -GioSha256 $pair.gio -GlibSha256 $pair.glib|Out-Null}
+                  catch{if($_.Exception.Message -ceq 'Candidate disk identity mismatch'){$rejected=$true}else{throw}}
+                  if(!$rejected){throw 'Wrong hash accepted'}
+                  $negative++
+                }
+              }else{
+                $rejected=$false
+                try{Assert-C545DDemandLoadedModulesCI -Child $p -ExpectedExecutable $exe -ExpectedBin $bin -GioSha256 $hash -GlibSha256 $hash|Out-Null}
+                catch{if($_.Exception.Message -ceq 'Loaded candidate path mismatch'){$rejected=$true}else{throw}}
+                if(!$rejected){throw 'Alternate path accepted'}
+                $negative++
+              }
+            }finally{
+              if(!$p.HasExited){$p.Kill();[void]$p.WaitForExit(5000)}
+              $p.Dispose()
+            }
+          }
+          if($positive -ne 1 -or $negative -ne 3){throw 'Fixture coverage'}
+          Write-Host 'C545D_DEMAND_LOADED_MODULES_FIXTURE_PASS,positive=1,negative=3,alternate_same_hash=1,fixture_dlls_only=1,real_recorder=0,release_HOLD=1'
