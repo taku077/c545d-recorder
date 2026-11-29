@@ -308,6 +308,18 @@ jobs:
           if((Get-FileHash $gio).Hash -cne $env:C545D_BUILD_GIO_HASH -or
              (Get-FileHash $glib).Hash -cne $env:C545D_BUILD_GLIB_HASH){throw 'Candidate identity changed during GUI test'}
           Write-Host 'C545D_DUAL_RECORDER_GUI_SAME_BUILD_PASS,source_identity=1,gui_worker_ctrlc=1,real_tapo=0,release_HOLD=1'
+      - name: Qualify unauthorized finite EOF reconnect before independent timing gate
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $dir=(Resolve-Path artifacts/overlay-combo).Path
+          $gio=Join-Path $dir 'gio-2.0-0.dll'
+          $glib=Join-Path $dir 'glib-2.0-0.dll'
+          if((Get-FileHash $gio).Hash -cne $env:C545D_BUILD_GIO_HASH -or
+             (Get-FileHash $glib).Hash -cne $env:C545D_BUILD_GLIB_HASH){throw 'Same-build identity changed before reconnect'}
+          & tests/Assert-C545DDemandDualReconnectEOF_CI.ps1 -SdkRoot $env:C545D_SDK_ROOT -CandidateDll $gio -CandidateGlib $glib -ExpectedGioSha256 $env:C545D_BUILD_GIO_HASH -ExpectedGlibSha256 $env:C545D_BUILD_GLIB_HASH -WatchDll (Resolve-Path artifacts/c545d_dedicated_watch.dll).Path -ReferenceManifest (Resolve-Path docs/CORE_GIO_SDK_1288_REFERENCE.json).Path
+          if((Get-FileHash $gio).Hash -cne $env:C545D_BUILD_GIO_HASH -or
+             (Get-FileHash $glib).Hash -cne $env:C545D_BUILD_GLIB_HASH){throw 'Candidate identity changed during reconnect test'}
       - name: Measure exact recorder output timing with calibrated shared-clock RTSP source
         shell: pwsh
         run: |
