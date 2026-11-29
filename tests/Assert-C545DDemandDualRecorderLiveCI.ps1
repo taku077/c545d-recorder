@@ -247,7 +247,7 @@ try {
   Write-Output 'C545D_DEMAND_RECORDER_MODULE_PATH,child_reset=1,parent_restored=1,source_unchanged=1'
   $expectedExe=Join-Path $bin 'gst-launch-1.0.exe'
   $timer=[Diagnostics.Stopwatch]::StartNew()
-  $polls=0;$childSeen=0;$exeSeen=0;$graphSeen=0;$mountsSeen=0
+  $polls=0;$childSeen=0;$exeSeen=0;$graphSeen=0;$mountsSeen=0;$mountReadOk=0;$mountReadIo=0
   while(!$recordProcess.HasExited -and $timer.Elapsed.TotalSeconds -lt 85){
     # Direct children only; the actual pipeline includes splitmuxsink and
     # both stream inputs. Never emit command lines (even synthetic ones).
@@ -269,7 +269,16 @@ try {
       if([math]::Abs(($recordChild.StartTime-$recordCandidates[0].CreationDate).TotalSeconds) -gt 1){throw 'Recording child creation mismatch'}
       # RTSP media creation demonstrates this is the live recording stage.
       $readyText=''
-      try{$readyText=[IO.File]::ReadAllText($svrOut)}catch [IO.IOException]{}
+       # Redirected server stdout is still held open by the writer. Match
+       # the already working watchdog's shared-read contract.
+       try {
+         $liveFd=[IO.File]::Open($svrOut,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite)
+         try {
+           $liveReader=[IO.StreamReader]::new($liveFd)
+           $readyText=$liveReader.ReadToEnd()
+           $mountReadOk++
+         } finally {$liveFd.Dispose()}
+       } catch [IO.IOException] {$mountReadIo++}
       if($readyText.Contains('C545D_FINITE_RTSP_MEDIA_CONFIGURED,stream=stream1,real_camera=0') -and
          $readyText.Contains('C545D_FINITE_RTSP_MEDIA_CONFIGURED,stream=stream6,real_camera=0')){
         $mountsSeen=1
@@ -313,6 +322,7 @@ try {
   $wide=[int]$srvText.Contains('C545D_FINITE_RTSP_MEDIA_CONFIGURED,stream=stream1,real_camera=0')
   $tele=[int]$srvText.Contains('C545D_FINITE_RTSP_MEDIA_CONFIGURED,stream=stream6,real_camera=0')
   Write-Output "C545D_DEMAND_RECORDER_STARTUP,exit=$recordExit,polls=$polls,runtime=$runtime,decoder=$decoder,audio=$audio,launch=$launch,child=$childSeen,exe=$exeSeen,graph=$graphSeen,mounts_observed=$mountsSeen,wide=$wide,tele=$tele,modules=$moduleVerified,missing_elements=$missing,decoder_fail=$decoderFail,audio_fail=$audioFail,settings_fail=$settingsFail,loader_fail=$loaderFail"
+  Write-Output "C545D_DEMAND_RECORDER_MOUNT_READ,ok=$mountReadOk,io=$mountReadIo,observed=$mountsSeen"
   if($moduleVerified -ne 1){throw 'Recording child not qualified'}
   # The demand flag is inherited from the controller, not observed inside
   # the child. Zero route scans is a separate behavioral gate.
