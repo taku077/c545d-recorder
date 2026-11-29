@@ -269,6 +269,9 @@ try {
   $phase='RTSP_BIND'
   $svrOut=Join-Path $stage 'server.stdout'
   $svrErr=Join-Path $stage 'server.stderr'
+  # Conservative lower bound on possible source age: start timer BEFORE
+  # server launch, not at first observed mount. Both tracks nominally 60s.
+  $sourceAge=[Diagnostics.Stopwatch]::StartNew()
   $server=Start-Process -FilePath $exe -ArgumentList 'server' -PassThru -WorkingDirectory $temp -RedirectStandardOutput $svrOut -RedirectStandardError $svrErr
   $rtspReadyLine='C545D_FINITE_RTSP_SERVER,ready=1,loopback_only=1,port=554,streams=2,video_frames_per_stream=900,pcma_buffers_per_stream=1500,real_camera=0'
   for($i=0;$i -lt 160;$i++){
@@ -478,6 +481,8 @@ try {
   if($worker.HasExited){throw 'WORKER_EXITED_BEFORE_CTRL_C'}
   $phase='GUI_CTRL_C_SIGNAL'
   $signalScript=(Resolve-Path -LiteralPath 'tools/Send-C545DPrivateConsoleStopCI.ps1').Path
+  if($server.HasExited -or $sourceAge.ElapsedMilliseconds -ge 55000){throw 'DUAL_GUI_SOURCE_WINDOW_EXPIRED'}
+  $signalSourceAge=[long]$sourceAge.ElapsedMilliseconds
   $ctrlCStopwatch=[Diagnostics.Stopwatch]::StartNew()
   $signalRows=@(& $ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $signalScript -StageRoot $stage -WorkerPid $worker.Id -SessionId $session 2>$null)
   $signalOk='C545D_CI_GUI_CTRL_SIGNAL_PASS,stop_marker=1,console_owned=1,gst_launch_owned=1,ctrl_c_sent=1,real_camera=0'
@@ -493,11 +498,15 @@ try {
   Write-Output "C545D_GUI_STOP_LATENCY_STAGE,elapsed_ms=$stopLatencyMs,bounded_20s=1,real_camera=0"
   $recordExit=$worker.ExitCode
   $workerExited=1
+  $exitBits=[BitConverter]::ToUInt32([BitConverter]::GetBytes([int]$recordExit),0)
+  Write-Output ('C545D_DUAL_GUI_EXIT,signed='+$recordExit+',hex='+$exitBits.ToString('X8'))
+  $finishSourceAge=[long]$sourceAge.ElapsedMilliseconds
+  Write-Output "C545D_DUAL_GUI_SOURCE_WINDOW,signal_ms=$signalSourceAge,finish_ms=$finishSourceAge,nominal_source_ms=60000"
+  if($server.HasExited -or $finishSourceAge -ge 59000){throw 'DUAL_GUI_SOURCE_WINDOW_EXPIRED'}
   $transcripts=@(Get-ChildItem -LiteralPath (Join-Path $config 'Logs') -Filter 'Recording_*.txt' -File -ErrorAction SilentlyContinue)
   if($transcripts.Count -ne 1){throw 'GUI_TRANSCRIPT_NOT_UNIQUE'}
   $text=[IO.File]::ReadAllText($transcripts[0].FullName)
-  $exitBits=[BitConverter]::ToUInt32([BitConverter]::GetBytes([int]$recordExit),0)
-  Write-Output ('C545D_DUAL_GUI_EXIT,signed='+$recordExit+',hex='+$exitBits.ToString('X8'))
+
   $routeScans=[regex]::Matches($text,'C545D_ROUTE_SCAN,').Count
   if($dualVerified -ne 1 -or $routeScans -ne 0 -or
      $text -notmatch '(?m)^Decoder: avdec_h264\s*$' -or
@@ -667,7 +676,7 @@ try {
     'LIVE_NAMER_REQUIRES_CI_SPLIT','LIVE_NAMER_MARKER_COLLISION',
     'LIVE_NAMER_OUTPUT_MISSING','LIVE_NAMER_NOT_READY','LIVE_NAMER_EARLY_EXIT',
     'LIVE_NAMER_NOT_DURING_RECORDING','LIVE_NAMER_NOT_FULLY_DRAINED',
-    'LIVE_NAMER_LOG_MISSING','LIVE_NAMER_LOG_SEQUENCE','LIVE_NAMER_SHUTDOWN_FAILED','DUAL_EXACT_ONLY','STAGED_GLIB_CHANGED','DUAL_GUI_MODULE_GATE','DUAL_GUI_ENV_GATE')
+    'LIVE_NAMER_LOG_MISSING','LIVE_NAMER_LOG_SEQUENCE','LIVE_NAMER_SHUTDOWN_FAILED','DUAL_EXACT_ONLY','STAGED_GLIB_CHANGED','DUAL_GUI_MODULE_GATE','DUAL_GUI_ENV_GATE','DUAL_GUI_SOURCE_WINDOW_EXPIRED')
   $reason=if($_.Exception.Message -in $known){$_.Exception.Message}else{'BLOCKED'}
   Write-Output "C545D_GUI_WORKER_RTSP_FAIL,phase=$phase,reason=$reason,real_camera=0,host_modified=0"
   throw 'SANITIZED_CI_LOOPBACK_RECORD_TEST_FAILED'
