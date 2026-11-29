@@ -1,0 +1,94 @@
+name: C545D AAC private edit list experiment
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-aac-edit-experiment-ci.yml'
+      - 'tests/c545d_aac_edit_decode_ci.c'
+      - 'tests/check_c545d_aac_edit_experiment_ci.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  aac-edit-experiment:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Test sample-accurate edit list compensation
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'
+          $sdk=Join-Path $env:RUNNER_TEMP 'gst-1.28.8'
+          $installer=Join-Path $env:RUNNER_TEMP 'sdk.exe'
+          Invoke-WebRequest 'https://gstreamer.freedesktop.org/data/pkg/windows/1.28.8/msvc/gstreamer-1.0-msvc-x86_64-1.28.8.exe' -OutFile $installer -TimeoutSec 180
+          if((Get-Item $installer).Length -lt 15000000){throw 'SDK download truncated'}
+          $p=Start-Process $installer -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/TYPE=devel',"/DIR=$sdk") -PassThru -Wait
+          if($p.ExitCode -ne 0){throw 'SDK install failed'}
+          $refHash=(Get-FileHash "$sdk/bin/gio-2.0-0.dll" -Algorithm SHA256).Hash
+          $reference=Get-Content docs/CORE_GIO_SDK_1288_REFERENCE.json -Raw|ConvertFrom-Json
+          if($refHash -ne 'A875107C180FB248236D1E96E14F362F117124DF2FEE1237FA2142B7B363941B'){throw 'SDK GIO provenance mismatch'}
+          foreach($entry in $reference.dll_sha256.PSObject.Properties){
+            if((Get-FileHash (Join-Path "$sdk/bin" $entry.Name) -Algorithm SHA256).Hash -ne $entry.Value){throw 'SDK dependency provenance mismatch'}
+          }
+          $env:LIB="$sdk/lib;$env:LIB"; $env:INCLUDE="$sdk/include;$env:INCLUDE"
+          $env:PKG_CONFIG_PATH="$sdk/lib/pkgconfig;$env:PKG_CONFIG_PATH"
+          $env:CMAKE_PREFIX_PATH="$sdk;$env:CMAKE_PREFIX_PATH"
+          $env:PATH="$sdk/bin;$env:PATH"
+          foreach($key in @('GST_TRACERS','GST_DEBUG','GST_PLUGIN_PATH','GST_PLUGIN_PATH_1_0','GST_PLUGIN_SYSTEM_PATH')){Remove-Item "Env:$key" -ErrorAction SilentlyContinue}
+          $env:GST_REGISTRY=Join-Path $env:RUNNER_TEMP ('identity-registry-'+[guid]::NewGuid().ToString('N')+'.bin')
+          $env:GST_PLUGIN_SCANNER=Join-Path $sdk 'libexec/gstreamer-1.0/gst-plugin-scanner.exe'
+          $env:GST_PLUGIN_SYSTEM_PATH_1_0=Join-Path $sdk 'lib/gstreamer-1.0'
+          $root=(Resolve-Path $env:RUNNER_TEMP).Path
+          $exe=Join-Path $root ('aac-calibration-'+[guid]::NewGuid().ToString('N')+'.exe')
+          & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_aac_timing_calibration_ci.c "/Fe:$exe" /link "/LIBPATH:$sdk/lib" gstaudio-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+          if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $exe)){throw 'Calibration build'}
+          $editExe=Join-Path $root ('aac-edit-decode-'+[guid]::NewGuid().ToString('N')+'.exe')
+          & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_aac_edit_decode_ci.c "/Fe:$editExe" /link "/LIBPATH:$sdk/lib" gstaudio-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+          if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $editExe)){throw 'Edit decoder build'}
+          $fail=0;$qualified=0
+          foreach($mode in @(0,1)){
+            $stage=Join-Path $root ('c545d-aac-calibration-'+[guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $stage | Out-Null
+            [IO.File]::WriteAllText((Join-Path $stage '.c545d-ci-owned'),'CI_AAC_CALIBRATION_ONLY')
+            Write-Output "C545D_AAC_CALIBRATION_ARM,video=$mode"
+            try{
+              Push-Location -LiteralPath $stage
+              try{
+                & $exe $mode
+                if($LASTEXITCODE -ne 0){throw 'Native calibration failed'}
+              }finally{Pop-Location}
+              python tests/check_c545d_aac_edit_experiment_ci.py $stage $mode
+              if($LASTEXITCODE -ne 0){throw 'Private edit experiment failed'}
+              Push-Location -LiteralPath $stage
+              try{
+                $rows=@(& $editExe)
+                $rc=$LASTEXITCODE
+                $rows|Write-Output
+                if($rc -ne 0){throw 'Edited MP4 decode failed'}
+                $markers=@($rows|Where-Object {$_ -cmatch '^C545D_AAC_EDIT_RESULT,index=[012],delta_ns=-?\d+,delta_samples=-?\d+$'})
+                if($markers.Count -ne 3 -or @($rows|Where-Object {$_ -cmatch '^C545D_AAC_EDIT_CAPTURE,markers=3,samples=\d+,qualification_not_implied=1$'}).Count -ne 1){throw 'Edit measurement coverage'}
+                $ok=1;$idx=0
+                foreach($line in $markers){
+                  if($line -cnotmatch '^C545D_AAC_EDIT_RESULT,index=([012]),delta_ns=(-?\d+),delta_samples=(-?\d+)$' -or [int]$Matches[1] -ne $idx){throw 'Edit index'}
+                  if([math]::Abs([long]$Matches[2]) -gt 20834 -or [math]::Abs([long]$Matches[3]) -gt 1){$ok=0}
+                  $idx++
+                }
+                if($rows -cnotcontains 'C545D_AAC_EDIT_CAPTURE,markers=3,samples=576000,qualification_not_implied=1'){$ok=0}
+                $qualified+=$ok
+                Write-Output "C545D_AAC_EDIT_QUALIFICATION,video=$mode,sample_accurate=$ok"
+              }finally{Pop-Location}
+            }catch{
+              $fail++
+              Write-Output "C545D_AAC_EDIT_ARM_FAIL,video=$mode"
+            }finally{
+              if([IO.File]::ReadAllText((Join-Path $stage '.c545d-ci-owned')) -cne 'CI_AAC_CALIBRATION_ONLY'){throw 'Stage ownership'}
+              Remove-Item -LiteralPath $stage -Recurse -Force
+            }
+          }
+          if($fail){throw 'Incomplete AAC calibration'}
+          Write-Output "C545D_AAC_EDIT_SUMMARY,arms=2,qualified=$qualified,production_sync_proven=0,release_HOLD=1"
+          if($qualified -ne 2){throw 'Sample-accurate edit qualification failed'}
