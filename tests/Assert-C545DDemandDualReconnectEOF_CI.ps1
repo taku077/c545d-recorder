@@ -29,7 +29,7 @@ $pin=@{
 }
 $candidateSha=$ExpectedGioSha256.ToUpperInvariant()
 $coreSha=$ExpectedGlibSha256.ToUpperInvariant()
-$recordProcess=$null;$recordChild=$null;$firstChild=$null;$firstFile=$null;$firstHash=$null;$moduleVerified=0
+$recordProcess=$null;$recordChild=$null;$firstChild=$null;$firstFile=$null;$firstHash=$null;$firstExitTime=$null;$firstExitCode=$null;$moduleVerified=0
 . (Join-Path $PSScriptRoot 'Assert-C545DDemandLoadedModulesCI.ps1')
 $stage=$null;$server=$null;$stopJob=$null;$owned=$false
 $phase='PREP';$serverReady=$false;$recordExit=259;$filesCount=0
@@ -210,6 +210,14 @@ try {
   while(!$recordProcess.HasExited -and $timer.Elapsed.TotalSeconds -lt 115){
     if(Test-Path -LiteralPath $stop){throw 'EARLY_STOP_MARKER'}
     if($firstChild -and $firstChild.HasExited -and !$firstHash){
+      # Keep the Process-owned native handle open until Dispose in finally.
+      # Snapshot exact exit time/code immediately after observing termination.
+      try {
+        $firstExitTime=$firstChild.ExitTime
+        $firstExitCode=$firstChild.ExitCode
+      } catch {throw 'RECONNECT_EXIT_TIME_UNAVAILABLE'}
+      if($firstExitCode -ne 0){throw 'RECONNECT_FIRST_EXIT_NONZERO'}
+      Write-Output 'C545D_RECONNECT_FIRST_EXIT_CAPTURE,exit_time=1,exit_code=0'
       $firstFiles=@(Get-ChildItem -LiteralPath (Join-Path $stage 'private-output') -Filter '*.mp4' -File)
       if($firstFiles.Count -ne 1 -or $firstFiles[0].Length -lt 30000){throw 'RECONNECT_FIRST_MP4'}
       $firstFile=$firstFiles[0].FullName
@@ -259,12 +267,20 @@ try {
         $moduleVerified++
         Write-Output $verified[0]
         if(!$firstChild){
+          # GetProcessById does not necessarily retain a native process
+          # handle. Acquire it while alive; Process owns it until disposal.
+          if($recordChild.HasExited){throw 'RECONNECT_FIRST_HANDLE'}
+          try {
+            $held=$recordChild.SafeHandle
+            if($held.IsInvalid -or $held.IsClosed){throw 'Invalid handle'}
+          } catch {throw 'RECONNECT_FIRST_HANDLE'}
           $firstChild=$recordChild;$recordChild=$null
           Write-Output 'C545D_RECONNECT_FIRST_CHILD_PASS,loaded_dual=1,stop_marker=0'
           continue
         }
         if(!$firstChild.HasExited -or !$firstHash){throw 'RECONNECT_FIRST_MP4'}
-        $backoffMs=[long]($recordChild.StartTime-$firstChild.ExitTime).TotalMilliseconds
+        if($null -eq $firstExitTime -or $firstExitCode -ne 0){throw 'RECONNECT_EXIT_TIME_UNAVAILABLE'}
+        $backoffMs=[long]($recordChild.StartTime-$firstExitTime).TotalMilliseconds
         if($backoffMs -lt 19000 -or $backoffMs -gt 35000){throw 'RECONNECT_BACKOFF'}
         if($recordChild.HasExited -or (Test-Path -LiteralPath $stop)){throw 'RECONNECT_SECOND_CHILD'}
         Write-Output "C545D_RECONNECT_SECOND_CHILD_PASS,loaded_dual=1,distinct_child=1,wide_mounts=$wideCount,tele_mounts=$teleCount,backoff_ms=$backoffMs"
@@ -416,7 +432,7 @@ try {
     'STAGED_GIO_CHANGED','DUMMY_SECRET_SETUP_FAILED','FINITE_RTSP_COMPILE_FAILED',
     'FINITE_RTSP_NOT_READY','RECORDER_LIVE_GATE_NOT_PASSED','MP4_TOO_SMALL',
     'LIVE_MP4_DISCOVER_FAILED','LIVE_MP4_CAPS_INVALID','LIVE_MP4_DECODE_FAILED','LIVE_MP4_TOPOLOGY_COMPILE_FAILED','LIVE_MP4_TOPOLOGY_FAILED','LIVE_MP4_SOURCE_IDENTITY_FAILED',
-    'ORIGINAL_BYTES_CHANGED','EARLY_STOP_MARKER','Recording graph qualification mismatch','Negotiated codec mismatch','Recorder log bound','Unexpected AppInfo route scans','Recording child not qualified','Recorder exit timeout','STAGED_GLIB_CHANGED','RECONNECT_FIRST_MP4','RECONNECT_BACKOFF','RECONNECT_SECOND_CHILD','RECONNECT_MP4_COVERAGE')
+    'ORIGINAL_BYTES_CHANGED','EARLY_STOP_MARKER','Recording graph qualification mismatch','Negotiated codec mismatch','Recorder log bound','Unexpected AppInfo route scans','Recording child not qualified','Recorder exit timeout','STAGED_GLIB_CHANGED','RECONNECT_FIRST_MP4','RECONNECT_BACKOFF','RECONNECT_SECOND_CHILD','RECONNECT_MP4_COVERAGE','RECONNECT_FIRST_HANDLE','RECONNECT_EXIT_TIME_UNAVAILABLE','RECONNECT_FIRST_EXIT_NONZERO')
   $reason=if($_.Exception.Message -in $known){$_.Exception.Message}else{'BLOCKED'}
   # Numeric source line and bounded exception class only; no raw error text.
   $errorLine=[int]$_.InvocationInfo.ScriptLineNumber
