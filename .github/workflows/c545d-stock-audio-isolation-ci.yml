@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/c545d-stock-audio-isolation-ci.yml'
       - 'tests/Measure-C545DStockAudioIsolationCI.ps1'
+      - 'tests/check_c545d_pcm_health_ci.py'
       - 'tests/c545d_sync_audio_sr_trace_ci.c'
       - 'tests/check_c545d_frame_identity_trace_ci.py'
       - 'tests/check_c545d_jitter_stage_trace_ci.py'
@@ -57,6 +58,8 @@ jobs:
           $tokens=$null;$errors=$null
           [void][Management.Automation.Language.Parser]::ParseFile((Resolve-Path tests/Measure-C545DStockAudioIsolationCI.ps1).Path,[ref]$tokens,[ref]$errors)
           if(@($errors).Count){throw 'Dual robust controller syntax'}
+          python tests/check_c545d_pcm_health_ci.py --selftest
+          if($LASTEXITCODE -ne 0){throw 'PCM health selftest failed'}
           python tests/test_c545d_audio_rtp_trace_ci.py
           if($LASTEXITCODE -ne 0){throw 'Audio RTP parser selftest failed'}
           python tests/check_c545d_audio_sync_trace_ci.py --selftest

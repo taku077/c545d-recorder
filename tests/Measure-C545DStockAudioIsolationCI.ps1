@@ -386,7 +386,12 @@ public static class C545DCompareIO {
   $srRows|Where-Object {$_ -cmatch '^C545D_SR_(OTHER,track=[01],rtp_info=\d+,inband=\d+,unknown=\d+|PACKET_HISTORY,track=[01],joined=\d+,input_min_ns=-?\d+,input_max_ns=-?\d+,residual_min_ns=-?\d+,residual_max_ns=-?\d+|WIRE_DELTA,track=[01],index=\d+,sr_rtp_delta=-?\d+,sr_ntp_delta_ns=-?\d+,sender_mapping_delta_ns=-?\d+)$'}|Write-Output
   Write-Output "C545D_SR_STATUS,complete=$([int]($srRc -eq 0))"
   # Each arm intentionally observes only one extra endpoint. No joint audit claim.
-  $sourceRows=[IO.File]::ReadAllText($svrOut)
+  # RTSP server is still alive and owns its stdout redirection.
+  $fd=[IO.File]::Open($svrOut,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite)
+  try{
+    $reader=[IO.StreamReader]::new($fd)
+    $sourceRows=$reader.ReadToEnd()
+  }finally{$fd.Dispose()}
   $receiverRows=[IO.File]::ReadAllText($privateOut)
   $launchMarker='GStreamer launching (EOS enabled); attempt='
   $splitAt=$receiverRows.IndexOf($launchMarker,[StringComparison]::Ordinal)
@@ -406,6 +411,11 @@ public static class C545DCompareIO {
     Write-Output "C545D_AUDIO_ISOLATION_PCM,arm=$TraceArm,stage=$stageName,rows=$($hits.Count),keys=$($groups.Count),duplicate_keys=$($duplicates.Count),max_repeats=$maxRepeat"
   }
   if($observedSource -ne [int]($TraceArm -eq 1) -or $observedReceiver -ne [int]($TraceArm -eq 2)){throw 'AUDIO_ISOLATION_LOG'}
+  $health=@(& python tests/check_c545d_pcm_health_ci.py $stage $privateOut 2>&1)
+  $healthRc=$LASTEXITCODE
+  $health|Where-Object {$_ -cmatch '^C545D_PCM_HEALTH(,stage=(pcma_out|resample_in|resample_out|aac_in),rows=\d+,pts_keys=\d+,duplicate_keys=\d+,max_repeat=\d+,running_backward=\d+,running_equal=\d+,gap_min_ns=-?\d+,gap_max_ns=-?\d+,rate_count=\d+,samples=\d+,markers=\d+|_SUMMARY,invalid=\d+,qualification_not_implied=1|_FAIL)$'}|Write-Output
+  Write-Output "C545D_PCM_HEALTH_STATUS,arm=$TraceArm,complete=$([int]($healthRc -eq 0))"
+  if($healthRc -ne 0){throw 'AUDIO_ISOLATION_LOG'}
 
 
   $phase='AV_TRACE'
