@@ -1,0 +1,43 @@
+name: C545D matched sync matrix syntax preflight
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-matched-sync-preflight-ci.yml'
+      - 'tests/Measure-C545DMatchedSyncArmCI.ps1'
+      - 'tests/Measure-C545DMatchedSyncMatrixCI.ps1'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  syntax:
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parse both matched measurement scripts in both PowerShell editions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $check=@'
+          param([string]$Target)
+          $ErrorActionPreference='Stop'
+          $t=$null;$e=$null
+          $ast=[Management.Automation.Language.Parser]::ParseFile($Target,[ref]$t,[ref]$e)
+          if(@($e).Count){throw 'Matched sync syntax'}
+          $required=@('SdkRoot','CandidateDll','CandidateGlib','ExpectedGioSha256','ExpectedGlibSha256','WatchDll','ReferenceManifest')
+          if($Target.EndsWith('ArmCI.ps1')){$required+='Arm'}
+          foreach($name in $required){
+            if(@($ast.ParamBlock.Parameters|Where-Object {$_.Name.VariablePath.UserPath -ceq $name}).Count -ne 1){throw 'Required parameter missing'}
+          }
+          Write-Output 'C545D_MATCHED_SYNC_PREFLIGHT_PASS,syntax=1,recording=0'
+          '@
+          $script=Join-Path $env:RUNNER_TEMP 'matched-sync-parse.ps1'
+          Set-Content -LiteralPath $script -Value $check -Encoding UTF8
+          $ps=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+          foreach($file in @('tests/Measure-C545DMatchedSyncArmCI.ps1','tests/Measure-C545DMatchedSyncMatrixCI.ps1')){
+            $target=(Resolve-Path $file).Path
+            & $script -Target $target
+            & $ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script -Target $target
+            if($LASTEXITCODE -ne 0){throw 'WinPS preflight'}
+          }
