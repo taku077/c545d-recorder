@@ -30,7 +30,7 @@ $keys+=@('C545D_EXPECTED_GIO_DLL','C545D_EXPECTED_GLIB_DLL','C545D_CI_DEFER_APPI
 $keys=@($keys|Sort-Object -Unique)
 $saved=@{}
 foreach($key in $keys){$saved[$key]=[Environment]::GetEnvironmentVariable($key,'Process')}
-$server=$null;$child=$null;$arms=@()
+$server=$null;$child=$null;$arms=@();$failures=0
 function Wait-Ready([Diagnostics.Process]$p,[string]$log){
   $clock=[Diagnostics.Stopwatch]::StartNew()
   while($clock.ElapsedMilliseconds -lt 20000 -and !$p.HasExited){
@@ -97,6 +97,7 @@ try{
       }
       $safe=@($rows|Where-Object {$_ -match '^C545D_(DEFER_RECORD_|ROUTE_SCAN,)'})
       foreach($line in $safe){
+        if($line -cmatch '^C545D_DEFER_RECORD_(STOP,stage=(send_begin|deadline|bus_eos)|STOP,stage=send_return,accepted=[01]|BUS_ERROR,domain=[0-5],code=\d+,source=\d+,cycles=\d+)$'){Write-Host $line;continue}
         if($line -cnotmatch '^C545D_(DEFER_RECORD_(IDENTITY,gio=1,glib=1|WORK_BEGIN|RESOURCE,index=\d+,private=\d+,handles=\d+,cpu100ns=\d+,qpc=\d+,freq=\d+|DONE,cycles=\d+,closed=\d+,eos=[01],failed=[01],cleanup=1,rc=\d+)|ROUTE_SCAN,seen=\d+,original=\d+,success=\d+,fallback=\d+,match=\d+,mismatch=\d+,parse_ok=\d+,parse_fail=\d+,callbacks=\d+,result=[01])$'){throw 'Malformed recording evidence'}
         Write-Host $line
       }
@@ -148,13 +149,30 @@ try{
       $arms+=@{defer=$defer;mode=$mode;scans=$scans;workScans=$workScans;private=$dp;handles=$dh;cpu=$dc;elapsed=$elapsed}
       Write-Host "C545D_DEFER_RECORD_ARM,defer=$defer,mode=$mode,scans=$scans,work_scans=$workScans,segments=$($clips.Count),duration=$([math]::Round($seconds,3)),private_delta=$dp,handles_delta=$dh,cpu100ns_delta=$dc,elapsed=$elapsed,eos_private=$($v9.private)"
       foreach($clip in $clips){Remove-Item -LiteralPath $clip.FullName -Force}
+    }catch{
+      $failures++
+      $category=0
+      switch -Exact ($_.Exception.Message){
+        'Recording EOS/identity gate' {$category=1}
+        'Recording client timeout' {$category=2}
+        'Fragment coverage' {$category=3}
+        'Fragment decode failed' {$category=4}
+        'Fragment caps mismatch' {$category=5}
+        'Aggregate duration out of range' {$category=6}
+        'Stock loopback server not ready' {$category=7}
+      }
+      Write-Host "C545D_DEFER_RECORD_ARM_FAILURE,defer=$defer,mode=$mode,category=$category"
+      # Preserve other independent arms; final qualification remains fail-closed.
     }finally{
       try{Stop-Owned $child}finally{$child=$null;Stop-Owned $server;$server=$null}
     }
   }
   $final=@($tracked|ForEach-Object {(Get-FileHash -LiteralPath $_).Hash})
   if(($hashes -join ':') -cne ($final -join ':')){throw 'Candidate file hash changed'}
-  if($arms.Count -ne 4){throw 'Missing 2x2 arm'}
+  if($failures -ne 0 -or $arms.Count -ne 4){
+    Write-Host "C545D_DEFER_RECORD_INCOMPLETE,passed=$($arms.Count),failed=$failures"
+    throw 'Incomplete 2x2 comparison; inspect numeric arm diagnostics'
+  }
   $e0=$arms[0];$e1=$arms[1];$d1=$arms[2];$d0=$arms[3]
   if($e0.scans -lt 1 -or $e1.workScans -lt 1){throw 'Eager startup/churn positive control absent'}
   if($d0.scans -ne 0 -or $d1.scans -ne 0){throw 'Deferred parser activity observed'}
