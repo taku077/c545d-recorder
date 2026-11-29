@@ -11,7 +11,8 @@
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| Same-SHA CI not found | unknown | - |
+| C545D active development handoff auto-refresh | in_progress | [#46240338958](https://github.com/taku077/c545d-recorder/actions/runs/46240338958) |
+| C545D AppInfo demand real RTSP recording resource comparison | queued | [#46240337261](https://github.com/taku077/c545d-recorder/actions/runs/46240337261) |
 
 ## Current development findings from the active PR
 
