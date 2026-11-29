@@ -7,8 +7,10 @@ param(
   [Parameter(Mandatory=$true)][string]$WatchDll,
   [switch]$Residual,
   [switch]$Lifecycle,
-  [switch]$Continuous
+  [switch]$Continuous,
+  [switch]$Endurance
 )
+if($Endurance -and (!$Residual -or $Continuous -or $Lifecycle)){throw 'Endurance requires Residual only'}
 if($Continuous -and (!$Residual -or $Lifecycle)){throw 'Continuous requires Residual without Lifecycle'}
 if($Lifecycle -and !$Residual){throw 'Lifecycle requires Residual'}
 $ErrorActionPreference='Stop'
@@ -72,6 +74,7 @@ try{
   $env:GST_PLUGIN_SYSTEM_PATH_1_0=Join-Path $sdk 'lib/gstreamer-1.0'
   $schedule=@("0-control","0-churn","1-churn","1-control")
   if($Residual){$schedule=@("1-control-queue","1-control-trace")}
+  if($Endurance){$schedule=@("1-control-queue")}
   foreach($arm in $schedule){
     $parts=$arm.Split('-')
     $defer=[int]$parts[0];$mode=$parts[1]
@@ -102,6 +105,7 @@ try{
       if($Residual){
         $env:C545D_CI_RECORD_RESIDUAL=$diagnostic
         if($Continuous){$env:C545D_CI_RECORD_CONTINUOUS='1'}
+        if($Endurance){$env:C545D_CI_RECORD_CONTINUOUS='2'}
         if($diagnostic -ceq 'trace'){$env:GST_TRACERS='leaks(log-leaks-on-deinit=false)'}
         Write-Host "C545D_RESIDUAL_ARM_BEGIN,mode=$diagnostic"
       }
@@ -112,6 +116,7 @@ try{
       $timeout=85000
       if($Lifecycle){$timeout=255000}
       if($Continuous){$timeout=220000}
+      if($Endurance){$timeout=650000}
       if(!$child.WaitForExit($timeout)){throw 'Recording client timeout'}
       $code=$child.ExitCode
       $rows=@()
@@ -136,6 +141,11 @@ try{
       foreach($batch in $batches){
       $rows=$batch.rows;$work=$batch.work
       if($Lifecycle){Write-Host "C545D_LIFECYCLE_AUDIT_BEGIN,mode=$diagnostic,epoch=$($batch.epoch)"}
+      $enduranceConfig=@($rows|Where-Object {$_.StartsWith('C545D_ENDURANCE_CONFIG,')})
+      if($Endurance){
+        if($enduranceConfig.Count -ne 1 -or $enduranceConfig[0] -cne 'C545D_ENDURANCE_CONFIG,cycles=8,interval_ms=60000,split_ns=60000000000'){throw 'Endurance config gate'}
+        Write-Host $enduranceConfig[0]
+      }elseif($enduranceConfig.Count){throw 'Unexpected endurance mode'}
       $config=@($rows|Where-Object {$_.StartsWith('C545D_CONTINUOUS_CONFIG,')})
       if($Continuous){
         if($config.Count -ne 1 -or $config[0] -cne 'C545D_CONTINUOUS_CONFIG,cycles=8,interval_ms=15000,split_ns=20000000000'){throw 'Continuous config gate'}
@@ -252,6 +262,7 @@ try{
       $closed=[int]([regex]::Match($done[0],',closed=(\d+),').Groups[1].Value)
       $minClips=3;$maxDuration=9;$minSeconds=15;$maxSeconds=30;$decodeTimeout=30000
       if($Continuous){$minClips=6;$maxDuration=25;$minSeconds=125;$maxSeconds=155;$decodeTimeout=60000}
+      if($Endurance){$minClips=8;$maxDuration=65;$minSeconds=520;$maxSeconds=580;$decodeTimeout=120000}
       if($clips.Count -lt $minClips -or $clips.Count -ne $closed -or $clips.Count -gt 12){throw 'Fragment coverage'}
       # Media checks in separate stock SDK processes, excluded from record resource data.
       $env:PATH="$bin;$($saved['PATH'])"
@@ -288,6 +299,23 @@ try{
         $late=$v8.private-$metrics[4].private
         $lateHandles=$v8.handles-$metrics[4].handles
         Write-Host "C545D_CONTINUOUS_RESULT,mode=$diagnostic,live_seconds=$elapsed,late_private_delta=$late,late_handles_delta=$lateHandles,after_null_private=$($metrics[10].private),after_null_handles=$($metrics[10].handles)"
+      }
+      if($Endurance){
+        if($elapsed -lt 480 -or $elapsed -gt 510){throw 'Endurance observation interval'}
+        for($i=1;$i -le 8;$i++){
+          $dt=($metrics[$i].qpc-$metrics[$i-1].qpc)/$metrics[0].freq
+          if($dt -lt 59.9 -or $dt -gt 65){throw 'Endurance checkpoint interval'}
+        }
+        # Descriptive trend evidence, not a threshold that certifies zero leaks.
+        for($i=0;$i -lt 8;$i+=2){
+          $j=$i+2
+          $a=$metrics[$i];$b=$metrics[$j]
+          $dt=[math]::Round(($b.qpc-$a.qpc)/$a.freq,3)
+          Write-Host "C545D_ENDURANCE_WINDOW,from=$i,to=$j,seconds=$dt,private_delta=$($b.private-$a.private),handles_delta=$($b.handles-$a.handles),cpu100ns_delta=$($b.cpu-$a.cpu)"
+        }
+        $late=@($metrics[4..8]|ForEach-Object {$_.private}|Measure-Object -Minimum -Maximum)
+        $lateRange=[long]($late[0].Maximum-$late[0].Minimum)
+        Write-Host "C545D_ENDURANCE_RESULT,mode=queue,live_seconds=$elapsed,late_private_delta=$($v8.private-$metrics[4].private),late_private_range=$lateRange,late_handles_delta=$($v8.handles-$metrics[4].handles),after_null_private=$($metrics[10].private),after_null_handles=$($metrics[10].handles)"
       }
       $entry=@{defer=$defer;mode=$mode;diagnostic=$diagnostic;scans=$scans;workScans=$workScans;private=$dp;handles=$dh;cpu=$dc;elapsed=$elapsed}
       if($Lifecycle){
@@ -336,6 +364,11 @@ try{
       Write-Host "C545D_LIFECYCLE_BASELINE,mode=$modeName,private_1_to_2=$($group[1].afterPrivate-$group[0].afterPrivate),private_2_to_3=$($group[2].afterPrivate-$group[1].afterPrivate),handles_1_to_2=$($group[1].afterHandles-$group[0].afterHandles),handles_2_to_3=$($group[2].afterHandles-$group[1].afterHandles)"
     }
     Write-Host 'C545D_LIFECYCLE_PASS,arms=2,epochs_per_process=3,all_fragments_decoded=1,host_tested=0,release_HOLD=1'
+    return
+  }
+  if($Endurance){
+    if($failures -ne 0 -or $arms.Count -ne 1 -or $arms[0].diagnostic -cne 'queue' -or $arms[0].scans -ne 0){throw 'Endurance qualification incomplete'}
+    Write-Host 'C545D_ENDURANCE_PASS,arms=1,live_seconds_min=480,split_seconds=60,tracer=0,all_fragments_decoded=1,host_tested=0,release_HOLD=1'
     return
   }
   if($Residual){
