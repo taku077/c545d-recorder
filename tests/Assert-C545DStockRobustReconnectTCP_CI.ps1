@@ -325,7 +325,11 @@ try {
             if($held.IsInvalid -or $held.IsClosed){throw 'Invalid handle'}
           } catch {throw 'RECONNECT_FIRST_HANDLE'}
           $firstChild=$recordChild;$recordChild=$null
-          $faultAt=$timer.ElapsedMilliseconds+6000
+          # Later fault phase: preserve the existing 5s source-identity gate.
+          # The prior 6s phase recovered 43 frames / 147456 audio samples,
+          # below that gate. Keep the owned-process <18s guard unchanged.
+          $faultAt=$timer.ElapsedMilliseconds+10000
+          Write-Output 'C545D_ROBUST_TCP_FAULT_SCHEDULE,after_verified_ms=10000,min_identity_seconds=5'
           Write-Output 'C545D_RECONNECT_FIRST_CHILD_PASS,loaded_dual=1,stop_marker=0'
           continue
         }
