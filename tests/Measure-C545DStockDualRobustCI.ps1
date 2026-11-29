@@ -198,6 +198,19 @@ try {
   $env:PATH="$bin;$sdkBin;$($prior['PATH'])"
   $env:GST_REGISTRY=Join-Path $stage 'client-registry.bin'
   $env:C545D_VIDEO_DECODER='avdec'
+  # Prepare the observer before launching the measured child.
+        if(!('C545DCompareIO' -as [type])){
+          Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class C545DCompareIO {
+  [StructLayout(LayoutKind.Sequential)]
+  public struct Counters { public ulong ReadOps, WriteOps, OtherOps, ReadBytes, WriteBytes, OtherBytes; }
+  [DllImport("kernel32.dll", SetLastError=true)]
+  public static extern bool GetProcessIoCounters(IntPtr handle, out Counters counts);
+}
+'@
+        }
   $phase='RECORDER_LIVE'
   # The watchdog ONLY writes the existing GUI-style stop marker. It does
   # not send CTRL+C, kill a recording, or pretend to have tested GUI EOS.
@@ -302,18 +315,6 @@ try {
         $moduleVerified=1
         Write-Output $verified[0]
         # External read-only census of the exact verified native child.
-        if(!('C545DCompareIO' -as [type])){
-          Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-public static class C545DCompareIO {
-  [StructLayout(LayoutKind.Sequential)]
-  public struct Counters { public ulong ReadOps, WriteOps, OtherOps, ReadBytes, WriteBytes, OtherBytes; }
-  [DllImport("kernel32.dll", SetLastError=true)]
-  public static extern bool GetProcessIoCounters(IntPtr handle, out Counters counts);
-}
-'@
-        }
         $rowsResource=[Collections.Generic.List[object]]::new()
         $clock=[Diagnostics.Stopwatch]::StartNew()
         while(!$recordChild.HasExited -and $clock.Elapsed.TotalSeconds -lt 30){
