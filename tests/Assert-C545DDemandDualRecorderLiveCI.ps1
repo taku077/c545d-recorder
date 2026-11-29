@@ -128,6 +128,7 @@ try {
   $dummyScript=Join-Path $stage 'create-fake-secret.ps1'
   [IO.File]::WriteAllText($dummyScript,(
     'param([string]$Path)'+[Environment]::NewLine+
+    '$ErrorActionPreference=''Stop'''+[Environment]::NewLine+
     '$fake=ConvertTo-SecureString ''CI_DUMMY_NOT_REAL'' -AsPlainText -Force'+[Environment]::NewLine+
     'ConvertFrom-SecureString $fake | Set-Content -LiteralPath $Path -Encoding ASCII'
   ))
@@ -136,6 +137,9 @@ try {
   if($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $dummyFile)){
     throw 'DUMMY_SECRET_SETUP_FAILED'
   }
+  $cipher=([IO.File]::ReadAllText($dummyFile)).Trim()
+  if($cipher -cnotmatch '^[0-9a-fA-F]+$' -or $cipher.Length % 2 -ne 0){throw 'DUMMY_SECRET_FORMAT'}
+  $cipher=$null
   $env:LOCALAPPDATA=$localData
   $stop=Join-Path $stage 'ci-live.stop'
   if(Test-Path -LiteralPath $stop){throw 'EARLY_STOP_MARKER'}
@@ -230,7 +234,17 @@ try {
   $recorder=Join-Path $stage 'Record.ps1'
   $privateErr=Join-Path $stage 'record.stderr'
   $privateOut=Join-Path $stage 'record.stdout'
+  # Stock same-SDK three-arm test proved clearing the inherited PS7 module
+  # path before Start-Process fixes WinPS5.1 prelaunch. Scope the change to
+  # this child launch only; keep the original mirrored Record.ps1 intact.
+  $savedModulePath=[Environment]::GetEnvironmentVariable('PSModulePath','Process')
+  try {
+    [Environment]::SetEnvironmentVariable('PSModulePath',$null,'Process')
   $recordProcess=Start-Process -FilePath $ps -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"' + $recorder + '"'),'-StopFile',('"' + $stop + '"')) -WorkingDirectory $stage -RedirectStandardOutput $privateOut -RedirectStandardError $privateErr -PassThru
+  } finally {
+    [Environment]::SetEnvironmentVariable('PSModulePath',$savedModulePath,'Process')
+  }
+  Write-Output 'C545D_DEMAND_RECORDER_MODULE_PATH,child_reset=1,parent_restored=1,source_unchanged=1'
   $expectedExe=Join-Path $bin 'gst-launch-1.0.exe'
   $timer=[Diagnostics.Stopwatch]::StartNew()
   $polls=0;$childSeen=0;$exeSeen=0;$graphSeen=0;$mountsSeen=0
@@ -287,6 +301,9 @@ try {
   $decoderFail=[int]($combined -match 'No H\.264 decoder passed|Decoder smoke test (error|timed out)')
   $audioFail=[int]($combined -match 'No high-quality AAC encoder passed')
   $settingsFail=[int]($combined -match 'First-time setup:|chosen recording folder is unavailable|Read-Host|NonInteractive mode')
+  $passwordFail=[int]$combined.Contains('Cannot decrypt saved password')
+  $commandFail=[int]($combined -match 'CommandNotFoundException|CouldNotAutoloadMatchingModule')
+  Write-Output "C545D_DEMAND_RECORDER_PRELAUNCH_ERROR_FLAGS,password=$passwordFail,command=$commandFail"
   $loaderFail=[int]($combined -match '0xc0000135|0xc000007b|0xc0000139|Entry Point Not Found|specified module could not be found')
   $fd=[IO.File]::Open($svrOut,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite)
   try{
