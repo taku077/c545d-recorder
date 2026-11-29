@@ -11,7 +11,8 @@
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D wall NTP epoch and offset slew diagnostic | queued | [#46285351803](https://github.com/taku077/c545d-recorder/actions/runs/46285351803) |
+| C545D active development handoff auto-refresh | in_progress | [#46285354254](https://github.com/taku077/c545d-recorder/actions/runs/46285354254) |
+| C545D wall NTP epoch and offset slew diagnostic | in_progress | [#46285351803](https://github.com/taku077/c545d-recorder/actions/runs/46285351803) |
 
 ## Current development findings from the active PR
 
