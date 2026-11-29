@@ -1,0 +1,20 @@
+name: C545D original recorder prelaunch fixture
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-recorder-prelaunch-fixture-ci.yml'
+      - 'tests/Assert-C545DRecorderPrelaunchFixtureCI.ps1'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  prelaunch:
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Exercise actual prelaunch section with private dummy settings
+        shell: pwsh
+        run: |
+          & tests/Assert-C545DRecorderPrelaunchFixtureCI.ps1
