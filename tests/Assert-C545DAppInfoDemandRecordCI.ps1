@@ -30,6 +30,11 @@ $tracked=@($gio,$glib,$watch)
 $hashes=@($tracked|ForEach-Object {(Get-FileHash -LiteralPath $_).Hash})
 $root=Join-Path $env:RUNNER_TEMP ('demand-rtsp-'+[guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $root -ErrorAction Stop|Out-Null
+if($HourBoundary){
+  $drive=[IO.DriveInfo]::new([IO.Path]::GetPathRoot($root))
+  if($drive.AvailableFreeSpace -lt 10GB){throw 'Insufficient runner disk for hour recording'}
+  Write-Host "C545D_HOUR_DISK,initial_free=$($drive.AvailableFreeSpace)"
+}
 $stock=Join-Path $root 'rtsp-stock-server.exe'
 $clientExe=Join-Path $dir 'c545d-demand-record-client.exe'
 if(Test-Path -LiteralPath $clientExe){throw 'Refuse existing client executable'}
@@ -145,6 +150,32 @@ try{
       foreach($batch in $batches){
       $rows=$batch.rows;$work=$batch.work
       if($Lifecycle){Write-Host "C545D_LIFECYCLE_AUDIT_BEGIN,mode=$diagnostic,epoch=$($batch.epoch)"}
+      $vmTotals=@($rows|Where-Object {$_.StartsWith('C545D_VM_TOTAL,')})
+      $vmBins=@($rows|Where-Object {$_.StartsWith('C545D_VM_BIN,')})
+      if($HourBoundary){
+        if($vmTotals.Count -ne 11 -or $vmBins.Count -ne 66){throw 'VM coverage'}
+        $commits=@()
+        for($i=0;$i -le 10;$i++){
+          $pattern="^C545D_VM_TOTAL,index=$i,regions=([1-9]\d*)"
+          for($k=0;$k -lt 4;$k++){$pattern+=",commit$k=(\d+),reserve$k=(\d+)"}
+          $m=[regex]::Match($vmTotals[$i],$pattern+'$')
+          if(!$m.Success -or [long]$m.Groups[1].Value -gt 1000000){throw 'VM total sequence'}
+          $commits+=@{private=[long]$m.Groups[2].Value;mapped=[long]$m.Groups[4].Value;image=[long]$m.Groups[6].Value;other=[long]$m.Groups[8].Value}
+          Write-Host $vmTotals[$i]
+          $sum=0L;$regions=0L
+          for($k=0;$k -lt 6;$k++){
+            $n=[regex]::Match($vmBins[6*$i+$k],"^C545D_VM_BIN,index=$i,bin=$k,bytes=(\d+),regions=(\d+)$")
+            if(!$n.Success){throw 'VM bin sequence'}
+            $sum+=[long]$n.Groups[1].Value;$regions+=[long]$n.Groups[2].Value
+            Write-Host $vmBins[6*$i+$k]
+          }
+          if($sum -ne $commits[$i].private -or $regions -gt [long]$m.Groups[1].Value){throw 'VM bin arithmetic'}
+        }
+        foreach($kind in @('private','mapped','image','other')){
+          Write-Host "C545D_VM_LATE,kind=$kind,delta=$($commits[8][$kind]-$commits[4][$kind])"
+        }
+        Write-Host 'C545D_VM_EVIDENCE,points=11,bins=66,owner_proven=0'
+      }elseif($vmTotals.Count -or $vmBins.Count){throw 'Unexpected VM mode'}
       $hourConfig=@($rows|Where-Object {$_.StartsWith('C545D_HOUR_CONFIG,')})
       $hourFragments=@($rows|Where-Object {$_.StartsWith('C545D_HOUR_FRAGMENT,')})
       if($HourBoundary){
