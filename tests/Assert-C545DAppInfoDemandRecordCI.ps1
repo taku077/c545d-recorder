@@ -141,7 +141,7 @@ try{
       if($Residual){
         $diagRows=@($rows|Where-Object {$_.StartsWith('C545D_RESIDUAL_')})
         foreach($line in $diagRows){
-          if($line -cnotmatch '^C545D_RESIDUAL_(BEGIN,mode=[12]|CALIBRATION,created=1,retained=1,removed=1|TEARDOWN,mode_complete=1|ACTIVITY,index=\d+,direction=[01],total=\d+(,t\d+=\d+){11}|QUEUE,index=\d+,id=[0-6],buffers=\d+,bytes=\d+,ns=\d+,max_buffers=\d+,max_bytes=\d+,max_ns=\d+|QUEUE_TOTAL,index=\d+,queues=7,buffers=\d+,bytes=\d+)$'){throw 'Residual marker syntax'}
+          if($line -cnotmatch '^C545D_RESIDUAL_(BEGIN,mode=[12]|CALIBRATION,created=1,retained=1,removed=1|TEARDOWN,mode_complete=1|TYPE,name=[A-Za-z0-9_]{1,96},net=-?\d+|TYPE_TOTAL,rows=\d+,net=-?\d+|ACTIVITY,index=\d+,direction=[01],total=\d+(,t\d+=\d+){11}|QUEUE,index=\d+,id=[0-6],buffers=\d+,bytes=\d+,ns=\d+,max_buffers=\d+,max_bytes=\d+,max_ns=\d+|QUEUE_TOTAL,index=\d+,queues=7,buffers=\d+,bytes=\d+)$'){throw 'Residual marker syntax'}
           Write-Host $line
         }
         $diagMode=1
@@ -166,8 +166,10 @@ try{
         }
         $activity=@($diagRows|Where-Object {$_.StartsWith('C545D_RESIDUAL_ACTIVITY,')})
         $cal=@($diagRows|Where-Object {$_ -ceq 'C545D_RESIDUAL_CALIBRATION,created=1,retained=1,removed=1'})
+        $typeRows=@($diagRows|Where-Object {$_.StartsWith('C545D_RESIDUAL_TYPE,')})
+        $typeTotals=@($diagRows|Where-Object {$_.StartsWith('C545D_RESIDUAL_TYPE_TOTAL,')})
         if($diagMode -eq 1){
-          if($activity.Count -ne 0 -or $cal.Count -ne 0){throw 'Unexpected tracer in queue arm'}
+          if($activity.Count -ne 0 -or $cal.Count -ne 0 -or $typeRows.Count -ne 0 -or $typeTotals.Count -ne 0){throw 'Unexpected tracer in queue arm'}
         }else{
           $indices=@(100,101)+@(0..10)
           if($activity.Count -ne 26 -or $cal.Count -ne 1){throw 'Residual activity coverage'}
@@ -194,6 +196,17 @@ try{
               Write-Host "C545D_RESIDUAL_NET,index=$($indices[$i]),counts=$($net -join ':')"
             }
           }
+        }
+        if($diagMode -eq 2){
+          $seen=[System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+          $typeSum=0L
+          if($typeRows.Count -gt 512 -or $typeTotals.Count -ne 1){throw 'Exact type coverage'}
+          foreach($line in $typeRows){
+            $m=[regex]::Match($line,'^C545D_RESIDUAL_TYPE,name=([A-Za-z0-9_]{1,96}),net=(-?\d+)$')
+            if(!$m.Success -or !$seen.Add($m.Groups[1].Value) -or [long]$m.Groups[2].Value -eq 0){throw 'Exact type identity'}
+            $typeSum+=[long]$m.Groups[2].Value
+          }
+          if($typeTotals[0] -cne "C545D_RESIDUAL_TYPE_TOTAL,rows=$($typeRows.Count),net=$typeSum" -or $typeSum -ne $net[10]){throw 'Exact type reconciliation'}
         }
         Write-Host "C545D_RESIDUAL_EVIDENCE,mode=$diagnostic,queue_points=11,activity_rows=$($activity.Count),teardown=1,private_after_null=$($metrics[10].private)"
         # Stock media verification processes must never inherit tracer settings.
