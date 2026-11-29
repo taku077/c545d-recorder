@@ -126,7 +126,19 @@ static gboolean bus_message(GstBus *bus,GstMessage *msg,gpointer data){
   }
   if(GST_MESSAGE_TYPE(msg)==GST_MESSAGE_ELEMENT){
     const GstStructure *st=gst_message_get_structure(msg);
-    if(st&&gst_structure_has_name(st,"splitmuxsink-fragment-closed"))s->closed++;
+    if(st&&gst_structure_has_name(st,"splitmuxsink-fragment-closed")){
+      s->closed++;
+      if(s->continuous==3){
+        guint64 running=GST_CLOCK_TIME_NONE;
+        LARGE_INTEGER qpc;
+        if(!gst_structure_get_uint64(st,"running-time",&running)||!GST_CLOCK_TIME_IS_VALID(running)||!QueryPerformanceCounter(&qpc)){
+          s->failed=1;g_main_loop_quit(s->loop);
+        }else{
+          printf("C545D_HOUR_FRAGMENT,ordinal=%u,running_ns=%llu,qpc=%lld\n",s->closed,(unsigned long long)running,qpc.QuadPart);
+          fflush(stdout);
+        }
+      }
+    }
   }
   return G_SOURCE_CONTINUE;
 }
@@ -158,6 +170,7 @@ int main(int argc,char **argv){
     if(!s.residual_mode||s.churn)goto done;
     if(!strcmp(long_mode,"1"))s.continuous=1;
     else if(!strcmp(long_mode,"2")&&s.residual_mode==1)s.continuous=2;
+    else if(!strcmp(long_mode,"3")&&s.residual_mode==1)s.continuous=3;
     else goto done;
   }
   s.pipeline=gst_parse_launch(description,&err);
@@ -166,12 +179,15 @@ int main(int argc,char **argv){
     GstElement *mux=gst_bin_get_by_name(GST_BIN(s.pipeline),"mux");
     guint64 actual=0;
     if(!mux)goto done;
-    const guint64 split=s.continuous==2?60000000000ULL:20000000000ULL;
-    g_object_set(mux,"max-size-time",split,NULL);
-    g_object_get(mux,"max-size-time",&actual,NULL);
+    const guint64 split=s.continuous==3?3600000000000ULL:s.continuous==2?60000000000ULL:20000000000ULL;
+    guint64 actual_bytes=0;
+    g_object_set(mux,"max-size-time",split,"max-size-bytes",(guint64)0,NULL);
+    g_object_get(mux,"max-size-time",&actual,"max-size-bytes",&actual_bytes,NULL);
     gst_object_unref(mux);
-    if(actual!=split)goto done;
-    if(s.continuous==2){
+    if(actual!=split||actual_bytes!=0)goto done;
+    if(s.continuous==3){
+      puts("C545D_HOUR_CONFIG,cycles=8,interval_ms=480000,split_ns=3600000000000,max_bytes=0");
+    }else if(s.continuous==2){
       puts("C545D_ENDURANCE_CONFIG,cycles=8,interval_ms=60000,split_ns=60000000000");
     }else{
       puts("C545D_CONTINUOUS_CONFIG,cycles=8,interval_ms=15000,split_ns=20000000000");
@@ -188,10 +204,10 @@ int main(int argc,char **argv){
   Sleep(4000);
   if(!observe(&s,0))goto done;
   puts("C545D_DEFER_RECORD_WORK_BEGIN");fflush(stdout);
-  s.timer=g_timeout_add(s.continuous==2?60000:s.continuous==1?15000:2000,tick,&s);
-  s.deadline=g_timeout_add_seconds(s.continuous==2?600:s.continuous==1?180:45,deadline,&s);
+  s.timer=g_timeout_add(s.continuous==3?480000:s.continuous==2?60000:s.continuous==1?15000:2000,tick,&s);
+  s.deadline=g_timeout_add_seconds(s.continuous==3?4500:s.continuous==2?600:s.continuous==1?180:45,deadline,&s);
   g_main_loop_run(s.loop);
-  if(!s.failed&&s.eos&&s.cycles==CYCLES&&s.closed>=3&&observe(&s,CYCLES+1))rc=0;
+  if(!s.failed&&s.eos&&s.cycles==CYCLES&&s.closed>=(s.continuous==3?2:3)&&observe(&s,CYCLES+1))rc=0;
 done:
   if(s.timer)g_source_remove(s.timer);
   if(s.deadline)g_source_remove(s.deadline);
