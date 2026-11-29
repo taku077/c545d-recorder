@@ -61,7 +61,10 @@ static gboolean tick(gpointer data){
   State *s=data;
   if(s->cycles==CYCLES){
     s->timer=0;
-    if(!gst_element_send_event(s->pipeline,gst_event_new_eos())){s->failed=1;g_main_loop_quit(s->loop);}
+    puts("C545D_DEFER_RECORD_STOP,stage=send_begin");fflush(stdout);
+    gboolean accepted=gst_element_send_event(s->pipeline,gst_event_new_eos());
+    printf("C545D_DEFER_RECORD_STOP,stage=send_return,accepted=%d\n",accepted?1:0);fflush(stdout);
+    if(!accepted){s->failed=1;g_main_loop_quit(s->loop);}
     return G_SOURCE_REMOVE;
   }
   s->cycles++;
@@ -76,12 +79,38 @@ static gboolean tick(gpointer data){
   return G_SOURCE_CONTINUE;
 }
 static gboolean deadline(gpointer data){
-  State *s=data;s->deadline=0;s->failed=1;g_main_loop_quit(s->loop);return G_SOURCE_REMOVE;
+  State *s=data;
+  puts("C545D_DEFER_RECORD_STOP,stage=deadline");fflush(stdout);
+  s->deadline=0;s->failed=1;g_main_loop_quit(s->loop);return G_SOURCE_REMOVE;
 }
 static gboolean bus_message(GstBus *bus,GstMessage *msg,gpointer data){
   State *s=data;(void)bus;
-  if(GST_MESSAGE_TYPE(msg)==GST_MESSAGE_ERROR){s->failed=1;g_main_loop_quit(s->loop);}
-  if(GST_MESSAGE_TYPE(msg)==GST_MESSAGE_EOS){s->eos=1;g_main_loop_quit(s->loop);}
+  if(GST_MESSAGE_TYPE(msg)==GST_MESSAGE_ERROR){
+    GError *e=NULL;gchar *debug=NULL;
+    gst_message_parse_error(msg,&e,&debug);
+    unsigned domain=0,source=0,code=0;
+    if(e){
+      if(e->domain==GST_CORE_ERROR)domain=1;
+      else if(e->domain==GST_LIBRARY_ERROR)domain=2;
+      else if(e->domain==GST_RESOURCE_ERROR)domain=3;
+      else if(e->domain==GST_STREAM_ERROR)domain=4;
+      else domain=5;
+      code=(unsigned)e->code;
+    }
+    if(GST_IS_ELEMENT(GST_MESSAGE_SRC(msg))){
+      GstElementFactory *factory=gst_element_get_factory(GST_ELEMENT(GST_MESSAGE_SRC(msg)));
+      const gchar *name=factory?gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)):NULL;
+      const char *known[]={"rtspsrc","rtph264depay","h264parse","avdec_h264","compositor","x264enc","h264timestamper","splitmuxsink","mp4mux","filesink","decodebin","avenc_aac","queue","rtpbin","rtpjitterbuffer","audiorate","fakesink"};
+      for(unsigned i=0;i<G_N_ELEMENTS(known);i++)if(!g_strcmp0(name,known[i])){source=i+1;break;}
+    }
+    printf("C545D_DEFER_RECORD_BUS_ERROR,domain=%u,code=%u,source=%u,cycles=%u\n",domain,code,source,s->cycles);fflush(stdout);
+    g_clear_error(&e);g_free(debug);
+    s->failed=1;g_main_loop_quit(s->loop);
+  }
+  if(GST_MESSAGE_TYPE(msg)==GST_MESSAGE_EOS){
+    puts("C545D_DEFER_RECORD_STOP,stage=bus_eos");fflush(stdout);
+    s->eos=1;g_main_loop_quit(s->loop);
+  }
   if(GST_MESSAGE_TYPE(msg)==GST_MESSAGE_ELEMENT){
     const GstStructure *st=gst_message_get_structure(msg);
     if(st&&gst_structure_has_name(st,"splitmuxsink-fragment-closed"))s->closed++;
