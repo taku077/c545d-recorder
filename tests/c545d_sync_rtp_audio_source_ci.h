@@ -1,0 +1,160 @@
+/* Opt-in hosted CI source timing fixture. Three tracks share a GstClock
+ * epoch, not their independently negotiated RTSP running-time zero. */
+#include <gst/video/video.h>
+#include <gst/rtp/gstrtpbuffer.h>
+static GstClock *sync_clock;
+static GMutex sync_lock;
+static guint sync_seen;
+static GstClockTime sync_epoch=GST_CLOCK_TIME_NONE;
+static const guint offsets_ms[3]={2000,5000,9000};
+typedef struct { guint track, emitted, sequence; gboolean failed; } SyncTrack;
+static void sync_fail(SyncTrack *s){
+  if(!s->failed){
+    s->failed=TRUE;
+    g_print("C545D_SYNC_SOURCE_ERROR,track=%u\n",s->track);
+    fflush(stdout);
+  }
+}
+static GstPadProbeReturn sync_probe(GstPad *pad,GstPadProbeInfo *info,gpointer data){
+  SyncTrack *s=data;
+  GstBuffer *buf=GST_PAD_PROBE_INFO_BUFFER(info);
+  GstElement *owner=gst_pad_get_parent_element(pad);
+  GstEvent *ev=gst_pad_get_sticky_event(pad,GST_EVENT_SEGMENT,0);
+  GstClockTime stamp=GST_CLOCK_TIME_NONE,base=GST_CLOCK_TIME_NONE;
+  if(owner&&ev&&buf&&GST_BUFFER_PTS_IS_VALID(buf)){
+    const GstSegment *seg=NULL;
+    gst_event_parse_segment(ev,&seg);
+    if(seg&&seg->format==GST_FORMAT_TIME)
+      stamp=gst_segment_to_running_time(seg,GST_FORMAT_TIME,GST_BUFFER_PTS(buf));
+    base=gst_element_get_base_time(owner);
+  }
+  if(ev)gst_event_unref(ev);
+  if(owner)gst_object_unref(owner);
+  GstClockTime now=gst_clock_get_time(sync_clock);
+  GstClockTime absolute=GST_CLOCK_TIME_NONE,epoch;
+  if(GST_CLOCK_TIME_IS_VALID(stamp)&&GST_CLOCK_TIME_IS_VALID(base)&&base>0&&
+     stamp<GST_CLOCK_TIME_NONE-base){
+    GstClockTime candidate=base+stamp;
+    if(candidate<=now+GST_SECOND&&now<=candidate+GST_SECOND)absolute=candidate;
+  }
+  g_mutex_lock(&sync_lock);
+  if(GST_CLOCK_TIME_IS_VALID(absolute)){
+    sync_seen|=1u<<s->track;
+    if(sync_seen==7&&!GST_CLOCK_TIME_IS_VALID(sync_epoch)){
+      sync_epoch=now;
+      g_print("C545D_SYNC_SOURCE_EPOCH,tracks=3\n");fflush(stdout);
+    }
+  }
+  epoch=sync_epoch;
+  g_mutex_unlock(&sync_lock);
+  /* During preroll or clock negotiation emit only black/silence. */
+  guint marker=3;
+  if(GST_CLOCK_TIME_IS_VALID(epoch)&&GST_CLOCK_TIME_IS_VALID(absolute)&&absolute>=epoch){
+    GstClockTime rel=absolute-epoch;
+    for(guint i=0;i<3;i++){
+      GstClockTime start=offsets_ms[i]*GST_MSECOND;
+      if(rel>=start&&rel<start+240*GST_MSECOND){marker=i;break;}
+    }
+  }
+  if(!buf){sync_fail(s);return GST_PAD_PROBE_DROP;}
+  buf=gst_buffer_make_writable(buf);
+  if(!buf){sync_fail(s);return GST_PAD_PROBE_DROP;}
+  GST_PAD_PROBE_INFO_DATA(info)=buf;
+  if(s->track<2){
+    GstCaps *caps=gst_pad_get_current_caps(pad);
+    GstVideoInfo vi;GstVideoFrame vf;
+    gboolean ok=caps&&gst_video_info_from_caps(&vi,caps)&&
+      GST_VIDEO_INFO_FORMAT(&vi)==GST_VIDEO_FORMAT_I420&&
+      gst_video_frame_map(&vf,&vi,buf,GST_MAP_WRITE);
+    if(caps)gst_caps_unref(caps);
+    if(!ok){sync_fail(s);return GST_PAD_PROBE_DROP;}
+    for(guint p=0;p<3;p++){
+      guint8 *dst=GST_VIDEO_FRAME_PLANE_DATA(&vf,p);
+      gint stride=GST_VIDEO_FRAME_PLANE_STRIDE(&vf,p);
+      guint h=GST_VIDEO_FRAME_COMP_HEIGHT(&vf,p),w=GST_VIDEO_FRAME_COMP_WIDTH(&vf,p);
+      for(guint y=0;y<h;y++)memset(dst+y*stride,p?128:(marker<3?235:16),w);
+    }
+    /* Synthetic-only top-band barcode: two sentinels, 10-bit identity.
+     * Main bright-marker classifier samples the central image, not this band. */
+    guint seq=s->sequence++;
+    if(seq>=512){gst_video_frame_unmap(&vf);sync_fail(s);return GST_PAD_PROBE_DROP;}
+    guint id=s->track*512+seq;
+    guint w=GST_VIDEO_FRAME_COMP_WIDTH(&vf,0),height=GST_VIDEO_FRAME_COMP_HEIGHT(&vf,0);
+    guint8 *y=GST_VIDEO_FRAME_COMP_DATA(&vf,0);gint stride=GST_VIDEO_FRAME_COMP_STRIDE(&vf,0);
+    for(guint b=0;b<12;b++){
+      guint value=b==0?1:b==11?0:(id>>(b-1))&1;
+      guint x=(b+2)*w/16;
+      for(guint yy=height/16;yy<height/8;yy++)
+        memset(y+yy*stride+x-w/64,value?235:16,w/32);
+    }
+    if(GST_CLOCK_TIME_IS_VALID(epoch)&&GST_CLOCK_TIME_IS_VALID(absolute)&&absolute>=epoch)
+      g_print("C545D_FRAME_SOURCE,track=%u,id=%u,marker=%u,offset_ns=%llu,pts_ns=%llu\n",
+        s->track,id,marker,(unsigned long long)(absolute-epoch),(unsigned long long)GST_BUFFER_PTS(buf));
+    if(GST_CLOCK_TIME_IS_VALID(epoch)&&GST_CLOCK_TIME_IS_VALID(absolute)&&absolute>=epoch)
+      g_print("C545D_RTP_SOURCE_RAW,track=%u,id=%u,running=%llu\n",s->track,id,(unsigned long long)stamp);
+    gst_video_frame_unmap(&vf);
+  }else{
+    if(marker==3)gst_buffer_memset(buf,0,0,gst_buffer_get_size(buf));
+    if(GST_CLOCK_TIME_IS_VALID(epoch)&&GST_CLOCK_TIME_IS_VALID(absolute)&&absolute>=epoch)
+      g_print("C545D_AUDIO_SOURCE_RAW,marker=%u,offset_ns=%llu,running=%llu\n",marker,(unsigned long long)(absolute-epoch),(unsigned long long)stamp);
+  }
+  if(marker<3&&!(s->emitted&(1u<<marker))){
+    s->emitted|=1u<<marker;
+    g_print("C545D_SYNC_SOURCE_MARKER,track=%u,index=%u,offset_ns=%llu\n",
+      s->track,marker,(unsigned long long)(absolute-epoch));
+    fflush(stdout);
+  }
+  return GST_PAD_PROBE_OK;
+}
+static gboolean sync_attach(GstElement *bin,const gchar *name,guint track){
+  GstElement *id=gst_bin_get_by_name_recurse_up(GST_BIN(bin),name);
+  GstPad *pad=id?gst_element_get_static_pad(id,"src"):NULL;
+  if(id)gst_object_unref(id);
+  if(!pad)return FALSE;
+  SyncTrack *state=g_new0(SyncTrack,1);state->track=track;
+  gulong token=gst_pad_add_probe(pad,GST_PAD_PROBE_TYPE_BUFFER,sync_probe,state,g_free);
+  gst_object_unref(pad);
+  return token!=0;
+}
+static void pay_packet(GstPad *pad,GstBuffer *buf,guint track){
+  GstRTPBuffer rtp=GST_RTP_BUFFER_INIT;
+  if(!gst_rtp_buffer_map(buf,GST_MAP_READ,&rtp))return;
+  if(track==2||gst_rtp_buffer_get_marker(&rtp)){
+    GstEvent *e=gst_pad_get_sticky_event(pad,GST_EVENT_SEGMENT,0);
+    const GstSegment *seg=NULL;GstClockTime t=GST_CLOCK_TIME_NONE;
+    if(e)gst_event_parse_segment(e,&seg);
+    if(seg&&seg->format==GST_FORMAT_TIME&&GST_BUFFER_PTS_IS_VALID(buf))
+      t=gst_segment_to_running_time(seg,GST_FORMAT_TIME,GST_BUFFER_PTS(buf));
+    g_print(track==2?"C545D_AUDIO_SOURCE_PAY,track=%u,ssrc=%u,seq=%u,rtp=%u,running=%llu,pts=%llu\n":"C545D_RTP_SOURCE_PAY,track=%u,ssrc=%u,seq=%u,rtp=%u,running=%llu,pts=%llu\n",
+      track,gst_rtp_buffer_get_ssrc(&rtp),gst_rtp_buffer_get_seq(&rtp),gst_rtp_buffer_get_timestamp(&rtp),
+      (unsigned long long)t,(unsigned long long)GST_BUFFER_PTS(buf));
+    if(e)gst_event_unref(e);
+  }
+  gst_rtp_buffer_unmap(&rtp);
+}
+static GstPadProbeReturn pay_probe(GstPad *pad,GstPadProbeInfo *info,gpointer data){
+  guint track=GPOINTER_TO_UINT(data);
+  if(GST_PAD_PROBE_INFO_TYPE(info)&GST_PAD_PROBE_TYPE_BUFFER)
+    pay_packet(pad,GST_PAD_PROBE_INFO_BUFFER(info),track);
+  else if(GST_PAD_PROBE_INFO_TYPE(info)&GST_PAD_PROBE_TYPE_BUFFER_LIST){
+    GstBufferList *l=GST_PAD_PROBE_INFO_BUFFER_LIST(info);
+    for(guint i=0;i<gst_buffer_list_length(l);i++)pay_packet(pad,gst_buffer_list_get(l,i),track);
+  }
+  return GST_PAD_PROBE_OK;
+}
+static gboolean attach_pay(GstElement *bin,guint track){
+  GstElement *p=gst_bin_get_by_name_recurse_up(GST_BIN(bin),track==2?"pay1":"pay0");
+  GstPad *pad=p?gst_element_get_static_pad(p,"src"):NULL;
+  if(p)gst_object_unref(p);
+  if(!pad)return FALSE;
+  gulong token=gst_pad_add_probe(pad,GST_PAD_PROBE_TYPE_BUFFER|GST_PAD_PROBE_TYPE_BUFFER_LIST,pay_probe,GUINT_TO_POINTER(track),NULL);
+  gst_object_unref(pad);return token!=0;
+}
+static void sync_media(GstRTSPMedia *media,gboolean wide){
+  GstElement *bin=gst_rtsp_media_get_element(media);
+  gboolean ok=bin&&sync_attach(bin,"syncv",wide?0:1);
+  if(ok&&wide)ok=sync_attach(bin,"synca",2)&&attach_pay(bin,2);
+  if(ok)ok=attach_pay(bin,wide?0:1);
+  if(bin)gst_object_unref(bin);
+  if(!ok){g_print("C545D_SYNC_SOURCE_ATTACH_FAIL\n");fflush(stdout);}
+}
