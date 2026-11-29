@@ -383,6 +383,13 @@ public static class C545DCompareIO {
   # process command lines, paths, settings, or RTSP credentials.
   $errText=[IO.File]::ReadAllText($privateErr)
   $combined=$text+[Environment]::NewLine+$errText
+  # Independent packet evidence before strict media/AV gates. Failure is
+  # reported separately and cannot qualify the original recording gate.
+  $phase='NTP_PACKET_TRACE'
+  $nr=@(& python tests/check_c545d_ntp_packet_partial_ci.py $stage $svrOut $privateOut 2>&1)
+  $nrc=$LASTEXITCODE
+  $nr|Where-Object {$_ -cmatch '^C545D_NTP_PACKET_(COVERAGE,track=[01],source=\d+,pay=\d+,jitter_in=\d+,jitter_out=\d+,joined=\d+,markers=[0-3]|MARKER,track=[01],index=[012],source_id=\d+,mode=\d+,input_valid=[01],input_field=(dts|pts),source_interval_ns=-?\d+,rtp_interval_ns=-?\d+,input_error_ns=-?\d+,offset_delta_ns=-?\d+,output_error_ns=-?\d+,residual_ns=-?\d+|DIAGNOSTIC,complete=[01],media_qualification_implied=0,release_HOLD=1|FAIL,reason=[a-z_]+)$'}|Write-Output
+  Write-Output "C545D_NTP_PACKET_STATUS,enabled=$NtpSync,complete=$([int]($nrc -eq 0))"
   $phase='AV_TRACE'
   $vr=@(& python tests/check_c545d_recorder_sync_trace_ci.py $stage $privateOut 2>&1)
   $vrc=$LASTEXITCODE
@@ -595,7 +602,7 @@ public static class C545DCompareIO {
     'OUTPUT_MIRROR_REFUSED','RECORDER_MIRROR_NOT_EXACT','STAGED_EXE_CHANGED',
     'STAGED_GIO_CHANGED','DUMMY_SECRET_SETUP_FAILED','FINITE_RTSP_COMPILE_FAILED',
     'FINITE_RTSP_NOT_READY','RECORDER_LIVE_GATE_NOT_PASSED','MP4_TOO_SMALL',
-    'LIVE_MP4_DISCOVER_FAILED','LIVE_MP4_CAPS_INVALID','LIVE_MP4_DECODE_FAILED','LIVE_MP4_TOPOLOGY_COMPILE_FAILED','LIVE_MP4_TOPOLOGY_FAILED','LIVE_MP4_SOURCE_IDENTITY_FAILED','SYNC_SOURCE_COVERAGE','SYNC_DECODER_COMPILE','SYNC_DECODE_COVERAGE','SYNC_PROVISIONAL_THRESHOLD','SYNC_TRACE_BUILD','SYNC_TRACE_COVERAGE','SYNC_FRAME_TRACE_COVERAGE','SYNC_RTP_TRACE_COVERAGE','NTP_SYNC_ANCHOR','NTP_SYNC_ARGV',
+    'LIVE_MP4_DISCOVER_FAILED','LIVE_MP4_CAPS_INVALID','LIVE_MP4_DECODE_FAILED','LIVE_MP4_TOPOLOGY_COMPILE_FAILED','LIVE_MP4_TOPOLOGY_FAILED','LIVE_MP4_SOURCE_IDENTITY_FAILED','SYNC_SOURCE_COVERAGE','SYNC_DECODER_COMPILE','SYNC_DECODE_COVERAGE','SYNC_PROVISIONAL_THRESHOLD','SYNC_TRACE_BUILD','SYNC_TRACE_COVERAGE','SYNC_FRAME_TRACE_COVERAGE','SYNC_RTP_TRACE_COVERAGE','NTP_SYNC_ANCHOR','NTP_SYNC_ARGV','DUAL_MEDIA_COVERAGE','DUAL_MEDIA_DIAGNOSTIC',
     'ORIGINAL_BYTES_CHANGED','EARLY_STOP_MARKER','Recording graph qualification mismatch','Negotiated codec mismatch','Recorder log bound','Unexpected AppInfo route scans','Recording child not qualified','Recorder exit timeout','STAGED_GLIB_CHANGED')
   $reason=if($_.Exception.Message -in $known){$_.Exception.Message}else{'BLOCKED'}
   # Numeric source line and bounded exception class only; no raw error text.

@@ -8,6 +8,7 @@ on:
       - 'tests/c545d_sync_jitter_trace_ci.c'
       - 'tests/check_c545d_frame_identity_trace_ci.py'
       - 'tests/check_c545d_jitter_stage_trace_ci.py'
+      - 'tests/check_c545d_ntp_packet_partial_ci.py'
       - 'tests/c545d_sync_rtp_source_ci.h'
       - 'tests/c545d_ci_rtp_trace_server.c'
   workflow_dispatch:
@@ -54,6 +55,8 @@ jobs:
           if(@($errors).Count){throw 'Dual robust controller syntax'}
           python tests/check_c545d_audio_sync_trace_ci.py --selftest
           if($LASTEXITCODE -ne 0){throw 'Audio trace fixture failed'}
+          python tests/check_c545d_ntp_packet_partial_ci.py --selftest
+          if($LASTEXITCODE -ne 0){throw 'Independent packet fixture failed'}
           $captures=0;$strictFailures=0
           foreach($mode in @(1,0)){
             if(@(Get-NetTCPConnection -LocalPort 554 -State Listen -ErrorAction SilentlyContinue).Count){throw 'Loopback port still occupied'}
