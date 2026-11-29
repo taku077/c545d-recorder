@@ -97,12 +97,21 @@ try{
       }
       $safe=@($rows|Where-Object {$_ -match '^C545D_(DEFER_RECORD_|ROUTE_SCAN,)'})
       foreach($line in $safe){
-        if($line -cmatch '^C545D_DEFER_RECORD_(STOP,stage=(send_begin|deadline|bus_eos)|STOP,stage=send_return,accepted=[01]|BUS_ERROR,domain=[0-5],code=\d+,source=\d+,cycles=\d+)$'){Write-Host $line;continue}
+        if($line -cmatch '^C545D_DEFER_RECORD_(STOP,stage=(send_begin|deadline|bus_eos|wait_after_false)|STOP,stage=send_return,accepted=[01]|BUS_ERROR,domain=[0-5],code=\d+,source=\d+,cycles=\d+)$'){Write-Host $line;continue}
         if($line -cnotmatch '^C545D_(DEFER_RECORD_(IDENTITY,gio=1,glib=1|WORK_BEGIN|RESOURCE,index=\d+,private=\d+,handles=\d+,cpu100ns=\d+,qpc=\d+,freq=\d+|DONE,cycles=\d+,closed=\d+,eos=[01],failed=[01],cleanup=1,rc=\d+)|ROUTE_SCAN,seen=\d+,original=\d+,success=\d+,fallback=\d+,match=\d+,mismatch=\d+,parse_ok=\d+,parse_fail=\d+,callbacks=\d+,result=[01])$'){throw 'Malformed recording evidence'}
         Write-Host $line
       }
       $done=@($safe|Where-Object {$_ -match '^C545D_DEFER_RECORD_DONE,cycles=8,closed=\d+,eos=1,failed=0,cleanup=1,rc=0$'})
       if($code -ne 0 -or $done.Count -ne 1 -or @($safe|Where-Object {$_ -ceq 'C545D_DEFER_RECORD_IDENTITY,gio=1,glib=1'}).Count -ne 1){throw 'Recording EOS/identity gate'}
+      # Success needs real bus EOS, not merely a successful send or process exit.
+      $stops=@($safe|Where-Object {$_.StartsWith('C545D_DEFER_RECORD_STOP,')})
+      $successTrue=@('C545D_DEFER_RECORD_STOP,stage=send_begin','C545D_DEFER_RECORD_STOP,stage=send_return,accepted=1','C545D_DEFER_RECORD_STOP,stage=bus_eos')
+      $successFalse=@('C545D_DEFER_RECORD_STOP,stage=send_begin','C545D_DEFER_RECORD_STOP,stage=send_return,accepted=0','C545D_DEFER_RECORD_STOP,stage=wait_after_false','C545D_DEFER_RECORD_STOP,stage=bus_eos')
+      $actual=$stops -join '|'
+      if(($actual -cne ($successTrue -join '|')) -and ($actual -cne ($successFalse -join '|'))){throw 'EOS marker sequence gate'}
+      if(@($safe|Where-Object {$_.StartsWith('C545D_DEFER_RECORD_BUS_ERROR,')}).Count){throw 'Unexpected bus error'}
+      $accepted=[int]($stops[1].EndsWith('accepted=1'))
+      Write-Host "C545D_DEFER_RECORD_EOS_VERIFIED,defer=$defer,mode=$mode,accepted=$accepted,bus_eos=1"
       $points=@($safe|Where-Object {$_.StartsWith('C545D_DEFER_RECORD_RESOURCE,')})
       if($points.Count -ne 10){throw 'Resource coverage'}
       $metrics=@()
