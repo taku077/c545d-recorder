@@ -38,8 +38,29 @@ try{
   # ErrorActionPreference line (no added newline before original source).
   $trapAnchor='$ErrorActionPreference = ''Stop'''
   if([regex]::Matches($prefix,[regex]::Escape($trapAnchor)).Count -ne 1){throw 'Trap anchor'}
-  $trap="; trap { Write-Output ('C545D_STOCK_PRELAUNCH_ERROR,line=' + [int]"+'$_.InvocationInfo.ScriptLineNumber'+"); exit 3 }"
+  # Whitelist file identity; never export a path, message, FQID or stack.
+  $trap=@'
+; trap { $__ce=$_; $__cf=[IO.Path]::GetFileName([string]$__ce.InvocationInfo.ScriptName); $__cs=0; if($__cf -ceq 'Prelaunch.ps1'){$__cs=1}elseif($__cf -ceq 'CommonSettings.ps1'){$__cs=2}; Write-Output ('C545D_STOCK_PRELAUNCH_ERROR,line=' + [int]$__ce.InvocationInfo.ScriptLineNumber + ',source=' + $__cs + ',category=' + [int]$__ce.CategoryInfo.Category); exit 3 }
+'@
+  $trap=$trap.TrimEnd([char[]]"`r`n")
   $prefix=$prefix.Replace($trapAnchor,$trapAnchor+$trap)
+  # Instrument only the CI mirror's existing password catch before its
+  # generic rethrow. Write-Host avoids contaminating the SecureString return.
+  # No change in catch policy, original settings source, or line count.
+  $settingsMirror=Join-Path $root 'CommonSettings.ps1'
+  $settingsText=[IO.File]::ReadAllText($settingsMirror)
+  $catchAnchor="throw 'Cannot decrypt saved password. Use the same Windows user account, or run 01_SETTINGS.cmd.'"
+  if([regex]::Matches($settingsText,[regex]::Escape($catchAnchor)).Count -ne 1){throw 'Password catch anchor'}
+  $catchProbe=@'
+$__ce=$_; $__crypto=0; $__format=0; $__arg=0; $__io=0; $__ex=$__ce.Exception; while($null -ne $__ex){if($__ex -is [Security.Cryptography.CryptographicException]){$__crypto=1};if($__ex -is [FormatException]){$__format=1};if($__ex -is [ArgumentException]){$__arg=1};if($__ex -is [IO.IOException]){$__io=1};$__ex=$__ex.InnerException}; Write-Host ('C545D_STOCK_PASSWORD_ERROR,line=' + [int]$__ce.InvocationInfo.ScriptLineNumber + ',category=' + [int]$__ce.CategoryInfo.Category + ',crypto=' + $__crypto + ',format=' + $__format + ',argument=' + $__arg + ',io=' + $__io + ',convert=' + [int]($__ce.InvocationInfo.MyCommand.Name -ceq 'ConvertTo-SecureString') + ',read=' + [int]($__ce.InvocationInfo.MyCommand.Name -ceq 'Get-Content'));
+'@
+  $catchProbe=$catchProbe.TrimEnd([char[]]"`r`n")+' '
+  $settingsDiagnostic=$settingsText.Replace($catchAnchor,$catchProbe+$catchAnchor)
+  if($settingsDiagnostic.Replace($catchProbe+$catchAnchor,$catchAnchor) -cne $settingsText){throw 'Password catch roundtrip'}
+  $st=$null;$se=$null
+  [void][Management.Automation.Language.Parser]::ParseInput($settingsDiagnostic,[ref]$st,[ref]$se)
+  if(@($se).Count){throw 'Password catch syntax'}
+  [IO.File]::WriteAllText($settingsMirror,$settingsDiagnostic,[Text.UTF8Encoding]::new($true))
   if($prefix.Contains(' & $gst @gstArgs') -or $prefix.Contains('while ($true)')){throw 'Recording section not removed'}
   $tail=@'
 if($cameraIP -cne '127.0.0.1' -or $cameraPass -cne 'CI_DUMMY_NOT_REAL' -or
@@ -82,7 +103,7 @@ exit 0
     $rc=$p.ExitCode
     foreach($file in @($out,$err)){if((Get-Item -LiteralPath $file).Length -gt 4000000){throw 'Log bound'}}
     $rows=@(Get-Content -LiteralPath $out)
-    $safe=@($rows|Where-Object {$_ -cmatch '^C545D_STOCK_PRELAUNCH_(PASS,decoder=[01],audio=[01],dts=[01],h264=[01],audio_ts=[01],settings=1,dpapi=1,graph=1,recording=0|ERROR,line=\d+)$'})
+    $safe=@($rows|Where-Object {$_ -cmatch '^C545D_STOCK_(PRELAUNCH_(PASS,decoder=[01],audio=[01],dts=[01],h264=[01],audio_ts=[01],settings=1,dpapi=1,graph=1,recording=0|ERROR,line=\d+,source=[012],category=\d+)|PASSWORD_ERROR,line=\d+,category=\d+,crypto=[01],format=[01],argument=[01],io=[01],convert=[01],read=[01])$'})
     $safe|Write-Output
     $combined=[IO.File]::ReadAllText($out)+[Environment]::NewLine+[IO.File]::ReadAllText($err)
     Write-Output "C545D_STOCK_PRELAUNCH_STAGE,exit=$rc,decoder=$([int]$combined.Contains('Decoder:')),audio=$([int]$combined.Contains('AAC mono 48kHz 192kbps target via')),separator=$([int]$combined.Contains('GStreamer separator validation: PASS')),namer=$([int]$combined.Contains('File naming: GUI-managed')),dpapi_error=$([int]$combined.Contains('Cannot decrypt saved password')),stock=1"
