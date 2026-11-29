@@ -243,16 +243,16 @@ try {
     if($children.Count){$childSeen=1}
     $exact=@($children|Where-Object {$_.ExecutablePath -ieq $expectedExe -and $_.CreationDate -ge $recordProcess.StartTime})
     if($exact.Count){$exeSeen=1}
-    $matches=@($exact|Where-Object {$_.CommandLine -match '\bsplitmuxsink\b' -and
+    $recordCandidates=@($exact|Where-Object {$_.CommandLine -match '\bsplitmuxsink\b' -and
         $_.CommandLine -match '/stream1\b' -and $_.CommandLine -match '/stream6\b'})
-    if($matches.Count){$graphSeen=1}
-    if($matches.Count -gt 1){throw 'Ambiguous recording child'}
-    if($matches.Count -eq 1){
-      if($matches[0].CommandLine -notmatch '\bavdec_h264\b' -or
-         $matches[0].CommandLine -notmatch '\bavenc_aac\b' -or
-         $matches[0].CommandLine -notmatch '\bmax-size-time=3600000000000\b'){throw 'Recording graph qualification mismatch'}
-      $recordChild=[Diagnostics.Process]::GetProcessById([int]$matches[0].ProcessId)
-      if([math]::Abs(($recordChild.StartTime-$matches[0].CreationDate).TotalSeconds) -gt 1){throw 'Recording child creation mismatch'}
+    if($recordCandidates.Count){$graphSeen=1}
+    if($recordCandidates.Count -gt 1){throw 'Ambiguous recording child'}
+    if($recordCandidates.Count -eq 1){
+      if($recordCandidates[0].CommandLine -notmatch '\bavdec_h264\b' -or
+         $recordCandidates[0].CommandLine -notmatch '\bavenc_aac\b' -or
+         $recordCandidates[0].CommandLine -notmatch '\bmax-size-time=3600000000000\b'){throw 'Recording graph qualification mismatch'}
+      $recordChild=[Diagnostics.Process]::GetProcessById([int]$recordCandidates[0].ProcessId)
+      if([math]::Abs(($recordChild.StartTime-$recordCandidates[0].CreationDate).TotalSeconds) -gt 1){throw 'Recording child creation mismatch'}
       # RTSP media creation demonstrates this is the live recording stage.
       $readyText=''
       try{$readyText=[IO.File]::ReadAllText($svrOut)}catch [IO.IOException]{}
@@ -288,7 +288,11 @@ try {
   $audioFail=[int]($combined -match 'No high-quality AAC encoder passed')
   $settingsFail=[int]($combined -match 'First-time setup:|chosen recording folder is unavailable|Read-Host|NonInteractive mode')
   $loaderFail=[int]($combined -match '0xc0000135|0xc000007b|0xc0000139|Entry Point Not Found|specified module could not be found')
-  $srvText=[IO.File]::ReadAllText($svrOut)
+  $fd=[IO.File]::Open($svrOut,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite)
+  try{
+    $reader=[IO.StreamReader]::new($fd)
+    $srvText=$reader.ReadToEnd()
+  }finally{$fd.Dispose()}
   $wide=[int]$srvText.Contains('C545D_FINITE_RTSP_MEDIA_CONFIGURED,stream=stream1,real_camera=0')
   $tele=[int]$srvText.Contains('C545D_FINITE_RTSP_MEDIA_CONFIGURED,stream=stream6,real_camera=0')
   Write-Output "C545D_DEMAND_RECORDER_STARTUP,exit=$recordExit,polls=$polls,runtime=$runtime,decoder=$decoder,audio=$audio,launch=$launch,child=$childSeen,exe=$exeSeen,graph=$graphSeen,mounts_observed=$mountsSeen,wide=$wide,tele=$tele,modules=$moduleVerified,missing_elements=$missing,decoder_fail=$decoderFail,audio_fail=$audioFail,settings_fail=$settingsFail,loader_fail=$loaderFail"
@@ -372,6 +376,14 @@ try {
     'LIVE_MP4_DISCOVER_FAILED','LIVE_MP4_CAPS_INVALID','LIVE_MP4_DECODE_FAILED',
     'ORIGINAL_BYTES_CHANGED','EARLY_STOP_MARKER','Recording graph qualification mismatch','Negotiated codec mismatch','Recorder log bound','Unexpected AppInfo route scans','Recording child not qualified','Recorder exit timeout','STAGED_GLIB_CHANGED')
   $reason=if($_.Exception.Message -in $known){$_.Exception.Message}else{'BLOCKED'}
+  # Numeric source line and bounded exception class only; no raw error text.
+  $errorLine=[int]$_.InvocationInfo.ScriptLineNumber
+  $errorKind=0
+  if($_.Exception -is [IO.IOException]){$errorKind=1}
+  elseif($_.Exception -is [Management.Automation.RuntimeException]){$errorKind=2}
+  elseif($_.Exception -is [ArgumentException]){$errorKind=3}
+  elseif($_.Exception -is [InvalidOperationException]){$errorKind=4}
+  Write-Output "C545D_DEMAND_RECORDER_FAILURE_DETAIL,line=$errorLine,kind=$errorKind"
   Write-Output "C545D_RECORDER_LIVE_RTSP_FAIL,phase=$phase,reason=$reason,real_camera=0,host_modified=0"
   throw 'SANITIZED_CI_LOOPBACK_RECORD_TEST_FAILED'
  } finally {
