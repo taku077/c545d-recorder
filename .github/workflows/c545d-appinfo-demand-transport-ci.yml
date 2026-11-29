@@ -64,7 +64,6 @@ jobs:
           Write-Host 'C545D_GIO_FIRST_APPINFO_PREFLIGHT_PASS,source_before_initialization=1,exact_pdb_signature_guard=1,no_host_work=1'
       - name: Build source-pinned Combo GLib locally (CI only)
         id: native_build
-        id: native_build
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'
