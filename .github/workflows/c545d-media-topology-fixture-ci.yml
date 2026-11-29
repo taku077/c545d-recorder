@@ -1,0 +1,84 @@
+name: C545D structural MP4 topology fixture
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-media-topology-fixture-ci.yml'
+      - 'tests/c545d_media_topology_ci.c'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  topology-fixture:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Validate stock SDK media topology with positive and negative synthetic MP4s
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'
+          $sdk=Join-Path $env:RUNNER_TEMP 'gst-1.28.8'
+          $installer=Join-Path $env:RUNNER_TEMP 'sdk.exe'
+          Invoke-WebRequest 'https://gstreamer.freedesktop.org/data/pkg/windows/1.28.8/msvc/gstreamer-1.0-msvc-x86_64-1.28.8.exe' -OutFile $installer -TimeoutSec 180
+          if((Get-Item $installer).Length -lt 15000000){throw 'SDK download truncated'}
+          $p=Start-Process $installer -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/TYPE=devel',"/DIR=$sdk") -PassThru -Wait
+          if($p.ExitCode -ne 0){throw 'SDK install failed'}
+          $refHash=(Get-FileHash "$sdk/bin/gio-2.0-0.dll" -Algorithm SHA256).Hash
+          $reference=Get-Content docs/CORE_GIO_SDK_1288_REFERENCE.json -Raw|ConvertFrom-Json
+          if($refHash -ne 'A875107C180FB248236D1E96E14F362F117124DF2FEE1237FA2142B7B363941B'){throw 'SDK GIO provenance mismatch'}
+          foreach($entry in $reference.dll_sha256.PSObject.Properties){
+            if((Get-FileHash (Join-Path "$sdk/bin" $entry.Name) -Algorithm SHA256).Hash -ne $entry.Value){throw 'SDK dependency provenance mismatch'}
+          }
+          $env:LIB="$sdk/lib;$env:LIB"; $env:INCLUDE="$sdk/include;$env:INCLUDE"
+          $env:PKG_CONFIG_PATH="$sdk/lib/pkgconfig;$env:PKG_CONFIG_PATH"
+          $env:CMAKE_PREFIX_PATH="$sdk;$env:CMAKE_PREFIX_PATH"
+          $env:PATH="$sdk/bin;$env:PATH"
+          $root=Join-Path $env:RUNNER_TEMP ('media-topology-'+[guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $root|Out-Null
+          $exe=Join-Path $root 'topology.exe'
+          $inc=Join-Path $sdk 'include';$lib=Join-Path $sdk 'lib'
+          & cl.exe /nologo /W4 /MD /O2 /TC "/I$inc/gstreamer-1.0" "/I$inc/glib-2.0" "/I$lib/glib-2.0/include" tests/c545d_media_topology_ci.c "/Fo$root/topology.obj" "/Fe:$exe" /link "/LIBPATH:$lib" gstpbutils-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+          if($LASTEXITCODE -ne 0){throw 'Topology fixture compile failed'}
+          foreach($key in @('GST_TRACERS','GST_DEBUG','GST_PLUGIN_PATH','GST_PLUGIN_PATH_1_0','GST_PLUGIN_SYSTEM_PATH')){Remove-Item "Env:$key" -ErrorAction SilentlyContinue}
+          $env:GST_REGISTRY=Join-Path $root 'registry.bin'
+          $env:GST_PLUGIN_SCANNER=Join-Path $sdk 'libexec/gstreamer-1.0/gst-plugin-scanner.exe'
+          $env:GST_PLUGIN_SYSTEM_PATH_1_0=Join-Path $sdk 'lib/gstreamer-1.0'
+          $gst=Join-Path $sdk 'bin/gst-launch-1.0.exe'
+          $positive=0;$negative=0
+          Push-Location $root
+          try{
+            foreach($mode in @('correct','noaudio','twoaudio','stereo','wrongsize')){
+              $width=2560;if($mode -ceq 'wrongsize'){$width=1280}
+              $channels=1;if($mode -ceq 'stereo'){$channels=2}
+              $nAudio=1;if($mode -ceq 'noaudio'){$nAudio=0};if($mode -ceq 'twoaudio'){$nAudio=2}
+              $graph=@('-q','mp4mux','name=mux','!','filesink',"location=$mode.mp4",
+                'videotestsrc','num-buffers=30','!',"video/x-raw,width=$width,height=720,framerate=15/1",
+                '!','x264enc','speed-preset=ultrafast','tune=zerolatency','!','h264parse','!','queue','!','mux.')
+              for($i=0;$i -lt $nAudio;$i++){
+                $graph+=@('audiotestsrc','num-buffers=94','samplesperbuffer=1024','!',
+                   "audio/x-raw,rate=48000,channels=$channels",'!','audioconvert','!','avenc_aac','bitrate=192000',
+                   '!','aacparse','!','queue','!','mux.')
+              }
+              $null=& $gst @graph 2>&1
+              if($LASTEXITCODE -ne 0){throw 'Media fixture generation failed'}
+              $uri=([Uri](Join-Path $root "$mode.mp4")).AbsoluteUri
+              $rows=@(& $exe $uri)
+              $rc=$LASTEXITCODE
+              $expected="C545D_MEDIA_TOPOLOGY,video=1,audio=$nAudio,other=0,qualified=0"
+              if($mode -ceq 'correct'){
+                $expected='C545D_MEDIA_TOPOLOGY,video=1,audio=1,other=0,qualified=1'
+                if($rc -ne 0 -or $rows -cnotcontains $expected -or @($rows|Where-Object {$_ -cmatch '^C545D_MEDIA_TOPOLOGY_PASS,width=2560,height=720,fps=15,aac_mono=1,rate=48000,duration_ns=[1-9]\d*,seekable=1$'}).Count -ne 1){throw 'Positive media fixture failed'}
+                $positive++
+              }else{
+                if($rc -ne 4 -or $rows -cnotcontains $expected -or @($rows|Where-Object {$_.StartsWith('C545D_MEDIA_TOPOLOGY_PASS,')}).Count){throw 'Negative media fixture accepted or not structurally read'}
+                $negative++
+              }
+              Write-Host "C545D_MEDIA_FIXTURE,mode=$mode,qualified=$([int]($rc -eq 0))"
+            }
+          }finally{Pop-Location}
+          if($positive -ne 1 -or $negative -ne 4){throw 'Fixture coverage'}
+          Write-Host 'C545D_MEDIA_TOPOLOGY_FIXTURE_PASS,positive=1,negative=4,stock_sdk=1,real_recording=0,sync_proven=0,release_HOLD=1'
