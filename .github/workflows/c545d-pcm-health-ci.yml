@@ -1,0 +1,20 @@
+name: C545D PCM health census selftests
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-pcm-health-ci.yml'
+      - 'tests/check_c545d_pcm_health_ci.py'
+      - 'tests/check_c545d_audio_sync_trace_ci.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  health:
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test bounded PCM health census
+        shell: pwsh
+        run: python tests/check_c545d_pcm_health_ci.py --selftest
