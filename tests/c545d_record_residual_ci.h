@@ -33,7 +33,7 @@ static gboolean c545d_residual_open(C545DResidual *r){
   g_signal_emit_by_name(r->tracer,"activity-start-tracking");
   return TRUE;
 }
-static gboolean c545d_residual_objects(C545DResidual *r,guint index){
+static gboolean c545d_residual_objects(C545DResidual *r,guint index,guint *created_buffers,guint *removed_buffers){
   /* Never call get-live-objects during streaming: it transfers object
    * ownership. Activity checkpoints return only type names and addresses,
    * not references. Report counts only; no address or payload export.
@@ -66,12 +66,27 @@ static gboolean c545d_residual_objects(C545DResidual *r,guint index){
     }
   }
   gst_structure_free(snapshot);
+  if(created_buffers)*created_buffers=counts[0][0];
+  if(removed_buffers)*removed_buffers=counts[1][0];
   for(guint direction=0;direction<2;direction++){
     printf("C545D_RESIDUAL_ACTIVITY,index=%u,direction=%u,total=%u",index,direction,totals[direction]);
     for(guint k=0;k<G_N_ELEMENTS(counts[0]);k++)printf(",t%u=%u",k,counts[direction][k]);
     puts("");
   }
   fflush(stdout);return TRUE;
+}
+/* Before pipeline creation: intentionally retain exactly one fixture buffer
+ * across a checkpoint, then release it. Fail if instrumentation is blind. */
+static gboolean c545d_residual_calibrate(C545DResidual *r){
+  guint a=0,b=0,c=0,d=0;
+  GstBuffer *buffer=gst_buffer_new();
+  if(!buffer)return FALSE;
+  gboolean ok=c545d_residual_objects(r,100,&a,&b);
+  gst_buffer_unref(buffer);
+  gboolean ok2=c545d_residual_objects(r,101,&c,&d);
+  if(!ok||!ok2||a!=1||b!=0||c!=0||d!=1)return FALSE;
+  puts("C545D_RESIDUAL_CALIBRATION,created=1,retained=1,removed=1");fflush(stdout);
+  return TRUE;
 }
 static gboolean c545d_residual_queues(GstElement *pipeline,guint index){
   if(!GST_IS_BIN(pipeline))return FALSE;
