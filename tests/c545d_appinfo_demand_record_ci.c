@@ -155,8 +155,10 @@ int main(int argc,char **argv){
   }
   const gchar *long_mode=g_getenv("C545D_CI_RECORD_CONTINUOUS");
   if(long_mode){
-    if(strcmp(long_mode,"1")||!s.residual_mode||s.churn)goto done;
-    s.continuous=1;
+    if(!s.residual_mode||s.churn)goto done;
+    if(!strcmp(long_mode,"1"))s.continuous=1;
+    else if(!strcmp(long_mode,"2")&&s.residual_mode==1)s.continuous=2;
+    else goto done;
   }
   s.pipeline=gst_parse_launch(description,&err);
   if(err||!s.pipeline)goto done;
@@ -164,11 +166,17 @@ int main(int argc,char **argv){
     GstElement *mux=gst_bin_get_by_name(GST_BIN(s.pipeline),"mux");
     guint64 actual=0;
     if(!mux)goto done;
-    g_object_set(mux,"max-size-time",(guint64)20000000000ULL,NULL);
+    const guint64 split=s.continuous==2?60000000000ULL:20000000000ULL;
+    g_object_set(mux,"max-size-time",split,NULL);
     g_object_get(mux,"max-size-time",&actual,NULL);
     gst_object_unref(mux);
-    if(actual!=20000000000ULL)goto done;
-    puts("C545D_CONTINUOUS_CONFIG,cycles=8,interval_ms=15000,split_ns=20000000000");fflush(stdout);
+    if(actual!=split)goto done;
+    if(s.continuous==2){
+      puts("C545D_ENDURANCE_CONFIG,cycles=8,interval_ms=60000,split_ns=60000000000");
+    }else{
+      puts("C545D_CONTINUOUS_CONFIG,cycles=8,interval_ms=15000,split_ns=20000000000");
+    }
+    fflush(stdout);
   }
   if(!mapped(L"gio-2.0-0.dll",L"C545D_EXPECTED_GIO_DLL")||
      !mapped(L"glib-2.0-0.dll",L"C545D_EXPECTED_GLIB_DLL"))goto done;
@@ -176,12 +184,12 @@ int main(int argc,char **argv){
   s.loop=g_main_loop_new(NULL,FALSE);
   bus=gst_element_get_bus(s.pipeline);watch=gst_bus_add_watch(bus,bus_message,&s);gst_object_unref(bus);
   if(!watch||gst_element_set_state(s.pipeline,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;
-  /* Four seconds startup warmup; eight checkpoints, default 2s or CI-only continuous 15s. */
+  /* Four seconds startup warmup; eight checkpoints: 2s, 15s, or 60s (CI only). */
   Sleep(4000);
   if(!observe(&s,0))goto done;
   puts("C545D_DEFER_RECORD_WORK_BEGIN");fflush(stdout);
-  s.timer=g_timeout_add(s.continuous?15000:2000,tick,&s);
-  s.deadline=g_timeout_add_seconds(s.continuous?180:45,deadline,&s);
+  s.timer=g_timeout_add(s.continuous==2?60000:s.continuous==1?15000:2000,tick,&s);
+  s.deadline=g_timeout_add_seconds(s.continuous==2?600:s.continuous==1?180:45,deadline,&s);
   g_main_loop_run(s.loop);
   if(!s.failed&&s.eos&&s.cycles==CYCLES&&s.closed>=3&&observe(&s,CYCLES+1))rc=0;
 done:
