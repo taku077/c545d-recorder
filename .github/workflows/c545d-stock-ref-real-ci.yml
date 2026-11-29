@@ -21,6 +21,17 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+      - name: Verify reference census controller syntax before SDK download
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $tokens=$null;$errors=$null
+          [void][Management.Automation.Language.Parser]::ParseFile((Resolve-Path tests/Measure-C545DStockRefRealCI.ps1).Path,[ref]$tokens,[ref]$errors)
+          foreach($err in @($errors)){
+            if($err){Write-Output "C545D_REF_AST_ERROR,line=$($err.Extent.StartLineNumber),column=$($err.Extent.StartColumnNumber)"}
+          }
+          if(@($errors).Count){throw 'Reference census controller syntax'}
+          Write-Output 'C545D_REF_AST_PASS'
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
@@ -51,9 +62,6 @@ jobs:
           $gio=Join-Path $sdk 'bin/gio-2.0-0.dll'
           $glib=Join-Path $sdk 'bin/glib-2.0-0.dll'
           $manifest=(Resolve-Path docs/CORE_GIO_SDK_1288_REFERENCE.json).Path
-          $tokens=$null;$errors=$null
-          [void][Management.Automation.Language.Parser]::ParseFile((Resolve-Path tests/Measure-C545DStockRefRealCI.ps1).Path,[ref]$tokens,[ref]$errors)
-          if(@($errors).Count){throw 'Dual robust controller syntax'}
           python tests/check_c545d_audio_sync_trace_ci.py --selftest
           if($LASTEXITCODE -ne 0){throw 'Audio trace fixture failed'}
           python tests/check_c545d_sr_clock_trace_ci.py --selftest
