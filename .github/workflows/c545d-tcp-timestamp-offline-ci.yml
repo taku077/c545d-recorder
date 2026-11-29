@@ -1,0 +1,35 @@
+name: C545D TCP timestamp retained-log audit
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-tcp-timestamp-offline-ci.yml'
+      - 'tests/audit_c545d_tcp_timestamp_log_ci.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify fixtures and audit original completed numeric comparison
+        shell: bash
+        run: |
+          set -euo pipefail
+          python tests/audit_c545d_tcp_timestamp_log_ci.py --selftest
+          repo="$GITHUB_REPOSITORY"
+          test "$repo" = taku077/c545d-recorder
+          gh api "repos/$repo/actions/runs/46276913480" | jq -e '.id == 46276913480 and .head_sha == "1d4b178a0d2b5dc66d30b2835bd9aaa3ee168fb4" and .status == "completed" and .conclusion == "failure"' >/dev/null
+          gh api "repos/$repo/actions/jobs/141390109248" | jq -e '.id == 141390109248 and .run_id == 46276913480 and .name == "stock-tcp-timestamp" and .status == "completed" and .conclusion == "failure"' >/dev/null
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          gh run view 46276913480 --repo "$repo" --job 141390109248 --log > "$log"
+          python tests/audit_c545d_tcp_timestamp_log_ci.py "$log"
