@@ -3,16 +3,16 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `60f727de9ff98edbd30bbde3483b86d35cd33905`
-- **PR updated at (UTC):** `2026-11-29T10:04:40Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/60f727de9ff98edbd30bbde3483b86d35cd33905/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `8916f3c1a39c45bb77a524866037d54761052d3d`
+- **PR updated at (UTC):** `2026-11-29T10:05:05Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/8916f3c1a39c45bb77a524866037d54761052d3d/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46250510236](https://github.com/taku077/c545d-recorder/actions/runs/46250510236) |
-| C545D demand dual recorder controller syntax preflight | in_progress | [#46250508391](https://github.com/taku077/c545d-recorder/actions/runs/46250508391) |
+| C545D active development handoff auto-refresh | in_progress | [#46250545301](https://github.com/taku077/c545d-recorder/actions/runs/46250545301) |
+| C545D dual demand exact recorder and same-build controls | queued | [#46250542901](https://github.com/taku077/c545d-recorder/actions/runs/46250542901) |
 
 ## Current development findings from the active PR
 
