@@ -558,7 +558,7 @@ try {
     if(Test-Path -LiteralPath $stage){throw 'STAGE_CLEANUP_INCOMPLETE'}
   }
 }
-if($phase -cne 'PASS' -or $mp4Decoded -ne 1 -or $eosObserved -ne 1){
+if($phase -cne 'PASS' -or $secondMediaOk -ne 1 -or $eosObserved -ne 1){
   throw 'INFLIGHT_RTSP_EOS_NOT_QUALIFIED'
 }
 Write-Output 'C545D_STOCK_TCP_CAPTURE_COMPLETE,stock_hashes=2,server_terminated=1,reconnect=1,owned_rollback=1,release_HOLD=1'
