@@ -30,9 +30,14 @@ static GstPadProbeReturn rtcp_observe(GstPad *pad,GstPadProbeInfo *info,gpointer
 }
 static void sync_observe(GstElement *jb,GstStructure *s,gpointer data){
   (void)jb;Link *l=data;guint id=0,rate=0;guint64 sr=0,ntp=0,base=0,time=0;
-  if(!gst_structure_get_uint(s,"ssrc",&id)||!gst_structure_get_uint(s,"clock-rate",&rate)||
-     !gst_structure_get_uint64(s,"sr-ext-rtptime",&sr)||!gst_structure_get_uint64(s,"sr-ntpnstime",&ntp)||
-     !gst_structure_get_uint64(s,"base-rtptime",&base)||!gst_structure_get_uint64(s,"base-time",&time))return;
+  guint sync_interval=0,min_sync_interval=0;
+  g_object_get(jb,"sync-interval",&sync_interval,"min-sync-interval",&min_sync_interval,NULL);
+  gboolean fields_ok=gst_structure_get_uint(s,"ssrc",&id)&&gst_structure_get_uint(s,"clock-rate",&rate)&&
+     gst_structure_get_uint64(s,"sr-ext-rtptime",&sr)&&gst_structure_get_uint64(s,"sr-ntpnstime",&ntp)&&
+     gst_structure_get_uint64(s,"base-rtptime",&base)&&gst_structure_get_uint64(s,"base-time",&time);
+  g_print("C545D_RTCP_CALLBACK,arm=%u,fields_ok=%d,ssrc=%u,sr_rtp=%llu,sync_interval_ms=%u,min_sync_interval_ms=%u\n",
+    l->arm,fields_ok,id,(unsigned long long)sr,sync_interval,min_sync_interval);
+  if(!fields_ok)return;
   gint i=report_index((guint32)sr);
   if(id<1234||id>=1236||i<0)return;
   g_print("C545D_RTCP_REPORT_SYNC,arm=%u,track=%u,report=%d,sr_rtp=%llu,sr_ntp_ns=%llu,base_rtp=%llu,base_ns=%llu,rate=%u,cname_present=%d\n",
@@ -130,6 +135,9 @@ static gboolean run(guint arm,gint64 observed[3][2],gint64 out[3][2]){
     ok=ok&&!l.failed;g_mutex_unlock(&l.lock);
     if(block==0&&ok){
       for(guint t=0;t<2;t++){
+        guint interval=0,minimum=0;
+        g_object_get(l.jb[t],"sync-interval",&interval,"min-sync-interval",&minimum,NULL);
+        g_print("C545D_RTCP_EFFECTIVE,arm=%u,track=%u,sync_interval_ms=%u,min_sync_interval_ms=%u\n",arm,t,interval,minimum);
         GstPad *pad=gst_element_get_static_pad(l.jb[t],"sink_rtcp");
         if(!pad){ok=FALSE;break;}
         if(!gst_pad_add_probe(pad,GST_PAD_PROBE_TYPE_BUFFER,rtcp_observe,&l,NULL))ok=FALSE;

@@ -45,5 +45,29 @@ jobs:
           $exe=Join-Path $root ('jitter-calibration-'+[guid]::NewGuid().ToString('N')+'.exe')
           & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_rtcp_relative_calibration_ci.c "/Fe:$exe" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstrtp-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
           if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $exe)){throw 'Calibration build'}
-          & $exe
-          if($LASTEXITCODE -ne 0){throw 'RTCP calibration incomplete or mapping arithmetic failed'}
+          # This fixture contains only synthetic numeric RTP/RTCP, no network or media.
+          $debugFile=Join-Path $root ('rtcp-debug-'+[guid]::NewGuid().ToString('N')+'.log')
+          $env:GST_DEBUG='rtpjitterbuffer:7,rtpbin:6'
+          $env:GST_DEBUG_NO_COLOR='1'
+          $env:GST_DEBUG_FILE=$debugFile
+          try {
+            & $exe
+            $rc=$LASTEXITCODE
+            if(!(Test-Path -LiteralPath $debugFile)){throw 'Missing internal diagnostic'}
+            $size=(Get-Item -LiteralPath $debugFile).Length
+            Write-Output "C545D_RTCP_DEBUG_SIZE,bytes=$size"
+            if($size -gt 16000000){throw 'Internal diagnostic exceeds bound'}
+            $matches=@(Select-String -LiteralPath $debugFile -Pattern 'received RTCP of SSRC|ext SR |signaling sync|keeping for later, no RTP values|dropping, older than base time|discarding RTCP SR packet for sync|too far ahead|Received invalid RTCP payload|discarding RTCP sender packet for sync|all streams already synced')
+            $matches|Select-Object -First 180|ForEach-Object {
+              # Emit only the known diagnostic message fragment, not paths or full debug lines.
+              if($_.Line -match '(received RTCP of SSRC|ext SR |signaling sync|keeping for later, no RTP values|dropping, older than base time|discarding RTCP SR packet for sync|too far ahead|Received invalid RTCP payload|discarding RTCP sender packet for sync|all streams already synced).*'){
+                $msg=$Matches[0]
+                if($msg -match '^[A-Za-z0-9 ,;:.()_+%=-]{1,400}$'){Write-Output "C545D_RTCP_INTERNAL,$msg"}
+              }
+            }
+            Write-Output "C545D_RTCP_DEBUG_CAPTURE,matches=$($matches.Count),truncated=$([int]($matches.Count -gt 180)),native_rc=$rc"
+            if($rc -ne 0){throw 'RTCP calibration incomplete or mapping arithmetic failed'}
+          } finally {
+            Remove-Item Env:GST_DEBUG,Env:GST_DEBUG_FILE,Env:GST_DEBUG_NO_COLOR -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $debugFile -Force -ErrorAction SilentlyContinue
+          }
