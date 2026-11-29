@@ -233,13 +233,19 @@ try {
   $recordProcess=Start-Process -FilePath $ps -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"' + $recorder + '"'),'-StopFile',('"' + $stop + '"')) -WorkingDirectory $stage -RedirectStandardOutput $privateOut -RedirectStandardError $privateErr -PassThru
   $expectedExe=Join-Path $bin 'gst-launch-1.0.exe'
   $timer=[Diagnostics.Stopwatch]::StartNew()
+  $polls=0;$childSeen=0;$exeSeen=0;$graphSeen=0;$mountsSeen=0
   while(!$recordProcess.HasExited -and $timer.Elapsed.TotalSeconds -lt 85){
     # Direct children only; the actual pipeline includes splitmuxsink and
     # both stream inputs. Never emit command lines (even synthetic ones).
-    $matches=@(Get-CimInstance -ClassName Win32_Process -Filter "ParentProcessId=$($recordProcess.Id)" |
-      Where-Object {$_.Name -ieq 'gst-launch-1.0.exe' -and
-        $_.ExecutablePath -ieq $expectedExe -and $_.CreationDate -ge $recordProcess.StartTime -and
-        $_.CommandLine -match '\bsplitmuxsink\b' -and $_.CommandLine -match '/stream1\b' -and $_.CommandLine -match '/stream6\b'})
+    $polls++
+    $children=@(Get-CimInstance -ClassName Win32_Process -Filter "ParentProcessId=$($recordProcess.Id)" |
+      Where-Object {$_.Name -ieq 'gst-launch-1.0.exe'})
+    if($children.Count){$childSeen=1}
+    $exact=@($children|Where-Object {$_.ExecutablePath -ieq $expectedExe -and $_.CreationDate -ge $recordProcess.StartTime})
+    if($exact.Count){$exeSeen=1}
+    $matches=@($exact|Where-Object {$_.CommandLine -match '\bsplitmuxsink\b' -and
+        $_.CommandLine -match '/stream1\b' -and $_.CommandLine -match '/stream6\b'})
+    if($matches.Count){$graphSeen=1}
     if($matches.Count -gt 1){throw 'Ambiguous recording child'}
     if($matches.Count -eq 1){
       if($matches[0].CommandLine -notmatch '\bavdec_h264\b' -or
@@ -252,6 +258,7 @@ try {
       try{$readyText=[IO.File]::ReadAllText($svrOut)}catch [IO.IOException]{}
       if($readyText.Contains('C545D_FINITE_RTSP_MEDIA_CONFIGURED,stream=stream1,real_camera=0') -and
          $readyText.Contains('C545D_FINITE_RTSP_MEDIA_CONFIGURED,stream=stream6,real_camera=0')){
+        $mountsSeen=1
         $verified=@(Assert-C545DDemandLoadedModulesCI -Child $recordChild -ExpectedExecutable $expectedExe -ExpectedBin $bin -GioSha256 $candidateSha -GlibSha256 $coreSha)
         if($verified.Count -ne 1 -or !$verified[0].StartsWith('C545D_DEMAND_LOADED_MODULES_PASS,')){throw 'Loaded module gate missing'}
         $moduleVerified=1
@@ -268,6 +275,23 @@ try {
     if((Get-Item -LiteralPath $log).Length -gt 4000000){throw 'Recorder log bound'}
   }
   $text=[IO.File]::ReadAllText($privateOut)
+  # Emit only numeric stage/known-category flags; never raw stdout/stderr,
+  # process command lines, paths, settings, or RTSP credentials.
+  $errText=[IO.File]::ReadAllText($privateErr)
+  $combined=$text+[Environment]::NewLine+$errText
+  $runtime=[int]$text.Contains('GStreamer runtime:')
+  $decoder=[int]$text.Contains('Decoder:')
+  $audio=[int]$text.Contains('AAC mono 48kHz 192kbps target via')
+  $launch=[int]$text.Contains('GStreamer launching (EOS enabled); attempt=')
+  $missing=[int]($combined -match 'Missing GStreamer elements:')
+  $decoderFail=[int]($combined -match 'No H\.264 decoder passed|Decoder smoke test (error|timed out)')
+  $audioFail=[int]($combined -match 'No high-quality AAC encoder passed')
+  $settingsFail=[int]($combined -match 'First-time setup:|chosen recording folder is unavailable|Read-Host|NonInteractive mode')
+  $loaderFail=[int]($combined -match '0xc0000135|0xc000007b|0xc0000139|Entry Point Not Found|specified module could not be found')
+  $srvText=[IO.File]::ReadAllText($svrOut)
+  $wide=[int]$srvText.Contains('C545D_FINITE_RTSP_MEDIA_CONFIGURED,stream=stream1,real_camera=0')
+  $tele=[int]$srvText.Contains('C545D_FINITE_RTSP_MEDIA_CONFIGURED,stream=stream6,real_camera=0')
+  Write-Output "C545D_DEMAND_RECORDER_STARTUP,exit=$recordExit,polls=$polls,runtime=$runtime,decoder=$decoder,audio=$audio,launch=$launch,child=$childSeen,exe=$exeSeen,graph=$graphSeen,mounts_observed=$mountsSeen,wide=$wide,tele=$tele,modules=$moduleVerified,missing_elements=$missing,decoder_fail=$decoderFail,audio_fail=$audioFail,settings_fail=$settingsFail,loader_fail=$loaderFail"
   if($moduleVerified -ne 1){throw 'Recording child not qualified'}
   # The demand flag is inherited from the controller, not observed inside
   # the child. Zero route scans is a separate behavioral gate.
