@@ -9,6 +9,7 @@
 #include <wchar.h>
 #include <string.h>
 #include "c545d_record_residual_ci.h"
+#include "c545d_record_vm_ci.h"
 #define CYCLES 8
 #define INPUT(NAME,STREAM,SIDE) \
   "rtspsrc name=" NAME " location=rtsp://127.0.0.1:554/" STREAM \
@@ -60,6 +61,11 @@ static int report(unsigned index){
 typedef struct {GstElement *pipeline;GMainLoop *loop;HKEY key;wchar_t name[96];unsigned cycles,closed,eos,failed;guint timer,deadline;int churn,residual_mode,continuous;C545DResidual residual;} State;
 static gboolean observe(State *s,guint index){
   if(!report(index))return FALSE;
+  if(s->continuous==3){
+    ULARGE_INTEGER free_bytes;
+    if(!GetDiskFreeSpaceExW(NULL,&free_bytes,NULL,NULL)||
+       free_bytes.QuadPart<1073741824ULL||!c545d_vm_report(index))return FALSE;
+  }
   if(s->residual_mode&&!c545d_residual_queues(s->pipeline,index))return FALSE;
   if(s->residual_mode==2&&!c545d_residual_objects(&s->residual,index,NULL,NULL))return FALSE;
   return TRUE;
@@ -228,7 +234,8 @@ done:
   if(s.residual_mode&&rc==0){
     /* Post pipeline NULL/unref, bus-watch removal, and loop unref.
      * No gst_deinit claim: process-wide caches may remain. */
-    if(!report(10)||(s.residual_mode==2&&!c545d_residual_objects(&s.residual,10,NULL,NULL)))rc=6;
+    if(!report(10)||(s.continuous==3&&!c545d_vm_report(10))||
+       (s.residual_mode==2&&!c545d_residual_objects(&s.residual,10,NULL,NULL)))rc=6;
     else{puts("C545D_RESIDUAL_TEARDOWN,mode_complete=1");fflush(stdout);}
   }
   c545d_residual_close(&s.residual);
