@@ -78,7 +78,12 @@ def main():
                         onsets.append(t)
                     active=bool(v)
                 track=channel if side==2 else side
-                want=[n*1_000_000_000//15 for n in ((15,45,75) if track==0 else (18,48,78))]
+                # Pinned rawvideoparse accumulates the integer duration
+                # 66666666ns; videorate and compositor use the rational grid.
+                # This models the observed source clock, not a wider tolerance.
+                frames=(15,45,75) if track==0 else (18,48,78)
+                want=[n*(1_000_000_000//15) if key[0]=="rate_in"
+                      else n*1_000_000_000//15 for n in frames]
                 if len(onsets)!=3:
                     raise RuntimeError("Marker coverage")
                 err=max(abs(a-b) for a,b in zip(onsets,want))
