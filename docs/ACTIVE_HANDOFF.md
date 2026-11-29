@@ -3,16 +3,15 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `704d1ceca9772c40a83aa42d092d9f4d1c17fa6c`
-- **PR updated at (UTC):** `2026-11-29T14:26:32Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/704d1ceca9772c40a83aa42d092d9f4d1c17fa6c/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `52f6afe8a47479a97ddd87341af3fac889b33d21`
+- **PR updated at (UTC):** `2026-11-29T14:27:13Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/52f6afe8a47479a97ddd87341af3fac889b33d21/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46272847572](https://github.com/taku077/c545d-recorder/actions/runs/46272847572) |
-| C545D stock dual RTSP AV stage timing diagnostic | in_progress | [#46272845656](https://github.com/taku077/c545d-recorder/actions/runs/46272845656) |
+| C545D active development handoff auto-refresh | in_progress | [#46272907802](https://github.com/taku077/c545d-recorder/actions/runs/46272907802) |
 
 ## Current development findings from the active PR
 
