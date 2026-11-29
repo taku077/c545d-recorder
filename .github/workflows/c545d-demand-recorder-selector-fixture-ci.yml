@@ -1,0 +1,25 @@
+name: C545D actual recorder selector regression fixture
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-demand-recorder-selector-fixture-ci.yml'
+      - 'tests/Assert-C545DDemandRecorderSelectorFixtureCI.ps1'
+      - 'tests/Assert-C545DDemandDualRecorderLiveCI.ps1'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  selector:
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Exercise actual selector AST without starting recorder
+        shell: pwsh
+        run: |
+          & tests/Assert-C545DDemandRecorderSelectorFixtureCI.ps1
+      - name: Repeat selector checks in Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          & tests/Assert-C545DDemandRecorderSelectorFixtureCI.ps1
