@@ -1,0 +1,90 @@
+name: C545D stock RTSP audio reference diagnostic isolation
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-stock-ref-isolation-ci.yml'
+      - 'tests/Measure-C545DStockRefIsolationCI.ps1'
+      - 'tests/c545d_sync_ref_video_control_ci.c'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  stock-ref-real:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify reference census controller syntax before SDK download
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $tokens=$null;$errors=$null
+          [void][Management.Automation.Language.Parser]::ParseFile((Resolve-Path tests/Measure-C545DStockRefIsolationCI.ps1).Path,[ref]$tokens,[ref]$errors)
+          foreach($err in @($errors)){
+            if($err){Write-Output "C545D_REF_AST_ERROR,line=$($err.Extent.StartLineNumber),column=$($err.Extent.StartColumnNumber)"}
+          }
+          if(@($errors).Count){throw 'Reference census controller syntax'}
+          Write-Output 'C545D_REF_AST_PASS'
+          python tests/check_c545d_video_reference_identity_ci.py --selftest
+          if($LASTEXITCODE -ne 0){throw 'Reference identity fixture failed'}
+          python tests/check_c545d_audio_reference_identity_ci.py --selftest
+          if($LASTEXITCODE -ne 0){throw 'Audio reference identity fixture failed'}
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Measure reference metadata availability through video and audio decoding
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'
+          $sdk=Join-Path $env:RUNNER_TEMP 'gst-1.28.8'
+          $installer=Join-Path $env:RUNNER_TEMP 'sdk.exe'
+          Invoke-WebRequest 'https://gstreamer.freedesktop.org/data/pkg/windows/1.28.8/msvc/gstreamer-1.0-msvc-x86_64-1.28.8.exe' -OutFile $installer -TimeoutSec 180
+          if((Get-Item $installer).Length -lt 15000000){throw 'SDK download truncated'}
+          $p=Start-Process $installer -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/TYPE=devel',"/DIR=$sdk") -PassThru -Wait
+          if($p.ExitCode -ne 0){throw 'SDK install failed'}
+          $refHash=(Get-FileHash "$sdk/bin/gio-2.0-0.dll" -Algorithm SHA256).Hash
+          $reference=Get-Content docs/CORE_GIO_SDK_1288_REFERENCE.json -Raw|ConvertFrom-Json
+          if($refHash -ne 'A875107C180FB248236D1E96E14F362F117124DF2FEE1237FA2142B7B363941B'){throw 'SDK GIO provenance mismatch'}
+          foreach($entry in $reference.dll_sha256.PSObject.Properties){
+            if((Get-FileHash (Join-Path "$sdk/bin" $entry.Name) -Algorithm SHA256).Hash -ne $entry.Value){throw 'SDK dependency provenance mismatch'}
+          }
+          $env:LIB="$sdk/lib;$env:LIB"; $env:INCLUDE="$sdk/include;$env:INCLUDE"
+          $env:PKG_CONFIG_PATH="$sdk/lib/pkgconfig;$env:PKG_CONFIG_PATH"
+          $env:CMAKE_PREFIX_PATH="$sdk;$env:CMAKE_PREFIX_PATH"
+          $env:PATH="$sdk/bin;$env:PATH"
+          foreach($key in @('GST_TRACERS','GST_DEBUG','GST_PLUGIN_PATH','GST_PLUGIN_PATH_1_0','GST_PLUGIN_SYSTEM_PATH')){Remove-Item "Env:$key" -ErrorAction SilentlyContinue}
+          $env:GST_REGISTRY=Join-Path $env:RUNNER_TEMP ('identity-registry-'+[guid]::NewGuid().ToString('N')+'.bin')
+          $env:GST_PLUGIN_SCANNER=Join-Path $sdk 'libexec/gstreamer-1.0/gst-plugin-scanner.exe'
+          $env:GST_PLUGIN_SYSTEM_PATH_1_0=Join-Path $sdk 'lib/gstreamer-1.0'
+          $gio=Join-Path $sdk 'bin/gio-2.0-0.dll'
+          $glib=Join-Path $sdk 'bin/glib-2.0-0.dll'
+          $manifest=(Resolve-Path docs/CORE_GIO_SDK_1288_REFERENCE.json).Path
+          python tests/check_c545d_audio_sync_trace_ci.py --selftest
+          if($LASTEXITCODE -ne 0){throw 'Audio trace fixture failed'}
+          python tests/check_c545d_sr_clock_trace_ci.py --selftest
+          if($LASTEXITCODE -ne 0){throw 'SR clock fixture failed'}
+          python tests/check_c545d_rtsp_sr_trace_ci.py --selftest
+          if($LASTEXITCODE -ne 0){throw 'SR fixture failed'}
+          $captures=0;$strictFailures=0
+          $mode=0
+          foreach($arm in @(0,1,2,3)){
+            if(@(Get-NetTCPConnection -LocalPort 554 -State Listen -ErrorAction SilentlyContinue).Count){throw 'Loopback port still occupied'}
+            Write-Output "C545D_REF_ISOLATION_ARM,arm=$arm"
+            $rows=[Collections.Generic.List[string]]::new()
+            try{
+              & tests/Measure-C545DStockRefIsolationCI.ps1 -SdkRoot $sdk -CandidateDll $gio -CandidateGlib $glib -ExpectedGioSha256 $reference.dll_sha256.'gio-2.0-0.dll' -ExpectedGlibSha256 $reference.dll_sha256.'glib-2.0-0.dll' -ReferenceManifest $manifest -Robust $mode -IsolationArm $arm | ForEach-Object {
+                $rows.Add([string]$_);Write-Output $_
+              }
+              $result=@($rows|Where-Object {$_ -cmatch "^C545D_AV_DIAGNOSTIC_CAPTURE_PASS,robust=$mode,sync_qualified=[01],trace=1,stock=1,real_tapo=0,release_HOLD=1$"})
+              if($result.Count -ne 1){throw 'Incomplete trace capture'}
+              Write-Output "C545D_REF_ISOLATION_RESULT,arm=$arm,capture=1,sync=$([int]$result[0].Contains('sync_qualified=1'))"
+              $captures++
+              if($result[0].Contains('sync_qualified=0')){$strictFailures++}
+            }catch{
+              Write-Output "C545D_REF_ISOLATION_RESULT,arm=$arm,capture=0,sync=0"
+            }
+          }
+          Write-Output "C545D_REF_ISOLATION_SUMMARY,arms=4,captures=$captures,strict_sync_failures=$strictFailures,release_HOLD=1"
+          if($captures -ne 4){throw 'Incomplete AV trace coverage'}
+          if($strictFailures){throw 'Strict sync still unqualified'}
