@@ -147,7 +147,7 @@ try {
   $lib=Join-Path $SdkRoot 'lib'
   $inc=Join-Path $SdkRoot 'include'
   $exe=Join-Path $stage 'c545d_finite_rtsp_server.exe'
-  $args=@('/nologo','/W4','/MD','/O2','/TC',
+  $args=@('/nologo','/W4','/MD','/O2','/TC','/DC545D_CI_RTSP_IDENTITY',
     ('/I'+(Join-Path $inc 'gstreamer-1.0')),
     ('/I'+(Join-Path $inc 'glib-2.0')),
     ('/I'+(Join-Path $lib 'glib-2.0\include')),
@@ -388,6 +388,27 @@ try {
   $decodeOutput=@(& (Join-Path $sdkBin 'gst-launch-1.0.exe') @dec 2>&1)
   if($LASTEXITCODE -ne 0){throw 'LIVE_MP4_DECODE_FAILED'}
   $mp4Decoded=1
+  # Independent structured topology check; keep existing discovery and full decode.
+  $topology=Join-Path $stage 'media-topology.exe'
+  $topArgs=@('/nologo','/W4','/MD','/O2','/TC',
+    ('/I'+(Join-Path $inc 'gstreamer-1.0')),
+    ('/I'+(Join-Path $inc 'glib-2.0')),
+    ('/I'+(Join-Path $lib 'glib-2.0\include')),
+    'tests/c545d_media_topology_ci.c',('/Fo'+(Join-Path $stage 'media-topology.obj')),('/Fe:'+$topology),
+    '/link',('/LIBPATH:'+$lib),'gstpbutils-1.0.lib','gstreamer-1.0.lib','gobject-2.0.lib','glib-2.0.lib')
+  $topCompile=@(& cl.exe @topArgs 2>&1)
+  if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $topology)){throw 'LIVE_MP4_TOPOLOGY_COMPILE_FAILED'}
+  $topRows=@(& $topology $uri 2>&1)
+  $topRc=$LASTEXITCODE
+  if($topRc -ne 0 -or $topRows -cnotcontains 'C545D_MEDIA_TOPOLOGY,video=1,audio=1,other=0,qualified=1' -or
+     @($topRows|Where-Object {$_ -cmatch '^C545D_MEDIA_TOPOLOGY_PASS,width=2560,height=720,fps=15,aac_mono=1,rate=48000,duration_ns=[1-9]\d*,seekable=1$'}).Count -ne 1){throw 'LIVE_MP4_TOPOLOGY_FAILED'}
+  $topRows|Where-Object {$_ -cmatch '^C545D_MEDIA_TOPOLOGY(,video=1,audio=1,other=0,qualified=1|_PASS,width=2560,height=720,fps=15,aac_mono=1,rate=48000,duration_ns=[1-9]\d*,seekable=1)$'}|Write-Output
+  # CI-only distinct source colors/tones; stock decoder verifies candidate output.
+  $idRows=@(& python tests/check_c545d_recorded_source_identity_ci.py (Join-Path $sdkBin 'gst-launch-1.0.exe') $stage $f.FullName 2>&1)
+  $idRc=$LASTEXITCODE
+  $idRows|Where-Object {$_ -cmatch '^C545D_RTSP_SOURCE_IDENTITY(,left=[01],right=[01],audio=[01],sync_proven=0|_PASS,synthetic=1,real_tapo=0,release_HOLD=1|_FAIL)$'}|Write-Output
+  if($idRc -ne 0 -or $idRows -cnotcontains 'C545D_RTSP_SOURCE_IDENTITY,left=1,right=1,audio=1,sync_proven=0' -or
+     $idRows -cnotcontains 'C545D_RTSP_SOURCE_IDENTITY_PASS,synthetic=1,real_tapo=0,release_HOLD=1'){throw 'LIVE_MP4_SOURCE_IDENTITY_FAILED'}
   foreach($src in $snapshot.Keys){
     if((Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash -cne $snapshot[$src]){
       throw 'ORIGINAL_BYTES_CHANGED'
@@ -400,7 +421,7 @@ try {
     'OUTPUT_MIRROR_REFUSED','RECORDER_MIRROR_NOT_EXACT','STAGED_EXE_CHANGED',
     'STAGED_GIO_CHANGED','DUMMY_SECRET_SETUP_FAILED','FINITE_RTSP_COMPILE_FAILED',
     'FINITE_RTSP_NOT_READY','RECORDER_LIVE_GATE_NOT_PASSED','MP4_TOO_SMALL',
-    'LIVE_MP4_DISCOVER_FAILED','LIVE_MP4_CAPS_INVALID','LIVE_MP4_DECODE_FAILED',
+    'LIVE_MP4_DISCOVER_FAILED','LIVE_MP4_CAPS_INVALID','LIVE_MP4_DECODE_FAILED','LIVE_MP4_TOPOLOGY_COMPILE_FAILED','LIVE_MP4_TOPOLOGY_FAILED','LIVE_MP4_SOURCE_IDENTITY_FAILED',
     'ORIGINAL_BYTES_CHANGED','EARLY_STOP_MARKER','Recording graph qualification mismatch','Negotiated codec mismatch','Recorder log bound','Unexpected AppInfo route scans','Recording child not qualified','Recorder exit timeout','STAGED_GLIB_CHANGED')
   $reason=if($_.Exception.Message -in $known){$_.Exception.Message}else{'BLOCKED'}
   # Numeric source line and bounded exception class only; no raw error text.
