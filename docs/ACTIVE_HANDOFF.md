@@ -3,16 +3,15 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `6d432c343b8a6837287814e980563d4929884f92`
-- **PR updated at (UTC):** `2026-11-29T12:05:31Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/6d432c343b8a6837287814e980563d4929884f92/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `e9cae42c039ae177394d70810c15fcb62cd0c0cc`
+- **PR updated at (UTC):** `2026-11-29T12:06:04Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/e9cae42c039ae177394d70810c15fcb62cd0c0cc/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46260461642](https://github.com/taku077/c545d-recorder/actions/runs/46260461642) |
-| C545D matched sync matrix syntax preflight | in_progress | [#46260459054](https://github.com/taku077/c545d-recorder/actions/runs/46260459054) |
+| C545D active development handoff auto-refresh | in_progress | [#46260508402](https://github.com/taku077/c545d-recorder/actions/runs/46260508402) |
 
 ## Current development findings from the active PR
 
