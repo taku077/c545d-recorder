@@ -24,43 +24,54 @@ static gboolean c545d_residual_open(C545DResidual *r){
   }
   g_list_free_full(list,(GDestroyNotify)gst_object_unref);
   if(found!=1||!r->tracer||
-     !g_signal_lookup("get-live-objects",G_OBJECT_TYPE(r->tracer))){
+     !g_signal_lookup("activity-start-tracking",G_OBJECT_TYPE(r->tracer))||
+     !g_signal_lookup("activity-get-checkpoint",G_OBJECT_TYPE(r->tracer))||
+     !g_signal_lookup("activity-stop-tracking",G_OBJECT_TYPE(r->tracer))){
     if(r->tracer)gst_object_unref(r->tracer);
     r->tracer=NULL;return FALSE;
   }
+  g_signal_emit_by_name(r->tracer,"activity-start-tracking");
   return TRUE;
 }
 static gboolean c545d_residual_objects(C545DResidual *r,guint index){
-  /* Count exact type names, including an explicit unknown bucket.
-   * This is a census of objects visible to the tracer, not all allocations. */
+  /* Never call get-live-objects during streaming: it transfers object
+   * ownership. Activity checkpoints return only type names and addresses,
+   * not references. Report counts only; no address or payload export.
+   * Counts reflect tracer-observed activity, not exact live heap bytes. */
   const char *types[]={"GstBuffer","GstMemory","GstEvent","GstMessage",
     "GstCaps","GstSample","GstBufferList","GstQuery","GstPad","GstBufferPool"};
-  guint counts[G_N_ELEMENTS(types)+1]={0};
+  const char *fields[]={"objects-created-list","objects-removed-list"};
+  guint counts[2][G_N_ELEMENTS(types)+1]={{0}};
+  guint totals[2]={0};
   GstStructure *snapshot=NULL;
   if(!r->tracer)return FALSE;
-  g_signal_emit_by_name(r->tracer,"get-live-objects",&snapshot);
+  g_signal_emit_by_name(r->tracer,"activity-get-checkpoint",&snapshot);
   if(!snapshot)return FALSE;
-  const GValue *list=gst_structure_get_value(snapshot,"live-objects-list");
-  if(!list||!GST_VALUE_HOLDS_LIST(list)){
-    gst_structure_free(snapshot);return FALSE;
-  }
-  guint total=gst_value_list_get_size(list);
-  if(total>200000){gst_structure_free(snapshot);return FALSE;}
-  for(guint i=0;i<total;i++){
-    const GValue *v=gst_value_list_get_value(list,i);
-    if(!GST_VALUE_HOLDS_STRUCTURE(v)){gst_structure_free(snapshot);return FALSE;}
-    const GstStructure *row=gst_value_get_structure(v);
-    const gchar *type=gst_structure_get_string(row,"type-name");
-    if(!type){gst_structure_free(snapshot);return FALSE;}
-    guint k;
-    for(k=0;k<G_N_ELEMENTS(types);k++)if(!strcmp(type,types[k]))break;
-    counts[k]++;
+  for(guint direction=0;direction<2;direction++){
+    const GValue *list=gst_structure_get_value(snapshot,fields[direction]);
+    if(!list||!GST_VALUE_HOLDS_LIST(list)){
+      gst_structure_free(snapshot);return FALSE;
+    }
+    totals[direction]=gst_value_list_get_size(list);
+    if(totals[direction]>200000){gst_structure_free(snapshot);return FALSE;}
+    for(guint i=0;i<totals[direction];i++){
+      const GValue *v=gst_value_list_get_value(list,i);
+      if(!GST_VALUE_HOLDS_STRUCTURE(v)){gst_structure_free(snapshot);return FALSE;}
+      const GstStructure *row=gst_value_get_structure(v);
+      const gchar *type=gst_structure_get_string(row,"type-name");
+      if(!type){gst_structure_free(snapshot);return FALSE;}
+      guint k;
+      for(k=0;k<G_N_ELEMENTS(types);k++)if(!strcmp(type,types[k]))break;
+      counts[direction][k]++;
+    }
   }
   gst_structure_free(snapshot);
-  printf("C545D_RESIDUAL_OBJECTS,index=%u,total=%u",index,total);
-  for(guint k=0;k<G_N_ELEMENTS(counts);k++)printf(",t%u=%u",k,counts[k]);
-  puts("");fflush(stdout);
-  return TRUE;
+  for(guint direction=0;direction<2;direction++){
+    printf("C545D_RESIDUAL_ACTIVITY,index=%u,direction=%u,total=%u",index,direction,totals[direction]);
+    for(guint k=0;k<G_N_ELEMENTS(counts[0]);k++)printf(",t%u=%u",k,counts[direction][k]);
+    puts("");
+  }
+  fflush(stdout);return TRUE;
 }
 static gboolean c545d_residual_queues(GstElement *pipeline,guint index){
   if(!GST_IS_BIN(pipeline))return FALSE;
@@ -87,7 +98,10 @@ static gboolean c545d_residual_queues(GstElement *pipeline,guint index){
   fflush(stdout);return TRUE;
 }
 static void c545d_residual_close(C545DResidual *r){
-  if(r->tracer)gst_object_unref(r->tracer);
+  if(r->tracer){
+    g_signal_emit_by_name(r->tracer,"activity-stop-tracking");
+    gst_object_unref(r->tracer);
+  }
   r->tracer=NULL;
 }
 #endif
