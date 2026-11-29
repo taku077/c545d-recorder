@@ -27,6 +27,20 @@
 #define C545D_AUDIO_BUFFERS "550"
 #endif
 
+/* Opt-in source identity build only. Preserve original moving patterns
+ * for existing GUI and resource tests. Distinct tones survive PCMA. */
+#ifdef C545D_CI_RTSP_IDENTITY
+#define C545D_WIDE_PATTERN "red"
+#define C545D_TELE_PATTERN "blue"
+#define C545D_WIDE_FREQ "440"
+#define C545D_TELE_FREQ "880"
+#else
+#define C545D_WIDE_PATTERN "smpte"
+#define C545D_TELE_PATTERN "ball"
+#define C545D_WIDE_FREQ "440"
+#define C545D_TELE_FREQ "440"
+#endif
+
 static void
 on_media_configure(GstRTSPMediaFactory *factory, GstRTSPMedia *media, gpointer user_data)
 {
@@ -46,19 +60,19 @@ static int run_server(void)
   GMainLoop *loop;
   guint id;
   const char *wide_launch =
-    "( videotestsrc is-live=true num-buffers=" C545D_VIDEO_BUFFERS " pattern=smpte "
+    "( videotestsrc is-live=true num-buffers=" C545D_VIDEO_BUFFERS " pattern=" C545D_WIDE_PATTERN " "
     "! video/x-raw,format=I420,width=1280,height=720,framerate=15/1 "
     "! x264enc speed-preset=ultrafast tune=zerolatency key-int-max=30 "
     "! h264parse ! rtph264pay config-interval=1 pt=96 name=pay0 "
-    "audiotestsrc is-live=true num-buffers=" C545D_AUDIO_BUFFERS " samplesperbuffer=320 wave=sine "
+    "audiotestsrc is-live=true num-buffers=" C545D_AUDIO_BUFFERS " samplesperbuffer=320 wave=sine freq=" C545D_WIDE_FREQ " "
     "! audio/x-raw,rate=8000,channels=1 "
     "! audioconvert ! alawenc ! rtppcmapay pt=8 name=pay1 )";
   const char *tele_launch =
-    "( videotestsrc is-live=true num-buffers=" C545D_VIDEO_BUFFERS " pattern=ball "
+    "( videotestsrc is-live=true num-buffers=" C545D_VIDEO_BUFFERS " pattern=" C545D_TELE_PATTERN " "
     "! video/x-raw,format=I420,width=1280,height=720,framerate=15/1 "
     "! x264enc speed-preset=ultrafast tune=zerolatency key-int-max=30 "
     "! h264parse ! rtph264pay config-interval=1 pt=96 name=pay0 "
-    "audiotestsrc is-live=true num-buffers=" C545D_AUDIO_BUFFERS " samplesperbuffer=320 wave=sine "
+    "audiotestsrc is-live=true num-buffers=" C545D_AUDIO_BUFFERS " samplesperbuffer=320 wave=sine freq=" C545D_TELE_FREQ " "
     "! audio/x-raw,rate=8000,channels=1 "
     "! audioconvert ! alawenc ! rtppcmapay pt=8 name=pay1 )";
   server = gst_rtsp_server_new();
