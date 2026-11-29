@@ -1,0 +1,92 @@
+name: C545D isolated DPAPI prelaunch matrix
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths: ['.github/workflows/c545d-dpapi-prelaunch-matrix-ci.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  dpapi-matrix:
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Isolate cross-process dummy DPAPI and exact settings function without SDK
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted'){throw 'Hosted only'}
+          $ps=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+          $root=Join-Path $env:RUNNER_TEMP ('c545d-dpapi-'+[guid]::NewGuid().ToString('N'))
+          $prior=$env:LOCALAPPDATA
+          $local=Join-Path $root 'local'
+          $config=Join-Path $local 'C545D_GStreamer'
+          New-Item -ItemType Directory -Path $config -Force | Out-Null
+          try {
+            $src=(Resolve-Path CommonSettings.ps1).Path
+            $create=Join-Path $root 'create.ps1'
+            $read=Join-Path $root 'read.ps1'
+            $secret=Join-Path $config 'camera_password.dpapi'
+            @'
+          param([string]$Path)
+          $ErrorActionPreference='Stop'
+          try {
+            $fake=ConvertTo-SecureString 'CI_DUMMY_NOT_REAL' -AsPlainText -Force
+            ConvertFrom-SecureString $fake | Set-Content -LiteralPath $Path -Encoding ASCII
+            $value=(Get-Content -LiteralPath $Path -Raw -Encoding ASCII).Trim()
+            $ok=[int]($value -match '^[0-9a-fA-F]+$' -and $value.Length -gt 0 -and $value.Length % 2 -eq 0)
+            Write-Output "C545D_DPAPI_CREATE,hex=$ok"
+            if($ok -ne 1){exit 3}
+          } catch {Write-Output 'C545D_DPAPI_CREATE,hex=0';exit 3}
+          exit 0
+          '@ | Set-Content -LiteralPath $create -Encoding UTF8
+            @'
+          param([string]$Path,[string]$Source,[int]$Case)
+          $ErrorActionPreference='Stop'
+          function Test-Dummy([Security.SecureString]$Value) {
+            $ptr=[Runtime.InteropServices.Marshal]::SecureStringToBSTR($Value)
+            try {return [int]([Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr) -ceq 'CI_DUMMY_NOT_REAL')}
+            finally {[Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr)}
+          }
+          $direct=0;$settings=0;$pathMatch=0;$directCrypto=0;$settingsLine=0;$settingsFile=0
+          try {
+            $raw=(Get-Content -LiteralPath $Path -Raw -Encoding ASCII).Trim()
+            $direct=Test-Dummy (ConvertTo-SecureString -String $raw)
+          } catch {
+            $ex=$_.Exception
+            while($null -ne $ex){if($ex -is [Security.Cryptography.CryptographicException]){$directCrypto=1};$ex=$ex.InnerException}
+          }
+          try {
+            . $Source
+            $pathMatch=[int]($secretPath -ceq $Path)
+            if($pathMatch){$settings=Test-Dummy (Read-C545DPassword)}
+          } catch {
+            $settingsLine=[int]$_.InvocationInfo.ScriptLineNumber
+            $settingsFile=[int]([IO.Path]::GetFileName([string]$_.InvocationInfo.ScriptName) -ceq 'CommonSettings.ps1')
+          }
+          Write-Output "C545D_DPAPI_CASE,id=$Case,direct=$direct,settings=$settings,path_match=$pathMatch,crypto=$directCrypto,settings_line=$settingsLine,settings_file=$settingsFile"
+          exit 0
+          '@ | Set-Content -LiteralPath $read -Encoding UTF8
+            # Four cases: creator original/overridden LOCALAPPDATA x reader original/overridden.
+            # Only overridden readers invoke exact settings function; direct always reads same file.
+            $all=@()
+            for($c=0;$c -lt 2;$c++){
+              $env:LOCALAPPDATA=@($prior,$local)[$c]
+              $cr=@(& $ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $create -Path $secret 2>$null)
+              if($LASTEXITCODE -ne 0 -or $cr.Count -ne 1 -or $cr[0] -cne 'C545D_DPAPI_CREATE,hex=1'){throw "Dummy create failed $c"}
+              for($d=0;$d -lt 2;$d++){
+                $env:LOCALAPPDATA=@($prior,$local)[$d]
+                $id=2*$c+$d
+                $row=@(& $ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $read -Path $secret -Source $src -Case $id 2>$null)
+                if($LASTEXITCODE -ne 0 -or $row.Count -ne 1 -or $row[0] -cnotmatch "^C545D_DPAPI_CASE,id=$id,direct=[01],settings=[01],path_match=$d,crypto=[01],settings_line=\d+,settings_file=[01]$"){throw "Invalid matrix row $id"}
+                $all+=$row[0]
+              }
+            }
+            $all | Write-Output
+            if($all.Count -ne 4){throw 'Coverage'}
+            Write-Output 'C545D_DPAPI_MATRIX_CAPTURE_PASS,cases=4,sdk=0,recording=0,release_HOLD=1'
+          } finally {
+            $env:LOCALAPPDATA=$prior
+            Remove-Item -LiteralPath $root -Recurse -Force
+          }
