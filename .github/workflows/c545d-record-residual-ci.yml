@@ -160,7 +160,7 @@ jobs:
           $record=Join-Path $env:RUNNER_TEMP 'c545d-residual-sdk-record-compile.exe'
           & cl.exe @flags tests/c545d_residual_sdk_preflight_ci.c "/Fo$env:RUNNER_TEMP/residual-sdk.obj" "/Fe:$smoke" @libs
           if($LASTEXITCODE -ne 0){throw 'Public tracer SDK compile/link failed'}
-          & cl.exe @flags tests/c545d_appinfo_demand_record_ci.c "/Fo$env:RUNNER_TEMP/residual-record.obj" "/Fe:$record" @libs psapi.lib advapi32.lib
+          & cl.exe @flags tests/c545d_record_residual_lifecycle_ci.c "/Fo$env:RUNNER_TEMP/residual-record.obj" "/Fe:$record" @libs psapi.lib advapi32.lib
           if($LASTEXITCODE -ne 0){throw 'Complete recorder probe SDK compile/link failed'}
           $keys=@('GST_TRACERS','GST_DEBUG','GST_REGISTRY','GST_PLUGIN_SCANNER','GST_PLUGIN_PATH','GST_PLUGIN_PATH_1_0','GST_PLUGIN_SYSTEM_PATH','GST_PLUGIN_SYSTEM_PATH_1_0')
           $saved=@{}
@@ -232,7 +232,7 @@ jobs:
             }
           }
           Write-Host 'C545D_GIO_CLEAN_BUILD_PASS,combo=debugoptimized,optimization=2,debug=1,exports2047=1,host_untouched=1'
-      - name: Qualify deferred queue and object lifetime diagnostics with real recording
+      - name: Compare three same-process deferred recording lifecycles per diagnostic arm
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
@@ -240,4 +240,4 @@ jobs:
           $tokens=$null;$errors=$null
           [void][Management.Automation.Language.Parser]::ParseFile($script,[ref]$tokens,[ref]$errors)
           if(@($errors).Count){throw 'Record controller syntax invalid'}
-          & $script -SdkRoot $env:C545D_SDK_ROOT -OverlayDir (Resolve-Path artifacts/overlay-combo).Path -WatchDll (Resolve-Path artifacts/c545d_dedicated_watch.dll).Path -Residual
+          & $script -SdkRoot $env:C545D_SDK_ROOT -OverlayDir (Resolve-Path artifacts/overlay-combo).Path -WatchDll (Resolve-Path artifacts/c545d_dedicated_watch.dll).Path -Residual -Lifecycle
