@@ -1,0 +1,34 @@
+name: C545D AV timing stage retained-log audit
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-av-stage-offline-ci.yml'
+      - 'tests/audit_c545d_av_stage_log_ci.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Audit original captured timing even though strict CI failed
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          test "$repo" = taku077/c545d-recorder
+          gh api "repos/$repo/actions/runs/46272845656" | jq -e '.id == 46272845656 and .head_sha == "704d1ceca9772c40a83aa42d092d9f4d1c17fa6c" and .status == "completed" and .conclusion == "failure"' >/dev/null
+          gh api "repos/$repo/actions/jobs/141377403650" | jq -e '.id == 141377403650 and .run_id == 46272845656 and .name == "stock-av-sync-trace" and .status == "completed" and .conclusion == "failure"' >/dev/null
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          gh run view 46272845656 --repo "$repo" --job 141377403650 --log > "$log"
+          python tests/audit_c545d_av_stage_log_ci.py "$log"
