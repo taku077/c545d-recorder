@@ -64,7 +64,13 @@ static gboolean tick(gpointer data){
     puts("C545D_DEFER_RECORD_STOP,stage=send_begin");fflush(stdout);
     gboolean accepted=gst_element_send_event(s->pipeline,gst_event_new_eos());
     printf("C545D_DEFER_RECORD_STOP,stage=send_return,accepted=%d\n",accepted?1:0);fflush(stdout);
-    if(!accepted){s->failed=1;g_main_loop_quit(s->loop);}
+    /* Match gst-launch -e: the aggregate return can be FALSE even when
+     * EOS has reached some branches. Observe the real bus EOS or error;
+     * the existing bounded deadline still rejects incomplete finalization.
+     * Never fabricate EOS or force NULL as a successful stop. */
+    if(!accepted){
+      puts("C545D_DEFER_RECORD_STOP,stage=wait_after_false");fflush(stdout);
+    }
     return G_SOURCE_REMOVE;
   }
   s->cycles++;
