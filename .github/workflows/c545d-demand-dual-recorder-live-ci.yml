@@ -4,6 +4,7 @@ on:
     branches: ['investigate/c545d-status-only-monitor-20261120']
     paths:
       - '.github/workflows/c545d-demand-dual-recorder-live-ci.yml'
+      - 'tests/Assert-C545DDemandDualRecorderLiveCI.ps1'
   workflow_dispatch:
 permissions:
   contents: read
