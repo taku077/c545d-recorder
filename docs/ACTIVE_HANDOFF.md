@@ -3,16 +3,15 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `41259273c937b56f609d4bfc36b2aedd6843b8da`
-- **PR updated at (UTC):** `2026-11-29T18:47:27Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/41259273c937b56f609d4bfc36b2aedd6843b8da/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `26c1360f832fa22df4edc304877a10db0ad40c16`
+- **PR updated at (UTC):** `2026-11-29T18:48:02Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/26c1360f832fa22df4edc304877a10db0ad40c16/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46297216508](https://github.com/taku077/c545d-recorder/actions/runs/46297216508) |
-| C545D synthetic startup RTCP phase diagnostic | in_progress | [#46297214469](https://github.com/taku077/c545d-recorder/actions/runs/46297214469) |
+| C545D active development handoff auto-refresh | in_progress | [#46297269120](https://github.com/taku077/c545d-recorder/actions/runs/46297269120) |
 
 ## Current development findings from the active PR
 
