@@ -5,7 +5,7 @@
 #ifndef C545D_RECORD_RESIDUAL_CI_H
 #define C545D_RECORD_RESIDUAL_CI_H
 #include <gst/gst.h>
-#include <gst/gsttracerutils.h>
+#include <gst/gsttracer.h>
 #include <stdio.h>
 #include <string.h>
 
