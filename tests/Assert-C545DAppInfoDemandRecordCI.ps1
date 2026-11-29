@@ -153,12 +153,15 @@ try{
         $hourTimes=@()
         for($i=0;$i -lt 2;$i++){
           $ordinal=$i+1
-          $m=[regex]::Match($hourFragments[$i],"^C545D_HOUR_FRAGMENT,ordinal=$ordinal,running_ns=(\d+),qpc=([1-9]\d*)$")
+          $m=[regex]::Match($hourFragments[$i],"^C545D_HOUR_FRAGMENT,ordinal=$ordinal,id=(\d+),running_ns=(\d+),duration_ns=(\d+),offset_ns=(\d+),qpc=([1-9]\d*)$")
           if(!$m.Success){throw 'Hour fragment order'}
-          $hourTimes+=@{running=[long]$m.Groups[1].Value;qpc=[long]$m.Groups[2].Value}
+          $hourTimes+=@{id=[long]$m.Groups[1].Value;running=[long]$m.Groups[2].Value;duration=[long]$m.Groups[3].Value;offset=[long]$m.Groups[4].Value;qpc=[long]$m.Groups[5].Value}
           Write-Host $hourFragments[$i]
         }
-        if($hourTimes[0].running -lt 3595000000000 -or $hourTimes[0].running -gt 3605000000000 -or $hourTimes[1].running -le $hourTimes[0].running -or $hourTimes[1].qpc -le $hourTimes[0].qpc){throw 'Hour boundary running-time'}
+        if($hourTimes[0].id -ne 0 -or $hourTimes[1].id -ne 1 -or $hourTimes[0].duration -lt 3595000000000 -or $hourTimes[0].duration -gt 3605000000000 -or $hourTimes[1].duration -lt 655000000000 -or $hourTimes[1].duration -gt 785000000000 -or $hourTimes[1].running -le $hourTimes[0].running -or $hourTimes[1].qpc -le $hourTimes[0].qpc){throw 'Hour boundary duration/order'}
+        $boundaryGap=$hourTimes[1].offset-($hourTimes[0].offset+$hourTimes[0].duration)
+        if([math]::Abs($boundaryGap) -gt 2000000000){throw 'Hour fragment offset discontinuity'}
+        Write-Host "C545D_HOUR_BOUNDARY,offset_gap_ns=$boundaryGap"
       }elseif($hourConfig.Count -or $hourFragments.Count){throw 'Unexpected hour mode'}
       $enduranceConfig=@($rows|Where-Object {$_.StartsWith('C545D_ENDURANCE_CONFIG,')})
       if($Endurance){
