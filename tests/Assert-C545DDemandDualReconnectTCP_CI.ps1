@@ -416,30 +416,6 @@ try {
   foreach($key in $prior.Keys){if($key -match '^C545D_'){Remove-Item "Env:$key" -ErrorAction SilentlyContinue}}
   $env:PATH="$sdkBin;$($prior['PATH'])"
   $env:GST_REGISTRY=Join-Path $stage 'verify-registry.bin'
-  $verifiedFiles=0
-  # Test recovered output first; classify the pre-cut fragment separately.
-  foreach($f in @($outFiles|Sort-Object @{Expression={ [int]($_.FullName -ieq $firstFile) }})){
-  $isFirst=($f.FullName -ieq $firstFile)
-  try {
-  if($f.Length -lt 30000){throw 'MP4_TOO_SMALL'}
-  $uri=([Uri]$f.FullName).AbsoluteUri
-  $info=(& (Join-Path $sdkBin 'gst-discoverer-1.0.exe') -v $uri 2>&1 | Out-String)
-  if($LASTEXITCODE -ne 0){throw 'LIVE_MP4_DISCOVER_FAILED'}
-  foreach($term in @('(?i)h\.?264|video/x-h264','(?i)aac|audio/mpeg',
-      '(?i)width:\s*2560','(?i)height:\s*720',
-      '(?i)(frame rate|framerate):\s*15/1',
-      '(?i)(sample rate|rate):\s*48000',
-      '(?i)channels:\s*1\b')){
-    if($info -notmatch $term){throw 'LIVE_MP4_CAPS_INVALID'}
-  }
-  $dec=@('-q','filesrc',("location="+$f.FullName.Replace('\','/')),
-      '!','qtdemux','name=d',
-      'd.video_0','!','queue','!','h264parse','!','avdec_h264',
-      '!','fakesink','sync=false',
-      'd.audio_0','!','queue','!','aacparse','!','avdec_aac',
-      '!','fakesink','sync=false')
-  $decodeOutput=@(& (Join-Path $sdkBin 'gst-launch-1.0.exe') @dec 2>&1)
-  if($LASTEXITCODE -ne 0){throw 'LIVE_MP4_DECODE_FAILED'}
   # Independent structured topology check; keep existing discovery and full decode.
   $topology=Join-Path $stage 'media-topology.exe'
   $topArgs=@('/nologo','/W4','/MD','/O2','/TC',
@@ -450,12 +426,44 @@ try {
     '/link',('/LIBPATH:'+$lib),'gstpbutils-1.0.lib','gstreamer-1.0.lib','gobject-2.0.lib','glib-2.0.lib')
   $topCompile=@(& cl.exe @topArgs 2>&1)
   if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $topology)){throw 'LIVE_MP4_TOPOLOGY_COMPILE_FAILED'}
+  $verifiedFiles=0
+  $firstFailure=0;$secondFailure=0
+  # Test recovered output first; classify the pre-cut fragment separately.
+  foreach($f in @($outFiles|Sort-Object @{Expression={ [int]($_.FullName -ieq $firstFile) }})){
+  $isFirst=($f.FullName -ieq $firstFile)
+  $role=if($isFirst){1}else{2}
+  $mediaStage=1
+  try {
+  if($f.Length -lt 30000){throw 'MP4_TOO_SMALL'}
+  $mediaStage=2
+  $uri=([Uri]$f.FullName).AbsoluteUri
+  $info=(& (Join-Path $sdkBin 'gst-discoverer-1.0.exe') -v $uri 2>&1 | Out-String)
+  if($LASTEXITCODE -ne 0){throw 'LIVE_MP4_DISCOVER_FAILED'}
+  $mediaStage=3
+  foreach($term in @('(?i)h\.?264|video/x-h264','(?i)aac|audio/mpeg',
+      '(?i)width:\s*2560','(?i)height:\s*720',
+      '(?i)(frame rate|framerate):\s*15/1',
+      '(?i)(sample rate|rate):\s*48000',
+      '(?i)channels:\s*1\b')){
+    if($info -notmatch $term){throw 'LIVE_MP4_CAPS_INVALID'}
+  }
+  $mediaStage=4
+  $dec=@('-q','filesrc',("location="+$f.FullName.Replace('\','/')),
+      '!','qtdemux','name=d',
+      'd.video_0','!','queue','!','h264parse','!','avdec_h264',
+      '!','fakesink','sync=false',
+      'd.audio_0','!','queue','!','aacparse','!','avdec_aac',
+      '!','fakesink','sync=false')
+  $decodeOutput=@(& (Join-Path $sdkBin 'gst-launch-1.0.exe') @dec 2>&1)
+  if($LASTEXITCODE -ne 0){throw 'LIVE_MP4_DECODE_FAILED'}
+  $mediaStage=5
   $topRows=@(& $topology $uri 2>&1)
   $topRc=$LASTEXITCODE
   if($topRc -ne 0 -or $topRows -cnotcontains 'C545D_MEDIA_TOPOLOGY,video=1,audio=1,other=0,qualified=1' -or
      @($topRows|Where-Object {$_ -cmatch '^C545D_MEDIA_TOPOLOGY_PASS,width=2560,height=720,fps=15,aac_mono=1,rate=48000,duration_ns=[1-9]\d*,seekable=1$'}).Count -ne 1){throw 'LIVE_MP4_TOPOLOGY_FAILED'}
   $topRows|Where-Object {$_ -cmatch '^C545D_MEDIA_TOPOLOGY(,video=1,audio=1,other=0,qualified=1|_PASS,width=2560,height=720,fps=15,aac_mono=1,rate=48000,duration_ns=[1-9]\d*,seekable=1)$'}|Write-Output
   # CI-only distinct source colors/tones; stock decoder verifies candidate output.
+  $mediaStage=6
   $idRows=@(& python tests/check_c545d_recorded_source_identity_ci.py (Join-Path $sdkBin 'gst-launch-1.0.exe') $stage $f.FullName 2>&1)
   $idRc=$LASTEXITCODE
   $idRows|Where-Object {$_ -cmatch '^C545D_RTSP_SOURCE_IDENTITY(,left=[01],right=[01],audio=[01],sync_proven=0|_PASS,synthetic=1,real_tapo=0,release_HOLD=1|_FAIL)$'}|Write-Output
@@ -463,12 +471,19 @@ try {
      $idRows -cnotcontains 'C545D_RTSP_SOURCE_IDENTITY_PASS,synthetic=1,real_tapo=0,release_HOLD=1'){throw 'LIVE_MP4_SOURCE_IDENTITY_FAILED'}
     $verifiedFiles++
     if($isFirst){$firstMediaOk=1}else{$secondMediaOk=1}
+    Write-Output "C545D_TCP_MP4_CLASS,role=$role,stage=0,qualified=1,bytes=$($f.Length)"
   }catch{
-    if(!$isFirst){throw}
-    Write-Output 'C545D_TCP_FIRST_MP4_CLASS,decodable_and_identity=0'
+    # Distinguish the test stage from the cause. A failed gate is not
+    # by itself proof of container corruption or source content loss.
+    $expected=@('MP4_TOO_SMALL','LIVE_MP4_DISCOVER_FAILED','LIVE_MP4_CAPS_INVALID','LIVE_MP4_DECODE_FAILED','LIVE_MP4_TOPOLOGY_FAILED','LIVE_MP4_SOURCE_IDENTITY_FAILED')
+    $reason=[Array]::IndexOf($expected,$_.Exception.Message)+1
+    if($reason -ne $mediaStage){$reason=7}
+    if($isFirst){$firstFailure=$reason}else{$secondFailure=$reason}
+    Write-Output "C545D_TCP_MP4_CLASS,role=$role,stage=$reason,qualified=0,bytes=$($f.Length)"
   }
   }
-  Write-Output "C545D_TCP_RECOVERY_CAPTURE,first_media=$firstMediaOk,second_media=$secondMediaOk,first_hash_preserved=$hashPreserved,verified_files=$verifiedFiles,first_exit=$firstExitCode"
+  if($firstHash -eq 'MISSING'){$firstFailure=8;Write-Output 'C545D_TCP_MP4_CLASS,role=1,stage=8,qualified=0,bytes=0'}
+  Write-Output "C545D_TCP_RECOVERY_CAPTURE,first_media=$firstMediaOk,second_media=$secondMediaOk,first_hash_preserved=$hashPreserved,verified_files=$verifiedFiles,first_exit=$firstExitCode,first_failure=$firstFailure,second_failure=$secondFailure"
   if($verifiedFiles -ne 2 -or !$firstMediaOk -or !$secondMediaOk -or !$hashPreserved){throw 'TCP_RECOVERY_MEDIA_GATE'}
   $mp4Decoded=1
   foreach($src in $snapshot.Keys){
