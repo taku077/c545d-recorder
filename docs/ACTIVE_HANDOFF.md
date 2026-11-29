@@ -3,16 +3,15 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `9273dac500b8d8489ccc26b1b179974976800a6d`
-- **PR updated at (UTC):** `2026-11-29T12:24:41Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/9273dac500b8d8489ccc26b1b179974976800a6d/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `35edf039d53e4c654b40410e9bd08ff3c778661d`
+- **PR updated at (UTC):** `2026-11-29T12:25:37Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/35edf039d53e4c654b40410e9bd08ff3c778661d/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46262121571](https://github.com/taku077/c545d-recorder/actions/runs/46262121571) |
-| C545D dual demand abrupt TCP recovery focused CI | in_progress | [#46262119362](https://github.com/taku077/c545d-recorder/actions/runs/46262119362) |
+| C545D active development handoff auto-refresh | in_progress | [#46262204719](https://github.com/taku077/c545d-recorder/actions/runs/46262204719) |
 
 ## Current development findings from the active PR
 
