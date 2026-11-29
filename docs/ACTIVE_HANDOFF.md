@@ -3,15 +3,16 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `6a27e5fe187ec9c010abcbd6b321770975615120`
-- **PR updated at (UTC):** `2026-11-29T16:31:13Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/6a27e5fe187ec9c010abcbd6b321770975615120/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `10ac72ae0cc60d47787634373894bf6f2ef20d83`
+- **PR updated at (UTC):** `2026-11-29T16:31:23Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/10ac72ae0cc60d47787634373894bf6f2ef20d83/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46284467307](https://github.com/taku077/c545d-recorder/actions/runs/46284467307) |
+| C545D active development handoff auto-refresh | in_progress | [#46284484702](https://github.com/taku077/c545d-recorder/actions/runs/46284484702) |
+| C545D isolated differential RTP clock drift | in_progress | [#46284482328](https://github.com/taku077/c545d-recorder/actions/runs/46284482328) |
 
 ## Current development findings from the active PR
 
