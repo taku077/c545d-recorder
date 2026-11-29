@@ -6,6 +6,9 @@
 #include <stdio.h>
 #include <string.h>
 #define N 3
+#ifndef C545D_SYNC_MAX_SECONDS
+#define C545D_SYNC_MAX_SECONDS 12
+#endif
 typedef struct { GstClockTime t[N], last; guint n; gboolean active; } Marker;
 static gboolean mark(Marker *m, GstClockTime t, gboolean on, GstClockTime quiet){
   if(on){
@@ -40,7 +43,7 @@ static gboolean extract(const gchar *path, gboolean video, Marker *a, Marker *b)
     GstClockTime t=GST_CLOCK_TIME_NONE;
     if(buf&&seg&&seg->format==GST_FORMAT_TIME&&GST_BUFFER_PTS_IS_VALID(buf))
       t=gst_segment_to_running_time(seg,GST_FORMAT_TIME,GST_BUFFER_PTS(buf));
-    if(!GST_CLOCK_TIME_IS_VALID(t)||t>12*GST_SECOND||
+    if(!GST_CLOCK_TIME_IS_VALID(t)||t>C545D_SYNC_MAX_SECONDS*GST_SECOND||
        (GST_CLOCK_TIME_IS_VALID(previous)&&t<previous)||++samples>2000)ok=FALSE;
     if(ok&&video){
       GstVideoInfo vi;GstVideoFrame frame;

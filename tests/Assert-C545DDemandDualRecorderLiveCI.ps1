@@ -15,7 +15,8 @@ param(
   [Parameter(Mandatory=$true)][ValidatePattern('^[A-Fa-f0-9]{64}$')][string]$ExpectedGioSha256,
   [Parameter(Mandatory=$true)][ValidatePattern('^[A-Fa-f0-9]{64}$')][string]$ExpectedGlibSha256,
   [Parameter(Mandatory=$true)][string]$WatchDll,
-  [Parameter(Mandatory=$true)][string]$ReferenceManifest
+  [Parameter(Mandatory=$true)][string]$ReferenceManifest,
+  [switch]$CiSyncMarkers
 )
 $ErrorActionPreference='Stop'
 $pin=@{
@@ -147,13 +148,14 @@ try {
   $lib=Join-Path $SdkRoot 'lib'
   $inc=Join-Path $SdkRoot 'include'
   $exe=Join-Path $stage 'c545d_finite_rtsp_server.exe'
-  $args=@('/nologo','/W4','/MD','/O2','/TC','/DC545D_CI_RTSP_IDENTITY',
+  $sourceDefine=if($CiSyncMarkers){'/DC545D_CI_RTSP_SYNC'}else{'/DC545D_CI_RTSP_IDENTITY'}
+  $args=@('/nologo','/W4','/MD','/O2','/TC',$sourceDefine,
     ('/I'+(Join-Path $inc 'gstreamer-1.0')),
     ('/I'+(Join-Path $inc 'glib-2.0')),
     ('/I'+(Join-Path $lib 'glib-2.0\include')),
     'tests/c545d_ci_finite_rtsp_server.c',('/Fe:'+$exe),
     '/link',('/LIBPATH:'+$lib),
-    'gstrtspserver-1.0.lib','gstreamer-1.0.lib','gobject-2.0.lib','glib-2.0.lib')
+    'gstrtspserver-1.0.lib','gstvideo-1.0.lib','gstreamer-1.0.lib','gobject-2.0.lib','glib-2.0.lib')
   $compileOutput=@(& cl.exe @args 2>&1)
   if($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $exe)){
     throw 'FINITE_RTSP_COMPILE_FAILED'
@@ -403,12 +405,75 @@ try {
   if($topRc -ne 0 -or $topRows -cnotcontains 'C545D_MEDIA_TOPOLOGY,video=1,audio=1,other=0,qualified=1' -or
      @($topRows|Where-Object {$_ -cmatch '^C545D_MEDIA_TOPOLOGY_PASS,width=2560,height=720,fps=15,aac_mono=1,rate=48000,duration_ns=[1-9]\d*,seekable=1$'}).Count -ne 1){throw 'LIVE_MP4_TOPOLOGY_FAILED'}
   $topRows|Where-Object {$_ -cmatch '^C545D_MEDIA_TOPOLOGY(,video=1,audio=1,other=0,qualified=1|_PASS,width=2560,height=720,fps=15,aac_mono=1,rate=48000,duration_ns=[1-9]\d*,seekable=1)$'}|Write-Output
-  # CI-only distinct source colors/tones; stock decoder verifies candidate output.
-  $idRows=@(& python tests/check_c545d_recorded_source_identity_ci.py (Join-Path $sdkBin 'gst-launch-1.0.exe') $stage $f.FullName 2>&1)
-  $idRc=$LASTEXITCODE
-  $idRows|Where-Object {$_ -cmatch '^C545D_RTSP_SOURCE_IDENTITY(,left=[01],right=[01],audio=[01],sync_proven=0|_PASS,synthetic=1,real_tapo=0,release_HOLD=1|_FAIL)$'}|Write-Output
-  if($idRc -ne 0 -or $idRows -cnotcontains 'C545D_RTSP_SOURCE_IDENTITY,left=1,right=1,audio=1,sync_proven=0' -or
-     $idRows -cnotcontains 'C545D_RTSP_SOURCE_IDENTITY_PASS,synthetic=1,real_tapo=0,release_HOLD=1'){throw 'LIVE_MP4_SOURCE_IDENTITY_FAILED'}
+  if($CiSyncMarkers){
+    $phase='MP4_SYNC_VERIFY'
+    # Different epochs: compare signed pairwise offsets and elapsed intervals.
+    if($srvStream -match 'C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)' -or
+       [regex]::Matches($srvStream,'C545D_SYNC_SOURCE_EPOCH,tracks=3').Count -ne 1){throw 'SYNC_SOURCE_COVERAGE'}
+    $sourceRows=@([regex]::Matches($srvStream,'(?m)^C545D_SYNC_SOURCE_MARKER,track=([012]),index=([012]),offset_ns=(\d+)\r?$'))
+    if($sourceRows.Count -ne 9){throw 'SYNC_SOURCE_COVERAGE'}
+    $source=@{};$target=@(2000000000L,5000000000L,9000000000L)
+    foreach($row in $sourceRows){
+      $track=[int]$row.Groups[1].Value;$idx=[int]$row.Groups[2].Value
+      $key="$track,$idx";$t=[long]$row.Groups[3].Value
+      if($source.ContainsKey($key) -or $t -lt $target[$idx] -or $t-$target[$idx] -gt 80000000){throw 'SYNC_SOURCE_COVERAGE'}
+      $source[$key]=$t
+    }
+    $decoder=Join-Path $stage 'sync-marker.exe'
+    $syncArgs=@('/nologo','/W4','/MD','/O2','/TC','/DC545D_SYNC_MAX_SECONDS=30',
+      ('/I'+(Join-Path $inc 'gstreamer-1.0')),
+      ('/I'+(Join-Path $inc 'glib-2.0')),
+      ('/I'+(Join-Path $lib 'glib-2.0\include')),
+      'tests/c545d_sync_marker_decode_ci.c',('/Fo'+(Join-Path $stage 'sync-marker.obj')),('/Fe:'+$decoder),
+      '/link',('/LIBPATH:'+$lib),'gstapp-1.0.lib','gstvideo-1.0.lib','gstreamer-1.0.lib','gobject-2.0.lib','glib-2.0.lib')
+    $syncCompile=@(& cl.exe @syncArgs 2>&1)
+    if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $decoder)){throw 'SYNC_DECODER_COMPILE'}
+    $decodedRows=@(& $decoder $f.FullName 2>&1)
+    $decodeRc=$LASTEXITCODE
+    $safeRows=@($decodedRows|Where-Object {$_ -cmatch '^C545D_SYNC_(MARKER,index=[012],left_ns=\d+,right_ns=\d+,audio_ns=\d+|EXTRACT_FAIL)$'})
+    $safeRows|Write-Output
+    if($decodeRc -ne 0 -or $safeRows.Count -ne 3 -or $decodedRows.Count -ne 3){throw 'SYNC_DECODE_COVERAGE'}
+    $output=@{}
+    foreach($row in $safeRows){
+      if($row -cnotmatch '^C545D_SYNC_MARKER,index=([012]),left_ns=(\d+),right_ns=(\d+),audio_ns=(\d+)$'){throw 'SYNC_DECODE_COVERAGE'}
+      $idx=[int]$Matches[1]
+      for($track=0;$track -lt 3;$track++){
+        $key="$track,$idx"
+        if($output.ContainsKey($key)){throw 'SYNC_DECODE_COVERAGE'}
+        $output[$key]=[long]$Matches[$track+2]
+      }
+    }
+    $maxSource=0L;$maxOutput=0L;$maxAdded=0L;$maxElapsed=0L
+    for($idx=0;$idx -lt 3;$idx++){
+      for($a=0;$a -lt 3;$a++){
+        $ka="$a,$idx";$k0="$a,0"
+        $elapsedError=($output[$ka]-$output[$k0])-($source[$ka]-$source[$k0])
+        $maxElapsed=[Math]::Max($maxElapsed,[Math]::Abs([long]$elapsedError))
+        for($b=$a+1;$b -lt 3;$b++){
+          $kb="$b,$idx"
+          $before=$source[$kb]-$source[$ka]
+          $after=$output[$kb]-$output[$ka]
+          $added=$after-$before
+          $maxSource=[Math]::Max($maxSource,[Math]::Abs([long]$before))
+          $maxOutput=[Math]::Max($maxOutput,[Math]::Abs([long]$after))
+          $maxAdded=[Math]::Max($maxAdded,[Math]::Abs([long]$added))
+          Write-Output "C545D_RTSP_SYNC_PAIR,index=$idx,a=$a,b=$b,source_ns=$before,recorded_ns=$after,added_ns=$added"
+        }
+      }
+    }
+    # Preliminary synthetic CI criteria only, not a production SLA.
+    Write-Output "C545D_RTSP_SYNC_SUMMARY,source_max_ns=$maxSource,recorded_max_ns=$maxOutput,added_max_ns=$maxAdded,elapsed_error_max_ns=$maxElapsed,markers=9"
+    if($maxSource -gt 80000000 -or $maxOutput -gt 100000000 -or $maxAdded -gt 100000000 -or $maxElapsed -gt 100000000){throw 'SYNC_PROVISIONAL_THRESHOLD'}
+    Write-Output 'C545D_RTSP_SYNC_PASS,markers=9,source_calibrated=1,synthetic=1,real_tapo=0,release_HOLD=1'
+  }else{
+    # CI-only distinct source colors/tones; stock decoder verifies candidate output.
+    $idRows=@(& python tests/check_c545d_recorded_source_identity_ci.py (Join-Path $sdkBin 'gst-launch-1.0.exe') $stage $f.FullName 2>&1)
+    $idRc=$LASTEXITCODE
+    $idRows|Where-Object {$_ -cmatch '^C545D_RTSP_SOURCE_IDENTITY(,left=[01],right=[01],audio=[01],sync_proven=0|_PASS,synthetic=1,real_tapo=0,release_HOLD=1|_FAIL)$'}|Write-Output
+    if($idRc -ne 0 -or $idRows -cnotcontains 'C545D_RTSP_SOURCE_IDENTITY,left=1,right=1,audio=1,sync_proven=0' -or
+       $idRows -cnotcontains 'C545D_RTSP_SOURCE_IDENTITY_PASS,synthetic=1,real_tapo=0,release_HOLD=1'){throw 'LIVE_MP4_SOURCE_IDENTITY_FAILED'}
+  
+  }
   foreach($src in $snapshot.Keys){
     if((Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash -cne $snapshot[$src]){
       throw 'ORIGINAL_BYTES_CHANGED'
@@ -421,7 +486,7 @@ try {
     'OUTPUT_MIRROR_REFUSED','RECORDER_MIRROR_NOT_EXACT','STAGED_EXE_CHANGED',
     'STAGED_GIO_CHANGED','DUMMY_SECRET_SETUP_FAILED','FINITE_RTSP_COMPILE_FAILED',
     'FINITE_RTSP_NOT_READY','RECORDER_LIVE_GATE_NOT_PASSED','MP4_TOO_SMALL',
-    'LIVE_MP4_DISCOVER_FAILED','LIVE_MP4_CAPS_INVALID','LIVE_MP4_DECODE_FAILED','LIVE_MP4_TOPOLOGY_COMPILE_FAILED','LIVE_MP4_TOPOLOGY_FAILED','LIVE_MP4_SOURCE_IDENTITY_FAILED',
+    'LIVE_MP4_DISCOVER_FAILED','LIVE_MP4_CAPS_INVALID','LIVE_MP4_DECODE_FAILED','LIVE_MP4_TOPOLOGY_COMPILE_FAILED','LIVE_MP4_TOPOLOGY_FAILED','LIVE_MP4_SOURCE_IDENTITY_FAILED','SYNC_SOURCE_COVERAGE','SYNC_DECODER_COMPILE','SYNC_DECODE_COVERAGE','SYNC_PROVISIONAL_THRESHOLD',
     'ORIGINAL_BYTES_CHANGED','EARLY_STOP_MARKER','Recording graph qualification mismatch','Negotiated codec mismatch','Recorder log bound','Unexpected AppInfo route scans','Recording child not qualified','Recorder exit timeout','STAGED_GLIB_CHANGED')
   $reason=if($_.Exception.Message -in $known){$_.Exception.Message}else{'BLOCKED'}
   # Numeric source line and bounded exception class only; no raw error text.
