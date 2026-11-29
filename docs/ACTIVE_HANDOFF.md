@@ -3,16 +3,15 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `d28f55ff3826360b22d9683878a70592c776bbb9`
-- **PR updated at (UTC):** `2026-11-29T16:08:51Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/d28f55ff3826360b22d9683878a70592c776bbb9/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `34083f7bde99b83bc2ec19e52b485b4d4fb39d67`
+- **PR updated at (UTC):** `2026-11-29T16:09:25Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/34083f7bde99b83bc2ec19e52b485b4d4fb39d67/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46282349250](https://github.com/taku077/c545d-recorder/actions/runs/46282349250) |
-| C545D isolated RTCP relative clock calibration | in_progress | [#46282346189](https://github.com/taku077/c545d-recorder/actions/runs/46282346189) |
+| C545D active development handoff auto-refresh | in_progress | [#46282401374](https://github.com/taku077/c545d-recorder/actions/runs/46282401374) |
 
 ## Current development findings from the active PR
 
