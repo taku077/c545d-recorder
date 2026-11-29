@@ -37,3 +37,45 @@ jobs:
           $ps=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
           & $ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script -Target $target
           if($LASTEXITCODE -ne 0){throw 'WinPS preflight'}
+      - name: Verify retained process handle allows exact exit time and exit code
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $script=Join-Path $env:RUNNER_TEMP 'reconnect-exit-time.ps1'
+          @'
+          $ErrorActionPreference='Stop'
+          if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted'){throw 'Hosted only'}
+          $exe=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+          foreach($retain in @($false,$true)){
+            $starter=$null;$observer=$null
+            try {
+              $starter=[Diagnostics.Process]::Start($exe,'-NoProfile -NonInteractive -Command "Start-Sleep -Milliseconds 2500; exit 0"')
+              $observer=[Diagnostics.Process]::GetProcessById($starter.Id)
+              $start=$observer.StartTime
+              if($retain){
+                $held=$observer.SafeHandle
+                if($held.IsClosed -or $held.IsInvalid){throw 'Handle unavailable'}
+              }
+              $starter.Dispose();$starter=$null
+              $timer=[Diagnostics.Stopwatch]::StartNew()
+              while(!$observer.HasExited -and $timer.ElapsedMilliseconds -lt 12000){Start-Sleep -Milliseconds 100}
+              if(!$observer.HasExited){throw 'Test child timeout'}
+              $exitTimeOk=0;$exitCodeOk=0
+              try {
+                $elapsed=($observer.ExitTime-$start).TotalMilliseconds
+                $exitTimeOk=[int]($elapsed -ge 2000 -and $elapsed -le 15000)
+                $exitCodeOk=[int]($observer.ExitCode -eq 0)
+              } catch {}
+              Write-Output "C545D_RECONNECT_EXIT_TIME_FIXTURE,retained=$([int]$retain),exit_time=$exitTimeOk,exit_code=$exitCodeOk"
+              if($retain -and ($exitTimeOk -ne 1 -or $exitCodeOk -ne 1)){throw 'Retained handle failed'}
+            } finally {
+              if($starter){$starter.Dispose()}
+              if($observer){$observer.Dispose()}
+            }
+          }
+          Write-Output 'C545D_RECONNECT_EXIT_TIME_FIXTURE_PASS,retained=1,recording=0'
+          '@ | Set-Content -LiteralPath $script -Encoding UTF8
+          & $script
+          $ps=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+          & $ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script
+          if($LASTEXITCODE -ne 0){throw 'WinPS handle fixture'}
