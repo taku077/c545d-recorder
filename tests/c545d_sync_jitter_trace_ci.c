@@ -1,0 +1,203 @@
+/* Hosted CI only: read-only tracing of synthetic raw video markers.
+ * No pipeline mutation, no buffer contents, URLs or credentials logged. */
+#include <gst/gst.h>
+#include <gst/video/video.h>
+#include <gst/rtp/gstrtpbuffer.h>
+#include <stdio.h>
+#include <string.h>
+#define PACKAGE "c545dsynctrace"
+typedef struct { GstTracer parent; gint rows; gint audio_rows; gint rtp_rows; } SyncTrace;
+typedef struct { GstTracerClass parent_class; } SyncTraceClass;
+G_DEFINE_TYPE(SyncTrace,sync_trace,GST_TYPE_TRACER)
+
+static gboolean safe_name(const gchar *s){
+  if(!s||!*s||strlen(s)>64)return FALSE;
+  for(;*s;s++)if(!g_ascii_isalnum(*s)&&*s!='_'&&*s!='-')return FALSE;
+  return TRUE;
+}
+static gboolean factory_is(GstElement *e,const gchar *name){
+  GstElementFactory *f=e?gst_element_get_factory(e):NULL;
+  return f&&g_strcmp0(GST_OBJECT_NAME(f),name)==0;
+}
+static guint bright(const GstVideoFrame *f,guint half,guint part){
+  guint w=GST_VIDEO_FRAME_COMP_WIDTH(f,0),h=GST_VIDEO_FRAME_COMP_HEIGHT(f,0);
+  const guint8 *base=GST_VIDEO_FRAME_COMP_DATA(f,0);
+  gint stride=GST_VIDEO_FRAME_COMP_STRIDE(f,0);
+  if(w<16||h<4||!base||stride<=0)return 2;
+  guint start=half?part*w/2:0,span=half?w/2:w;
+  for(guint y=1;y<=3;y++)for(guint x=1;x<=3;x++)
+    if(base[(h*y/4)*stride+start+span*x/4]<180)return 0;
+  return 1;
+}
+/* Read-only PCM marker census. Only timing, counts and threshold crossings.
+ * Keep separate from video limit so audio cannot silently displace video rows. */
+static void observe_audio(SyncTrace *self,GstPad *pad,GstBuffer *buf,
+                          GstElement *src,GstElement *dst){
+  const gchar *stage=NULL;
+  if(factory_is(src,"alawdec"))stage="pcma_out";
+  else if(factory_is(dst,"audioresample"))stage="resample_in";
+  else if(factory_is(src,"audioresample"))stage="resample_out";
+  else if(factory_is(dst,"avenc_aac"))stage="aac_in";
+  if(!stage)return;
+  GstCaps *caps=gst_pad_get_current_caps(pad);
+  GstEvent *ev=gst_pad_get_sticky_event(pad,GST_EVENT_SEGMENT,0);
+  const GstSegment *seg=NULL;GstClockTime t=GST_CLOCK_TIME_NONE;
+  if(ev)gst_event_parse_segment(ev,&seg);
+  if(seg&&seg->format==GST_FORMAT_TIME&&GST_BUFFER_PTS_IS_VALID(buf))
+    t=gst_segment_to_running_time(seg,GST_FORMAT_TIME,GST_BUFFER_PTS(buf));
+  if(caps&&gst_caps_get_size(caps)==1&&GST_CLOCK_TIME_IS_VALID(t)&&t<=30*GST_SECOND){
+    const GstStructure *st=gst_caps_get_structure(caps,0);
+    gint rate=0,channels=0;const gchar *fmt=gst_structure_get_string(st,"format");
+    guint unit=g_strcmp0(fmt,"S16LE")==0?2:g_strcmp0(fmt,"F32LE")==0?4:0;
+    GstMapInfo m;
+    if(unit&&gst_structure_has_name(st,"audio/x-raw")&&
+       gst_structure_get_int(st,"rate",&rate)&&(rate==8000||rate==48000)&&
+       gst_structure_get_int(st,"channels",&channels)&&channels==1&&gst_buffer_map(buf,&m,GST_MAP_READ)){
+      if(m.size%unit==0&&m.size>0&&m.size/unit<=48000){
+        guint n=(guint)(m.size/unit),first=n,last=n,above=0;
+        for(guint i=0;i<n;i++){
+          gboolean on=FALSE;
+          if(unit==2){gint16 v=(gint16)GST_READ_UINT16_LE(m.data+2*i);on=v>5000||v< -5000;}
+          else{guint32 bits=GST_READ_UINT32_LE(m.data+4*i);gfloat v;memcpy(&v,&bits,4);on=v>5000.0f/32768.0f||v< -5000.0f/32768.0f;}
+          if(on){if(!above)first=i;last=i;above++;}
+        }
+        if(g_atomic_int_add(&self->audio_rows,1)<8000)
+          g_print("C545D_AUDIO_TRACE,stage=%s,running_ns=%llu,pts_ns=%llu,rate=%d,samples=%u,above=%u,first=%u,last=%u\n",
+            stage,(unsigned long long)t,(unsigned long long)GST_BUFFER_PTS(buf),rate,n,above,first,last);
+      }
+      gst_buffer_unmap(buf,&m);
+    }
+  }
+  if(ev)gst_event_unref(ev);
+  if(caps)gst_caps_unref(caps);
+}
+static GstClockTime stage_running(GstPad *pad,GstBuffer *buf){
+  GstEvent *e=gst_pad_get_sticky_event(pad,GST_EVENT_SEGMENT,0);
+  const GstSegment *seg=NULL;GstClockTime t=GST_CLOCK_TIME_NONE;
+  if(e)gst_event_parse_segment(e,&seg);
+  if(seg&&seg->format==GST_FORMAT_TIME&&GST_BUFFER_PTS_IS_VALID(buf))
+    t=gst_segment_to_running_time(seg,GST_FORMAT_TIME,GST_BUFFER_PTS(buf));
+  if(e)gst_event_unref(e);
+  return t;
+}
+static void packet_stage(SyncTrace *self,GstPad *pad,GstBuffer *buf,gboolean input){
+  GstElement *e=gst_pad_get_parent_element(pad);
+  if(!e)return;
+  const gchar *stage=NULL;
+  if(factory_is(e,"rtpjitterbuffer"))stage=input?"jitter_in":"jitter_out";
+  else if(input&&factory_is(e,"rtph264depay"))stage="depay_in";
+  if(stage&&safe_name(GST_OBJECT_NAME(e))){
+    GstRTPBuffer r=GST_RTP_BUFFER_INIT;
+    if(gst_rtp_buffer_map(buf,GST_MAP_READ,&r)){
+      if(gst_rtp_buffer_get_payload_type(&r)==96&&gst_rtp_buffer_get_marker(&r)&&g_atomic_int_add(&self->rtp_rows,1)<12000) {
+        g_print("C545D_RTP_PACKET,stage=%s,group=%s,ssrc=%u,seq=%u,rtp=%u,pts=%llu,dts=%llu,running=%llu\n",
+          stage,GST_OBJECT_NAME(e),gst_rtp_buffer_get_ssrc(&r),gst_rtp_buffer_get_seq(&r),gst_rtp_buffer_get_timestamp(&r),
+          (unsigned long long)GST_BUFFER_PTS(buf),(unsigned long long)GST_BUFFER_DTS(buf),(unsigned long long)stage_running(pad,buf));
+        if(g_str_equal(stage,"jitter_out")){
+          gint mode=-1;gint64 offset=0;
+          g_object_get(e,"mode",&mode,"ts-offset",&offset,NULL);
+          g_print("C545D_JITTER_STATE,ssrc=%u,seq=%u,rtp=%u,mode=%d,offset=%lld\n",
+            gst_rtp_buffer_get_ssrc(&r),gst_rtp_buffer_get_seq(&r),gst_rtp_buffer_get_timestamp(&r),mode,(long long)offset);
+        }
+      }
+      gst_rtp_buffer_unmap(&r);
+    }
+  }
+  const gchar *media=NULL;
+  if(factory_is(e,"rtph264depay")&&!input)media="depay_out";
+  if(factory_is(e,"avdec_h264"))media=input?"decoder_in":"decoder_out";
+  if(media&&safe_name(GST_OBJECT_NAME(e))&&g_atomic_int_add(&self->rtp_rows,1)<12000)
+    g_print("C545D_RTP_MEDIA,stage=%s,group=%s,pts=%llu,running=%llu,duration=%llu\n",
+      media,GST_OBJECT_NAME(e),(unsigned long long)GST_BUFFER_PTS(buf),(unsigned long long)stage_running(pad,buf),(unsigned long long)GST_BUFFER_DURATION(buf));
+  gst_object_unref(e);
+}
+static void chain_stage(SyncTrace *self,guint64 ts,GstPad *pad,GstBuffer *buf){
+  (void)ts;packet_stage(self,pad,buf,TRUE);
+}
+static void chain_list_stage(SyncTrace *self,guint64 ts,GstPad *pad,GstBufferList *list){
+  (void)ts;for(guint i=0;i<gst_buffer_list_length(list);i++)packet_stage(self,pad,gst_buffer_list_get(list,i),TRUE);
+}
+static void push_list_stage(SyncTrace *self,guint64 ts,GstPad *pad,GstBufferList *list){
+  (void)ts;for(guint i=0;i<gst_buffer_list_length(list);i++)packet_stage(self,pad,gst_buffer_list_get(list,i),FALSE);
+}
+static void observe(SyncTrace *self,guint64 clock_ts,GstPad *pad,GstBuffer *buf){
+  (void)clock_ts;
+  packet_stage(self,pad,buf,FALSE);
+  if(g_atomic_int_get(&self->rows)>=8000&&g_atomic_int_get(&self->audio_rows)>=8000)return;
+  GstPad *peer=gst_pad_get_peer(pad);
+  GstElement *src=gst_pad_get_parent_element(pad);
+  GstElement *dst=peer?gst_pad_get_parent_element(peer):NULL;
+  observe_audio(self,pad,buf,src,dst);
+  const gchar *stage=NULL,*name=NULL,*port=NULL;
+  gboolean mixed=FALSE;
+  if(factory_is(src,"videorate")){
+    stage="rate_out";name=GST_OBJECT_NAME(src);port=GST_OBJECT_NAME(pad);
+  }else if(factory_is(dst,"videorate")){
+    stage="rate_in";name=GST_OBJECT_NAME(dst);port=GST_OBJECT_NAME(peer);
+  }else if(factory_is(dst,"compositor")){
+    stage="mix_in";name=GST_OBJECT_NAME(dst);port=GST_OBJECT_NAME(peer);
+  }else if(factory_is(src,"compositor")){
+    stage="mix_out";name=GST_OBJECT_NAME(src);port=GST_OBJECT_NAME(pad);mixed=TRUE;
+  }
+  if(stage&&safe_name(name)&&safe_name(port)){
+    GstCaps *caps=gst_pad_get_current_caps(pad);
+    GstEvent *ev=gst_pad_get_sticky_event(pad,GST_EVENT_SEGMENT,0);
+    GstVideoInfo vi;GstVideoFrame vf;
+    GstClockTime t=GST_CLOCK_TIME_NONE;
+    const GstSegment *seg=NULL;
+    if(ev)gst_event_parse_segment(ev,&seg);
+    if(seg&&seg->format==GST_FORMAT_TIME&&GST_BUFFER_PTS_IS_VALID(buf))
+      t=gst_segment_to_running_time(seg,GST_FORMAT_TIME,GST_BUFFER_PTS(buf));
+    if(caps&&GST_CLOCK_TIME_IS_VALID(t)&&t<=30*GST_SECOND&&
+       gst_video_info_from_caps(&vi,caps)&&
+       (GST_VIDEO_INFO_FORMAT(&vi)==GST_VIDEO_FORMAT_I420||
+        GST_VIDEO_INFO_FORMAT(&vi)==GST_VIDEO_FORMAT_NV12||
+        GST_VIDEO_INFO_FORMAT(&vi)==GST_VIDEO_FORMAT_YV12)&&
+       gst_video_frame_map(&vf,&vi,buf,GST_MAP_READ)){
+      guint l=bright(&vf,mixed,0),r=mixed?bright(&vf,TRUE,1):2;
+      if(g_str_equal(stage,"rate_in")){
+        guint w=GST_VIDEO_FRAME_COMP_WIDTH(&vf,0),height=GST_VIDEO_FRAME_COMP_HEIGHT(&vf,0);
+        const guint8 *y=GST_VIDEO_FRAME_COMP_DATA(&vf,0);gint stride=GST_VIDEO_FRAME_COMP_STRIDE(&vf,0);
+        if(w>=640&&height>=360&&stride>0){
+          guint id=0,valid=1;
+          for(guint b=0;b<12;b++){
+            guint x=(b+2)*w/16,yy=3*height/32;
+            guint sum=0;
+            for(gint dy=-2;dy<=2;dy++)for(gint dx=-2;dx<=2;dx++)sum+=y[(yy+dy)*stride+x+dx];
+            guint bit=sum>=25*180?1:sum<=25*70?0:2;
+            if(bit==2||(b==0&&bit!=1)||(b==11&&bit!=0))valid=0;
+            if(b>0&&b<11&&bit==1)id|=1u<<(b-1);
+          }
+          g_print("C545D_FRAME_RECEIVER,group=%s,id=%u,valid=%u,bright=%u,running_ns=%llu,pts_ns=%llu\n",
+             name,id,valid,l,(unsigned long long)t,(unsigned long long)GST_BUFFER_PTS(buf));
+        }
+      }
+      gst_video_frame_unmap(&vf);
+      if(g_atomic_int_add(&self->rows,1)<8000){
+        g_print("C545D_SYNC_TRACE,stage=%s,element=%s,pad=%s,pts_ns=%" G_GUINT64_FORMAT
+                ",running_ns=%" G_GUINT64_FORMAT ",left=%u,right=%u\n",
+                stage,name,port,GST_BUFFER_PTS(buf),t,l,r);
+      }
+    }
+    if(ev)gst_event_unref(ev);
+    if(caps)gst_caps_unref(caps);
+  }
+  if(src)gst_object_unref(src);
+  if(dst)gst_object_unref(dst);
+  if(peer)gst_object_unref(peer);
+}
+static void sync_trace_class_init(SyncTraceClass *klass){(void)klass;}
+static void sync_trace_init(SyncTrace *self){
+  if(g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||
+     g_strcmp0(g_getenv("RUNNER_OS"),"Windows")||
+     g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted"))return;
+  gst_tracing_register_hook(GST_TRACER(self),"pad-push-pre",G_CALLBACK(observe));
+  gst_tracing_register_hook(GST_TRACER(self),"pad-push-list-pre",G_CALLBACK(push_list_stage));
+  gst_tracing_register_hook(GST_TRACER(self),"pad-chain-pre",G_CALLBACK(chain_stage));
+  gst_tracing_register_hook(GST_TRACER(self),"pad-chain-list-pre",G_CALLBACK(chain_list_stage));
+}
+static gboolean plugin_init(GstPlugin *p){
+  return gst_tracer_register(p,"c545dsynctrace",sync_trace_get_type());
+}
+GST_PLUGIN_DEFINE(GST_VERSION_MAJOR,GST_VERSION_MINOR,c545dsynctrace,
+  "CI-only synthetic video timing trace",plugin_init,"1.0","LGPL",PACKAGE,"https://gstreamer.freedesktop.org/")
