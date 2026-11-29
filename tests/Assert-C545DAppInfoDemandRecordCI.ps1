@@ -5,8 +5,10 @@ param(
   [Parameter(Mandatory=$true)][string]$SdkRoot,
   [Parameter(Mandatory=$true)][string]$OverlayDir,
   [Parameter(Mandatory=$true)][string]$WatchDll,
-  [switch]$Residual
+  [switch]$Residual,
+  [switch]$Lifecycle
 )
+if($Lifecycle -and !$Residual){throw 'Lifecycle requires Residual'}
 $ErrorActionPreference='Stop'
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Windows' -or
    $env:RUNNER_ENVIRONMENT -cne 'github-hosted'){throw 'Disposable hosted Windows CI required'}
@@ -59,7 +61,9 @@ try{
   $libs=@('/link',"/LIBPATH:$lib",'gstrtspserver-1.0.lib','gstreamer-1.0.lib','gobject-2.0.lib','glib-2.0.lib')
   & cl.exe @flags tests/c545d_synthetic_loopback_rtsp_ci.c "/Fo$root/server.obj" "/Fe:$stock" @libs
   if($LASTEXITCODE -ne 0){throw 'Stock server compile failed'}
-  & cl.exe @flags tests/c545d_appinfo_demand_record_ci.c "/Fo$root/client.obj" "/Fe:$clientExe" @libs psapi.lib advapi32.lib
+  $clientSource='tests/c545d_appinfo_demand_record_ci.c'
+  if($Lifecycle){$clientSource='tests/c545d_record_residual_lifecycle_ci.c'}
+  & cl.exe @flags $clientSource "/Fo$root/client.obj" "/Fe:$clientExe" @libs psapi.lib advapi32.lib
   if($LASTEXITCODE -ne 0){throw 'Instrumented client compile failed'}
   $env:GST_PLUGIN_SCANNER=Join-Path $sdk 'libexec/gstreamer-1.0/gst-plugin-scanner.exe'
   foreach($k in @('GST_PLUGIN_PATH','GST_PLUGIN_PATH_1_0','GST_PLUGIN_SYSTEM_PATH')){Remove-Item "Env:$k" -ErrorAction SilentlyContinue}
@@ -102,13 +106,32 @@ try{
       $ce=Join-Path $root "client-$arm.stderr"
       Write-Host "C545D_DEFER_RECORD_BEGIN,defer=$defer,mode=$mode"
       $child=Start-Process -FilePath $clientExe -ArgumentList $mode -WorkingDirectory $work -RedirectStandardOutput $co -RedirectStandardError $ce -PassThru
-      if(!$child.WaitForExit(85000)){throw 'Recording client timeout'}
+      $timeout=85000
+      if($Lifecycle){$timeout=255000}
+      if(!$child.WaitForExit($timeout)){throw 'Recording client timeout'}
       $code=$child.ExitCode
       $rows=@()
       foreach($file in @($co,$ce)){
         if((Get-Item -LiteralPath $file).Length -gt 2000000){throw 'Client output bound'}
         $rows+=@(Get-Content -LiteralPath $file)
       }
+      $batches=@()
+      $armWork=$work
+      if($Lifecycle){
+        if($code -ne 0 -or @($rows|Where-Object {$_ -ceq 'C545D_LIFECYCLE_DONE,epochs=3,same_process=1'}).Count -ne 1){throw 'Lifecycle child incomplete'}
+        $previous=-1
+        for($epoch=1;$epoch -le 3;$epoch++){
+          $start=[Array]::IndexOf($rows,"C545D_LIFECYCLE_BEGIN,epoch=$epoch")
+          $end=[Array]::IndexOf($rows,"C545D_LIFECYCLE_END,epoch=$epoch,rc=0")
+          if($start -le $previous -or $end -le $start -or @($rows|Where-Object {$_ -ceq "C545D_LIFECYCLE_BEGIN,epoch=$epoch"}).Count -ne 1){throw 'Lifecycle marker sequence'}
+          $batches+=@{epoch=$epoch;rows=@($rows[($start+1)..($end-1)]);work=(Join-Path $armWork "epoch-$epoch")}
+          $previous=$end
+        }
+        if(@($rows|Where-Object {$_.StartsWith('C545D_ROUTE_SCAN,')}).Count){throw 'Lifecycle parser activity'}
+      }else{$batches+=@{epoch=1;rows=$rows;work=$armWork}}
+      foreach($batch in $batches){
+      $rows=$batch.rows;$work=$batch.work
+      if($Lifecycle){Write-Host "C545D_LIFECYCLE_AUDIT_BEGIN,mode=$diagnostic,epoch=$($batch.epoch)"}
       $safe=@($rows|Where-Object {$_ -match '^C545D_(DEFER_RECORD_|ROUTE_SCAN,)'})
       foreach($line in $safe){
         if($line -cmatch '^C545D_DEFER_RECORD_(STOP,stage=(send_begin|deadline|bus_eos|wait_after_false)|STOP,stage=send_return,accepted=[01]|BUS_ERROR,domain=[0-5],code=\d+,source=\d+,cycles=\d+)$'){Write-Host $line;continue}
@@ -245,9 +268,21 @@ try{
       $v0=$metrics[0];$v8=$metrics[8];$v9=$metrics[9]
       $dp=$v8.private-$v0.private;$dh=$v8.handles-$v0.handles;$dc=$v8.cpu-$v0.cpu
       $elapsed=[math]::Round(($v8.qpc-$v0.qpc)/$v0.freq,3)
-      $arms+=@{defer=$defer;mode=$mode;diagnostic=$diagnostic;scans=$scans;workScans=$workScans;private=$dp;handles=$dh;cpu=$dc;elapsed=$elapsed}
+      $entry=@{defer=$defer;mode=$mode;diagnostic=$diagnostic;scans=$scans;workScans=$workScans;private=$dp;handles=$dh;cpu=$dc;elapsed=$elapsed}
+      if($Lifecycle){
+        $entry.epoch=$batch.epoch
+        $entry.afterPrivate=$metrics[10].private
+        $entry.afterHandles=$metrics[10].handles
+        $entry.afterQpc=$metrics[10].qpc
+        $entry.beforeQpc=$metrics[0].qpc
+        $entry.caps=0;$entry.other=0
+        if($diagnostic -ceq 'trace'){$entry.caps=$net[4];$entry.other=$net[10]}
+        Write-Host "C545D_LIFECYCLE_EPOCH,mode=$diagnostic,epoch=$($batch.epoch),private=$($entry.afterPrivate),handles=$($entry.afterHandles),caps_delta=$($entry.caps),other_delta=$($entry.other),trace=$([int]($diagnostic -ceq 'trace'))"
+      }
+      $arms+=$entry
       Write-Host "C545D_DEFER_RECORD_ARM,defer=$defer,mode=$mode,scans=$scans,work_scans=$workScans,segments=$($clips.Count),duration=$([math]::Round($seconds,3)),private_delta=$dp,handles_delta=$dh,cpu100ns_delta=$dc,elapsed=$elapsed,eos_private=$($v9.private)"
       foreach($clip in $clips){Remove-Item -LiteralPath $clip.FullName -Force}
+      }
     }catch{
       $failures++
       $category=0
@@ -269,6 +304,19 @@ try{
   }
   $final=@($tracked|ForEach-Object {(Get-FileHash -LiteralPath $_).Hash})
   if(($hashes -join ':') -cne ($final -join ':')){throw 'Candidate file hash changed'}
+  if($Lifecycle){
+    if($failures -ne 0 -or $arms.Count -ne 6 -or @($arms|Where-Object {$_.scans -ne 0}).Count){throw 'Lifecycle qualification incomplete'}
+    foreach($modeName in @('queue','trace')){
+      $group=@($arms|Where-Object {$_.diagnostic -ceq $modeName})
+      if($group.Count -ne 3){throw 'Lifecycle mode coverage'}
+      for($i=0;$i -lt 3;$i++){
+        if($group[$i].epoch -ne ($i+1) -or ($i -gt 0 -and $group[$i].beforeQpc -le $group[$i-1].afterQpc)){throw 'Lifecycle order'}
+      }
+      Write-Host "C545D_LIFECYCLE_BASELINE,mode=$modeName,private_1_to_2=$($group[1].afterPrivate-$group[0].afterPrivate),private_2_to_3=$($group[2].afterPrivate-$group[1].afterPrivate),handles_1_to_2=$($group[1].afterHandles-$group[0].afterHandles),handles_2_to_3=$($group[2].afterHandles-$group[1].afterHandles)"
+    }
+    Write-Host 'C545D_LIFECYCLE_PASS,arms=2,epochs_per_process=3,all_fragments_decoded=1,host_tested=0,release_HOLD=1'
+    return
+  }
   if($Residual){
     if($failures -ne 0 -or $arms.Count -ne 2 -or @($arms|Where-Object {$_.scans -ne 0}).Count){throw 'Residual qualification incomplete'}
     Write-Host 'C545D_RESIDUAL_PASS,arms=2,queue_points_per_arm=11,activity_rows=26,fixture=1,real_TCP_RTSP=1,mp4=1,eos=1,all_fragments_decoded=1,host_tested=0,release_HOLD=1'
