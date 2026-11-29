@@ -1,4 +1,26 @@
 // Offline summary audit; does not collect new measurements or prove leak ownership.
+function summarizeRegionWindows(p,v,bins,q,firstClosureQpc){
+ const kinds=["private","mapped","image","other"];
+ const intervals=[];
+ for(let i=0;i<10;i++){
+  const j=i+1;
+  const commit=kinds.map((k,n)=>[k,String(v[j][1+2*n]-v[i][1+2*n])]);
+  const reserve=kinds.map((k,n)=>[k,String(v[j][2+2*n]-v[i][2+2*n])]);
+  const bytes=Array.from({length:6},(_,n)=>bins[j*6+n][0]-bins[i*6+n][0]);
+  const counts=Array.from({length:6},(_,n)=>bins[j*6+n][1]-bins[i*6+n][1]);
+  if(bytes.reduce((a,b)=>a+b,0n)!==v[j][1]-v[i][1])throw Error("interval region reconciliation");
+  intervals.push({from:i,to:j,seconds:Number(p[j][3]-p[i][3])/Number(p[i][4]),
+    privateUsageDelta:String(p[j][0]-p[i][0]),commitDelta:Object.fromEntries(commit),
+    reserveDelta:Object.fromEntries(reserve),privateBinBytesDelta:bytes.map(String),
+    privateBinRegionCountDelta:counts.map(String),queueBytesDelta:q[j][1]-q[i][1],
+    containsFirstRollover:p[i][3]<firstClosureQpc&&firstClosureQpc<=p[j][3]});
+ }
+ if(intervals.filter(x=>x.containsFirstRollover).length!==1)throw Error("rollover bracket");
+ const late=p.slice(4,9).map(x=>x[0]);
+ const hi=late.reduce((a,b)=>a>b?a:b),lo=late.reduce((a,b)=>a<b?a:b);
+ return {intervals,latePrivateUsageRange:String(hi-lo),
+  note:"Interval association is not causation. Region bins can migrate when VirtualQuery boundaries change; reserve is not commit. Rollover is bracketed, not a peak measurement."};
+}
 function auditHour(log){
  const p=[],v=[],bins=[],q=[],fragments=[],media=[],windows=[],late=new Map(),stops=[];
  let active=false,pass=0,config=0,evidence=0,done=0,gap=null,result=null,arm=null;
@@ -44,7 +66,7 @@ function auditHour(log){
  ok(gap===b[2]-a[2]-a[1]&&gap>=-2000000000n&&gap<=2000000000n,"offset gap");
  ok(media[0].seconds>=3595&&media[0].seconds<=3605&&media[1].seconds>=655&&media[1].seconds<=785&&Math.abs(media[0].seconds+media[1].seconds-arm.duration)<=.002,"media duration");
  ok(["send_begin|send_return,accepted=1|bus_eos","send_begin|send_return,accepted=0|wait_after_false|bus_eos"].includes(stops.join("|")),"EOS");
- return {windows,result,media,lateRegionCommitDelta:Object.fromEntries([...late].map(([k,x])=>[k,String(x)])),lateBinDelta:bins.slice(48,54).map((x,i)=>String(x[0]-bins[24+i][0])),privateCommitMinusPrivateRegionAtSamples:p.map((x,i)=>String(x[0]-v[i][1])),scope:"Nonatomic virtual-region counts; no allocation owner, COW or leak-zero inference. Difference between metrics is descriptive, not unexplained leak bytes."};
+ return {windows,result,media,regionWindows:summarizeRegionWindows(p,v,bins,q,a[3]),lateRegionCommitDelta:Object.fromEntries([...late].map(([k,x])=>[k,String(x)])),lateBinDelta:bins.slice(48,54).map((x,i)=>String(x[0]-bins[24+i][0])),privateCommitMinusPrivateRegionAtSamples:p.map((x,i)=>String(x[0]-v[i][1])),scope:"Nonatomic virtual-region counts; no allocation owner, COW or leak-zero inference. Difference between metrics is descriptive, not unexplained leak bytes."};
 }
 if(require.main===module){if(process.argv.length!==3)throw Error('job log path required');console.log(JSON.stringify(auditHour(require('node:fs').readFileSync(process.argv[2],'utf8')),null,2));}
 module.exports={auditHour};
