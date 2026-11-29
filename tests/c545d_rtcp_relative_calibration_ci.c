@@ -9,14 +9,44 @@
 #include <string.h>
 #define N 90
 #define B 30
-typedef struct { GstElement *sink[2]; GstElement *jb[2]; GMutex lock; gboolean failed; } Link;
+typedef struct { GstElement *sink[2]; GstElement *jb[2]; GMutex lock; gboolean failed; guint arm; gint received[2][2],handled[2][2]; } Link;
 static GstClockTime nominal(guint i){return gst_util_uint64_scale(i,GST_SECOND,15);}
 static guint32 ssrc(guint t){return 1234+t;}
+static gint report_index(guint32 t){return t==90000+29*6000?0:t==90000+59*6000?1:-1;}
+static GstPadProbeReturn rtcp_observe(GstPad *pad,GstPadProbeInfo *info,gpointer data){
+  (void)pad;Link *l=data;GstBuffer *b=GST_PAD_PROBE_INFO_BUFFER(info);GstRTCPBuffer r=GST_RTCP_BUFFER_INIT;GstRTCPPacket p;
+  if(b&&gst_rtcp_buffer_map(b,GST_MAP_READ,&r)){
+    if(gst_rtcp_buffer_get_first_packet(&r,&p)&&gst_rtcp_packet_get_type(&p)==GST_RTCP_TYPE_SR){
+      guint32 id=0,rtp=0;guint64 ntp=0;gst_rtcp_packet_sr_get_sender_info(&p,&id,&ntp,&rtp,NULL,NULL);
+      gint i=report_index(rtp);
+      if(id>=1234&&id<1236&&i>=0){
+        g_atomic_int_inc(&l->received[id-1234][i]);
+        g_print("C545D_RTCP_REPORT_RECEIVED,arm=%u,track=%u,report=%d,rtp=%u,ntp=%llu\n",l->arm,id-1234,i,rtp,(unsigned long long)ntp);
+      }
+    }
+    gst_rtcp_buffer_unmap(&r);
+  }
+  return GST_PAD_PROBE_OK;
+}
+static void sync_observe(GstElement *jb,GstStructure *s,gpointer data){
+  (void)jb;Link *l=data;guint id=0,rate=0;guint64 sr=0,ntp=0,base=0,time=0;
+  if(!gst_structure_get_uint(s,"ssrc",&id)||!gst_structure_get_uint(s,"clock-rate",&rate)||
+     !gst_structure_get_uint64(s,"sr-ext-rtptime",&sr)||!gst_structure_get_uint64(s,"sr-ntpnstime",&ntp)||
+     !gst_structure_get_uint64(s,"base-rtptime",&base)||!gst_structure_get_uint64(s,"base-time",&time))return;
+  gint i=report_index((guint32)sr);
+  if(id<1234||id>=1236||i<0)return;
+  g_print("C545D_RTCP_REPORT_SYNC,arm=%u,track=%u,report=%d,sr_rtp=%llu,sr_ntp_ns=%llu,base_rtp=%llu,base_ns=%llu,rate=%u,cname_present=%d\n",
+    l->arm,id-1234,i,(unsigned long long)sr,(unsigned long long)ntp,(unsigned long long)base,(unsigned long long)time,rate,gst_structure_has_field(s,"cname"));
+  g_atomic_int_inc(&l->handled[id-1234][i]);
+}
 static void new_jitter(GstElement *bin,GstElement *jb,guint session,guint id,gpointer data){
   (void)bin;Link *l=data;
   g_mutex_lock(&l->lock);
   if(session>=2||id!=ssrc(session)||l->jb[session])l->failed=TRUE;
-  else l->jb[session]=gst_object_ref(jb);
+  else {
+    l->jb[session]=gst_object_ref(jb);
+    g_signal_connect_after(jb,"handle-sync",G_CALLBACK(sync_observe),l);
+  }
   g_mutex_unlock(&l->lock);
 }
 static void new_pad(GstElement *bin,GstPad *pad,gpointer data){
@@ -52,7 +82,7 @@ static GstBuffer *report(guint arm,guint t,guint i){
   return b;
 }
 static gboolean run(guint arm,gint64 observed[3][2],gint64 out[3][2]){
-  GError *err=NULL;Link l={0};g_mutex_init(&l.lock);
+  GError *err=NULL;Link l={0};l.arm=arm;g_mutex_init(&l.lock);
   GstElement *p=gst_parse_launch(
     "rtpbin name=rb ntp-sync=false rtcp-sync=always rtcp-sync-interval=0 latency=50 buffer-mode=slave min-ts-offset=0 max-ts-offset=0 max-ts-offset-adjustment=0 ts-offset-smoothing-factor=0 "
     "appsrc name=r0 is-live=true format=time caps=\"application/x-rtp,media=video,clock-rate=90000,encoding-name=H264,payload=96\" ! rb.recv_rtp_sink_0 "
@@ -98,6 +128,14 @@ static gboolean run(guint arm,gint64 observed[3][2],gint64 out[3][2]){
       printf("C545D_RTCP_CALIBRATION_BLOCK,arm=%u,track=%u,block=%u,offset_ns=%lld,output_ns=%lld\n",arm,t,block,(long long)observed[block][t],(long long)out[block][t]);
     }
     ok=ok&&!l.failed;g_mutex_unlock(&l.lock);
+    if(block==0&&ok){
+      for(guint t=0;t<2;t++){
+        GstPad *pad=gst_element_get_static_pad(l.jb[t],"sink_rtcp");
+        if(!pad){ok=FALSE;break;}
+        if(!gst_pad_add_probe(pad,GST_PAD_PROBE_TYPE_BUFFER,rtcp_observe,&l,NULL))ok=FALSE;
+        gst_object_unref(pad);
+      }
+    }
     if(block<2&&ok){
       for(guint t=0;ok&&t<2;t++){
         GstBuffer *b=report(arm,t,base+B-1);if(!b){ok=FALSE;break;}
@@ -105,12 +143,19 @@ static gboolean run(guint arm,gint64 observed[3][2],gint64 out[3][2]){
       }
       /* The controlled report is queued on separate appsrc tasks. A bounded
        * settling interval is not a substitute for the final offset gate. */
-      g_usleep(250000);
+      gint64 deadline=g_get_monotonic_time()+2000000;
+      while(g_get_monotonic_time()<deadline&&
+         (!g_atomic_int_get(&l.handled[0][block])||!g_atomic_int_get(&l.handled[1][block])))g_usleep(10000);
+      for(guint t=0;t<2;t++)g_print("C545D_RTCP_REPORT_COVERAGE,arm=%u,track=%u,report=%u,received=%d,sync=%d\n",
+        arm,t,block,g_atomic_int_get(&l.received[t][block]),g_atomic_int_get(&l.handled[t][block]));
+      /* Retain the next block even on missing notifications. Its original
+       * offset/PTS gate remains unchanged. */
     }
   }
+  for(guint t=0;t<2;t++)for(guint i=0;i<2;i++)if(!g_atomic_int_get(&l.received[t][i])||!g_atomic_int_get(&l.handled[t][i]))ok=FALSE;
   gst_element_set_state(p,GST_STATE_NULL);
   if(rb)g_signal_handlers_disconnect_by_data(rb,&l);
-  for(guint t=0;t<2;t++){if(l.jb[t])gst_object_unref(l.jb[t]);if(l.sink[t])gst_object_unref(l.sink[t]);if(r[t])gst_object_unref(r[t]);if(c[t])gst_object_unref(c[t]);}
+  for(guint t=0;t<2;t++){if(l.jb[t]){g_signal_handlers_disconnect_by_data(l.jb[t],&l);gst_object_unref(l.jb[t]);}if(l.sink[t])gst_object_unref(l.sink[t]);if(r[t])gst_object_unref(r[t]);if(c[t])gst_object_unref(c[t]);}
   if(rb)gst_object_unref(rb);gst_object_unref(p);g_mutex_clear(&l.lock);
   printf("C545D_RTCP_CALIBRATION_ARM,arm=%u,complete=%d,same_cname=%d\n",arm,ok,arm==1);return ok;
 }
@@ -118,7 +163,6 @@ int main(void){
   if(g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||g_strcmp0(g_getenv("RUNNER_OS"),"Windows")||g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted"))return 2;
   gst_init(NULL,NULL);gint64 offset[2][3][2]={0},out[2][3][2]={0};gboolean ok=TRUE;
   for(guint arm=0;arm<2;arm++)if(!run(arm,offset[arm],out[arm]))ok=FALSE;
-  if(!ok)return 3;
   gint64 peak=0;
   for(guint b=0;b<3;b++){
     gint64 actual=offset[1][b][1]-offset[1][b][0],expected=b==1?20000000:0;
