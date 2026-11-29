@@ -63,6 +63,7 @@ def main():
         if set(records)!=set(expected):
             raise RuntimeError("Trace stage coverage")
         max_error=0
+        failures=0
         for key,side in expected.items():
             rows=records[key]
             if len(rows)<90 or len(rows)>91 or any(a[0]>b[0] for a,b in zip(rows,rows[1:])):
@@ -82,9 +83,37 @@ def main():
                     raise RuntimeError("Marker coverage")
                 err=max(abs(a-b) for a,b in zip(onsets,want))
                 max_error=max(max_error,err)
-                if err>1:
-                    raise RuntimeError("Marker time calibration mismatch")
-                print(f"C545D_SYNC_TRACE_FIXTURE,stage={key[0]},track={track},markers=3,max_error_ns={err}",flush=True)
+                for i,(actual,reference) in enumerate(zip(onsets,want)):
+                    print(f"C545D_SYNC_TRACE_CAL_DETAIL,stage={key[0]},track={track},index={i},actual_ns={actual},expected_ns={reference},delta_ns={actual-reference}",flush=True)
+                failures+=int(err>1)
+                print(f"C545D_SYNC_TRACE_FIXTURE,stage={key[0]},track={track},markers=3,max_error_ns={err},qualified={int(err<=1)}",flush=True)
+        # Compare compositor trace against the actual output raw frames as a
+        # separate reference; expected source timestamps remain unchanged.
+        stride=320*48*3//2
+        if len(plain)%stride:
+            raise RuntimeError("Output raw layout")
+        for track in (0,1):
+            frames=[];active=False
+            for idx in range(len(plain)//stride):
+                val=all(plain[idx*stride+320*y+track*160+x]>=180
+                        for y in (12,24,36) for x in (40,80,120))
+                if val and not active:
+                    frames.append(idx)
+                active=val
+            traced_onsets=[];active=False
+            for t,l,r in records[("mix_out","mix","src")]:
+                val=(l,r)[track]
+                if val and not active:
+                    traced_onsets.append(t)
+                active=bool(val)
+            ref=[i*1_000_000_000//15 for i in frames]
+            agree=len(ref)==len(traced_onsets)==3 and all(abs(x-y)<=1 for x,y in zip(ref,traced_onsets))
+            for i,(raw_t,trace_t) in enumerate(zip(ref,traced_onsets)):
+                print(f"C545D_SYNC_TRACE_RAW_COMPARE,track={track},index={i},raw_ns={raw_t},trace_ns={trace_t}",flush=True)
+            print(f"C545D_SYNC_TRACE_RAW_REFERENCE,track={track},markers={len(ref)},agreement={int(agree)}",flush=True)
+            failures+=int(not agree)
+        if failures:
+            raise RuntimeError("Marker time calibration mismatch")
         print(f"C545D_SYNC_TRACE_FIXTURE_PASS,stages=7,marker_tracks=8,max_error_ns={max_error},byte_identical=1,rtsp=0,release_HOLD=1",flush=True)
 if __name__=="__main__":
     main()
