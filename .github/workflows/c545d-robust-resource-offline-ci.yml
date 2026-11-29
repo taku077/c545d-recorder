@@ -1,0 +1,45 @@
+name: C545D robust MP4 independent resource log audit
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-robust-resource-offline-ci.yml'
+      - 'tests/audit_c545d_robust_mux_resource_log_ci.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python tests/audit_c545d_robust_mux_resource_log_ci.py --selftest
+  actual:
+    needs: fixture
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify exact native run and audit original log
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          test "$repo" = taku077/c545d-recorder
+          gh api "repos/$repo/actions/runs/46270664215" | jq -e '.id == 46270664215 and .head_sha == "74992ba1515a30b388a071af4f4a4293bfc0ec88" and .status == "completed" and .conclusion == "success"' >/dev/null
+          gh api "repos/$repo/actions/jobs/141370614064" | jq -e '.id == 141370614064 and .run_id == 46270664215 and .name == "robust-mux-resource" and .status == "completed" and .conclusion == "success"' >/dev/null
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          gh run view 46270664215 --repo "$repo" --job 141370614064 --log > "$log"
+          python tests/audit_c545d_robust_mux_resource_log_ci.py "$log"
