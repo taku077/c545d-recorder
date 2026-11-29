@@ -1,0 +1,172 @@
+# CI-only 2x2 recording/churn experiment. Reuse qualified stock loopback server.
+# Synthetic MP4 stays on disposable runner; no production script or camera access.
+[CmdletBinding()]
+param(
+  [Parameter(Mandatory=$true)][string]$SdkRoot,
+  [Parameter(Mandatory=$true)][string]$OverlayDir,
+  [Parameter(Mandatory=$true)][string]$WatchDll
+)
+$ErrorActionPreference='Stop'
+if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Windows' -or
+   $env:RUNNER_ENVIRONMENT -cne 'github-hosted'){throw 'Disposable hosted Windows CI required'}
+$sdk=(Resolve-Path -LiteralPath $SdkRoot).Path
+$dir=(Resolve-Path -LiteralPath $OverlayDir).Path
+$watch=(Resolve-Path -LiteralPath $WatchDll).Path
+$bin=Join-Path $sdk 'bin'
+$lib=Join-Path $sdk 'lib'
+$inc=Join-Path $sdk 'include'
+$gio=Join-Path $dir 'gio-2.0-0.dll'
+$glib=Join-Path $dir 'glib-2.0-0.dll'
+$tracked=@($gio,$glib,$watch)
+$hashes=@($tracked|ForEach-Object {(Get-FileHash -LiteralPath $_).Hash})
+$root=Join-Path $env:RUNNER_TEMP ('demand-rtsp-'+[guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $root -ErrorAction Stop|Out-Null
+$stock=Join-Path $root 'rtsp-stock-server.exe'
+$clientExe=Join-Path $dir 'c545d-demand-record-client.exe'
+if(Test-Path -LiteralPath $clientExe){throw 'Refuse existing client executable'}
+$keys=@('PATH','GST_REGISTRY','GST_PLUGIN_SCANNER','GST_PLUGIN_PATH','GST_PLUGIN_PATH_1_0','GST_PLUGIN_SYSTEM_PATH','GST_PLUGIN_SYSTEM_PATH_1_0')
+$keys+=@(Get-ChildItem Env:|Where-Object {$_.Name -match '^C545D_(DIAG_|CI_|EXPECTED_|CAPACITY_)'}|ForEach-Object Name)
+$keys+=@('C545D_EXPECTED_GIO_DLL','C545D_EXPECTED_GLIB_DLL','C545D_CI_DEFER_APPINFO','C545D_DIAG_UWP_CACHE_DISPLAYNAME','C545D_DIAG_UWP_CACHE_EVENT_BRIDGE','C545D_DIAG_UWP_C_BRIDGE_DLL','C545D_DIAG_UWP_NATIVE_PATH')
+$keys=@($keys|Sort-Object -Unique)
+$saved=@{}
+foreach($key in $keys){$saved[$key]=[Environment]::GetEnvironmentVariable($key,'Process')}
+$server=$null;$child=$null;$arms=@()
+function Wait-Ready([Diagnostics.Process]$p,[string]$log){
+  $clock=[Diagnostics.Stopwatch]::StartNew()
+  while($clock.ElapsedMilliseconds -lt 20000 -and !$p.HasExited){
+    if(Test-Path -LiteralPath $log){
+      try{
+        $stream=[IO.File]::Open($log,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite)
+        try{
+          if($stream.Length -gt 2000000){throw 'Server output bound'}
+          $reader=[IO.StreamReader]::new($stream)
+          try{$s=$reader.ReadToEnd()}finally{$reader.Dispose()}
+          if(($s -split '\r?\n') -ccontains 'C545D_SYNTHETIC_RTSP_SERVER,ready=1,loopback_only=1,port=554,streams=2,real_camera=0'){return}
+        }finally{$stream.Dispose()}
+      }catch [System.IO.IOException]{}
+    }
+    Start-Sleep -Milliseconds 100
+  }
+  throw 'Stock loopback server not ready'
+}
+function Stop-Owned([Diagnostics.Process]$p){
+  if($null -eq $p){return}
+  try{if(!$p.HasExited){$p.Kill();if(!$p.WaitForExit(5000)){throw 'Owned child did not exit'}}}finally{$p.Dispose()}
+}
+try{
+  $flags=@('/nologo','/W4','/MD','/O2','/TC',"/I$inc/gstreamer-1.0","/I$inc/glib-2.0","/I$lib/glib-2.0/include")
+  $libs=@('/link',"/LIBPATH:$lib",'gstrtspserver-1.0.lib','gstreamer-1.0.lib','gobject-2.0.lib','glib-2.0.lib')
+  & cl.exe @flags tests/c545d_synthetic_loopback_rtsp_ci.c "/Fo$root/server.obj" "/Fe:$stock" @libs
+  if($LASTEXITCODE -ne 0){throw 'Stock server compile failed'}
+  & cl.exe @flags tests/c545d_appinfo_demand_record_ci.c "/Fo$root/client.obj" "/Fe:$clientExe" @libs psapi.lib advapi32.lib
+  if($LASTEXITCODE -ne 0){throw 'Instrumented client compile failed'}
+  $env:GST_PLUGIN_SCANNER=Join-Path $sdk 'libexec/gstreamer-1.0/gst-plugin-scanner.exe'
+  foreach($k in @('GST_PLUGIN_PATH','GST_PLUGIN_PATH_1_0','GST_PLUGIN_SYSTEM_PATH')){Remove-Item "Env:$k" -ErrorAction SilentlyContinue}
+  $env:GST_PLUGIN_SYSTEM_PATH_1_0=Join-Path $sdk 'lib/gstreamer-1.0'
+  foreach($arm in @("0-control","0-churn","1-churn","1-control")){
+    $defer=[int]$arm.Substring(0,1);$mode=$arm.Substring(2)
+    $work=Join-Path $root $arm
+    New-Item -ItemType Directory -Path $work -ErrorAction Stop|Out-Null
+    foreach($k in $keys){if($k -match '^C545D_'){Remove-Item "Env:$k" -ErrorAction SilentlyContinue}}
+    $env:PATH="$bin;$($saved['PATH'])"
+    $env:GST_REGISTRY=Join-Path $root "server-$arm.bin"
+    $so=Join-Path $root "server-$arm.stdout"
+    $se=Join-Path $root "server-$arm.stderr"
+    $server=Start-Process -FilePath $stock -ArgumentList server -WorkingDirectory $env:RUNNER_TEMP -RedirectStandardOutput $so -RedirectStandardError $se -PassThru
+    try{
+      Wait-Ready $server $so
+      $env:PATH="$dir;$bin;$($saved['PATH'])"
+      $env:GST_REGISTRY=Join-Path $root "client-$arm.bin"
+      $env:C545D_EXPECTED_GIO_DLL=$gio
+      $env:C545D_EXPECTED_GLIB_DLL=$glib
+      $env:C545D_DIAG_UWP_CACHE_DISPLAYNAME='1'
+      $env:C545D_DIAG_UWP_CACHE_EVENT_BRIDGE='1'
+      $env:C545D_DIAG_UWP_C_BRIDGE_DLL=$watch
+      $env:C545D_DIAG_UWP_NATIVE_PATH='1'
+      if($defer){$env:C545D_CI_DEFER_APPINFO='1'}
+      $co=Join-Path $root "client-$arm.stdout"
+      $ce=Join-Path $root "client-$arm.stderr"
+      Write-Host "C545D_DEFER_RECORD_BEGIN,defer=$defer,mode=$mode"
+      $child=Start-Process -FilePath $clientExe -ArgumentList $mode -WorkingDirectory $work -RedirectStandardOutput $co -RedirectStandardError $ce -PassThru
+      if(!$child.WaitForExit(85000)){throw 'Recording client timeout'}
+      $code=$child.ExitCode
+      $rows=@()
+      foreach($file in @($co,$ce)){
+        if((Get-Item -LiteralPath $file).Length -gt 2000000){throw 'Client output bound'}
+        $rows+=@(Get-Content -LiteralPath $file)
+      }
+      $safe=@($rows|Where-Object {$_ -match '^C545D_(DEFER_RECORD_|ROUTE_SCAN,)'})
+      foreach($line in $safe){
+        if($line -cnotmatch '^C545D_(DEFER_RECORD_(IDENTITY,gio=1,glib=1|WORK_BEGIN|RESOURCE,index=\d+,private=\d+,handles=\d+,cpu100ns=\d+,qpc=\d+,freq=\d+|DONE,cycles=\d+,closed=\d+,eos=[01],failed=[01],cleanup=1,rc=\d+)|ROUTE_SCAN,seen=\d+,original=\d+,success=\d+,fallback=\d+,match=\d+,mismatch=\d+,parse_ok=\d+,parse_fail=\d+,callbacks=\d+,result=[01])$'){throw 'Malformed recording evidence'}
+        Write-Host $line
+      }
+      $done=@($safe|Where-Object {$_ -match '^C545D_DEFER_RECORD_DONE,cycles=8,closed=\d+,eos=1,failed=0,cleanup=1,rc=0$'})
+      if($code -ne 0 -or $done.Count -ne 1 -or @($safe|Where-Object {$_ -ceq 'C545D_DEFER_RECORD_IDENTITY,gio=1,glib=1'}).Count -ne 1){throw 'Recording EOS/identity gate'}
+      $points=@($safe|Where-Object {$_.StartsWith('C545D_DEFER_RECORD_RESOURCE,')})
+      if($points.Count -ne 10){throw 'Resource coverage'}
+      $metrics=@()
+      for($i=0;$i -lt 10;$i++){
+        $m=[regex]::Match($points[$i],"^C545D_DEFER_RECORD_RESOURCE,index=$i,private=([1-9]\d*),handles=([1-9]\d*),cpu100ns=(\d+),qpc=([1-9]\d*),freq=([1-9]\d*)$")
+        if(!$m.Success){throw 'Resource sequence'}
+        $v=@{private=[long]$m.Groups[1].Value;handles=[long]$m.Groups[2].Value;cpu=[long]$m.Groups[3].Value;qpc=[long]$m.Groups[4].Value;freq=[long]$m.Groups[5].Value}
+        if($i -gt 0 -and ($v.qpc -le $metrics[-1].qpc -or $v.cpu -lt $metrics[-1].cpu -or $v.freq -ne $metrics[0].freq)){throw 'Clock/cpu ordering'}
+        $metrics+=$v
+      }
+      $begin=[Array]::IndexOf($safe,'C545D_DEFER_RECORD_WORK_BEGIN')
+      if($begin -lt 0){throw 'Work marker absent'}
+      $scans=@($safe|Where-Object {$_.StartsWith('C545D_ROUTE_SCAN,')}).Count
+      $workScans=@($safe[($begin+1)..($safe.Count-1)]|Where-Object {$_.StartsWith('C545D_ROUTE_SCAN,')}).Count
+      $clips=@(Get-ChildItem -LiteralPath $work -Filter 'clip_*.mp4' -File|Sort-Object Name)
+      $closed=[int]([regex]::Match($done[0],',closed=(\d+),').Groups[1].Value)
+      if($clips.Count -lt 3 -or $clips.Count -ne $closed -or $clips.Count -gt 12){throw 'Fragment coverage'}
+      # Media checks in separate stock SDK processes, excluded from record resource data.
+      $env:PATH="$bin;$($saved['PATH'])"
+      $env:GST_REGISTRY=Join-Path $root "audit-$arm.bin"
+      $discover=Join-Path $bin 'gst-discoverer-1.0.exe'
+      $gst=Join-Path $bin 'gst-launch-1.0.exe'
+      $seconds=0.0
+      foreach($clip in $clips){
+        if($clip.Length -lt 4000){throw 'Small fragment'}
+        $info=(& $discover -v ([Uri]$clip.FullName).AbsoluteUri 2>&1|Out-String)
+        if($LASTEXITCODE -ne 0){throw 'Discoverer failed'}
+        foreach($pattern in @('(?i)h\.?264|video/x-h264','(?i)aac|audio/mpeg','(?i)width:\s*2560','(?i)height:\s*720','(?i)(frame rate|framerate):\s*15/1','(?i)(sample rate|rate):\s*48000','(?i)channels:\s*1\b')){
+          if($info -notmatch $pattern){throw 'Fragment caps mismatch'}
+        }
+        $d=[regex]::Match($info,'(?im)^\s*Duration:\s*(\d+):(\d+):(\d+)\.(\d+)')
+        if(!$d.Success){throw 'Missing duration'}
+        $duration=3600*[int]$d.Groups[1].Value+60*[int]$d.Groups[2].Value+[int]$d.Groups[3].Value+[double]::Parse('0.'+$d.Groups[4].Value,[Globalization.CultureInfo]::InvariantCulture)
+        if($duration -lt 0.10 -or $duration -gt 9){throw 'Fragment duration out of range'}
+        $seconds+=$duration
+        $decode=@('-q','filesrc',('location="'+$clip.FullName.Replace('\','/')+'"'),'!','qtdemux','name=d','d.video_0','!','queue','!','h264parse','!','avdec_h264','!','fakesink','sync=false','d.audio_0','!','queue','!','aacparse','!','avdec_aac','!','fakesink','sync=false')
+        $p=Start-Process -FilePath $gst -ArgumentList ($decode -join ' ') -WorkingDirectory $work -RedirectStandardOutput (Join-Path $work 'decode.out') -RedirectStandardError (Join-Path $work 'decode.err') -PassThru
+        try{if(!$p.WaitForExit(30000) -or $p.ExitCode -ne 0){throw 'Fragment decode failed'}}finally{Stop-Owned $p}
+      }
+      if($seconds -lt 15 -or $seconds -gt 30){throw 'Aggregate duration out of range'}
+      $v0=$metrics[0];$v8=$metrics[8];$v9=$metrics[9]
+      $dp=$v8.private-$v0.private;$dh=$v8.handles-$v0.handles;$dc=$v8.cpu-$v0.cpu
+      $elapsed=[math]::Round(($v8.qpc-$v0.qpc)/$v0.freq,3)
+      $arms+=@{defer=$defer;mode=$mode;scans=$scans;workScans=$workScans;private=$dp;handles=$dh;cpu=$dc;elapsed=$elapsed}
+      Write-Host "C545D_DEFER_RECORD_ARM,defer=$defer,mode=$mode,scans=$scans,work_scans=$workScans,segments=$($clips.Count),duration=$([math]::Round($seconds,3)),private_delta=$dp,handles_delta=$dh,cpu100ns_delta=$dc,elapsed=$elapsed,eos_private=$($v9.private)"
+      foreach($clip in $clips){Remove-Item -LiteralPath $clip.FullName -Force}
+    }finally{
+      try{Stop-Owned $child}finally{$child=$null;Stop-Owned $server;$server=$null}
+    }
+  }
+  $final=@($tracked|ForEach-Object {(Get-FileHash -LiteralPath $_).Hash})
+  if(($hashes -join ':') -cne ($final -join ':')){throw 'Candidate file hash changed'}
+  if($arms.Count -ne 4){throw 'Missing 2x2 arm'}
+  $e0=$arms[0];$e1=$arms[1];$d1=$arms[2];$d0=$arms[3]
+  if($e0.scans -lt 1 -or $e1.workScans -lt 1){throw 'Eager startup/churn positive control absent'}
+  if($d0.scans -ne 0 -or $d1.scans -ne 0){throw 'Deferred parser activity observed'}
+  foreach($metric in @('private','handles','cpu')){
+    $e=$e1[$metric]-$e0[$metric];$d=$d1[$metric]-$d0[$metric]
+    Write-Host "C545D_DEFER_RECORD_CONTRAST,metric=$metric,eager_adjusted=$e,deferred_adjusted=$d,difference=$($d-$e)"
+  }
+  Write-Host 'C545D_DEFER_RECORD_PASS,arms=4,churn_cycles=8,real_TCP_RTSP=1,mp4=1,eos=1,all_fragments_decoded=1,host_tested=0,release_HOLD=1'
+
+}finally{
+  foreach($k in $keys){if($null -eq $saved[$k]){Remove-Item "Env:$k" -ErrorAction SilentlyContinue}else{Set-Item "Env:$k" -Value $saved[$k]}}
+  # Runner-owned files are private and expire with the runner; never upload
+  # raw output, registry cache, or test binaries. No recursive deletion.
+  Remove-Item -LiteralPath $clientExe -Force -ErrorAction SilentlyContinue
+}
