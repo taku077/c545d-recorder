@@ -17,14 +17,21 @@ def correlate(raw,pay,rs,flush,min_join=500):
     decoded=unique([r for r in rs if r["stage"]==4],lambda r:r["pts"])
     resample=[r for r in rs if r["stage"]==5]
     joined={}
+    time_hits=depay_hits=decode_hits=count_hits=signature_hits=0
     for t,src in raw.items():
         p=pts.get(t)
         if p is None:continue
+        time_hits+=1
         a=packets[key(p)]
         b=depay.get(a["pts"]);d=decoded.get(a["pts"])
+        depay_hits+=b is not None;decode_hits+=d is not None
         if b is None or d is None:continue
-        if not(a["samples"]==b["samples"]==d["samples"]==320 and a["signature"]==b["signature"]==d["signature"]):continue
+        if not(a["samples"]==b["samples"]==d["samples"]==320):continue
+        count_hits+=1
+        if not(a["signature"]==b["signature"]==d["signature"]):continue
+        signature_hits+=1
         joined[t]=(src,a,b,d)
+    print(f"C545D_AREF_JOIN,raw={len(raw)},pay={len(pay)},packets={len(packets)},depay={len(depay)},decoded={len(decoded)},time_hits={time_hits},depay_hits={depay_hits},decode_hits={decode_hits},count_hits={count_hits},signature_hits={signature_hits}")
     req(len(joined)>=min_join and len({v[1]["pts"] for v in joined.values()})==len(joined),"join")
     lost=gained=changed=peak=0;both=[]
     for t,(src,a,b,d) in sorted(joined.items()):
@@ -56,8 +63,12 @@ def correlate(raw,pay,rs,flush,min_join=500):
     print("C545D_AREF_PASS,qualification_not_implied=1")
 
 def audit(s,r):
-    correlate(rows(s,"C545D_AUDIO_SOURCE_RAW",("marker","offset_ns","running")),
-        rows(s,"C545D_AUDIO_SOURCE_PAY",("track","ssrc","seq","rtp","running","pts")),
+    raw=rows(s,"C545D_AUDIO_SOURCE_RAW",("marker","offset_ns","running"))
+    pay=rows(s,"C545D_AUDIO_SOURCE_PAY",("track","ssrc","seq","rtp","running","pts"))
+    flush=rows(s,"C545D_AUDIO_SOURCE_FLUSH",("raw","pay","overflow"))
+    req(len(flush)==1 and flush[0]==dict(raw=len(raw),pay=len(pay),overflow=0) and len(pay)==550,"source_flush")
+    print(f"C545D_AREF_SOURCE_FLUSH,raw={len(raw)},pay={len(pay)},overflow=0")
+    correlate(raw,pay,
         rows(r,"C545D_AREF_ROW",("stage","samples","ssrc","seq","rtp","pts","ntp_count","valid","relative_ns","signature")),
         rows(r,"C545D_AREF_FLUSH",("rows","dropped")))
 

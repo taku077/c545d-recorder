@@ -3,17 +3,26 @@ import os,re,sys
 from pathlib import Path
 from check_c545d_jitter_stage_trace_ci import rows,unique,req,key,NONE
 
+def stage_unique(rs, fn, stage):
+    try:return unique(rs,fn)
+    except ValueError:
+        counts={}
+        for r in rs:
+            k=fn(r);counts[k]=counts.get(k,0)+1
+        print(f"C545D_REF_ID_DUPLICATE,stage={stage},rows={len(rs)},keys={len(counts)},duplicate_keys={sum(n>1 for n in counts.values())},max_repeats={max(counts.values(),default=0)}")
+        raise
+
 def correlate(raw,pay,frames,rx,ids,flush,min_join=250):
     req(len(flush)==1 and flush[0]["rows"]==len(ids) and flush[0]["dropped"]==0 and 0<len(ids)<=2048,"flush")
     req(all(r["stage"] in (0,1) and r["valid"] in (0,1) and r["ntp_count"]>=0
         and (not r["valid"] or r["ntp_count"]==1) and (r["valid"] or r["relative_ns"]==0)
         and r["ntp_count"]<=1 for r in ids),"metadata")
-    raw=unique(raw,lambda r:r["id"])
-    frames=unique(frames,lambda r:r["id"])
-    rx=unique([r for r in rx if r["valid"]==1],lambda r:r["id"])
+    raw=stage_unique(raw,lambda r:r["id"],"source_raw")
+    frames=stage_unique(frames,lambda r:r["id"],"source_frame")
+    rx=stage_unique([r for r in rx if r["valid"]==1],lambda r:r["id"],"receiver_frame")
     req(set(raw)==set(frames),"source")
-    packets=unique([r for r in ids if r["stage"]==0],key)
-    decoded=unique([r for r in ids if r["stage"]==1],lambda r:r["id"])
+    packets=stage_unique([r for r in ids if r["stage"]==0],key,"rtp")
+    decoded=stage_unique([r for r in ids if r["stage"]==1],lambda r:r["id"],"decoded")
     req(set(decoded)==set(rx) and all(decoded[i]["pts"]==rx[i]["pts_ns"] for i in rx),"decoded_identity")
     markers={}
     for track in (0,1):

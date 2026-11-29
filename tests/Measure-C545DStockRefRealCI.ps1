@@ -171,7 +171,7 @@ try {
     ('/I'+(Join-Path $inc 'gstreamer-1.0')),
     ('/I'+(Join-Path $inc 'glib-2.0')),
     ('/I'+(Join-Path $lib 'glib-2.0\include')),
-    'tests/c545d_ci_audio_rtp_trace_server.c',('/Fe:'+$exe),
+    'tests/c545d_ci_audio_buffered_trace_server.c',('/Fe:'+$exe),
     '/link',('/LIBPATH:'+$lib),
     'gstrtspserver-1.0.lib','gstrtp-1.0.lib','gstvideo-1.0.lib','gstreamer-1.0.lib','gobject-2.0.lib','glib-2.0.lib')
   $compileOutput=@(& cl.exe @args 2>&1)
@@ -413,10 +413,10 @@ public static class C545DCompareIO {
   Write-Output "C545D_REF_REAL_STATUS,complete=$([int]$refComplete),groups=$($refGroups.Count),stage_counts=$($stageCounts -join ':'),qualification_not_implied=1"
   $refIdRows=@(& python tests/check_c545d_video_reference_identity_ci.py $stage $svrOut $privateOut 2>&1)
   $refIdRc=$LASTEXITCODE
-  $refIdRows|Where-Object {$_ -cmatch '^C545D_REF_ID_(TRACK,track=[01],joined=\d+,both=\d+,lost=\d+,gained=\d+,changed=\d+,propagation_peak_ns=\d+,ref_interval_peak_ns=\d+,pts_interval_peak_ns=\d+|PAIR,index=[012],valid=[01],source_ns=-?\d+,reference_ns=-?\d+,added_ns=-?\d+|PASS,tracks=2,qualification_not_implied=1|FAIL,reason=[a-z_]+)$'}|Write-Output
+  $refIdRows|Where-Object {$_ -cmatch '^C545D_REF_ID_(DUPLICATE,stage=[a-z_]+,rows=\d+,keys=\d+,duplicate_keys=\d+,max_repeats=\d+|TRACK,track=[01],joined=\d+,both=\d+,lost=\d+,gained=\d+,changed=\d+,propagation_peak_ns=\d+,ref_interval_peak_ns=\d+,pts_interval_peak_ns=\d+|PAIR,index=[012],valid=[01],source_ns=-?\d+,reference_ns=-?\d+,added_ns=-?\d+|PASS,tracks=2,qualification_not_implied=1|FAIL,reason=[a-z_]+)$'}|Write-Output
   $audioRefRows=@(& python tests/check_c545d_audio_reference_identity_ci.py $stage $svrOut $privateOut 2>&1)
   $audioRefRc=$LASTEXITCODE
-  $audioRefRows|Where-Object {$_ -cmatch '^C545D_AREF_(TRACK,joined=\d+,both=\d+,lost=\d+,gained=\d+,changed=\d+,propagation_peak_ns=\d+,ref_interval_peak_ns=\d+,pts_interval_peak_ns=\d+|MARKER,index=[012],valid=[01],source_offset_ns=\d+|RESAMPLE,rows=\d+,samples=\d+,expected=\d+,delta=-?\d+,missing_inner=\d+,tail_rows=\d+,tail_samples=\d+,last_samples=\d+,last_valid=[01]|PASS,qualification_not_implied=1|FAIL,reason=[a-z_]+)$'}|Write-Output
+  $audioRefRows|Where-Object {$_ -cmatch '^C545D_AREF_(SOURCE_FLUSH,raw=\d+,pay=550,overflow=0|JOIN,raw=\d+,pay=\d+,packets=\d+,depay=\d+,decoded=\d+,time_hits=\d+,depay_hits=\d+,decode_hits=\d+,count_hits=\d+,signature_hits=\d+|TRACK,joined=\d+,both=\d+,lost=\d+,gained=\d+,changed=\d+,propagation_peak_ns=\d+,ref_interval_peak_ns=\d+,pts_interval_peak_ns=\d+|MARKER,index=[012],valid=[01],source_offset_ns=\d+|RESAMPLE,rows=\d+,samples=\d+,expected=\d+,delta=-?\d+,missing_inner=\d+,tail_rows=\d+,tail_samples=\d+,last_samples=\d+,last_valid=[01]|PASS,qualification_not_implied=1|FAIL,reason=[a-z_]+)$'}|Write-Output
   $phase='AV_TRACE'
   $vr=@(& python tests/check_c545d_recorder_sync_trace_ci.py $stage $privateOut 2>&1)
   $vrc=$LASTEXITCODE
@@ -633,7 +633,7 @@ public static class C545DCompareIO {
     'OUTPUT_MIRROR_REFUSED','RECORDER_MIRROR_NOT_EXACT','STAGED_EXE_CHANGED',
     'STAGED_GIO_CHANGED','DUMMY_SECRET_SETUP_FAILED','FINITE_RTSP_COMPILE_FAILED',
     'FINITE_RTSP_NOT_READY','RECORDER_LIVE_GATE_NOT_PASSED','MP4_TOO_SMALL',
-    'LIVE_MP4_DISCOVER_FAILED','LIVE_MP4_CAPS_INVALID','LIVE_MP4_DECODE_FAILED','LIVE_MP4_TOPOLOGY_COMPILE_FAILED','LIVE_MP4_TOPOLOGY_FAILED','LIVE_MP4_SOURCE_IDENTITY_FAILED','SYNC_SOURCE_COVERAGE','SYNC_DECODER_COMPILE','SYNC_DECODE_COVERAGE','SYNC_PROVISIONAL_THRESHOLD','SYNC_TRACE_BUILD','SR_CLOCK_TRACE_COVERAGE','REF_META_MIRROR','REF_META_COVERAGE','REF_ID_COVERAGE','AUDIO_REF_COVERAGE','SYNC_TRACE_COVERAGE','SYNC_FRAME_TRACE_COVERAGE','SYNC_RTP_TRACE_COVERAGE',
+    'LIVE_MP4_DISCOVER_FAILED','LIVE_MP4_CAPS_INVALID','LIVE_MP4_DECODE_FAILED','LIVE_MP4_TOPOLOGY_COMPILE_FAILED','LIVE_MP4_TOPOLOGY_FAILED','LIVE_MP4_SOURCE_IDENTITY_FAILED','SYNC_SOURCE_COVERAGE','SYNC_DECODER_COMPILE','SYNC_DECODE_COVERAGE','SYNC_PROVISIONAL_THRESHOLD','SYNC_TRACE_BUILD','SR_CLOCK_TRACE_COVERAGE','REF_META_MIRROR','REF_META_COVERAGE','REF_ID_COVERAGE','AUDIO_REF_COVERAGE','DUAL_MEDIA_COVERAGE','DUAL_MEDIA_DIAGNOSTIC','SYNC_TRACE_COVERAGE','SYNC_FRAME_TRACE_COVERAGE','SYNC_RTP_TRACE_COVERAGE',
     'ORIGINAL_BYTES_CHANGED','EARLY_STOP_MARKER','Recording graph qualification mismatch','Negotiated codec mismatch','Recorder log bound','Unexpected AppInfo route scans','Recording child not qualified','Recorder exit timeout','STAGED_GLIB_CHANGED')
   $reason=if($_.Exception.Message -in $known){$_.Exception.Message}else{'BLOCKED'}
   # Numeric source line and bounded exception class only; no raw error text.
