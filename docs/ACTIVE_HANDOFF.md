@@ -3,16 +3,15 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `a925fe25d3316c7703e7d59dcaa8fbe07b80ac83`
-- **PR updated at (UTC):** `2026-11-29T15:30:31Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/a925fe25d3316c7703e7d59dcaa8fbe07b80ac83/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `4a5e90bb45dcb7e1dd357a77a1c4dd62e7b63f04`
+- **PR updated at (UTC):** `2026-11-29T15:31:01Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/4a5e90bb45dcb7e1dd357a77a1c4dd62e7b63f04/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46278795705](https://github.com/taku077/c545d-recorder/actions/runs/46278795705) |
-| C545D stock NTP sync negative control | in_progress | [#46278793168](https://github.com/taku077/c545d-recorder/actions/runs/46278793168) |
+| C545D active development handoff auto-refresh | in_progress | [#46278847583](https://github.com/taku077/c545d-recorder/actions/runs/46278847583) |
 
 ## Current development findings from the active PR
 
