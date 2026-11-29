@@ -148,6 +148,46 @@ jobs:
           $env:PKG_CONFIG_PATH="$sdk/lib/pkgconfig;$env:PKG_CONFIG_PATH"
           $env:CMAKE_PREFIX_PATH="$sdk;$env:CMAKE_PREFIX_PATH"
           $env:PATH="$sdk/bin;$env:PATH"
+          # Qualify the actual installed SDK before expensive native compilation.
+          $tokens=$null;$errors=$null
+          [void][Management.Automation.Language.Parser]::ParseFile((Resolve-Path tests/Assert-C545DAppInfoDemandRecordCI.ps1).Path,[ref]$tokens,[ref]$errors)
+          if(@($errors).Count){throw 'Residual controller syntax invalid'}
+          $inc=Join-Path $sdk 'include'
+          $lib=Join-Path $sdk 'lib'
+          $flags=@('/nologo','/W4','/MD','/O2','/TC',"/I$inc/gstreamer-1.0","/I$inc/glib-2.0","/I$lib/glib-2.0/include")
+          $libs=@('/link',"/LIBPATH:$lib",'gstreamer-1.0.lib','gobject-2.0.lib','glib-2.0.lib')
+          $smoke=Join-Path $env:RUNNER_TEMP 'c545d-residual-sdk-preflight.exe'
+          $record=Join-Path $env:RUNNER_TEMP 'c545d-residual-sdk-record-compile.exe'
+          & cl.exe @flags tests/c545d_residual_sdk_preflight_ci.c "/Fo$env:RUNNER_TEMP/residual-sdk.obj" "/Fe:$smoke" @libs
+          if($LASTEXITCODE -ne 0){throw 'Public tracer SDK compile/link failed'}
+          & cl.exe @flags tests/c545d_appinfo_demand_record_ci.c "/Fo$env:RUNNER_TEMP/residual-record.obj" "/Fe:$record" @libs psapi.lib advapi32.lib
+          if($LASTEXITCODE -ne 0){throw 'Complete recorder probe SDK compile/link failed'}
+          $keys=@('GST_TRACERS','GST_DEBUG','GST_REGISTRY','GST_PLUGIN_SCANNER','GST_PLUGIN_PATH','GST_PLUGIN_PATH_1_0','GST_PLUGIN_SYSTEM_PATH','GST_PLUGIN_SYSTEM_PATH_1_0')
+          $saved=@{}
+          foreach($key in $keys){$saved[$key]=[Environment]::GetEnvironmentVariable($key,'Process')}
+          try{
+            foreach($key in $keys){Remove-Item "Env:$key" -ErrorAction SilentlyContinue}
+            $env:GST_TRACERS='leaks(log-leaks-on-deinit=false)'
+            $env:GST_REGISTRY=Join-Path $env:RUNNER_TEMP 'residual-sdk-preflight.bin'
+            $env:GST_PLUGIN_SCANNER=Join-Path $sdk 'libexec/gstreamer-1.0/gst-plugin-scanner.exe'
+            $env:GST_PLUGIN_SYSTEM_PATH_1_0=Join-Path $sdk 'lib/gstreamer-1.0'
+            $so=Join-Path $env:RUNNER_TEMP 'residual-sdk-preflight.stdout'
+            $se=Join-Path $env:RUNNER_TEMP 'residual-sdk-preflight.stderr'
+            $p=Start-Process -FilePath $smoke -WorkingDirectory $env:RUNNER_TEMP -RedirectStandardOutput $so -RedirectStandardError $se -PassThru
+            try{
+              if(!$p.WaitForExit(30000)){throw 'SDK tracer fixture timeout'}
+              $rows=@(Get-Content -LiteralPath $so)
+              foreach($row in $rows){
+                if($row -cmatch '^C545D_RESIDUAL_(ACTIVITY,index=\d+,direction=[01],total=\d+(,t\d+=\d+){11}|CALIBRATION,created=1,retained=1,removed=1|QUEUE,index=0,id=[0-6],buffers=\d+,bytes=\d+,ns=\d+,max_buffers=\d+,max_bytes=\d+,max_ns=\d+|QUEUE_TOTAL,index=0,queues=7,buffers=\d+,bytes=\d+|SDK_PREFLIGHT_PASS,fixture=1,queue_schema=1,stock_sdk=1)$'){Write-Host $row}
+              }
+              if($p.ExitCode -ne 0 -or @($rows|Where-Object {$_ -ceq 'C545D_RESIDUAL_SDK_PREFLIGHT_PASS,fixture=1,queue_schema=1,stock_sdk=1'}).Count -ne 1){throw 'Stock tracer runtime preflight failed'}
+            }finally{
+              if(!$p.HasExited){$p.Kill();[void]$p.WaitForExit(5000)}
+              $p.Dispose()
+            }
+          }finally{
+            foreach($key in $keys){[Environment]::SetEnvironmentVariable($key,$saved[$key],'Process')}
+          }
           $build=Join-Path $env:RUNNER_TEMP 'glib-native-cache-build'
           py -m mesonbuild.mesonmain setup $build $src --backend=ninja -Dtests=false -Dinstalled_tests=false -Ddocumentation=false -Dman=false -Dintrospection=disabled -Dlibmount=disabled -Dselinux=disabled -Dnls=disabled -Dauto_features=disabled -Ddefault_library=shared -Dbuildtype=debugoptimized
           if($LASTEXITCODE -ne 0){throw 'MSVC native-path configure failed'}
