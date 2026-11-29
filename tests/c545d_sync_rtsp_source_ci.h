@@ -1,0 +1,104 @@
+/* Opt-in hosted CI source timing fixture. Three tracks share a GstClock
+ * epoch, not their independently negotiated RTSP running-time zero. */
+#include <gst/video/video.h>
+static GstClock *sync_clock;
+static GMutex sync_lock;
+static guint sync_seen;
+static GstClockTime sync_epoch=GST_CLOCK_TIME_NONE;
+static const guint offsets_ms[3]={2000,5000,9000};
+typedef struct { guint track, emitted; gboolean failed; } SyncTrack;
+static void sync_fail(SyncTrack *s){
+  if(!s->failed){
+    s->failed=TRUE;
+    g_print("C545D_SYNC_SOURCE_ERROR,track=%u\n",s->track);
+    fflush(stdout);
+  }
+}
+static GstPadProbeReturn sync_probe(GstPad *pad,GstPadProbeInfo *info,gpointer data){
+  SyncTrack *s=data;
+  GstBuffer *buf=GST_PAD_PROBE_INFO_BUFFER(info);
+  GstElement *owner=gst_pad_get_parent_element(pad);
+  GstEvent *ev=gst_pad_get_sticky_event(pad,GST_EVENT_SEGMENT,0);
+  GstClockTime stamp=GST_CLOCK_TIME_NONE,base=GST_CLOCK_TIME_NONE;
+  if(owner&&ev&&buf&&GST_BUFFER_PTS_IS_VALID(buf)){
+    const GstSegment *seg=NULL;
+    gst_event_parse_segment(ev,&seg);
+    if(seg&&seg->format==GST_FORMAT_TIME)
+      stamp=gst_segment_to_running_time(seg,GST_FORMAT_TIME,GST_BUFFER_PTS(buf));
+    base=gst_element_get_base_time(owner);
+  }
+  if(ev)gst_event_unref(ev);
+  if(owner)gst_object_unref(owner);
+  GstClockTime now=gst_clock_get_time(sync_clock);
+  GstClockTime absolute=GST_CLOCK_TIME_NONE,epoch;
+  if(GST_CLOCK_TIME_IS_VALID(stamp)&&GST_CLOCK_TIME_IS_VALID(base)&&base>0&&
+     stamp<GST_CLOCK_TIME_NONE-base){
+    GstClockTime candidate=base+stamp;
+    if(candidate<=now+GST_SECOND&&now<=candidate+GST_SECOND)absolute=candidate;
+  }
+  g_mutex_lock(&sync_lock);
+  if(GST_CLOCK_TIME_IS_VALID(absolute)){
+    sync_seen|=1u<<s->track;
+    if(sync_seen==7&&!GST_CLOCK_TIME_IS_VALID(sync_epoch)){
+      sync_epoch=now;
+      g_print("C545D_SYNC_SOURCE_EPOCH,tracks=3\n");fflush(stdout);
+    }
+  }
+  epoch=sync_epoch;
+  g_mutex_unlock(&sync_lock);
+  /* During preroll or clock negotiation emit only black/silence. */
+  guint marker=3;
+  if(GST_CLOCK_TIME_IS_VALID(epoch)&&GST_CLOCK_TIME_IS_VALID(absolute)&&absolute>=epoch){
+    GstClockTime rel=absolute-epoch;
+    for(guint i=0;i<3;i++){
+      GstClockTime start=offsets_ms[i]*GST_MSECOND;
+      if(rel>=start&&rel<start+240*GST_MSECOND){marker=i;break;}
+    }
+  }
+  if(!buf){sync_fail(s);return GST_PAD_PROBE_DROP;}
+  buf=gst_buffer_make_writable(buf);
+  if(!buf){sync_fail(s);return GST_PAD_PROBE_DROP;}
+  GST_PAD_PROBE_INFO_DATA(info)=buf;
+  if(s->track<2){
+    GstCaps *caps=gst_pad_get_current_caps(pad);
+    GstVideoInfo vi;GstVideoFrame vf;
+    gboolean ok=caps&&gst_video_info_from_caps(&vi,caps)&&
+      GST_VIDEO_INFO_FORMAT(&vi)==GST_VIDEO_FORMAT_I420&&
+      gst_video_frame_map(&vf,&vi,buf,GST_MAP_WRITE);
+    if(caps)gst_caps_unref(caps);
+    if(!ok){sync_fail(s);return GST_PAD_PROBE_DROP;}
+    for(guint p=0;p<3;p++){
+      guint8 *dst=GST_VIDEO_FRAME_PLANE_DATA(&vf,p);
+      gint stride=GST_VIDEO_FRAME_PLANE_STRIDE(&vf,p);
+      guint h=GST_VIDEO_FRAME_COMP_HEIGHT(&vf,p),w=GST_VIDEO_FRAME_COMP_WIDTH(&vf,p);
+      for(guint y=0;y<h;y++)memset(dst+y*stride,p?128:(marker<3?235:16),w);
+    }
+    gst_video_frame_unmap(&vf);
+  }else if(marker==3){
+    gst_buffer_memset(buf,0,0,gst_buffer_get_size(buf));
+  }
+  if(marker<3&&!(s->emitted&(1u<<marker))){
+    s->emitted|=1u<<marker;
+    g_print("C545D_SYNC_SOURCE_MARKER,track=%u,index=%u,offset_ns=%llu\n",
+      s->track,marker,(unsigned long long)(absolute-epoch));
+    fflush(stdout);
+  }
+  return GST_PAD_PROBE_OK;
+}
+static gboolean sync_attach(GstElement *bin,const gchar *name,guint track){
+  GstElement *id=gst_bin_get_by_name_recurse_up(GST_BIN(bin),name);
+  GstPad *pad=id?gst_element_get_static_pad(id,"src"):NULL;
+  if(id)gst_object_unref(id);
+  if(!pad)return FALSE;
+  SyncTrack *state=g_new0(SyncTrack,1);state->track=track;
+  gulong token=gst_pad_add_probe(pad,GST_PAD_PROBE_TYPE_BUFFER,sync_probe,state,g_free);
+  gst_object_unref(pad);
+  return token!=0;
+}
+static void sync_media(GstRTSPMedia *media,gboolean wide){
+  GstElement *bin=gst_rtsp_media_get_element(media);
+  gboolean ok=bin&&sync_attach(bin,"syncv",wide?0:1);
+  if(ok&&wide)ok=sync_attach(bin,"synca",2);
+  if(bin)gst_object_unref(bin);
+  if(!ok){g_print("C545D_SYNC_SOURCE_ATTACH_FAIL\n");fflush(stdout);}
+}
