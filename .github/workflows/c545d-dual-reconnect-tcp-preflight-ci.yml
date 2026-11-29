@@ -1,0 +1,39 @@
+name: C545D dual reconnect TCP syntax preflight
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-dual-reconnect-tcp-preflight-ci.yml'
+      - 'tests/Assert-C545DDemandDualReconnectTCP_CI.ps1'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  syntax:
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parse new dual reconnect TCP controller in both PowerShell editions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $target=(Resolve-Path tests/Assert-C545DDemandDualReconnectTCP_CI.ps1).Path
+          $check=@'
+          param([string]$Target)
+          $ErrorActionPreference='Stop'
+          $t=$null;$e=$null
+          $ast=[Management.Automation.Language.Parser]::ParseFile($Target,[ref]$t,[ref]$e)
+          if(@($e).Count){throw 'Dual TCP reconnect syntax'}
+          $required=@('CandidateDll','CandidateGlib','ExpectedGioSha256','ExpectedGlibSha256','WatchDll','ReferenceManifest')
+          foreach($name in $required){
+            if(@($ast.ParamBlock.Parameters|Where-Object {$_.Name.VariablePath.UserPath -ceq $name}).Count -ne 1){throw 'Required parameter missing'}
+          }
+          Write-Output 'C545D_TCP_RECONNECT_PREFLIGHT_PASS,syntax=1,parameters=6,recording=0'
+          '@
+          $script=Join-Path $env:RUNNER_TEMP 'tcp-reconnect-parse.ps1'
+          Set-Content -LiteralPath $script -Value $check -Encoding UTF8
+          & $script -Target $target
+          $ps=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+          & $ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script -Target $target
+          if($LASTEXITCODE -ne 0){throw 'WinPS preflight'}
