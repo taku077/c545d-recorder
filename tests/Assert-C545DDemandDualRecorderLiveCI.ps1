@@ -181,7 +181,7 @@ try {
   $env:C545D_DIAG_UWP_CACHE_EVENT_BRIDGE='1'
   $env:C545D_DIAG_UWP_C_BRIDGE_DLL=(Resolve-Path -LiteralPath $WatchDll).Path
   $env:C545D_DIAG_UWP_NATIVE_PATH='1'
-  $env:C545D_VIDEO_DECODER='avdec_h264'
+  $env:C545D_VIDEO_DECODER='avdec'
   $phase='RECORDER_LIVE'
   # The watchdog ONLY writes the existing GUI-style stop marker. It does
   # not send CTRL+C, kill a recording, or pretend to have tested GUI EOS.
