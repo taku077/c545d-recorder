@@ -187,7 +187,7 @@ int main(void){
       gint64 absolute=out[arm][i][1]-out[arm][i][0],relative=absolute-initial;
       min=MIN(min,relative);max=MAX(max,relative);peak=MAX(peak,ABS(relative));abs_peak=MAX(abs_peak,ABS(absolute));final=relative;
       if(i)for(guint t=0;t<2;t++)if(out[arm][i][t]<out[arm][i-1][t])backward++;
-      if(i==0||i==N-1||(i+1)%300==0)printf("C545D_DUAL_DRIFT_POINT,arm=%u,index=%u,relative_ns=%lld,absolute_ns=%lld,offset_left_ns=%lld,offset_right_ns=%lld\n",arm,i,(long long)relative,(long long)absolute,(long long)offset[arm][i/B][0],(long long)offset[arm][i/B][1]);
+      if(i==0||i==N-1||(i+1)%300==0)printf("C545D_DUAL_DRIFT_POINT,arm=%u,index=%u,relative_ns=%lld,absolute_ns=%lld,block_end_offset_left_ns=%lld,block_end_offset_right_ns=%lld\n",arm,i,(long long)relative,(long long)absolute,(long long)offset[arm][i/B][0],(long long)offset[arm][i/B][1]);
     }
     if(ppm[arm]==0)control_peak=MAX(control_peak,abs_peak);
     printf("C545D_DUAL_DRIFT_RESULT,arm=%u,ppm=%d,same_cname=%u,initial_ns=%lld,final_relative_ns=%lld,min_ns=%lld,max_ns=%lld,peak_abs_relative_ns=%lld,peak_abs_absolute_ns=%lld,backward=%u\n",arm,ppm[arm],arm%2,(long long)initial,(long long)final,(long long)min,(long long)max,(long long)peak,(long long)abs_peak,backward);
