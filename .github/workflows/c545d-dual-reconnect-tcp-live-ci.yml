@@ -205,6 +205,7 @@ jobs:
           }
           Write-Host 'C545D_GIO_CLEAN_BUILD_PASS,combo=debugoptimized,optimization=2,debug=1,exports2047=1,host_untouched=1'
       - name: Test no consumer, first query and first monitor with same DLL
+        id: demand_controls
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
@@ -296,3 +297,17 @@ jobs:
           if((Get-FileHash $gio).Hash -cne $env:C545D_BUILD_GIO_HASH -or
              (Get-FileHash $glib).Hash -cne $env:C545D_BUILD_GLIB_HASH){throw 'Candidate identity changed during TCP fault test'}
           Write-Host 'C545D_TCP_FOCUSED_CI_PASS,abrupt_server=1,real_tapo=0,sync_qualification=0,release_HOLD=1'
+      - name: Measure stage timing with calibrated tracer on same candidate build
+        if: ${{ !cancelled() && steps.native_build.outcome == 'success' && steps.demand_controls.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $leftover=@(Get-ChildItem -LiteralPath $env:RUNNER_TEMP -Directory -Filter 'c545d-ci-production-mirror-*')
+          $listeners=@(Get-NetTCPConnection -LocalPort 554 -State Listen -ErrorAction SilentlyContinue)
+          if($leftover.Count -ne 0 -or $listeners.Count -ne 0){throw 'Prior test cleanup or RTSP port not qualified'}
+          $dir=(Resolve-Path artifacts/overlay-combo).Path
+          $gio=Join-Path $dir 'gio-2.0-0.dll'
+          $glib=Join-Path $dir 'glib-2.0-0.dll'
+          if((Get-FileHash $gio).Hash -cne $env:C545D_BUILD_GIO_HASH -or (Get-FileHash $glib).Hash -cne $env:C545D_BUILD_GLIB_HASH){throw 'Candidate identity changed before trace'}
+          & tests/Measure-C545DRecorderSyncTraceCI.ps1 -SdkRoot $env:C545D_SDK_ROOT -CandidateDll $gio -CandidateGlib $glib -ExpectedGioSha256 $env:C545D_BUILD_GIO_HASH -ExpectedGlibSha256 $env:C545D_BUILD_GLIB_HASH -WatchDll (Resolve-Path artifacts/c545d_dedicated_watch.dll).Path -ReferenceManifest (Resolve-Path docs/CORE_GIO_SDK_1288_REFERENCE.json).Path -CiSyncMarkers
+          if((Get-FileHash $gio).Hash -cne $env:C545D_BUILD_GIO_HASH -or (Get-FileHash $glib).Hash -cne $env:C545D_BUILD_GLIB_HASH){throw 'Candidate identity changed during trace'}

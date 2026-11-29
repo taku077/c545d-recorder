@@ -427,11 +427,18 @@ try {
   $topCompile=@(& cl.exe @topArgs 2>&1)
   if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $topology)){throw 'LIVE_MP4_TOPOLOGY_COMPILE_FAILED'}
   $verifiedFiles=0
-  $firstFailure=0;$secondFailure=0
+  $firstFailure=0;$secondFailure=0;$fragmentDiagnosticsOk=1
   # Test recovered output first; classify the pre-cut fragment separately.
   foreach($f in @($outFiles|Sort-Object @{Expression={ [int]($_.FullName -ieq $firstFile) }})){
   $isFirst=($f.FullName -ieq $firstFile)
   $role=if($isFirst){1}else{2}
+  # Qualified independent diagnostic before any short-circuiting strict gate.
+  $diagRows=@(& python tests/check_c545d_tcp_fragment_diagnostic_ci.py $sdkBin $stage $f.FullName $role 2>&1)
+  $diagRc=$LASTEXITCODE
+  $diagRows|Where-Object {$_ -cmatch '^C545D_TCP_FRAGMENT_(CAPS,role=[12],discover_status=[012],h264=[01],aac=[01],width=[01],height=[01],fps=[01],rate=[01],mono=[01]|DECODE,role=[12],track=(video|audio),status=[012],aligned=[01],units=\d+|DIAGNOSTIC_COMPLETE,qualification_not_implied=1|DIAGNOSTIC_FAIL)$'}|Write-Output
+  $diagComplete=[int]($diagRc -eq 0 -and @($diagRows|Where-Object {$_ -cmatch '^C545D_TCP_FRAGMENT_CAPS,'}).Count -eq 1 -and @($diagRows|Where-Object {$_ -cmatch '^C545D_TCP_FRAGMENT_DECODE,'}).Count -eq 2 -and $diagRows -ccontains 'C545D_TCP_FRAGMENT_DIAGNOSTIC_COMPLETE,qualification_not_implied=1')
+  Write-Output "C545D_TCP_FRAGMENT_DIAG_STATUS,role=$role,complete=$diagComplete"
+  if(!$diagComplete){$fragmentDiagnosticsOk=0}
   $mediaStage=1
   try {
   if($f.Length -lt 30000){throw 'MP4_TOO_SMALL'}
@@ -484,7 +491,7 @@ try {
   }
   if($firstHash -eq 'MISSING'){$firstFailure=8;Write-Output 'C545D_TCP_MP4_CLASS,role=1,stage=8,qualified=0,bytes=0'}
   Write-Output "C545D_TCP_RECOVERY_CAPTURE,first_media=$firstMediaOk,second_media=$secondMediaOk,first_hash_preserved=$hashPreserved,verified_files=$verifiedFiles,first_exit=$firstExitCode,first_failure=$firstFailure,second_failure=$secondFailure"
-  if($verifiedFiles -ne 2 -or !$firstMediaOk -or !$secondMediaOk -or !$hashPreserved){throw 'TCP_RECOVERY_MEDIA_GATE'}
+  if($verifiedFiles -ne 2 -or !$firstMediaOk -or !$secondMediaOk -or !$hashPreserved -or !$fragmentDiagnosticsOk){throw 'TCP_RECOVERY_MEDIA_GATE'}
   $mp4Decoded=1
   foreach($src in $snapshot.Keys){
     if((Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash -cne $snapshot[$src]){
