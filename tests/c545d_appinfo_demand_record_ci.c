@@ -8,30 +8,31 @@
 #include <stdio.h>
 #include <wchar.h>
 #include <string.h>
+#include "c545d_record_residual_ci.h"
 #define CYCLES 8
 #define INPUT(NAME,STREAM,SIDE) \
   "rtspsrc name=" NAME " location=rtsp://127.0.0.1:554/" STREAM \
   " protocols=tcp latency=750 drop-on-latency=true ntp-sync=true tcp-timestamp=true max-ts-offset-adjustment=1000000 " \
   NAME ". ! application/x-rtp,media=video,encoding-name=H264 " \
-  "! queue max-size-buffers=300 max-size-bytes=8388608 max-size-time=2000000000 " \
+  "! queue name=ci_q_" NAME "_rtp max-size-buffers=300 max-size-bytes=8388608 max-size-time=2000000000 " \
   "! rtph264depay request-keyframe=true wait-for-keyframe=true ! video/x-h264,alignment=au " \
   "! h264parse config-interval=0 ! video/x-h264,stream-format=byte-stream,alignment=au " \
   "! avdec_h264 ! videoconvert ! videoscale ! videorate max-duplication-time=300000000 skip-to-first=true " \
   "! video/x-raw,format=I420,width=1280,height=720,framerate=15/1 " \
-  "! queue max-size-buffers=8 max-size-bytes=0 max-size-time=0 leaky=downstream ! mix.sink_" SIDE " "
+  "! queue name=ci_q_" NAME "_raw max-size-buffers=8 max-size-bytes=0 max-size-time=0 leaky=downstream ! mix.sink_" SIDE " "
 static const char *description =
   "compositor name=mix background=black ignore-inactive-pads=true sink_0::xpos=0 sink_1::xpos=1280 "
   "! video/x-raw,width=2560,height=720,framerate=15/1 ! videoconvert ! video/x-raw,format=I420 "
-  "! queue max-size-buffers=12 max-size-bytes=0 max-size-time=0 leaky=downstream "
+  "! queue name=ci_q_out max-size-buffers=12 max-size-bytes=0 max-size-time=0 leaky=downstream "
   "! x264enc pass=qual quantizer=24 bitrate=15000 speed-preset=medium key-int-max=30 bframes=3 rc-lookahead=10 "
   "! video/x-h264,profile=high ! h264parse ! h264timestamper "
   "! splitmuxsink name=mux location=clip_%03d.mp4 max-size-time=4000000000 async-finalize=false send-keyframe-requests=true "
   INPUT("wide","stream1","0") INPUT("tele","stream6","1")
-  "wide. ! application/x-rtp,media=audio ! queue max-size-buffers=400 max-size-bytes=4194304 max-size-time=3000000000 leaky=downstream "
+  "wide. ! application/x-rtp,media=audio ! queue name=ci_q_audio max-size-buffers=400 max-size-bytes=4194304 max-size-time=3000000000 leaky=downstream "
   "! decodebin ! audioconvert ! audioresample ! audiorate skip-to-first=true tolerance=40000000 "
   "! audio/x-raw,format=F32LE,layout=interleaved,rate=48000,channels=1 "
   "! avenc_aac bitrate=192000 aac-coder=twoloop ! aacparse ! mux.audio_0 "
-  "tele. ! application/x-rtp,media=audio ! queue max-size-buffers=8 max-size-bytes=262144 max-size-time=250000000 leaky=downstream "
+  "tele. ! application/x-rtp,media=audio ! queue name=ci_q_discard max-size-buffers=8 max-size-bytes=262144 max-size-time=250000000 leaky=downstream "
   "! fakesink async=false sync=false enable-last-sample=false";
 static int mapped(const wchar_t *name,const wchar_t *key){
   wchar_t a[32768],b[32768];
@@ -56,7 +57,13 @@ static int report(unsigned index){
       (unsigned long long)(kernel.QuadPart+user.QuadPart),now.QuadPart,freq.QuadPart);
   fflush(stdout);return 1;
 }
-typedef struct {GstElement *pipeline;GMainLoop *loop;HKEY key;wchar_t name[96];unsigned cycles,closed,eos,failed;guint timer,deadline;int churn;} State;
+typedef struct {GstElement *pipeline;GMainLoop *loop;HKEY key;wchar_t name[96];unsigned cycles,closed,eos,failed;guint timer,deadline;int churn,residual_mode;C545DResidual residual;} State;
+static gboolean observe(State *s,guint index){
+  if(!report(index))return FALSE;
+  if(s->residual_mode&&!c545d_residual_queues(s->pipeline,index))return FALSE;
+  if(s->residual_mode==2&&!c545d_residual_objects(&s->residual,index,NULL,NULL))return FALSE;
+  return TRUE;
+}
 static gboolean tick(gpointer data){
   State *s=data;
   if(s->cycles==CYCLES){
@@ -81,7 +88,7 @@ static gboolean tick(gpointer data){
       s->failed=1;s->timer=0;g_main_loop_quit(s->loop);return G_SOURCE_REMOVE;
     }
   }
-  if(!report(s->cycles)){s->failed=1;s->timer=0;g_main_loop_quit(s->loop);return G_SOURCE_REMOVE;}
+  if(!observe(s,s->cycles)){s->failed=1;s->timer=0;g_main_loop_quit(s->loop);return G_SOURCE_REMOVE;}
   return G_SOURCE_CONTINUE;
 }
 static gboolean deadline(gpointer data){
@@ -137,6 +144,15 @@ int main(int argc,char **argv){
   gst_init(&argc,&argv);
   int rc=4;
   GstBus *bus=NULL;guint watch=0;GError *err=NULL;
+  const gchar *diagnostic=g_getenv("C545D_CI_RECORD_RESIDUAL");
+  if(diagnostic){
+    if(!strcmp(diagnostic,"queue"))s.residual_mode=1;
+    else if(!strcmp(diagnostic,"trace"))s.residual_mode=2;
+    else goto done;
+    if(s.churn||g_strcmp0(g_getenv("C545D_CI_DEFER_APPINFO"),"1"))goto done;
+    printf("C545D_RESIDUAL_BEGIN,mode=%d\n",s.residual_mode);fflush(stdout);
+    if(s.residual_mode==2&&(!c545d_residual_open(&s.residual)||!c545d_residual_calibrate(&s.residual)))goto done;
+  }
   s.pipeline=gst_parse_launch(description,&err);
   if(err||!s.pipeline)goto done;
   if(!mapped(L"gio-2.0-0.dll",L"C545D_EXPECTED_GIO_DLL")||
@@ -147,19 +163,31 @@ int main(int argc,char **argv){
   if(!watch||gst_element_set_state(s.pipeline,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;
   /* 4s startup warmup, then eight 2s registry/control checkpoints. */
   Sleep(4000);
-  if(!report(0))goto done;
+  if(!observe(&s,0))goto done;
   puts("C545D_DEFER_RECORD_WORK_BEGIN");fflush(stdout);
   s.timer=g_timeout_add(2000,tick,&s);
   s.deadline=g_timeout_add_seconds(45,deadline,&s);
   g_main_loop_run(s.loop);
-  if(!s.failed&&s.eos&&s.cycles==CYCLES&&s.closed>=3&&report(CYCLES+1))rc=0;
+  if(!s.failed&&s.eos&&s.cycles==CYCLES&&s.closed>=3&&observe(&s,CYCLES+1))rc=0;
 done:
   if(s.timer)g_source_remove(s.timer);
   if(s.deadline)g_source_remove(s.deadline);
   if(watch)g_source_remove(watch);
-  if(s.pipeline){gst_element_set_state(s.pipeline,GST_STATE_NULL);gst_object_unref(s.pipeline);}
+  if(s.pipeline){
+    GstStateChangeReturn change=gst_element_set_state(s.pipeline,GST_STATE_NULL);
+    if(s.residual_mode&&rc==0&&(change==GST_STATE_CHANGE_FAILURE||
+      !c545d_residual_queues(s.pipeline,10)))rc=6;
+    gst_object_unref(s.pipeline);s.pipeline=NULL;
+  }
   if(s.loop)g_main_loop_unref(s.loop);
   g_clear_error(&err);
+  if(s.residual_mode&&rc==0){
+    /* Post pipeline NULL/unref, bus-watch removal, and loop unref.
+     * No gst_deinit claim: process-wide caches may remain. */
+    if(!report(10)||(s.residual_mode==2&&!c545d_residual_objects(&s.residual,10,NULL,NULL)))rc=6;
+    else{puts("C545D_RESIDUAL_TEARDOWN,mode_complete=1");fflush(stdout);}
+  }
+  c545d_residual_close(&s.residual);
   if(s.key){
     LONG status=RegDeleteValueW(s.key,s.name);
     if(status!=ERROR_SUCCESS&&status!=ERROR_FILE_NOT_FOUND)rc=5;
