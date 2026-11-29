@@ -4,7 +4,8 @@
 param(
   [Parameter(Mandatory=$true)][string]$SdkRoot,
   [Parameter(Mandatory=$true)][string]$OverlayDir,
-  [Parameter(Mandatory=$true)][string]$WatchDll
+  [Parameter(Mandatory=$true)][string]$WatchDll,
+  [switch]$Residual
 )
 $ErrorActionPreference='Stop'
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Windows' -or
@@ -24,7 +25,7 @@ New-Item -ItemType Directory -Path $root -ErrorAction Stop|Out-Null
 $stock=Join-Path $root 'rtsp-stock-server.exe'
 $clientExe=Join-Path $dir 'c545d-demand-record-client.exe'
 if(Test-Path -LiteralPath $clientExe){throw 'Refuse existing client executable'}
-$keys=@('PATH','GST_REGISTRY','GST_PLUGIN_SCANNER','GST_PLUGIN_PATH','GST_PLUGIN_PATH_1_0','GST_PLUGIN_SYSTEM_PATH','GST_PLUGIN_SYSTEM_PATH_1_0')
+$keys=@('PATH','GST_TRACERS','GST_DEBUG','C545D_CI_RECORD_RESIDUAL','GST_REGISTRY','GST_PLUGIN_SCANNER','GST_PLUGIN_PATH','GST_PLUGIN_PATH_1_0','GST_PLUGIN_SYSTEM_PATH','GST_PLUGIN_SYSTEM_PATH_1_0')
 $keys+=@(Get-ChildItem Env:|Where-Object {$_.Name -match '^C545D_(DIAG_|CI_|EXPECTED_|CAPACITY_)'}|ForEach-Object Name)
 $keys+=@('C545D_EXPECTED_GIO_DLL','C545D_EXPECTED_GLIB_DLL','C545D_CI_DEFER_APPINFO','C545D_DIAG_UWP_CACHE_DISPLAYNAME','C545D_DIAG_UWP_CACHE_EVENT_BRIDGE','C545D_DIAG_UWP_C_BRIDGE_DLL','C545D_DIAG_UWP_NATIVE_PATH')
 $keys=@($keys|Sort-Object -Unique)
@@ -63,11 +64,19 @@ try{
   $env:GST_PLUGIN_SCANNER=Join-Path $sdk 'libexec/gstreamer-1.0/gst-plugin-scanner.exe'
   foreach($k in @('GST_PLUGIN_PATH','GST_PLUGIN_PATH_1_0','GST_PLUGIN_SYSTEM_PATH')){Remove-Item "Env:$k" -ErrorAction SilentlyContinue}
   $env:GST_PLUGIN_SYSTEM_PATH_1_0=Join-Path $sdk 'lib/gstreamer-1.0'
-  foreach($arm in @("0-control","0-churn","1-churn","1-control")){
-    $defer=[int]$arm.Substring(0,1);$mode=$arm.Substring(2)
+  $schedule=@("0-control","0-churn","1-churn","1-control")
+  if($Residual){$schedule=@("1-control-queue","1-control-trace")}
+  foreach($arm in $schedule){
+    $parts=$arm.Split('-')
+    $defer=[int]$parts[0];$mode=$parts[1]
+    $diagnostic=''
+    if($Residual){$diagnostic=$parts[2]}
     $work=Join-Path $root $arm
     New-Item -ItemType Directory -Path $work -ErrorAction Stop|Out-Null
     foreach($k in $keys){if($k -match '^C545D_'){Remove-Item "Env:$k" -ErrorAction SilentlyContinue}}
+    if($Residual){
+      Remove-Item Env:GST_TRACERS,Env:GST_DEBUG -ErrorAction SilentlyContinue
+    }
     $env:PATH="$bin;$($saved['PATH'])"
     $env:GST_REGISTRY=Join-Path $root "server-$arm.bin"
     $so=Join-Path $root "server-$arm.stdout"
@@ -84,6 +93,11 @@ try{
       $env:C545D_DIAG_UWP_C_BRIDGE_DLL=$watch
       $env:C545D_DIAG_UWP_NATIVE_PATH='1'
       if($defer){$env:C545D_CI_DEFER_APPINFO='1'}
+      if($Residual){
+        $env:C545D_CI_RECORD_RESIDUAL=$diagnostic
+        if($diagnostic -ceq 'trace'){$env:GST_TRACERS='leaks(log-leaks-on-deinit=false)'}
+        Write-Host "C545D_RESIDUAL_ARM_BEGIN,mode=$diagnostic"
+      }
       $co=Join-Path $root "client-$arm.stdout"
       $ce=Join-Path $root "client-$arm.stderr"
       Write-Host "C545D_DEFER_RECORD_BEGIN,defer=$defer,mode=$mode"
@@ -113,14 +127,77 @@ try{
       $accepted=[int]($stops[1].EndsWith('accepted=1'))
       Write-Host "C545D_DEFER_RECORD_EOS_VERIFIED,defer=$defer,mode=$mode,accepted=$accepted,bus_eos=1"
       $points=@($safe|Where-Object {$_.StartsWith('C545D_DEFER_RECORD_RESOURCE,')})
-      if($points.Count -ne 10){throw 'Resource coverage'}
+      $pointCount=10
+      if($Residual){$pointCount=11}
+      if($points.Count -ne $pointCount){throw 'Resource coverage'}
       $metrics=@()
-      for($i=0;$i -lt 10;$i++){
+      for($i=0;$i -lt $pointCount;$i++){
         $m=[regex]::Match($points[$i],"^C545D_DEFER_RECORD_RESOURCE,index=$i,private=([1-9]\d*),handles=([1-9]\d*),cpu100ns=(\d+),qpc=([1-9]\d*),freq=([1-9]\d*)$")
         if(!$m.Success){throw 'Resource sequence'}
         $v=@{private=[long]$m.Groups[1].Value;handles=[long]$m.Groups[2].Value;cpu=[long]$m.Groups[3].Value;qpc=[long]$m.Groups[4].Value;freq=[long]$m.Groups[5].Value}
         if($i -gt 0 -and ($v.qpc -le $metrics[-1].qpc -or $v.cpu -lt $metrics[-1].cpu -or $v.freq -ne $metrics[0].freq)){throw 'Clock/cpu ordering'}
         $metrics+=$v
+      }
+      if($Residual){
+        $diagRows=@($rows|Where-Object {$_.StartsWith('C545D_RESIDUAL_')})
+        foreach($line in $diagRows){
+          if($line -cnotmatch '^C545D_RESIDUAL_(BEGIN,mode=[12]|CALIBRATION,created=1,retained=1,removed=1|TEARDOWN,mode_complete=1|ACTIVITY,index=\d+,direction=[01],total=\d+(,t\d+=\d+){11}|QUEUE,index=\d+,id=[0-6],buffers=\d+,bytes=\d+,ns=\d+,max_buffers=\d+,max_bytes=\d+,max_ns=\d+|QUEUE_TOTAL,index=\d+,queues=7,buffers=\d+,bytes=\d+)$'){throw 'Residual marker syntax'}
+          Write-Host $line
+        }
+        $diagMode=1
+        if($diagnostic -ceq 'trace'){$diagMode=2}
+        if(@($diagRows|Where-Object {$_ -ceq "C545D_RESIDUAL_BEGIN,mode=$diagMode"}).Count -ne 1 -or
+           @($diagRows|Where-Object {$_ -ceq 'C545D_RESIDUAL_TEARDOWN,mode_complete=1'}).Count -ne 1){throw 'Residual lifecycle'}
+        $queueRows=@($diagRows|Where-Object {$_.StartsWith('C545D_RESIDUAL_QUEUE,')})
+        $queueTotals=@($diagRows|Where-Object {$_.StartsWith('C545D_RESIDUAL_QUEUE_TOTAL,')})
+        if($queueRows.Count -ne 77 -or $queueTotals.Count -ne 11){throw 'Residual queue coverage'}
+        $limits=@(@(12,0,0),@(300,8388608,2000000000),@(300,8388608,2000000000),@(8,0,0),@(8,0,0),@(400,4194304,3000000000),@(8,262144,250000000))
+        for($i=0;$i -le 10;$i++){
+          $sumB=0L;$sumN=0L
+          for($j=0;$j -lt 7;$j++){
+            $m=[regex]::Match($queueRows[$i*7+$j],"^C545D_RESIDUAL_QUEUE,index=$i,id=$j,buffers=(\d+),bytes=(\d+),ns=(\d+),max_buffers=(\d+),max_bytes=(\d+),max_ns=(\d+)$")
+            if(!$m.Success){throw 'Residual queue sequence'}
+            $n=[long]$m.Groups[1].Value;$b=[long]$m.Groups[2].Value
+            for($k=0;$k -lt 3;$k++){if([long]$m.Groups[4+$k].Value -ne $limits[$j][$k]){throw 'Queue configuration changed'}}
+            if($i -eq 10 -and ($n -ne 0 -or $b -ne 0)){throw 'Queue not empty after NULL'}
+            $sumN+=$n;$sumB+=$b
+          }
+          if($queueTotals[$i] -cne "C545D_RESIDUAL_QUEUE_TOTAL,index=$i,queues=7,buffers=$sumN,bytes=$sumB"){throw 'Queue aggregate mismatch'}
+        }
+        $activity=@($diagRows|Where-Object {$_.StartsWith('C545D_RESIDUAL_ACTIVITY,')})
+        $cal=@($diagRows|Where-Object {$_ -ceq 'C545D_RESIDUAL_CALIBRATION,created=1,retained=1,removed=1'})
+        if($diagMode -eq 1){
+          if($activity.Count -ne 0 -or $cal.Count -ne 0){throw 'Unexpected tracer in queue arm'}
+        }else{
+          $indices=@(100,101)+@(0..10)
+          if($activity.Count -ne 26 -or $cal.Count -ne 1){throw 'Residual activity coverage'}
+          $net=@(0L)*11
+          for($i=0;$i -lt $indices.Count;$i++){
+            for($direction=0;$direction -lt 2;$direction++){
+              $index=$indices[$i]
+              $pattern="^C545D_RESIDUAL_ACTIVITY,index=$index,direction=$direction,total=(\d+)"
+              for($k=0;$k -lt 11;$k++){$pattern+=",t$k=(\d+)"}
+              $m=[regex]::Match($activity[$i*2+$direction],$pattern+'$')
+              if(!$m.Success){throw 'Activity sequence'}
+              $sum=0L
+              for($k=0;$k -lt 11;$k++){
+                $n=[long]$m.Groups[$k+2].Value;$sum+=$n
+                if($index -le 10){if($direction -eq 0){$net[$k]+=$n}else{$net[$k]-=$n}}
+              }
+              if($sum -ne [long]$m.Groups[1].Value){throw 'Activity aggregate mismatch'}
+              if($index -eq 100 -or $index -eq 101){
+                $expectedBuffer=[int](($index -eq 100 -and $direction -eq 0) -or ($index -eq 101 -and $direction -eq 1))
+                if([long]$m.Groups[2].Value -ne $expectedBuffer){throw 'Fixture buffer count mismatch'}
+              }
+            }
+            if($indices[$i] -le 10){
+              Write-Host "C545D_RESIDUAL_NET,index=$($indices[$i]),counts=$($net -join ':')"
+            }
+          }
+        }
+        Write-Host "C545D_RESIDUAL_EVIDENCE,mode=$diagnostic,queue_points=11,activity_rows=$($activity.Count),teardown=1,private_after_null=$($metrics[10].private)"
+        # Stock media verification processes must never inherit tracer settings.
+        Remove-Item Env:GST_TRACERS,Env:GST_DEBUG -ErrorAction SilentlyContinue
       }
       $begin=[Array]::IndexOf($safe,'C545D_DEFER_RECORD_WORK_BEGIN')
       if($begin -lt 0){throw 'Work marker absent'}
@@ -155,7 +232,7 @@ try{
       $v0=$metrics[0];$v8=$metrics[8];$v9=$metrics[9]
       $dp=$v8.private-$v0.private;$dh=$v8.handles-$v0.handles;$dc=$v8.cpu-$v0.cpu
       $elapsed=[math]::Round(($v8.qpc-$v0.qpc)/$v0.freq,3)
-      $arms+=@{defer=$defer;mode=$mode;scans=$scans;workScans=$workScans;private=$dp;handles=$dh;cpu=$dc;elapsed=$elapsed}
+      $arms+=@{defer=$defer;mode=$mode;diagnostic=$diagnostic;scans=$scans;workScans=$workScans;private=$dp;handles=$dh;cpu=$dc;elapsed=$elapsed}
       Write-Host "C545D_DEFER_RECORD_ARM,defer=$defer,mode=$mode,scans=$scans,work_scans=$workScans,segments=$($clips.Count),duration=$([math]::Round($seconds,3)),private_delta=$dp,handles_delta=$dh,cpu100ns_delta=$dc,elapsed=$elapsed,eos_private=$($v9.private)"
       foreach($clip in $clips){Remove-Item -LiteralPath $clip.FullName -Force}
     }catch{
@@ -171,6 +248,7 @@ try{
         'Stock loopback server not ready' {$category=7}
       }
       Write-Host "C545D_DEFER_RECORD_ARM_FAILURE,defer=$defer,mode=$mode,category=$category"
+      if($Residual){Write-Host "C545D_RESIDUAL_ARM_FAILURE,mode=$diagnostic,category=$category"}
       # Preserve other independent arms; final qualification remains fail-closed.
     }finally{
       try{Stop-Owned $child}finally{$child=$null;Stop-Owned $server;$server=$null}
@@ -178,6 +256,11 @@ try{
   }
   $final=@($tracked|ForEach-Object {(Get-FileHash -LiteralPath $_).Hash})
   if(($hashes -join ':') -cne ($final -join ':')){throw 'Candidate file hash changed'}
+  if($Residual){
+    if($failures -ne 0 -or $arms.Count -ne 2 -or @($arms|Where-Object {$_.scans -ne 0}).Count){throw 'Residual qualification incomplete'}
+    Write-Host 'C545D_RESIDUAL_PASS,arms=2,queue_points_per_arm=11,activity_rows=26,fixture=1,real_TCP_RTSP=1,mp4=1,eos=1,all_fragments_decoded=1,host_tested=0,release_HOLD=1'
+    return
+  }
   if($failures -ne 0 -or $arms.Count -ne 4){
     Write-Host "C545D_DEFER_RECORD_INCOMPLETE,passed=$($arms.Count),failed=$failures"
     throw 'Incomplete 2x2 comparison; inspect numeric arm diagnostics'
