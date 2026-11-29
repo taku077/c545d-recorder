@@ -3,16 +3,16 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `e3866346444d09aaa8d88628741f552974fc4bc1`
-- **PR updated at (UTC):** `2026-11-29T10:10:06Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/e3866346444d09aaa8d88628741f552974fc4bc1/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `d276d86b4cf9b7c3ce2ad78c195563c57e22a0b8`
+- **PR updated at (UTC):** `2026-11-29T10:11:39Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/d276d86b4cf9b7c3ce2ad78c195563c57e22a0b8/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46250963026](https://github.com/taku077/c545d-recorder/actions/runs/46250963026) |
-| C545D structural MP4 topology fixture | in_progress | [#46250961208](https://github.com/taku077/c545d-recorder/actions/runs/46250961208) |
+| C545D active development handoff auto-refresh | in_progress | [#46251100429](https://github.com/taku077/c545d-recorder/actions/runs/46251100429) |
+| C545D demand dual recorder controller syntax preflight | in_progress | [#46251096556](https://github.com/taku077/c545d-recorder/actions/runs/46251096556) |
 
 ## Current development findings from the active PR
 
