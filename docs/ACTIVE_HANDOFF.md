@@ -3,16 +3,16 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `5f14a73ce0aba341be707b2203cf59b4da2ae2ec`
-- **PR updated at (UTC):** `2026-11-29T14:06:46Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/5f14a73ce0aba341be707b2203cf59b4da2ae2ec/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `732691d0cc166e58d1509fb808b44c9a82c491dc`
+- **PR updated at (UTC):** `2026-11-29T14:07:22Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/732691d0cc166e58d1509fb808b44c9a82c491dc/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46271020023](https://github.com/taku077/c545d-recorder/actions/runs/46271020023) |
-| C545D robust MP4 independent resource log audit | success | [#46271018091](https://github.com/taku077/c545d-recorder/actions/runs/46271018091) |
+| C545D active development handoff auto-refresh | in_progress | [#46271076676](https://github.com/taku077/c545d-recorder/actions/runs/46271076676) |
+| C545D robust MP4 independent resource log audit | in_progress | [#46271074497](https://github.com/taku077/c545d-recorder/actions/runs/46271074497) |
 
 ## Current development findings from the active PR
 
