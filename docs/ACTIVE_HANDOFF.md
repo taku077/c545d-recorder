@@ -3,15 +3,16 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `34f63282d7770b9bfff9e977b86f643c8f62d818`
-- **PR updated at (UTC):** `2026-11-29T07:48:24Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/34f63282d7770b9bfff9e977b86f643c8f62d818/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `d8392ea72217d9ccc22e898e4fbdae6dbd1aaae0`
+- **PR updated at (UTC):** `2026-11-29T07:48:39Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/d8392ea72217d9ccc22e898e4fbdae6dbd1aaae0/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46239668492](https://github.com/taku077/c545d-recorder/actions/runs/46239668492) |
+| C545D active development handoff auto-refresh | in_progress | [#46239687091](https://github.com/taku077/c545d-recorder/actions/runs/46239687091) |
+| C545D AppInfo demand real RTSP recording resource comparison | in_progress | [#46239684827](https://github.com/taku077/c545d-recorder/actions/runs/46239684827) |
 
 ## Current development findings from the active PR
 
