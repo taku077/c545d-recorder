@@ -110,11 +110,11 @@ static guint ref_count,ref_overflow;
  * Raw wall timestamps never printed: all valid references share one origin. */
 typedef struct {
   guint stage,id,ssrc,seq,rtp,ntp_count,valid;
-  guint64 pts,reference;
+  guint64 pts,reference,signature;
 } RefIdentity;
-static RefIdentity identity_rows[2048];
+static RefIdentity identity_rows[8192];
 static guint identity_count,identity_dropped;
-static void identity_save(guint stage,guint id,guint ssrc,guint seq,guint rtp,GstBuffer *buf){
+static void identity_save(guint stage,guint id,guint ssrc,guint seq,guint rtp,GstBuffer *buf,guint64 signature){
   gpointer state=NULL;
   GstMeta *meta;
   guint n=0,valid=0;
@@ -130,20 +130,71 @@ static void identity_save(guint stage,guint id,guint ssrc,guint seq,guint rtp,Gs
   if(!clock_closed&&identity_count<G_N_ELEMENTS(identity_rows)){
     RefIdentity *r=&identity_rows[identity_count++];
     r->stage=stage;r->id=id;r->ssrc=ssrc;r->seq=seq;r->rtp=rtp;r->ntp_count=n;
-    r->valid=(n==1&&valid)?1:0;r->reference=r->valid?ref:0;r->pts=GST_BUFFER_PTS(buf);
+    r->valid=(n==1&&valid)?1:0;r->reference=r->valid?ref:0;r->pts=GST_BUFFER_PTS(buf);r->signature=signature;
   }else identity_dropped++;
   g_mutex_unlock(&clock_lock);
 }
 static void identity_flush(void){
   guint64 origin=0;
   for(guint i=0;i<identity_count;i++)if(identity_rows[i].valid){origin=identity_rows[i].reference;break;}
+  guint video=0,audio=0;
   for(guint i=0;i<identity_count;i++){
     const RefIdentity *r=&identity_rows[i];
+    if(r->stage>=2){
+      audio++;
+      g_print("C545D_AREF_ROW,stage=%u,samples=%u,ssrc=%u,seq=%u,rtp=%u,pts=%llu,ntp_count=%u,valid=%u,relative_ns=%lld,signature=%llu\n",r->stage,r->id,r->ssrc,r->seq,r->rtp,(unsigned long long)r->pts,r->ntp_count,r->valid,(long long)(r->valid?((gint64)r->reference-(gint64)origin):0),(unsigned long long)r->signature);
+      continue;
+    }
+    video++;
     g_print("C545D_REF_ID_ROW,stage=%u,id=%u,ssrc=%u,seq=%u,rtp=%u,pts=%llu,ntp_count=%u,valid=%u,relative_ns=%lld\n",
       r->stage,r->id,r->ssrc,r->seq,r->rtp,(unsigned long long)r->pts,r->ntp_count,r->valid,
       (long long)(r->valid?((gint64)r->reference-(gint64)origin):0));
   }
-  g_print("C545D_REF_ID_FLUSH,rows=%u,dropped=%u\n",identity_count,identity_dropped);
+  g_print("C545D_REF_ID_FLUSH,rows=%u,dropped=%u\n",video,identity_dropped);
+  g_print("C545D_AREF_FLUSH,rows=%u,dropped=%u\n",audio,identity_dropped);
+}
+/* Synthetic CI content fingerprint: normalize A-law to signed PCM sample words.
+ * Not a cryptographic identity; require unique PTS, exact RTP key and count too.
+ * No audio payload or hash is published to Actions output. */
+static guint16 ci_alaw_word(guint8 code){
+  guint a=code^0x55u,seg=(a>>4)&7u,q=a&15u;
+  gint t=(gint)(seg?((2u*q+33u)<<(seg+2)):((2u*q+1u)<<3));
+  return (guint16)((a&128u)?t:-t);
+}
+static guint64 ci_audio_sig(const guint8 *data,guint samples,gboolean alaw){
+  guint64 hash=G_GUINT64_CONSTANT(14695981039346656037);
+  for(guint i=0;i<samples;i++){
+    guint16 v=alaw?ci_alaw_word(data[i]):GST_READ_UINT16_LE(data+2*i);
+    hash=(hash^(guint64)v)*G_GUINT64_CONSTANT(1099511628211);
+  }
+  return hash;
+}
+static void audio_media_identity(guint stage,GstPad *pad,GstBuffer *buf){
+  GstMapInfo m;
+  guint unit=0;
+  if(stage==3)unit=1;
+  else{
+    GstCaps *caps=gst_pad_get_current_caps(pad);
+    if(caps&&gst_caps_get_size(caps)==1){
+      const GstStructure *st=gst_caps_get_structure(caps,0);
+      const gchar *fmt=gst_structure_get_string(st,"format");
+      gint rate=0,ch=0;
+      if(gst_structure_get_int(st,"rate",&rate)&&gst_structure_get_int(st,"channels",&ch)&&ch==1&&rate==(stage==4?8000:48000)){
+        if(!g_strcmp0(fmt,"S16LE"))unit=2;
+        else if(stage==5&&!g_strcmp0(fmt,"F32LE"))unit=4;
+      }
+    }
+    if(caps)gst_caps_unref(caps);
+  }
+  guint n=0;guint64 sig=0;
+  if(unit&&gst_buffer_map(buf,&m,GST_MAP_READ)){
+    if(m.size>0&&m.size%unit==0&&m.size/unit<=48000){
+      n=(guint)(m.size/unit);
+      if(stage!=5)sig=ci_audio_sig(m.data,n,stage==3);
+    }
+    gst_buffer_unmap(buf,&m);
+  }
+  identity_save(stage,n,0,0,0,buf,sig);
 }
 static void ref_observe(guint stage,GstElement *e,GstBuffer *b){
   const gchar *name=GST_OBJECT_NAME(e);
@@ -269,9 +320,15 @@ static void packet_stage(SyncTrace *self,GstPad *pad,GstBuffer *buf,gboolean inp
       if(!input&&factory_is(e,"rtpjitterbuffer")){
         if(pt==96&&gst_rtp_buffer_get_marker(&r)){
           ref_observe(0,e,buf);
-          identity_save(0,0,gst_rtp_buffer_get_ssrc(&r),gst_rtp_buffer_get_seq(&r),gst_rtp_buffer_get_timestamp(&r),buf);
+          identity_save(0,0,gst_rtp_buffer_get_ssrc(&r),gst_rtp_buffer_get_seq(&r),gst_rtp_buffer_get_timestamp(&r),buf,0);
         }
-        if(pt==8)ref_observe(1,e,buf);
+        if(pt==8){
+          ref_observe(1,e,buf);
+          guint n=gst_rtp_buffer_get_payload_len(&r);
+          const guint8 *data=(const guint8*)gst_rtp_buffer_get_payload(&r);
+          guint64 sig=(data&&n>0&&n<=48000)?ci_audio_sig(data,n,TRUE):0;
+          identity_save(2,n,gst_rtp_buffer_get_ssrc(&r),gst_rtp_buffer_get_seq(&r),gst_rtp_buffer_get_timestamp(&r),buf,sig);
+        }
       }
       if(gst_rtp_buffer_get_payload_type(&r)==96&&gst_rtp_buffer_get_marker(&r)&&g_atomic_int_add(&self->rtp_rows,1)<12000) {
         if(factory_is(e,"rtpjitterbuffer"))
@@ -291,10 +348,10 @@ static void packet_stage(SyncTrace *self,GstPad *pad,GstBuffer *buf,gboolean inp
   }
   if(!input){
     if(factory_is(e,"rtph264depay"))ref_observe(2,e,buf);
-    else if(factory_is(e,"rtppcmadepay")||factory_is(e,"rtppcmadepay2"))ref_observe(3,e,buf);
+    else if(factory_is(e,"rtppcmadepay")||factory_is(e,"rtppcmadepay2")){ref_observe(3,e,buf);audio_media_identity(3,pad,buf);}
     else if(factory_is(e,"avdec_h264"))ref_observe(4,e,buf);
-    else if(factory_is(e,"alawdec"))ref_observe(5,e,buf);
-    else if(factory_is(e,"audioresample"))ref_observe(6,e,buf);
+    else if(factory_is(e,"alawdec")){ref_observe(5,e,buf);audio_media_identity(4,pad,buf);}
+    else if(factory_is(e,"audioresample")){ref_observe(6,e,buf);audio_media_identity(5,pad,buf);}
   }
   const gchar *media=NULL;
   if(factory_is(e,"rtph264depay")&&!input)media="depay_out";
@@ -361,7 +418,7 @@ static void observe(SyncTrace *self,guint64 clock_ts,GstPad *pad,GstBuffer *buf)
             if(bit==2||(b==0&&bit!=1)||(b==11&&bit!=0))valid=0;
             if(b>0&&b<11&&bit==1)id|=1u<<(b-1);
           }
-          if(valid)identity_save(1,id,0,0,0,buf);
+          if(valid)identity_save(1,id,0,0,0,buf,0);
           g_print("C545D_FRAME_RECEIVER,group=%s,id=%u,valid=%u,bright=%u,running_ns=%llu,pts_ns=%llu\n",
              name,id,valid,l,(unsigned long long)t,(unsigned long long)GST_BUFFER_PTS(buf));
         }

@@ -7,6 +7,9 @@ on:
       - 'tests/Measure-C545DStockRefRealCI.ps1'
       - 'tests/c545d_sync_ref_real_trace_ci.c'
       - 'tests/check_c545d_video_reference_identity_ci.py'
+      - 'tests/check_c545d_audio_reference_identity_ci.py'
+      - 'tests/c545d_sync_rtp_audio_source_ci.h'
+      - 'tests/c545d_ci_audio_rtp_trace_server.c'
       - 'tests/check_c545d_frame_identity_trace_ci.py'
       - 'tests/check_c545d_jitter_stage_trace_ci.py'
       - 'tests/check_c545d_rtsp_sr_trace_ci.py'
@@ -35,6 +38,8 @@ jobs:
           Write-Output 'C545D_REF_AST_PASS'
           python tests/check_c545d_video_reference_identity_ci.py --selftest
           if($LASTEXITCODE -ne 0){throw 'Reference identity fixture failed'}
+          python tests/check_c545d_audio_reference_identity_ci.py --selftest
+          if($LASTEXITCODE -ne 0){throw 'Audio reference identity fixture failed'}
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
