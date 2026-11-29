@@ -3,15 +3,21 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `1848f3b31a64bdd198961d41552eb8c618d12d16`
-- **PR updated at (UTC):** `2026-11-29T11:17:10Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/1848f3b31a64bdd198961d41552eb8c618d12d16/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `d7a0cd6aa9420d52e72812184ab5117f179feae3`
+- **PR updated at (UTC):** `2026-11-29T11:22:16Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/d7a0cd6aa9420d52e72812184ab5117f179feae3/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46256478598](https://github.com/taku077/c545d-recorder/actions/runs/46256478598) |
+| C545D active development handoff auto-refresh | in_progress | [#46256906863](https://github.com/taku077/c545d-recorder/actions/runs/46256906863) |
+| C545D accelerated splitmux MP4 segments dual localhost RTSP CI ONLY | in_progress | [#46256904558](https://github.com/taku077/c545d-recorder/actions/runs/46256904558) |
+| C545D original in-stream MP4 event namer with dual synthetic RTSP CI ONLY | in_progress | [#46256904543](https://github.com/taku077/c545d-recorder/actions/runs/46256904543) |
+| C545D WinForms EOS split-boundary timing matrix (0ms 1s 5s) CI ONLY | queued | [#46256904538](https://github.com/taku077/c545d-recorder/actions/runs/46256904538) |
+| C545D real GUI worker Ctrl+C EOS dual localhost RTSP Windows CI ONLY | in_progress | [#46256904537](https://github.com/taku077/c545d-recorder/actions/runs/46256904537) |
+| C545D actual WinForms Start Stop real dual synthetic RTSP and EOS CI ONLY | in_progress | [#46256904499](https://github.com/taku077/c545d-recorder/actions/runs/46256904499) |
+| C545D real Record.ps1 finite localhost RTSP Windows CI ONLY | in_progress | [#46256904497](https://github.com/taku077/c545d-recorder/actions/runs/46256904497) |
 
 ## Current development findings from the active PR
 
