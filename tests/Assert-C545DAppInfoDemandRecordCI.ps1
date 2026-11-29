@@ -8,8 +8,10 @@ param(
   [switch]$Residual,
   [switch]$Lifecycle,
   [switch]$Continuous,
-  [switch]$Endurance
+  [switch]$Endurance,
+  [switch]$HourBoundary
 )
+if($HourBoundary -and (!$Residual -or $Endurance -or $Continuous -or $Lifecycle)){throw 'HourBoundary requires Residual only'}
 if($Endurance -and (!$Residual -or $Continuous -or $Lifecycle)){throw 'Endurance requires Residual only'}
 if($Continuous -and (!$Residual -or $Lifecycle)){throw 'Continuous requires Residual without Lifecycle'}
 if($Lifecycle -and !$Residual){throw 'Lifecycle requires Residual'}
@@ -74,7 +76,7 @@ try{
   $env:GST_PLUGIN_SYSTEM_PATH_1_0=Join-Path $sdk 'lib/gstreamer-1.0'
   $schedule=@("0-control","0-churn","1-churn","1-control")
   if($Residual){$schedule=@("1-control-queue","1-control-trace")}
-  if($Endurance){$schedule=@("1-control-queue")}
+  if($Endurance -or $HourBoundary){$schedule=@("1-control-queue")}
   foreach($arm in $schedule){
     $parts=$arm.Split('-')
     $defer=[int]$parts[0];$mode=$parts[1]
@@ -106,6 +108,7 @@ try{
         $env:C545D_CI_RECORD_RESIDUAL=$diagnostic
         if($Continuous){$env:C545D_CI_RECORD_CONTINUOUS='1'}
         if($Endurance){$env:C545D_CI_RECORD_CONTINUOUS='2'}
+        if($HourBoundary){$env:C545D_CI_RECORD_CONTINUOUS='3'}
         if($diagnostic -ceq 'trace'){$env:GST_TRACERS='leaks(log-leaks-on-deinit=false)'}
         Write-Host "C545D_RESIDUAL_ARM_BEGIN,mode=$diagnostic"
       }
@@ -117,6 +120,7 @@ try{
       if($Lifecycle){$timeout=255000}
       if($Continuous){$timeout=220000}
       if($Endurance){$timeout=650000}
+      if($HourBoundary){$timeout=4560000}
       if(!$child.WaitForExit($timeout)){throw 'Recording client timeout'}
       $code=$child.ExitCode
       $rows=@()
@@ -141,6 +145,21 @@ try{
       foreach($batch in $batches){
       $rows=$batch.rows;$work=$batch.work
       if($Lifecycle){Write-Host "C545D_LIFECYCLE_AUDIT_BEGIN,mode=$diagnostic,epoch=$($batch.epoch)"}
+      $hourConfig=@($rows|Where-Object {$_.StartsWith('C545D_HOUR_CONFIG,')})
+      $hourFragments=@($rows|Where-Object {$_.StartsWith('C545D_HOUR_FRAGMENT,')})
+      if($HourBoundary){
+        if($hourConfig.Count -ne 1 -or $hourConfig[0] -cne 'C545D_HOUR_CONFIG,cycles=8,interval_ms=480000,split_ns=3600000000000,max_bytes=0' -or $hourFragments.Count -ne 2){throw 'Hour configuration/fragment evidence'}
+        Write-Host $hourConfig[0]
+        $hourTimes=@()
+        for($i=0;$i -lt 2;$i++){
+          $ordinal=$i+1
+          $m=[regex]::Match($hourFragments[$i],"^C545D_HOUR_FRAGMENT,ordinal=$ordinal,running_ns=(\d+),qpc=([1-9]\d*)$")
+          if(!$m.Success){throw 'Hour fragment order'}
+          $hourTimes+=@{running=[long]$m.Groups[1].Value;qpc=[long]$m.Groups[2].Value}
+          Write-Host $hourFragments[$i]
+        }
+        if($hourTimes[0].running -lt 3595000000000 -or $hourTimes[0].running -gt 3605000000000 -or $hourTimes[1].running -le $hourTimes[0].running -or $hourTimes[1].qpc -le $hourTimes[0].qpc){throw 'Hour boundary running-time'}
+      }elseif($hourConfig.Count -or $hourFragments.Count){throw 'Unexpected hour mode'}
       $enduranceConfig=@($rows|Where-Object {$_.StartsWith('C545D_ENDURANCE_CONFIG,')})
       if($Endurance){
         if($enduranceConfig.Count -ne 1 -or $enduranceConfig[0] -cne 'C545D_ENDURANCE_CONFIG,cycles=8,interval_ms=60000,split_ns=60000000000'){throw 'Endurance config gate'}
@@ -263,7 +282,9 @@ try{
       $minClips=3;$maxDuration=9;$minSeconds=15;$maxSeconds=30;$decodeTimeout=30000
       if($Continuous){$minClips=6;$maxDuration=25;$minSeconds=125;$maxSeconds=155;$decodeTimeout=60000}
       if($Endurance){$minClips=8;$maxDuration=65;$minSeconds=520;$maxSeconds=580;$decodeTimeout=120000}
-      if($clips.Count -lt $minClips -or $clips.Count -ne $closed -or $clips.Count -gt 12){throw 'Fragment coverage'}
+      if($HourBoundary){$minClips=2;$maxDuration=3605;$minSeconds=4260;$maxSeconds=4380;$decodeTimeout=1800000}
+      if($clips.Count -lt $minClips -or $clips.Count -ne $closed -or $clips.Count -gt 12 -or ($HourBoundary -and $clips.Count -ne 2)){throw 'Fragment coverage'}
+      $clipOrdinal=0
       # Media checks in separate stock SDK processes, excluded from record resource data.
       $env:PATH="$bin;$($saved['PATH'])"
       $env:GST_REGISTRY=Join-Path $root "audit-$arm.bin"
@@ -281,6 +302,12 @@ try{
         if(!$d.Success){throw 'Missing duration'}
         $duration=3600*[int]$d.Groups[1].Value+60*[int]$d.Groups[2].Value+[int]$d.Groups[3].Value+[double]::Parse('0.'+$d.Groups[4].Value,[Globalization.CultureInfo]::InvariantCulture)
         if($duration -lt 0.10 -or $duration -gt $maxDuration){throw 'Fragment duration out of range'}
+        $clipOrdinal++
+        if($HourBoundary){
+          if($clipOrdinal -eq 1 -and ($duration -lt 3595 -or $duration -gt 3605)){throw 'First full-hour fragment duration'}
+          if($clipOrdinal -eq 2 -and ($duration -lt 655 -or $duration -gt 785)){throw 'Final partial fragment duration'}
+          Write-Host "C545D_HOUR_MEDIA,ordinal=$clipOrdinal,duration=$([math]::Round($duration,3)),bytes=$($clip.Length)"
+        }
         $seconds+=$duration
         $decode=@('-q','filesrc',('location="'+$clip.FullName.Replace('\','/')+'"'),'!','qtdemux','name=d','d.video_0','!','queue','!','h264parse','!','avdec_h264','!','fakesink','sync=false','d.audio_0','!','queue','!','aacparse','!','avdec_aac','!','fakesink','sync=false')
         $p=Start-Process -FilePath $gst -ArgumentList ($decode -join ' ') -WorkingDirectory $work -RedirectStandardOutput (Join-Path $work 'decode.out') -RedirectStandardError (Join-Path $work 'decode.err') -PassThru
@@ -316,6 +343,20 @@ try{
         $late=@($metrics[4..8]|ForEach-Object {$_.private}|Measure-Object -Minimum -Maximum)
         $lateRange=[long]($late[0].Maximum-$late[0].Minimum)
         Write-Host "C545D_ENDURANCE_RESULT,mode=queue,live_seconds=$elapsed,late_private_delta=$($v8.private-$metrics[4].private),late_private_range=$lateRange,late_handles_delta=$($v8.handles-$metrics[4].handles),after_null_private=$($metrics[10].private),after_null_handles=$($metrics[10].handles)"
+      }
+      if($HourBoundary){
+        if($elapsed -lt 3840 -or $elapsed -gt 3880){throw 'Hour observation interval'}
+        for($i=1;$i -le 8;$i++){
+          $dt=($metrics[$i].qpc-$metrics[$i-1].qpc)/$metrics[0].freq
+          if($dt -lt 479.9 -or $dt -gt 485){throw 'Hour checkpoint interval'}
+        }
+        if($hourTimes[0].qpc -le $metrics[0].qpc -or $hourTimes[0].qpc -ge $metrics[8].qpc -or $hourTimes[1].qpc -le $metrics[8].qpc -or $hourTimes[1].qpc -gt $metrics[9].qpc){throw 'Hour rollover was not observed during live recording'}
+        for($i=0;$i -lt 8;$i+=2){
+          $j=$i+2;$a=$metrics[$i];$b=$metrics[$j]
+          $dt=[math]::Round(($b.qpc-$a.qpc)/$a.freq,3)
+          Write-Host "C545D_HOUR_WINDOW,from=$i,to=$j,seconds=$dt,private_delta=$($b.private-$a.private),handles_delta=$($b.handles-$a.handles),cpu100ns_delta=$($b.cpu-$a.cpu)"
+        }
+        Write-Host "C545D_HOUR_RESULT,live_seconds=$elapsed,late_private_delta=$($v8.private-$metrics[4].private),late_handles_delta=$($v8.handles-$metrics[4].handles),after_null_private=$($metrics[10].private),after_null_handles=$($metrics[10].handles)"
       }
       $entry=@{defer=$defer;mode=$mode;diagnostic=$diagnostic;scans=$scans;workScans=$workScans;private=$dp;handles=$dh;cpu=$dc;elapsed=$elapsed}
       if($Lifecycle){
@@ -364,6 +405,11 @@ try{
       Write-Host "C545D_LIFECYCLE_BASELINE,mode=$modeName,private_1_to_2=$($group[1].afterPrivate-$group[0].afterPrivate),private_2_to_3=$($group[2].afterPrivate-$group[1].afterPrivate),handles_1_to_2=$($group[1].afterHandles-$group[0].afterHandles),handles_2_to_3=$($group[2].afterHandles-$group[1].afterHandles)"
     }
     Write-Host 'C545D_LIFECYCLE_PASS,arms=2,epochs_per_process=3,all_fragments_decoded=1,host_tested=0,release_HOLD=1'
+    return
+  }
+  if($HourBoundary){
+    if($failures -ne 0 -or $arms.Count -ne 1 -or $arms[0].diagnostic -cne 'queue' -or $arms[0].scans -ne 0){throw 'Hour boundary qualification incomplete'}
+    Write-Host 'C545D_HOUR_PASS,arms=1,live_seconds_min=3840,split_seconds=3600,rollover_while_live=1,tracer=0,all_fragments_decoded=1,host_tested=0,release_HOLD=1'
     return
   }
   if($Endurance){
