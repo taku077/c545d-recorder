@@ -42,6 +42,8 @@ def audit(log):
             elif tag=="C545D_SYNC_MARKER":
                 for t,k in enumerate(("left_ns","right_ns","audio_ns")):add(a["output"],(t,d["index"]),d[k])
             elif tag=="C545D_RTSP_SYNC_PAIR":add(a["pairs"],(d["index"],d["a"],d["b"]),d)
+            elif tag=="C545D_TCP_TIMESTAMP_ARGV" and tag in a["tags"]:
+                require(a["tags"][tag]==d,"conflicting repeated argv")
             else:add(a["tags"],tag,d)
     require(len(arms)==2,"incomplete arms")
     results=[]
@@ -92,6 +94,7 @@ def fixture():
     for mode in ORDER:
         emit("C545D_TCP_TIMESTAMP_ARM",dict(enabled=mode))
         emit("C545D_TCP_TIMESTAMP_MIRROR",dict(enabled=mode,exact_expected=1,only_tcp_timestamp=1,ntp_sync=1,robust=0,real_tapo=0))
+        emit("C545D_TCP_TIMESTAMP_ARGV",dict(enabled=mode,rtsp_sources=2,ntp_sync=2))
         emit("C545D_TCP_TIMESTAMP_ARGV",dict(enabled=mode,rtsp_sources=2,ntp_sync=2))
         for t in (0,1):
             emit("C545D_FRAME_COVERAGE",dict(track=t,source=329,receiver=330,matched=329,invalid=0))
