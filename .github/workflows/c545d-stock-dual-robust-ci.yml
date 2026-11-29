@@ -65,7 +65,7 @@ jobs:
               foreach($line in @($resource[0],$media[0],$sync[0])){
                 foreach($field in ($line.Split(',')|Select-Object -Skip 1)){
                   $k,$v=$field.Split('=',2)
-                  if($v -notmatch '^-?\d+){throw 'Non-numeric comparison'}
+                  if($v -notmatch '^-?\d+$'){throw 'Non-numeric comparison'}
                   if($result.ContainsKey($k) -and $result[$k] -ne [long]$v){throw 'Conflicting field'}
                   $result[$k]=[long]$v
                 }
