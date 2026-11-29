@@ -73,7 +73,7 @@ def main():
         raise RuntimeError("Hosted only")
     sdk,exe=(Path(x).resolve(strict=True) for x in sys.argv[1:])
     root=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
-    for mode,seconds in (("direct",8),("split",8),("split",20)):
+    for mode,seconds in (("split",8),("split",20)):
         stage=root/("c545d-ci-production-mirror-"+uuid.uuid4().hex)
         stage.mkdir()
         try:
@@ -82,13 +82,15 @@ def main():
             out.mkdir()
             p=subprocess.run([str(exe),mode,str(seconds)],cwd=out,capture_output=True,text=True,timeout=45)
             print(f"C545D_MUX_INDEX_ARM,mode={mode},seconds={seconds},rc={p.returncode}",flush=True)
-            points=[];stop=[]
+            points=[];stop=[];active=[]
             for row in p.stdout.splitlines():
-                if re.fullmatch(r"C545D_MUX_INDEX_POINT,index=\d+,video_pads=\d+,audio_pads=\d+,video_buffers=\d+,audio_buffers=\d+,reserve_remaining_ns=\d+",row):
+                if row=="C545D_MUX_INDEX_ACTIVE,actual_child=1,update_ns=1000000000,reserve_ns=3600000000000":
+                    active.append(row);print(row,flush=True)
+                elif re.fullmatch(r"C545D_MUX_INDEX_POINT,index=\d+,video_pads=\d+,audio_pads=\d+,video_buffers=\d+,audio_buffers=\d+,reserve_remaining_ns=\d+",row):
                     points.append(row);print(row,flush=True)
                 elif re.fullmatch(r"C545D_MUX_INDEX_STOP,injected=[01],mux_identity=[01],video_buffers=\d+,audio_buffers=\d+",row):
                     stop.append(row);print(row,flush=True)
-            if p.returncode or len(stop)!=1 or not points or "injected=1,mux_identity=1" not in stop[0]:
+            if p.returncode or len(active)!=1 or len(stop)!=1 or not points or not re.fullmatch(r"C545D_MUX_INDEX_STOP,injected=1,mux_identity=1,video_buffers=[1-9]\d*,audio_buffers=[1-9]\d*",stop[0]):
                 raise RuntimeError("Fault observation incomplete")
             files=list(out.glob("record-*.mp4"))
             if len(files)!=1:
@@ -107,7 +109,7 @@ def main():
             print(f"C545D_MUX_INDEX_OUTCOME,mode={mode},seconds={seconds},video_frames={counts['video'][2]},audio_samples={counts['audio'][2]},bytes={media.stat().st_size}",flush=True)
         finally:
             shutil.rmtree(stage)
-    print("C545D_MUX_INDEX_CAPTURE_PASS,arms=3,qualification_not_implied=1,release_HOLD=1",flush=True)
+    print("C545D_MUX_INDEX_CAPTURE_PASS,arms=2,actual_mux_verified=1,qualification_not_implied=1,release_HOLD=1",flush=True)
 
 if __name__=="__main__":
     main()

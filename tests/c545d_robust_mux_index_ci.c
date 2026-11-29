@@ -37,6 +37,35 @@ static void sample(GstElement *mux,Counts *s,guint n){
     g_atomic_int_get(&s->video),g_atomic_int_get(&s->audio),left);
   fflush(stdout);
 }
+/* The muxer property exposes provided_muxer, not the active child.
+ * Pad requests during gst_parse_launch have already created the latter.
+ * Identify the active mp4mux by factory and parent, never by property equality. */
+static GstElement *find_active_mux(GstElement *sink){
+  GstIterator *it=gst_bin_iterate_elements(GST_BIN(sink));
+  GValue v=G_VALUE_INIT;
+  GstElement *found=NULL;
+  gboolean done=FALSE,valid=TRUE;
+  guint count=0;
+  while(!done){
+    switch(gst_iterator_next(it,&v)){
+      case GST_ITERATOR_OK:{
+        GstElement *e=g_value_get_object(&v);
+        GstElementFactory *f=gst_element_get_factory(e);
+        if(f&&!g_strcmp0(GST_OBJECT_NAME(f),"mp4mux")){
+          count++;
+          if(!found)found=gst_object_ref(e);
+        }
+        g_value_reset(&v);break;
+      }
+      case GST_ITERATOR_DONE:done=TRUE;break;
+      default:valid=FALSE;done=TRUE;break;
+    }
+  }
+  if(G_VALUE_TYPE(&v))g_value_unset(&v);
+  gst_iterator_free(it);
+  if(!valid||count!=1){if(found)gst_object_unref(found);return NULL;}
+  return found;
+}
 int main(int argc,char **argv){
   if(g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||
      g_strcmp0(g_getenv("RUNNER_OS"),"Windows")||
@@ -64,15 +93,16 @@ int main(int argc,char **argv){
   if(!pipeline||err){g_clear_error(&err);if(pipeline)gst_object_unref(pipeline);return 3;}
   GstElement *sink=gst_bin_get_by_name(GST_BIN(pipeline),"mux");
   GstElement *inject=gst_bin_get_by_name(GST_BIN(pipeline),"fault");
-  GstElement *mux=direct&&sink?gst_object_ref(sink):gst_element_factory_make("mp4mux",NULL);
+  GstElement *mux=sink?(direct?gst_object_ref(sink):find_active_mux(sink)):NULL;
   if(!sink||!inject||!mux)return 3;
-  if(!direct)gst_object_ref_sink(mux);
+  if(!direct&&!gst_object_has_as_parent(GST_OBJECT(mux),GST_OBJECT(sink)))return 3;
   g_object_set(mux,"reserved-max-duration",(guint64)3600*GST_SECOND,
       "reserved-moov-update-period",(guint64)GST_SECOND,NULL);
-  if(!direct)g_object_set(sink,"use-robust-muxing",TRUE,"muxer",mux,NULL);
-  guint64 update=0;
-  g_object_get(mux,"reserved-moov-update-period",&update,NULL);
-  if(update!=GST_SECOND)return 3;
+  if(!direct)g_object_set(sink,"use-robust-muxing",TRUE,NULL);
+  guint64 update=0,reserved=0;
+  g_object_get(mux,"reserved-moov-update-period",&update,"reserved-max-duration",&reserved,NULL);
+  if(update!=GST_SECOND||reserved!=3600*GST_SECOND)return 3;
+  printf("C545D_MUX_INDEX_ACTIVE,actual_child=1,update_ns=%" G_GUINT64_FORMAT ",reserve_ns=%" G_GUINT64_FORMAT "\n",update,reserved);
   Counts counts={0};
   g_signal_connect(mux,"pad-added",G_CALLBACK(attach),&counts);
   GstIterator *it=gst_element_iterate_sink_pads(mux);
@@ -90,19 +120,19 @@ int main(int argc,char **argv){
   gst_iterator_free(it);
   GstBus *bus=gst_element_get_bus(pipeline);
   gint result=3;
-  if(valid&&gst_element_set_state(pipeline,GST_STATE_PLAYING)!=GST_STATE_CHANGE_FAILURE){
+  if(valid&&counts.video_pads==1&&counts.audio_pads==1&&gst_element_set_state(pipeline,GST_STATE_PLAYING)!=GST_STATE_CHANGE_FAILURE){
     for(guint i=0;i<35;i++){
       GstMessage *msg=gst_bus_timed_pop_filtered(bus,GST_SECOND,GST_MESSAGE_ERROR|GST_MESSAGE_EOS);
       sample(mux,&counts,i);
       if(msg){
         gboolean expected=GST_MESSAGE_TYPE(msg)==GST_MESSAGE_ERROR&&GST_MESSAGE_SRC(msg)==GST_OBJECT(inject);
         GstElement *actual=NULL;
-        if(!direct)g_object_get(sink,"muxer",&actual,NULL);
+        if(!direct)actual=find_active_mux(sink);
         gboolean same=direct||actual==mux;
         printf("C545D_MUX_INDEX_STOP,injected=%d,mux_identity=%d,video_buffers=%d,audio_buffers=%d\n",
           expected,same,g_atomic_int_get(&counts.video),g_atomic_int_get(&counts.audio));
         if(actual)gst_object_unref(actual);
-        if(expected&&same)result=0;
+        if(expected&&same&&g_atomic_int_get(&counts.video)>0&&g_atomic_int_get(&counts.audio)>0)result=0;
         gst_message_unref(msg);break;
       }
     }
