@@ -1,0 +1,70 @@
+name: C545D hour boundary SDK field preflight
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-hour-field-preflight-ci.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  hour-field-preflight:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Qualify hour probe compile and fragment message fields without native GLib build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'
+          $sdk=Join-Path $env:RUNNER_TEMP 'gst-1.28.8'
+          $installer=Join-Path $env:RUNNER_TEMP 'sdk.exe'
+          Invoke-WebRequest 'https://gstreamer.freedesktop.org/data/pkg/windows/1.28.8/msvc/gstreamer-1.0-msvc-x86_64-1.28.8.exe' -OutFile $installer -TimeoutSec 180
+          if((Get-Item $installer).Length -lt 15000000){throw 'SDK download truncated'}
+          $p=Start-Process $installer -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/TYPE=devel',"/DIR=$sdk") -PassThru -Wait
+          if($p.ExitCode -ne 0){throw 'SDK install failed'}
+          $refHash=(Get-FileHash "$sdk/bin/gio-2.0-0.dll" -Algorithm SHA256).Hash
+          $reference=Get-Content docs/CORE_GIO_SDK_1288_REFERENCE.json -Raw|ConvertFrom-Json
+          if($refHash -ne 'A875107C180FB248236D1E96E14F362F117124DF2FEE1237FA2142B7B363941B'){throw 'SDK GIO provenance mismatch'}
+          foreach($entry in $reference.dll_sha256.PSObject.Properties){
+            if((Get-FileHash (Join-Path "$sdk/bin" $entry.Name) -Algorithm SHA256).Hash -ne $entry.Value){throw 'SDK dependency provenance mismatch'}
+          }
+          $env:LIB="$sdk/lib;$env:LIB"; $env:INCLUDE="$sdk/include;$env:INCLUDE"
+          $env:PKG_CONFIG_PATH="$sdk/lib/pkgconfig;$env:PKG_CONFIG_PATH"
+          $env:CMAKE_PREFIX_PATH="$sdk;$env:CMAKE_PREFIX_PATH"
+          $env:PATH="$sdk/bin;$env:PATH"
+          $tokens=$null;$errors=$null
+          [void][Management.Automation.Language.Parser]::ParseFile((Resolve-Path tests/Assert-C545DAppInfoDemandRecordCI.ps1).Path,[ref]$tokens,[ref]$errors)
+          if(@($errors).Count){throw 'Hour controller syntax invalid'}
+          $inc=Join-Path $sdk 'include';$lib=Join-Path $sdk 'lib'
+          $flags=@('/nologo','/W4','/MD','/O2','/TC',"/I$inc/gstreamer-1.0","/I$inc/glib-2.0","/I$lib/glib-2.0/include")
+          $libs=@('/link',"/LIBPATH:$lib",'gstreamer-1.0.lib','gobject-2.0.lib','glib-2.0.lib')
+          $root=Join-Path $env:RUNNER_TEMP ('hour-field-'+[guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $root|Out-Null
+          $exe=Join-Path $root 'fixture.exe'
+          & cl.exe @flags tests/c545d_hour_field_preflight_ci.c "/Fo$root/fixture.obj" "/Fe:$exe" @libs
+          if($LASTEXITCODE -ne 0){throw 'Fragment field fixture compile failed'}
+          & cl.exe @flags tests/c545d_appinfo_demand_record_ci.c "/Fo$root/record.obj" "/Fe:$root/record.exe" @libs psapi.lib advapi32.lib
+          if($LASTEXITCODE -ne 0){throw 'Hour recording probe compile failed'}
+          $env:GST_REGISTRY=Join-Path $root 'registry.bin'
+          $env:GST_PLUGIN_SCANNER=Join-Path $sdk 'libexec/gstreamer-1.0/gst-plugin-scanner.exe'
+          foreach($k in @('GST_TRACERS','GST_DEBUG','GST_PLUGIN_PATH','GST_PLUGIN_PATH_1_0','GST_PLUGIN_SYSTEM_PATH')){Remove-Item "Env:$k" -ErrorAction SilentlyContinue}
+          $env:GST_PLUGIN_SYSTEM_PATH_1_0=Join-Path $sdk 'lib/gstreamer-1.0'
+          $out=Join-Path $root 'stdout';$err=Join-Path $root 'stderr'
+          $p=Start-Process -FilePath $exe -WorkingDirectory $root -RedirectStandardOutput $out -RedirectStandardError $err -PassThru
+          try{
+            if(!$p.WaitForExit(60000)){throw 'Fragment field fixture timeout'}
+            $rows=@(Get-Content -LiteralPath $out)
+            foreach($line in $rows){
+              if($line -cmatch '^C545D_HOUR_FIELD_FIXTURE,(ordinal=[1-3],id=[0-2],running_ns=\d+,duration_ns=\d+,offset_ns=\d+|PASS,fragments=3,eos=1,stock_sdk=1)$' -or $line -ceq 'C545D_HOUR_FIELD_FIXTURE_PASS,fragments=3,eos=1,stock_sdk=1'){Write-Host $line}
+            }
+            if($p.ExitCode -ne 0 -or @($rows|Where-Object {$_ -ceq 'C545D_HOUR_FIELD_FIXTURE_PASS,fragments=3,eos=1,stock_sdk=1'}).Count -ne 1){throw 'Fragment field fixture failed'}
+            if(@(Get-ChildItem -LiteralPath $root -Filter 'fixture_*.mp4' -File).Count -ne 3){throw 'Fixture file count'}
+            Write-Host 'C545D_HOUR_PREFLIGHT_PASS,probe_compile=1,controller_parse=1,fields=1,native_build=0,host_tested=0'
+          }finally{
+            if(!$p.HasExited){$p.Kill();[void]$p.WaitForExit(5000)}
+            $p.Dispose()
+          }
