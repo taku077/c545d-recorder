@@ -3,6 +3,17 @@ import os,re,sys
 from pathlib import Path
 from check_c545d_jitter_stage_trace_ci import rows,req,NONE,key,unique
 
+def indexed(rs, fn, stage):
+    try:
+        return unique(rs,fn)
+    except ValueError:
+        counts={}
+        for r in rs:
+            k=fn(r)
+            counts[k]=counts.get(k,0)+1
+        print(f"C545D_AUDIO_RTP_DUPLICATE,stage={stage},rows={len(rs)},keys={len(counts)},duplicate_keys={sum(n>1 for n in counts.values())},max_repeats={max(counts.values(),default=0)}")
+        raise
+
 def audit(source,receiver,min_packets=500):
     raw=rows(source,"C545D_AUDIO_SOURCE_RAW",("marker","offset_ns","running"))
     pay=rows(source,"C545D_AUDIO_SOURCE_PAY",("track","ssrc","seq","rtp","running","pts"))
@@ -11,12 +22,12 @@ def audit(source,receiver,min_packets=500):
     pcm=rows(receiver,"C545D_AUDIO_TRACE",("stage","running_ns","pts_ns","rate","samples","above","first","last"))
     req(min_packets<=len(pay)<=550 and len({p["ssrc"] for p in pay})==1 and all(p["track"]==2 for p in pay),"source")
     req(len(packets)+len(media)<4000,"limit")
-    unique(pay,key);id=pay[0]["ssrc"]
-    stages={s:unique([r for r in packets if r["stage"]==s and r["ssrc"]==id],key) for s in ("jitter_in","jitter_out","depay_in")}
-    pp=unique([p for p in pay if p["running"]!=NONE],lambda p:p["running"])
-    raw=unique(raw,lambda r:r["running"])
-    md=unique([r for r in media if r["pts"]!=NONE],lambda r:r["pts"])
-    pcm=unique([r for r in pcm if r["stage"]=="pcma_out" and r["pts_ns"]!=NONE],lambda r:r["pts_ns"])
+    indexed(pay,key,'pay');id=pay[0]["ssrc"]
+    stages={s:indexed([r for r in packets if r["stage"]==s and r["ssrc"]==id],key,s) for s in ("jitter_in","jitter_out","depay_in")}
+    pp=indexed([p for p in pay if p["running"]!=NONE],lambda p:p["running"],"pay_running")
+    raw=indexed(raw,lambda r:r["running"],"raw_running")
+    md=indexed([r for r in media if r["pts"]!=NONE],lambda r:r["pts"],"depay_pts")
+    pcm=indexed([r for r in pcm if r["stage"]=="pcma_out" and r["pts_ns"]!=NONE],lambda r:r["pts_ns"],"pcm_pts")
     joined={}
     for t,r in raw.items():
         p=pp.get(t)

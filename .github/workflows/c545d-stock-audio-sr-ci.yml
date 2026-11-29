@@ -54,6 +54,8 @@ jobs:
           $tokens=$null;$errors=$null
           [void][Management.Automation.Language.Parser]::ParseFile((Resolve-Path tests/Measure-C545DStockAudioSrCI.ps1).Path,[ref]$tokens,[ref]$errors)
           if(@($errors).Count){throw 'Dual robust controller syntax'}
+          python tests/test_c545d_audio_rtp_trace_ci.py
+          if($LASTEXITCODE -ne 0){throw 'Audio RTP parser selftest failed'}
           python tests/check_c545d_audio_sync_trace_ci.py --selftest
           if($LASTEXITCODE -ne 0){throw 'Audio trace fixture failed'}
           python tests/check_c545d_rtsp_sr_trace_ci.py --selftest

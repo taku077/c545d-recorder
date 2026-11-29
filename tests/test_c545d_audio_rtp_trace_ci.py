@@ -27,7 +27,7 @@ def fixture():
         ext=0xffffff00+i*8000
         receiver += [
             f"C545D_RTSP_SR_WIRE,group=j0,ssrc=42,rtp={ext%(1<<32)},ntp={(100+i)<<32}",
-            f"C545D_RTSP_SR_SYNC,group=j0,valid=1,ssrc=42,rate=8000,sr={ext},ntp={(100+i)*1000000000},base=0xffffff00,base_ns={i*1000},offset=0",
+            f"C545D_RTSP_SR_SYNC,group=j0,valid=1,ssrc=42,rate=8000,sr={ext},ntp={(100+i)*1000000000},base={0xffffff00},base_ns={i*1000},offset=0",
         ]
     return source,receiver
 

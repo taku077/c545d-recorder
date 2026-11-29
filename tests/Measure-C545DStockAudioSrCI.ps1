@@ -386,7 +386,7 @@ public static class C545DCompareIO {
   Write-Output "C545D_SR_STATUS,complete=$([int]($srRc -eq 0))"
   $audioRtp=@(& python tests/check_c545d_audio_rtp_trace_ci.py $stage $svrOut $privateOut 2>&1)
   $audioRtpRc=$LASTEXITCODE
-  $audioRtp|Where-Object {$_ -cmatch '^C545D_AUDIO_(RTP_MARKER,index=[012],source_offset_ns=\d+,source_interval_ns=\d+,rtp_error_ns=-?\d+,input_error_ns=-?\d+,jitter_error_ns=-?\d+,pcma_error_ns=-?\d+,pcm_onset_ns=\d+|SR_MAP,index=\d+,sender_delta_ns=-?\d+,base_delta_ns=-?\d+,offset_ns=-?\d+|RTP_CAPTURE,pay=\d+,joined=\d+,wire=\d+,matched_reports=\d+,markers=3,qualification_not_implied=1|RTP_FAIL,reason=[a-z_]+)$'}|Write-Output
+  $audioRtp|Where-Object {$_ -cmatch '^C545D_AUDIO_(RTP_MARKER,index=[012],source_offset_ns=\d+,source_interval_ns=\d+,rtp_error_ns=-?\d+,input_error_ns=-?\d+,jitter_error_ns=-?\d+,pcma_error_ns=-?\d+,pcm_onset_ns=\d+|SR_MAP,index=\d+,sender_delta_ns=-?\d+,base_delta_ns=-?\d+,offset_ns=-?\d+|RTP_CAPTURE,pay=\d+,joined=\d+,wire=\d+,matched_reports=\d+,markers=3,qualification_not_implied=1|RTP_DUPLICATE,stage=[a-z_]+,rows=\d+,keys=\d+,duplicate_keys=\d+,max_repeats=\d+|RTP_FAIL,reason=[a-z_]+)$'}|Write-Output
   Write-Output "C545D_AUDIO_RTP_STATUS,complete=$([int]($audioRtpRc -eq 0))"
 
   $phase='AV_TRACE'
@@ -468,13 +468,14 @@ public static class C545DCompareIO {
   $uri=([Uri]$f.FullName).AbsoluteUri
   $info=(& (Join-Path $sdkBin 'gst-discoverer-1.0.exe') -v $uri 2>&1 | Out-String)
   if($LASTEXITCODE -ne 0){throw 'LIVE_MP4_DISCOVER_FAILED'}
-  foreach($term in @('(?i)h\.?264|video/x-h264','(?i)aac|audio/mpeg',
+  $capsTerms=@('(?i)h\.?264|video/x-h264','(?i)aac|audio/mpeg',
       '(?i)width:\s*2560','(?i)height:\s*720',
       '(?i)(frame rate|framerate):\s*15/1',
       '(?i)(sample rate|rate):\s*48000',
-      '(?i)channels:\s*1\b')){
-    if($info -notmatch $term){throw 'LIVE_MP4_CAPS_INVALID'}
-  }
+      '(?i)channels:\s*1\b')
+  $capsFlags=@($capsTerms|ForEach-Object {[int]($info -match $_)})
+  Write-Output "C545D_AUDIO_RTP_CAPS,video=$($capsFlags[0]),audio=$($capsFlags[1]),width=$($capsFlags[2]),height=$($capsFlags[3]),fps=$($capsFlags[4]),rate=$($capsFlags[5]),mono=$($capsFlags[6])"
+  if($capsFlags -contains 0){throw 'LIVE_MP4_CAPS_INVALID'}
   $dec=@('-q','filesrc',("location="+$f.FullName.Replace('\','/')),
       '!','qtdemux','name=d',
       'd.video_0','!','queue','!','h264parse','!','avdec_h264',
