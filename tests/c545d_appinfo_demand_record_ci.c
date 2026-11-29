@@ -1,0 +1,135 @@
+/* Hosted Windows CI only. Synthetic localhost RTSP -> composite H264/AAC MP4.
+ * Controlled registry churn while recording; no explicit AppInfo API calls.
+ * Existing production quality preserved; accelerated fragment duration for CI.
+ */
+#include <windows.h>
+#include <psapi.h>
+#include <gst/gst.h>
+#include <stdio.h>
+#include <wchar.h>
+#include <string.h>
+#define CYCLES 8
+#define INPUT(NAME,STREAM,SIDE) \
+  "rtspsrc name=" NAME " location=rtsp://127.0.0.1:554/" STREAM \
+  " protocols=tcp latency=750 drop-on-latency=true ntp-sync=true tcp-timestamp=true max-ts-offset-adjustment=1000000 " \
+  NAME ". ! application/x-rtp,media=video,encoding-name=H264 " \
+  "! queue max-size-buffers=300 max-size-bytes=8388608 max-size-time=2000000000 " \
+  "! rtph264depay request-keyframe=true wait-for-keyframe=true ! video/x-h264,alignment=au " \
+  "! h264parse config-interval=0 ! video/x-h264,stream-format=byte-stream,alignment=au " \
+  "! avdec_h264 ! videoconvert ! videoscale ! videorate max-duplication-time=300000000 skip-to-first=true " \
+  "! video/x-raw,format=I420,width=1280,height=720,framerate=15/1 " \
+  "! queue max-size-buffers=8 max-size-bytes=0 max-size-time=0 leaky=downstream ! mix.sink_" SIDE " "
+static const char *description =
+  "compositor name=mix background=black ignore-inactive-pads=true sink_0::xpos=0 sink_1::xpos=1280 "
+  "! video/x-raw,width=2560,height=720,framerate=15/1 ! videoconvert ! video/x-raw,format=I420 "
+  "! queue max-size-buffers=12 max-size-bytes=0 max-size-time=0 leaky=downstream "
+  "! x264enc pass=qual quantizer=24 bitrate=15000 speed-preset=medium key-int-max=30 bframes=3 rc-lookahead=10 "
+  "! video/x-h264,profile=high ! h264parse ! h264timestamper "
+  "! splitmuxsink name=mux location=clip_%03d.mp4 max-size-time=4000000000 async-finalize=false send-keyframe-requests=true "
+  INPUT("wide","stream1","0") INPUT("tele","stream6","1")
+  "wide. ! application/x-rtp,media=audio ! queue max-size-buffers=400 max-size-bytes=4194304 max-size-time=3000000000 leaky=downstream "
+  "! decodebin ! audioconvert ! audioresample ! audiorate skip-to-first=true tolerance=40000000 "
+  "! audio/x-raw,format=F32LE,layout=interleaved,rate=48000,channels=1 "
+  "! avenc_aac bitrate=192000 aac-coder=twoloop ! aacparse ! mux.audio_0 "
+  "tele. ! application/x-rtp,media=audio ! queue max-size-buffers=8 max-size-bytes=262144 max-size-time=250000000 leaky=downstream "
+  "! fakesink async=false sync=false enable-last-sample=false";
+static int mapped(const wchar_t *name,const wchar_t *key){
+  wchar_t a[32768],b[32768];
+  HMODULE m=GetModuleHandleW(name);
+  DWORD n=GetEnvironmentVariableW(key,b,32768);
+  DWORD k=m?GetModuleFileNameW(m,a,32768):0;
+  return n>0&&n<32768&&k>0&&k<32768&&_wcsicmp(a,b)==0;
+}
+static int report(unsigned index){
+  PROCESS_MEMORY_COUNTERS_EX m={0};DWORD h=0;
+  FILETIME create,exit,k,u;ULARGE_INTEGER kernel,user;
+  LARGE_INTEGER now,freq;
+  m.cb=sizeof(m);
+  if(!GetProcessMemoryInfo(GetCurrentProcess(),(PROCESS_MEMORY_COUNTERS*)&m,sizeof(m))||
+     !GetProcessHandleCount(GetCurrentProcess(),&h)||
+     !GetProcessTimes(GetCurrentProcess(),&create,&exit,&k,&u)||
+     !QueryPerformanceCounter(&now)||!QueryPerformanceFrequency(&freq))return 0;
+  kernel.LowPart=k.dwLowDateTime;kernel.HighPart=k.dwHighDateTime;
+  user.LowPart=u.dwLowDateTime;user.HighPart=u.dwHighDateTime;
+  printf("C545D_DEFER_RECORD_RESOURCE,index=%u,private=%llu,handles=%lu,cpu100ns=%llu,qpc=%lld,freq=%lld\n",
+      index,(unsigned long long)m.PrivateUsage,(unsigned long)h,
+      (unsigned long long)(kernel.QuadPart+user.QuadPart),now.QuadPart,freq.QuadPart);
+  fflush(stdout);return 1;
+}
+typedef struct {GstElement *pipeline;GMainLoop *loop;HKEY key;wchar_t name[96];unsigned cycles,closed,eos,failed;guint timer,deadline;int churn;} State;
+static gboolean tick(gpointer data){
+  State *s=data;
+  if(s->cycles==CYCLES){
+    s->timer=0;
+    if(!gst_element_send_event(s->pipeline,gst_event_new_eos())){s->failed=1;g_main_loop_quit(s->loop);}
+    return G_SOURCE_REMOVE;
+  }
+  s->cycles++;
+  if(s->churn){
+    wchar_t value[128];
+    _snwprintf_s(value,G_N_ELEMENTS(value),_TRUNCATE,L"Software\\C545D_NoSuchCapabilities\\%u",s->cycles);
+    if(RegSetValueExW(s->key,s->name,0,REG_SZ,(const BYTE*)value,(DWORD)((wcslen(value)+1)*sizeof(wchar_t)))!=ERROR_SUCCESS){
+      s->failed=1;s->timer=0;g_main_loop_quit(s->loop);return G_SOURCE_REMOVE;
+    }
+  }
+  if(!report(s->cycles)){s->failed=1;s->timer=0;g_main_loop_quit(s->loop);return G_SOURCE_REMOVE;}
+  return G_SOURCE_CONTINUE;
+}
+static gboolean deadline(gpointer data){
+  State *s=data;s->deadline=0;s->failed=1;g_main_loop_quit(s->loop);return G_SOURCE_REMOVE;
+}
+static gboolean bus_message(GstBus *bus,GstMessage *msg,gpointer data){
+  State *s=data;(void)bus;
+  if(GST_MESSAGE_TYPE(msg)==GST_MESSAGE_ERROR){s->failed=1;g_main_loop_quit(s->loop);}
+  if(GST_MESSAGE_TYPE(msg)==GST_MESSAGE_EOS){s->eos=1;g_main_loop_quit(s->loop);}
+  if(GST_MESSAGE_TYPE(msg)==GST_MESSAGE_ELEMENT){
+    const GstStructure *st=gst_message_get_structure(msg);
+    if(st&&gst_structure_has_name(st,"splitmuxsink-fragment-closed"))s->closed++;
+  }
+  return G_SOURCE_CONTINUE;
+}
+int main(int argc,char **argv){
+  if(g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||g_strcmp0(g_getenv("RUNNER_OS"),"Windows")||
+     g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted"))return 2;
+  if(argc!=2||(strcmp(argv[1],"churn")&&strcmp(argv[1],"control")))return 2;
+  State s={0};s.churn=!strcmp(argv[1],"churn");
+  /* Only a fresh uniquely named value in a disposable runner. */
+  if(s.churn){
+    _snwprintf_s(s.name,G_N_ELEMENTS(s.name),_TRUNCATE,L"C545D_RecordDemand_%lu",(unsigned long)GetCurrentProcessId());
+    if(RegOpenKeyExW(HKEY_CURRENT_USER,L"Software\\RegisteredApplications",0,KEY_SET_VALUE|KEY_QUERY_VALUE,&s.key)!=ERROR_SUCCESS)return 3;
+    if(RegQueryValueExW(s.key,s.name,NULL,NULL,NULL,NULL)!=ERROR_FILE_NOT_FOUND){RegCloseKey(s.key);return 3;}
+  }
+  gst_init(&argc,&argv);
+  int rc=4;
+  GstBus *bus=NULL;guint watch=0;GError *err=NULL;
+  s.pipeline=gst_parse_launch(description,&err);
+  if(err||!s.pipeline)goto done;
+  if(!mapped(L"gio-2.0-0.dll",L"C545D_EXPECTED_GIO_DLL")||
+     !mapped(L"glib-2.0-0.dll",L"C545D_EXPECTED_GLIB_DLL"))goto done;
+  puts("C545D_DEFER_RECORD_IDENTITY,gio=1,glib=1");fflush(stdout);
+  s.loop=g_main_loop_new(NULL,FALSE);
+  bus=gst_element_get_bus(s.pipeline);watch=gst_bus_add_watch(bus,bus_message,&s);gst_object_unref(bus);
+  if(!watch||gst_element_set_state(s.pipeline,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;
+  /* 4s startup warmup, then eight 2s registry/control checkpoints. */
+  Sleep(4000);
+  if(!report(0))goto done;
+  puts("C545D_DEFER_RECORD_WORK_BEGIN");fflush(stdout);
+  s.timer=g_timeout_add(2000,tick,&s);
+  s.deadline=g_timeout_add_seconds(45,deadline,&s);
+  g_main_loop_run(s.loop);
+  if(!s.failed&&s.eos&&s.cycles==CYCLES&&s.closed>=3&&report(CYCLES+1))rc=0;
+done:
+  if(s.timer)g_source_remove(s.timer);
+  if(s.deadline)g_source_remove(s.deadline);
+  if(watch)g_source_remove(watch);
+  if(s.pipeline){gst_element_set_state(s.pipeline,GST_STATE_NULL);gst_object_unref(s.pipeline);}
+  if(s.loop)g_main_loop_unref(s.loop);
+  g_clear_error(&err);
+  if(s.key){
+    LONG status=RegDeleteValueW(s.key,s.name);
+    if(status!=ERROR_SUCCESS&&status!=ERROR_FILE_NOT_FOUND)rc=5;
+    RegCloseKey(s.key);
+  }
+  printf("C545D_DEFER_RECORD_DONE,cycles=%u,closed=%u,eos=%u,failed=%u,cleanup=1,rc=%d\n",s.cycles,s.closed,s.eos,s.failed,rc);fflush(stdout);
+  return rc;
+}
