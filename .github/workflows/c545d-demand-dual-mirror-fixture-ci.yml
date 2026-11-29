@@ -1,0 +1,59 @@
+# CI-only fixture for dual mirror rendering, NOT DLL runtime validation.
+name: C545D dual demand mirror renderer fixture
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-demand-dual-mirror-fixture-ci.yml'
+      - 'tools/New-C545DDemandDualProductionMirrorCI.ps1'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  mirror-fixture:
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check exact source mirror and reject either wrong candidate hash
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $renderer=(Resolve-Path tools/New-C545DDemandDualProductionMirrorCI.ps1).Path
+          $record=(Resolve-Path Record.ps1).Path
+          $settings=(Resolve-Path CommonSettings.ps1).Path
+          $tokens=$null;$errors=$null
+          [void][Management.Automation.Language.Parser]::ParseFile($renderer,[ref]$tokens,[ref]$errors)
+          if(@($errors).Count){throw 'Renderer syntax'}
+          $sourceHashes=@($record,$settings|ForEach-Object {(Get-FileHash -LiteralPath $_).Hash})
+          $ps=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+          $root=Join-Path $env:RUNNER_TEMP ('c545d-ci-production-mirror-'+[guid]::NewGuid().ToString('N'))
+          $bin=Join-Path $root 'bin'
+          New-Item -ItemType Directory -Path $bin -ErrorAction Stop|Out-Null
+          try{
+            [IO.File]::WriteAllText((Join-Path $root '.c545d-ci-owned'),'CI_MIRROR_ONLY_NOT_FOR_EXECUTION')
+            # Text fixtures must never be executed or loaded as DLLs.
+            foreach($name in @('gst-launch-1.0.exe','gst-inspect-1.0.exe','gio-2.0-0.dll','glib-2.0-0.dll')){
+              [IO.File]::WriteAllText((Join-Path $bin $name),"TEXT_FIXTURE_NOT_EXECUTABLE:$name")
+            }
+            $gio=(Get-FileHash (Join-Path $bin 'gio-2.0-0.dll')).Hash
+            $glib=(Get-FileHash (Join-Path $bin 'glib-2.0-0.dll')).Hash
+            $wrong='0'*64
+            foreach($pair in @(@{gio=$wrong;glib=$glib},@{gio=$gio;glib=$wrong})){
+              $rows=@(& $ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $renderer -RecordSource $record -SettingsSource $settings -StageRoot $root -ExpectedGioSha256 $pair.gio -ExpectedGlibSha256 $pair.glib)
+              if($LASTEXITCODE -ne 3 -or @($rows|Where-Object {$_ -ceq 'C545D_DEMAND_DUAL_MIRROR,rendered=0,exact_one_statement=0,source_syntax=0,dual_candidate_pinned=0,host_executed=0,rtsp_contacted=0,install_approved=0,live_tapo_authorized=0,reason=CANDIDATE_DIFFERENT'}).Count -ne 1){throw 'Wrong candidate accepted'}
+              if((Test-Path (Join-Path $root 'Record.ps1')) -or (Test-Path (Join-Path $root 'CommonSettings.ps1'))){throw 'Negative case wrote a mirror'}
+            }
+            $rows=@(& $ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $renderer -RecordSource $record -SettingsSource $settings -StageRoot $root -ExpectedGioSha256 $gio -ExpectedGlibSha256 $glib)
+            if($LASTEXITCODE -ne 0 -or @($rows|Where-Object {$_ -ceq 'C545D_DEMAND_DUAL_MIRROR,rendered=1,exact_one_statement=1,source_syntax=1,dual_candidate_pinned=1,host_executed=0,rtsp_contacted=0,install_approved=0,live_tapo_authorized=0,reason=CI_ONLY_MIRROR_PASS'}).Count -ne 1){throw 'Valid renderer fixture failed'}
+            $expected=[IO.File]::ReadAllText($record).Replace('$bin = Find-GstBin',('$bin = [IO.Path]::GetFullPath('''+$bin.Replace("'","''")+''')'))
+            if([IO.File]::ReadAllText((Join-Path $root 'Record.ps1')) -cne $expected -or [IO.File]::ReadAllText((Join-Path $root 'CommonSettings.ps1')) -cne [IO.File]::ReadAllText($settings)){throw 'Mirror comparison'}
+            $after=@($record,$settings|ForEach-Object {(Get-FileHash -LiteralPath $_).Hash})
+            if(($sourceHashes -join ':') -cne ($after -join ':')){throw 'Source modified'}
+            Write-Host 'C545D_DEMAND_DUAL_MIRROR_FIXTURE_PASS,positive=1,negative=2,exact_graph=1,text_fixture_only=1,real_dll_loaded=0,release_HOLD=1'
+          }finally{
+            # Only the new runner-owned fixture tree is removed.
+            if([IO.File]::ReadAllText((Join-Path $root '.c545d-ci-owned')) -ceq 'CI_MIRROR_ONLY_NOT_FOR_EXECUTION'){
+              Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction Stop
+            }
+          }
