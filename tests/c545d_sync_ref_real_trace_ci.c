@@ -98,7 +98,7 @@ static gboolean clock_closed;
 static GMutex clock_lock;
 /* Fixed-size census, no per-packet extra output and no retained buffer refs. */
 typedef struct {
-  guint stage,rows,meta,missing_after,invalid,backward,equal;
+  guint stage,rows,meta,missing_after,invalid,backward,equal,depay_variant;
   gchar name[65];
   guint64 last,first;
   gint64 delta_min,delta_max;
@@ -117,7 +117,9 @@ static void ref_observe(guint stage,GstElement *e,GstBuffer *b){
   for(j=0;j<ref_count;j++)if(refs[j].stage==stage&&!strcmp(refs[j].name,name))break;
   if(clock_closed||j>=G_N_ELEMENTS(refs)){ref_overflow++;g_mutex_unlock(&clock_lock);return;}
   RefGroup *r=&refs[j];
-  if(j==ref_count){ref_count++;r->stage=stage;g_strlcpy(r->name,name,sizeof(r->name));}
+  if(j==ref_count){ref_count++;r->stage=stage;g_strlcpy(r->name,name,sizeof(r->name));
+    if(stage==3)r->depay_variant=factory_is(e,"rtppcmadepay2")?2:1;
+  }
   r->rows++;
   if(valid){
     guint64 t=m->timestamp;
@@ -140,6 +142,7 @@ static void ref_flush(void){
     g_print("C545D_REF_REAL_GROUP,stage=%u,group=%u,rows=%u,meta=%u,missing_after=%u,invalid=%u,backward=%u,equal=%u,span_ns=%lld,delta_count=%u,delta_range_ns=%llu\n",
       r->stage,i,r->rows,r->meta,r->missing_after,r->invalid,r->backward,r->equal,
       (long long)((gint64)r->last-(gint64)r->first),r->delta_count,(unsigned long long)(r->delta_max-r->delta_min));
+    if(r->stage==3)g_print("C545D_REF_REAL_AUDIO_DEPAY,group=%u,variant=%u\n",i,r->depay_variant);
   }
   g_print("C545D_REF_REAL_FLUSH,groups=%u,overflow=%u\n",ref_count,ref_overflow);
 }
@@ -245,7 +248,7 @@ static void packet_stage(SyncTrace *self,GstPad *pad,GstBuffer *buf,gboolean inp
   }
   if(!input){
     if(factory_is(e,"rtph264depay"))ref_observe(2,e,buf);
-    else if(factory_is(e,"rtppcmadepay"))ref_observe(3,e,buf);
+    else if(factory_is(e,"rtppcmadepay")||factory_is(e,"rtppcmadepay2"))ref_observe(3,e,buf);
     else if(factory_is(e,"avdec_h264"))ref_observe(4,e,buf);
     else if(factory_is(e,"alawdec"))ref_observe(5,e,buf);
     else if(factory_is(e,"audioresample"))ref_observe(6,e,buf);
