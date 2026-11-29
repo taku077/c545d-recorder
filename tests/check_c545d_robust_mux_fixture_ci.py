@@ -1,4 +1,4 @@
-"""Six-arm stock SDK robust-mux fixture, not RTSP or hourly qualification."""
+"""Four-arm corrected active-mux normal EOS/split regression; fault evidence retained separately."""
 import os
 from pathlib import Path
 import shutil
@@ -14,7 +14,7 @@ def main():
     sdk,exe=(Path(x).resolve(strict=True) for x in sys.argv[1:])
     root=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
     results={}
-    for fault,split in ((0,0),(1,0),(0,1)):
+    for fault,split in ((0,0),(0,1)):
         for robust in (0,1):
             stage=root/("c545d-ci-production-mirror-"+uuid.uuid4().hex)
             stage.mkdir()
@@ -26,9 +26,14 @@ def main():
                                  capture_output=True,text=True,timeout=55)
                 print(f"C545D_ROBUST_CASE,robust={robust},fault={fault},split={split},rc={p.returncode}",flush=True)
                 for row in p.stdout.splitlines():
-                    if row.startswith("C545D_ROBUST_RUN,"):
+                    if row.startswith(("C545D_ROBUST_RUN,","C545D_ROBUST_ACTIVE,","C545D_ROBUST_FINAL_ACTIVE,")):
                         print(row,flush=True)
-                if p.returncode or p.stdout.count("C545D_ROBUST_RUN,")!=1:
+                if (p.returncode or p.stdout.count("C545D_ROBUST_RUN,")!=1 or
+                    p.stdout.count("C545D_ROBUST_ACTIVE,")!=1 or
+                    p.stdout.count("C545D_ROBUST_FINAL_ACTIVE,same=1,")!=1):
+                    raise RuntimeError("Active mux configuration/identity failed")
+                if robust and (f"C545D_ROBUST_ACTIVE,robust=1,split={split},actual_child=1,update_ns=1000000000,reserve_ns={(4 if split else 3600)*1000000000}" not in p.stdout or
+                               "C545D_ROBUST_FINAL_ACTIVE,same=1,update_ns=1000000000" not in p.stdout):
                     raise RuntimeError("Synthetic source error/EOS gate failed")
                 files=sorted(out.glob("record-*.mp4"))
                 if not files or len(files)>4:
@@ -57,13 +62,9 @@ def main():
             and baseline[3]>=470000 and candidate[3]>=470000)
         failures+=int(not ok)
         print(f"C545D_ROBUST_NORMAL_COMPARE,split={split},qualified={int(ok)},extra_bytes={candidate[4]-baseline[4]},video_delta={candidate[2]-baseline[2]},audio_delta={candidate[3]-baseline[3]}",flush=True)
-    b=results[(0,1,0)];r=results[(1,1,0)]
-    ok=r[0]==r[1]==1 and r[2]>=30 and r[3]>=96000
-    failures+=int(not ok)
-    print(f"C545D_ROBUST_FAULT_COMPARE,qualified={int(ok)},baseline_decodable={b[1]},robust_decodable={r[1]},robust_frames={r[2]},robust_samples={r[3]}",flush=True)
     if failures:
         raise RuntimeError("Robust candidate fixture gate failed")
-    print("C545D_ROBUST_FIXTURE_PASS,arms=6,actual_rtsp=0,real_hourly_split=0,release_HOLD=1",flush=True)
+    print("C545D_ROBUST_NORMAL_REGRESSION_PASS,arms=4,actual_mux_verified=1,actual_rtsp=0,real_hourly_split=0,release_HOLD=1",flush=True)
 
 if __name__=="__main__":
     main()

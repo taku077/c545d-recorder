@@ -4,6 +4,32 @@
 #include <stdio.h>
 #include <string.h>
 
+static GstElement *find_active_mux(GstElement *sink){
+  GstIterator *it=gst_bin_iterate_elements(GST_BIN(sink));
+  GValue v=G_VALUE_INIT;
+  GstElement *found=NULL;
+  gboolean done=FALSE,valid=TRUE;
+  guint count=0;
+  while(!done){
+    switch(gst_iterator_next(it,&v)){
+      case GST_ITERATOR_OK:{
+        GstElement *e=g_value_get_object(&v);
+        GstElementFactory *f=gst_element_get_factory(e);
+        if(f&&!g_strcmp0(GST_OBJECT_NAME(f),"mp4mux")){
+          count++;
+          if(!found)found=gst_object_ref(e);
+        }
+        g_value_reset(&v);break;
+      }
+      case GST_ITERATOR_DONE:done=TRUE;break;
+      default:valid=FALSE;done=TRUE;break;
+    }
+  }
+  if(G_VALUE_TYPE(&v))g_value_unset(&v);
+  gst_iterator_free(it);
+  if(!valid||count!=1){if(found)gst_object_unref(found);return NULL;}
+  return found;
+}
 int main(int argc,char **argv){
   if(g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||
      g_strcmp0(g_getenv("RUNNER_OS"),"Windows")||
@@ -31,20 +57,19 @@ int main(int argc,char **argv){
   if(!pipeline||err){g_clear_error(&err);if(pipeline)gst_object_unref(pipeline);puts("C545D_ROBUST_SETUP_FAIL");return 3;}
   GstElement *sink=gst_bin_get_by_name(GST_BIN(pipeline),"mux");
   GstElement *inject=gst_bin_get_by_name(GST_BIN(pipeline),"fault");
-  GstElement *mux=gst_element_factory_make("mp4mux",NULL);
-  if(!sink||!inject||!mux)return 3;
-  gst_object_ref_sink(mux);
+  GstElement *mux=sink?find_active_mux(sink):NULL;
+  if(!sink||!inject||!mux||!gst_object_has_as_parent(GST_OBJECT(mux),GST_OBJECT(sink)))return 3;
   if(robust){
     g_object_set(mux,"reserved-max-duration",(guint64)(split?4:3600)*GST_SECOND,
       "reserved-moov-update-period",(guint64)GST_SECOND,NULL);
-    g_object_set(sink,"use-robust-muxing",TRUE,"muxer",mux,NULL);
-  }else{
-    g_object_set(sink,"muxer",mux,NULL);
+    g_object_set(sink,"use-robust-muxing",TRUE,NULL);
   }
-  gboolean enabled=FALSE;guint64 update=0;
+  gboolean enabled=FALSE;guint64 update=0,reserve=0;
   g_object_get(sink,"use-robust-muxing",&enabled,NULL);
-  g_object_get(mux,"reserved-moov-update-period",&update,NULL);
-  if(enabled!=robust||(robust&&update!=GST_SECOND))return 3;
+  g_object_get(mux,"reserved-moov-update-period",&update,"reserved-max-duration",&reserve,NULL);
+  if(enabled!=robust||(robust&&(update!=GST_SECOND||reserve!=(guint64)(split?4:3600)*GST_SECOND))||
+      (!robust&&GST_CLOCK_TIME_IS_VALID(update)&&update!=0))return 3;
+  printf("C545D_ROBUST_ACTIVE,robust=%d,split=%d,actual_child=1,update_ns=%" G_GUINT64_FORMAT ",reserve_ns=%" G_GUINT64_FORMAT "\n",robust,split,update,reserve);
   GstBus *bus=gst_element_get_bus(pipeline);
   gint result=3;
   if(gst_element_set_state(pipeline,GST_STATE_PLAYING)!=GST_STATE_CHANGE_FAILURE){
@@ -56,7 +81,13 @@ int main(int argc,char **argv){
       g_object_get(mux,"reserved-duration-remaining",&remaining,NULL);
       printf("C545D_ROBUST_RUN,robust=%d,fault=%d,split=%d,eos=%d,injected=%d,reserve_remaining_ns=%" G_GUINT64_FORMAT "\n",
         robust,fault,split,eos,injected,remaining);
-      if((fault&&injected)||(!fault&&eos))result=0;
+      GstElement *actual=find_active_mux(sink);
+      guint64 final_update=0;
+      if(actual)g_object_get(actual,"reserved-moov-update-period",&final_update,NULL);
+      gboolean same=actual==mux;
+      printf("C545D_ROBUST_FINAL_ACTIVE,same=%d,update_ns=%" G_GUINT64_FORMAT "\n",same,final_update);
+      if(same&&(!robust||final_update==GST_SECOND)&&((fault&&injected)||(!fault&&eos)))result=0;
+      if(actual)gst_object_unref(actual);
       gst_message_unref(msg);
     }
   }
