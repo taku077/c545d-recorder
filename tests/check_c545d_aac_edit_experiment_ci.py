@@ -53,5 +53,6 @@ def main():
     dst.write_bytes(data)
     req(src.read_bytes()==before)
     print(f"C545D_AAC_EDIT_PATCH_PASS,video={mode},old_movie_duration={old_movie},new_movie_duration={12*movie},mdat_unchanged=1,original_unchanged=1,bytes_changed={sum(x!=y for x,y in zip(before,data))}")
-    inspect(data,mode)
+    # The shared inspector uses hashable bytes track identifiers.
+    inspect(dst.read_bytes(),mode)
 if __name__=="__main__":main()
