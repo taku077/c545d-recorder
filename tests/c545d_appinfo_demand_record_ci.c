@@ -129,12 +129,17 @@ static gboolean bus_message(GstBus *bus,GstMessage *msg,gpointer data){
     if(st&&gst_structure_has_name(st,"splitmuxsink-fragment-closed")){
       s->closed++;
       if(s->continuous==3){
-        guint64 running=GST_CLOCK_TIME_NONE;
+        guint64 running=GST_CLOCK_TIME_NONE,duration=GST_CLOCK_TIME_NONE,offset=GST_CLOCK_TIME_NONE;
+        guint id=0;
         LARGE_INTEGER qpc;
-        if(!gst_structure_get_uint64(st,"running-time",&running)||!GST_CLOCK_TIME_IS_VALID(running)||!QueryPerformanceCounter(&qpc)){
+        if(!gst_structure_get_uint64(st,"running-time",&running)||!GST_CLOCK_TIME_IS_VALID(running)||
+           !gst_structure_get_uint64(st,"fragment-duration",&duration)||!GST_CLOCK_TIME_IS_VALID(duration)||
+           !gst_structure_get_uint64(st,"fragment-offset",&offset)||!GST_CLOCK_TIME_IS_VALID(offset)||
+           !gst_structure_get_uint(st,"fragment-id",&id)||!QueryPerformanceCounter(&qpc)){
           s->failed=1;g_main_loop_quit(s->loop);
         }else{
-          printf("C545D_HOUR_FRAGMENT,ordinal=%u,running_ns=%llu,qpc=%lld\n",s->closed,(unsigned long long)running,qpc.QuadPart);
+          printf("C545D_HOUR_FRAGMENT,ordinal=%u,id=%u,running_ns=%llu,duration_ns=%llu,offset_ns=%llu,qpc=%lld\n",
+            s->closed,id,(unsigned long long)running,(unsigned long long)duration,(unsigned long long)offset,qpc.QuadPart);
           fflush(stdout);
         }
       }
