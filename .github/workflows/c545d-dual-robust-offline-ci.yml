@@ -21,7 +21,7 @@ jobs:
       - run: python tests/audit_c545d_dual_robust_log_ci.py --selftest
   actual:
     needs: fixture
-    if: github.event_name == 'workflow_dispatch'
+    # Original native run is now complete; independently audit the captured arms.
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
