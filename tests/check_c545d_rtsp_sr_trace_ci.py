@@ -7,7 +7,10 @@ def audit(source,receiver):
     pay=rows(source,"C545D_RTP_SOURCE_PAY",("track","ssrc","seq","rtp","running","pts"))
     wire=rows(receiver,"C545D_RTSP_SR_WIRE",("group","ssrc","rtp","ntp"))
     sync=rows(receiver,"C545D_RTSP_SR_SYNC",("group","valid","ssrc","rate","sr","ntp","base","base_ns","offset"))
-    req(len(wire)+len(sync)<512,"row_limit")
+    other=rows(receiver,"C545D_RTSP_NON_SR",("group","kind","ssrc","base_ns"))
+    packets=rows(receiver,"C545D_RTP_PACKET",("stage","group","ssrc","seq","rtp","pts","dts","running"))
+    state=rows(receiver,"C545D_JITTER_STATE",("ssrc","seq","rtp","mode","offset"))
+    req(len(wire)+len(sync)+len(other)<512,"row_limit")
     complete=True
     for track in (0,1):
         ids={p["ssrc"] for p in pay if p["track"]==track}
@@ -24,7 +27,29 @@ def audit(source,receiver):
             hits=[i for i,q in enumerate(w) if q["rtp"]==r["sr"]%(1<<32) and abs(ntp_ns(q["ntp"])-r["ntp"])<=1]
             if len(hits)==1 and r["rate"]==90000 and r["base_ns"]!=NONE and r["base"]!=NONE and r["sr"]>=r["base"]:
                 used.add(hits[0]);matched.append(r)
-        invalid=sum(r["valid"]!=1 for r in sync if r["group"] in groups)
+        non_sr=[r for r in other if r["group"] in groups or r["ssrc"]==id]
+        invalid=sum(r["valid"]!=1 for r in sync if r["group"] in groups)+sum(r["kind"] not in (1,2) or r["ssrc"]!=id for r in non_sr)
+        print(f"C545D_SR_OTHER,track={track},rtp_info={sum(r['kind']==1 for r in non_sr)},inband={sum(r['kind']==2 for r in non_sr)},unknown={sum(r['kind'] not in (1,2) for r in non_sr)}")
+        def key(r):return (r["ssrc"],r["seq"],r["rtp"])
+        def index(rs):
+            result={}
+            for q in rs:
+                k=key(q);req(k not in result,"duplicate_packet");result[k]=q
+            return result
+        pp=[p for p in pay if p["track"]==track]
+        a=index([q for q in packets if q["ssrc"]==id and q["stage"]=="jitter_in"])
+        b=index([q for q in packets if q["ssrc"]==id and q["stage"]=="jitter_out"])
+        z=index([q for q in state if q["ssrc"]==id])
+        joined=[p for p in pp if key(p) in a and key(p) in b and key(p) in z and a[key(p)]["dts"]!=NONE and b[key(p)]["running"]!=NONE]
+        if joined:
+            p0=joined[0];k0=key(p0);arrival=[];residual=[]
+            for p in joined:
+                k=key(p);dt=(p["rtp"]-p0["rtp"])%(1<<32)
+                req(dt<=2_100_000,"packet_interval")
+                interval=dt*1_000_000_000//90000
+                arrival.append(a[k]["dts"]-a[k0]["dts"]-interval)
+                residual.append(b[k]["running"]-b[k0]["running"]-interval-(z[k]["offset"]-z[k0]["offset"]))
+            print(f"C545D_SR_PACKET_HISTORY,track={track},joined={len(joined)},input_min_ns={min(arrival)},input_max_ns={max(arrival)},residual_min_ns={min(residual)},residual_max_ns={max(residual)}")
         ok=len(w)>=2 and len(used)>=2 and not invalid
         complete &= ok
         print(f"C545D_SR_COVERAGE,track={track},wire={len(w)},callbacks={len(v)},matched_reports={len(used)},invalid={invalid},complete={int(ok)}")
@@ -34,6 +59,7 @@ def audit(source,receiver):
         ref=mapping(first)
         for i,r in enumerate(matched):
             print(f"C545D_SR_MAPPING,track={track},index={i},base_ns={r['base_ns']},base_delta_ns={r['base_ns']-first['base_ns']},mapping_delta_ns={mapping(r)-ref},applied_offset_ns={r['offset']}")
+            print(f"C545D_SR_WIRE_DELTA,track={track},index={i},sr_rtp_delta={r['sr']-first['sr']},sr_ntp_delta_ns={r['ntp']-first['ntp']},sender_mapping_delta_ns={mapping(r)-ref+r['base_ns']-first['base_ns']}")
     print(f"C545D_SR_DIAGNOSTIC,complete={int(complete)},media_qualification_implied=0,release_HOLD=1")
     return complete
 def main():

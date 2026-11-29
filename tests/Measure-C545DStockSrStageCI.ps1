@@ -382,6 +382,7 @@ public static class C545DCompareIO {
   $srRows=@(& python tests/check_c545d_rtsp_sr_trace_ci.py $stage $svrOut $privateOut 2>&1)
   $srRc=$LASTEXITCODE
   $srRows|Where-Object {$_ -cmatch '^C545D_SR_(COVERAGE,track=[01],wire=\d+,callbacks=\d+,matched_reports=\d+,invalid=\d+,complete=[01]|MAPPING,track=[01],index=\d+,base_ns=\d+,base_delta_ns=-?\d+,mapping_delta_ns=-?\d+,applied_offset_ns=-?\d+|DIAGNOSTIC,complete=[01],media_qualification_implied=0,release_HOLD=1|DIAGNOSTIC_FAIL)$'}|Write-Output
+  $srRows|Where-Object {$_ -cmatch '^C545D_SR_(OTHER,track=[01],rtp_info=\d+,inband=\d+,unknown=\d+|PACKET_HISTORY,track=[01],joined=\d+,input_min_ns=-?\d+,input_max_ns=-?\d+,residual_min_ns=-?\d+,residual_max_ns=-?\d+|WIRE_DELTA,track=[01],index=\d+,sr_rtp_delta=-?\d+,sr_ntp_delta_ns=-?\d+,sender_mapping_delta_ns=-?\d+)$'}|Write-Output
   Write-Output "C545D_SR_STATUS,complete=$([int]($srRc -eq 0))"
   $phase='AV_TRACE'
   $vr=@(& python tests/check_c545d_recorder_sync_trace_ci.py $stage $privateOut 2>&1)

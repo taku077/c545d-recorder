@@ -88,9 +88,20 @@ static void sr_sync(GstElement *e,GstStructure *v,gpointer unused){
   (void)unused;
   if(!safe_name(GST_OBJECT_NAME(e))||g_atomic_int_add(&sr_rows,1)>=512)return;
   guint id=0,rate=0;guint64 sr=0,ntp=0,base=0,t=0;gint64 offset=0;
-  gboolean valid=gst_structure_get_uint(v,"ssrc",&id)&&gst_structure_get_uint(v,"clock-rate",&rate)&&
-    gst_structure_get_uint64(v,"sr-ext-rtptime",&sr)&&gst_structure_get_uint64(v,"sr-ntpnstime",&ntp)&&
+  gboolean common=gst_structure_get_uint(v,"ssrc",&id)&&gst_structure_get_uint(v,"clock-rate",&rate)&&
     gst_structure_get_uint64(v,"base-rtptime",&base)&&gst_structure_get_uint64(v,"base-time",&t);
+  gboolean sr_fields=gst_structure_has_field(v,"sr-ext-rtptime")||gst_structure_has_field(v,"sr-ntpnstime");
+  gboolean valid=common&&gst_structure_get_uint64(v,"sr-ext-rtptime",&sr)&&gst_structure_get_uint64(v,"sr-ntpnstime",&ntp);
+  if(!sr_fields){
+    guint64 clock_base=0,npt=0,ir=0,in=0;
+    guint kind=0;
+    if(common&&gst_structure_get_uint64(v,"inband-ext-rtptime",&ir)&&gst_structure_get_uint64(v,"inband-ntpnstime",&in))kind=2;
+    else if(common&&!gst_structure_has_field(v,"inband-ext-rtptime")&&!gst_structure_has_field(v,"inband-ntpnstime")&&
+      gst_structure_get_uint64(v,"clock-base",&clock_base)&&gst_structure_get_uint64(v,"npt-start",&npt))kind=1;
+    g_print("C545D_RTSP_NON_SR,group=%s,kind=%u,ssrc=%u,base_ns=%llu\n",
+      GST_OBJECT_NAME(e),kind,id,(unsigned long long)t);
+    return;
+  }
   g_object_get(e,"ts-offset",&offset,NULL);
   g_print("C545D_RTSP_SR_SYNC,group=%s,valid=%d,ssrc=%u,rate=%u,sr=%llu,ntp=%llu,base=%llu,base_ns=%llu,offset=%lld\n",
     GST_OBJECT_NAME(e),valid,id,rate,(unsigned long long)sr,(unsigned long long)ntp,(unsigned long long)base,(unsigned long long)t,(long long)offset);
