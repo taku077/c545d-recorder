@@ -3,16 +3,16 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `bffed1b1d7c7e948127311b01a95e3a8ae6894fe`
-- **PR updated at (UTC):** `2026-11-29T07:34:22Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/bffed1b1d7c7e948127311b01a95e3a8ae6894fe/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `8ea58b4f855eb67b586e995b2891c9db96ffacbb`
+- **PR updated at (UTC):** `2026-11-29T07:34:52Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/8ea58b4f855eb67b586e995b2891c9db96ffacbb/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46238618230](https://github.com/taku077/c545d-recorder/actions/runs/46238618230) |
-| .github/workflows/c545d-appinfo-demand-transport-ci.yml | failure | [#46238615676](https://github.com/taku077/c545d-recorder/actions/runs/46238615676) |
+| C545D active development handoff auto-refresh | in_progress | [#46238656204](https://github.com/taku077/c545d-recorder/actions/runs/46238656204) |
+| C545D AppInfo demand transport and API safety | in_progress | [#46238654065](https://github.com/taku077/c545d-recorder/actions/runs/46238654065) |
 
 ## Current development findings from the active PR
 
