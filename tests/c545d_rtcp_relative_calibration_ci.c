@@ -10,8 +10,10 @@
 #define N 90
 #define B 30
 static GstClockTime origin_ns=0;
+static gboolean ceil_input=FALSE;
 typedef struct { GstElement *sink[2]; GstElement *jb[2]; GMutex lock; gboolean failed; guint arm; gint received[2][2],handled[2][2]; } Link;
 static GstClockTime nominal(guint i){return gst_util_uint64_scale(i,GST_SECOND,15);}
+static GstClockTime input_ts(guint i){return origin_ns+(ceil_input?gst_util_uint64_scale_ceil(i,GST_SECOND,15):nominal(i));}
 static guint32 ssrc(guint t){return 1234+t;}
 static gint report_index(guint32 t){return t==90000+29*6000?0:t==90000+59*6000?1:-1;}
 static GstPadProbeReturn rtcp_observe(GstPad *pad,GstPadProbeInfo *info,gpointer data){
@@ -70,7 +72,7 @@ static GstBuffer *rtp(guint t,guint i){
   gst_rtp_buffer_set_payload_type(&r,96);gst_rtp_buffer_set_ssrc(&r,ssrc(t));
   gst_rtp_buffer_set_seq(&r,(guint16)(1000+i));gst_rtp_buffer_set_timestamp(&r,90000+i*6000);
   gst_rtp_buffer_set_marker(&r,TRUE);memset(gst_rtp_buffer_get_payload(&r),0,8);gst_rtp_buffer_unmap(&r);
-  GST_BUFFER_PTS(b)=GST_BUFFER_DTS(b)=origin_ns+nominal(i);GST_BUFFER_DURATION(b)=nominal(i+1)-nominal(i);return b;
+  GST_BUFFER_PTS(b)=GST_BUFFER_DTS(b)=input_ts(i);GST_BUFFER_DURATION(b)=input_ts(i+1)-input_ts(i);return b;
 }
 static GstBuffer *report(guint arm,guint t,guint i){
   GstBuffer *b=gst_rtcp_buffer_new(256);GstRTCPBuffer r=GST_RTCP_BUFFER_INIT;GstRTCPPacket p;
@@ -84,7 +86,7 @@ static GstBuffer *report(guint arm,guint t,guint i){
      gst_rtcp_packet_sdes_add_entry(&p,GST_RTCP_SDES_CNAME,(guint8)strlen(cname),(const guint8*)cname);
   gst_rtcp_buffer_unmap(&r);
   if(!ok||!gst_rtcp_buffer_validate(b)){gst_buffer_unref(b);return NULL;}
-  GST_BUFFER_PTS(b)=GST_BUFFER_DTS(b)=origin_ns+nominal(i);
+  GST_BUFFER_PTS(b)=GST_BUFFER_DTS(b)=input_ts(i);
   return b;
 }
 static gboolean run(guint arm,gint64 observed[3][2],gint64 out[3][2]){
@@ -170,9 +172,10 @@ static gboolean run(guint arm,gint64 observed[3][2],gint64 out[3][2]){
 }
 int main(int argc,char **argv){
   if(g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||g_strcmp0(g_getenv("RUNNER_OS"),"Windows")||g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted"))return 2;
-  if(argc!=2||(strcmp(argv[1],"0")&&strcmp(argv[1],"100000000")))return 2;
-  origin_ns=g_ascii_strtoull(argv[1],NULL,10);
-  printf("C545D_RTCP_ORIGIN,ns=%llu\n",(unsigned long long)origin_ns);
+  if(argc!=2||(strcmp(argv[1],"0")&&strcmp(argv[1],"1")&&strcmp(argv[1],"100000000")&&strcmp(argv[1],"ceil")))return 2;
+  ceil_input=!strcmp(argv[1],"ceil");
+  origin_ns=ceil_input?0:g_ascii_strtoull(argv[1],NULL,10);
+  printf("C545D_RTCP_ORIGIN,ns=%llu,ceil_input=%d\n",(unsigned long long)origin_ns,ceil_input);
   gst_init(NULL,NULL);gint64 offset[2][3][2]={0},out[2][3][2]={0};gboolean ok=TRUE;
   for(guint arm=0;arm<2;arm++)if(!run(arm,offset[arm],out[arm]))ok=FALSE;
   gint64 peak=0;

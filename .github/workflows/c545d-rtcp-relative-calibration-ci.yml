@@ -45,40 +45,31 @@ jobs:
           $exe=Join-Path $root ('jitter-calibration-'+[guid]::NewGuid().ToString('N')+'.exe')
           & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_rtcp_relative_calibration_ci.c "/Fe:$exe" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstrtp-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
           if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $exe)){throw 'Calibration build'}
-          # This fixture contains only synthetic numeric RTP/RTCP, no network or media.
-          $debugFile=Join-Path $root ('rtcp-debug-'+[guid]::NewGuid().ToString('N')+'.log')
-          $env:GST_DEBUG='rtpjitterbuffer:7,rtpbin:6'
-          $env:GST_DEBUG_NO_COLOR='1'
-          $env:GST_DEBUG_FILE=$debugFile
-          try {
-            & $exe 0
-            $zeroRc=$LASTEXITCODE
-            Write-Output "C545D_RTCP_ORIGIN_RESULT,origin_ns=0,native_rc=$zeroRc"
-            & $exe 100000000
-            $rc=$LASTEXITCODE
-            Write-Output "C545D_RTCP_ORIGIN_RESULT,origin_ns=100000000,native_rc=$rc"
-            if(!(Test-Path -LiteralPath $debugFile)){throw 'Missing internal diagnostic'}
-            $size=(Get-Item -LiteralPath $debugFile).Length
-            Write-Output "C545D_RTCP_DEBUG_SIZE,bytes=$size"
-            if($size -gt 16000000){throw 'Internal diagnostic exceeds bound'}
-            $debugRows=@(Select-String -LiteralPath $debugFile -Pattern 'received RTCP of SSRC|ext SR |signaling sync|keeping for later, no RTP values|dropping, older than base time|discarding RTCP SR packet for sync|too far ahead|Received invalid RTCP payload|discarding RTCP sender packet for sync|all streams already synced')
-            # Report counts separately from bounded examples; avoid $Matches automatic variable.
-            foreach($reason in @('received RTCP of SSRC','signaling sync','keeping for later, no RTP values','dropping, older than base time','discarding RTCP SR packet for sync','too far ahead')){
-              $n=@($debugRows|Where-Object {$_.Line.Contains($reason)}).Count
-              Write-Output "C545D_RTCP_DEBUG_REASON,reason=$reason,count=$n"
-            }
-            $debugRows|Where-Object {$_.Line -notmatch 'ext SR |keeping for later, no RTP values'}|Select-Object -First 100|ForEach-Object {
-              # Emit only the known diagnostic message fragment, not paths or full debug lines.
-              if($_.Line -match '(received RTCP of SSRC|ext SR |signaling sync|keeping for later, no RTP values|dropping, older than base time|discarding RTCP SR packet for sync|too far ahead|Received invalid RTCP payload|discarding RTCP sender packet for sync|all streams already synced).*'){
-                $msg=$Matches[0]
-                if($msg -match '^[A-Za-z0-9 ,;:.()_+%=-]{1,400}$'){Write-Output "C545D_RTCP_INTERNAL,$msg"}
+          # Each case gets its own debug file; the native process truncates it on startup.
+          $bad=0
+          foreach($case in @('0','1','ceil','100000000')){
+            $debugFile=Join-Path $root ('rtcp-debug-'+[guid]::NewGuid().ToString('N')+'.log')
+            $env:GST_DEBUG='rtpjitterbuffer:7,rtpbin:6'
+            $env:GST_DEBUG_NO_COLOR='1'
+            $env:GST_DEBUG_FILE=$debugFile
+            try {
+              & $exe $case
+              $rc=$LASTEXITCODE
+              Write-Output "C545D_RTCP_BOUNDARY_RESULT,case=$case,native_rc=$rc"
+              if(!(Test-Path -LiteralPath $debugFile)){throw 'Missing internal diagnostic'}
+              $size=(Get-Item -LiteralPath $debugFile).Length
+              if($size -gt 16000000){throw 'Internal diagnostic exceeds bound'}
+              $debugRows=@(Select-String -LiteralPath $debugFile -Pattern 'received RTCP of SSRC|signaling sync|keeping for later, no RTP values|dropping, older than base time|discarding RTCP SR packet for sync|too far ahead')
+              foreach($reason in @('received RTCP of SSRC','signaling sync','keeping for later, no RTP values','dropping, older than base time','discarding RTCP SR packet for sync','too far ahead')){
+                $n=@($debugRows|Where-Object {$_.Line.Contains($reason)}).Count
+                Write-Output "C545D_RTCP_BOUNDARY_REASON,case=$case,reason=$reason,count=$n"
               }
+              $expected=if($case -eq '0'){4}else{0}
+              if($rc -ne $expected){$bad++}
+            } finally {
+              Remove-Item Env:GST_DEBUG,Env:GST_DEBUG_FILE,Env:GST_DEBUG_NO_COLOR -ErrorAction SilentlyContinue
+              Remove-Item -LiteralPath $debugFile -Force -ErrorAction SilentlyContinue
             }
-            Write-Output "C545D_RTCP_DEBUG_CAPTURE,matches=$($debugRows.Count),examples_bounded=1,native_rc=$rc"
-            if($zeroRc -notin @(0,4) -or $rc -ne 0){throw 'RTCP origin comparison incomplete or positive-origin gate failed'}
-            # Keep the historical zero-origin failure explicit; no full qualification.
-            Write-Output "C545D_RTCP_ORIGIN_COMPARISON,zero_rc=$zeroRc,positive_rc=$rc,production_sync_proven=0,release_HOLD=1"
-          } finally {
-            Remove-Item Env:GST_DEBUG,Env:GST_DEBUG_FILE,Env:GST_DEBUG_NO_COLOR -ErrorAction SilentlyContinue
-            Remove-Item -LiteralPath $debugFile -Force -ErrorAction SilentlyContinue
           }
+          Write-Output "C545D_RTCP_BOUNDARY_SUMMARY,cases=4,unexpected=$bad,production_sync_proven=0,release_HOLD=1"
+          if($bad){throw 'Boundary hypothesis not confirmed'}
