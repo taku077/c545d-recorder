@@ -192,7 +192,7 @@ jobs:
             }
           }
           Write-Host 'C545D_GIO_CLEAN_BUILD_PASS,combo=debugoptimized,optimization=2,debug=1,exports2047=1,host_untouched=1'
-      - name: Compare actual dual TCP RTSP composite recording and registry churn
+      - name: Diagnose each independent dual TCP recording arm including EOS
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
