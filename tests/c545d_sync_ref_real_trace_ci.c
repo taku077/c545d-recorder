@@ -106,6 +106,45 @@ typedef struct {
 } RefGroup;
 static RefGroup refs[24];
 static guint ref_count,ref_overflow;
+/* Independent identity observations. Fixed storage, no buffer references.
+ * Raw wall timestamps never printed: all valid references share one origin. */
+typedef struct {
+  guint stage,id,ssrc,seq,rtp,ntp_count,valid;
+  guint64 pts,reference;
+} RefIdentity;
+static RefIdentity identity_rows[2048];
+static guint identity_count,identity_dropped;
+static void identity_save(guint stage,guint id,guint ssrc,guint seq,guint rtp,GstBuffer *buf){
+  gpointer state=NULL;
+  GstMeta *meta;
+  guint n=0,valid=0;
+  guint64 ref=0;
+  while((meta=gst_buffer_iterate_meta_filtered(buf,&state,GST_REFERENCE_TIMESTAMP_META_API_TYPE))){
+    GstReferenceTimestampMeta *m=(GstReferenceTimestampMeta*)meta;
+    if(m->reference&&gst_caps_get_size(m->reference)==1&&
+       gst_structure_has_name(gst_caps_get_structure(m->reference,0),"timestamp/x-ntp")){
+      n++;ref=m->timestamp;valid=GST_CLOCK_TIME_IS_VALID(ref)?1:0;
+    }
+  }
+  g_mutex_lock(&clock_lock);
+  if(!clock_closed&&identity_count<G_N_ELEMENTS(identity_rows)){
+    RefIdentity *r=&identity_rows[identity_count++];
+    r->stage=stage;r->id=id;r->ssrc=ssrc;r->seq=seq;r->rtp=rtp;r->ntp_count=n;
+    r->valid=(n==1&&valid)?1:0;r->reference=r->valid?ref:0;r->pts=GST_BUFFER_PTS(buf);
+  }else identity_dropped++;
+  g_mutex_unlock(&clock_lock);
+}
+static void identity_flush(void){
+  guint64 origin=0;
+  for(guint i=0;i<identity_count;i++)if(identity_rows[i].valid){origin=identity_rows[i].reference;break;}
+  for(guint i=0;i<identity_count;i++){
+    const RefIdentity *r=&identity_rows[i];
+    g_print("C545D_REF_ID_ROW,stage=%u,id=%u,ssrc=%u,seq=%u,rtp=%u,pts=%llu,ntp_count=%u,valid=%u,relative_ns=%lld\n",
+      r->stage,r->id,r->ssrc,r->seq,r->rtp,(unsigned long long)r->pts,r->ntp_count,r->valid,
+      (long long)(r->valid?((gint64)r->reference-(gint64)origin):0));
+  }
+  g_print("C545D_REF_ID_FLUSH,rows=%u,dropped=%u\n",identity_count,identity_dropped);
+}
 static void ref_observe(guint stage,GstElement *e,GstBuffer *b){
   const gchar *name=GST_OBJECT_NAME(e);
   if(!safe_name(name))return;
@@ -167,6 +206,7 @@ static void clock_flush(GObject *self,GstClockTime ts,GstElement *e,GstStateChan
     }
     g_print("C545D_SR_CLOCK_FLUSH,rows=%u,dropped=%u,shutdown=1\n",clock_count,clock_dropped);
     ref_flush();
+    identity_flush();
     fflush(stdout);
   }
   g_mutex_unlock(&clock_lock);
@@ -227,7 +267,10 @@ static void packet_stage(SyncTrace *self,GstPad *pad,GstBuffer *buf,gboolean inp
     if(gst_rtp_buffer_map(buf,GST_MAP_READ,&r)){
       guint pt=gst_rtp_buffer_get_payload_type(&r);
       if(!input&&factory_is(e,"rtpjitterbuffer")){
-        if(pt==96&&gst_rtp_buffer_get_marker(&r))ref_observe(0,e,buf);
+        if(pt==96&&gst_rtp_buffer_get_marker(&r)){
+          ref_observe(0,e,buf);
+          identity_save(0,0,gst_rtp_buffer_get_ssrc(&r),gst_rtp_buffer_get_seq(&r),gst_rtp_buffer_get_timestamp(&r),buf);
+        }
         if(pt==8)ref_observe(1,e,buf);
       }
       if(gst_rtp_buffer_get_payload_type(&r)==96&&gst_rtp_buffer_get_marker(&r)&&g_atomic_int_add(&self->rtp_rows,1)<12000) {
@@ -318,6 +361,7 @@ static void observe(SyncTrace *self,guint64 clock_ts,GstPad *pad,GstBuffer *buf)
             if(bit==2||(b==0&&bit!=1)||(b==11&&bit!=0))valid=0;
             if(b>0&&b<11&&bit==1)id|=1u<<(b-1);
           }
+          if(valid)identity_save(1,id,0,0,0,buf);
           g_print("C545D_FRAME_RECEIVER,group=%s,id=%u,valid=%u,bright=%u,running_ns=%llu,pts_ns=%llu\n",
              name,id,valid,l,(unsigned long long)t,(unsigned long long)GST_BUFFER_PTS(buf));
         }

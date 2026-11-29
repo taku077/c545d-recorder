@@ -411,6 +411,9 @@ public static class C545DCompareIO {
   if($audioDepay.Count -ne 1 -or $audioGroups.Count -ne 1 -or $audioDepay[0].Groups[1].Value -cne $audioGroups[0].Groups[2].Value){$refComplete=$false}
   elseif($audioDepay.Count -eq 1){Write-Output $audioDepay[0].Value.Trim()}
   Write-Output "C545D_REF_REAL_STATUS,complete=$([int]$refComplete),groups=$($refGroups.Count),stage_counts=$($stageCounts -join ':'),qualification_not_implied=1"
+  $refIdRows=@(& python tests/check_c545d_video_reference_identity_ci.py $stage $svrOut $privateOut 2>&1)
+  $refIdRc=$LASTEXITCODE
+  $refIdRows|Where-Object {$_ -cmatch '^C545D_REF_ID_(TRACK,track=[01],joined=\d+,both=\d+,lost=\d+,gained=\d+,changed=\d+,propagation_peak_ns=\d+,ref_interval_peak_ns=\d+,pts_interval_peak_ns=\d+|PAIR,index=[012],valid=[01],source_ns=-?\d+,reference_ns=-?\d+,added_ns=-?\d+|PASS,tracks=2,qualification_not_implied=1|FAIL,reason=[a-z_]+)$'}|Write-Output
   $phase='AV_TRACE'
   $vr=@(& python tests/check_c545d_recorder_sync_trace_ci.py $stage $privateOut 2>&1)
   $vrc=$LASTEXITCODE
@@ -618,6 +621,7 @@ public static class C545DCompareIO {
   if($traceQualified -ne 1){throw 'SYNC_TRACE_COVERAGE'}
   if($clockRc -ne 0){throw 'SR_CLOCK_TRACE_COVERAGE'}
   if(!$refComplete){throw 'REF_META_COVERAGE'}
+  if($refIdRc -ne 0){throw 'REF_ID_COVERAGE'}
   $phase='PASS'
 } catch {
   $known=@('NOT_DISPOSABLE_WINDOWS_CI','UNSAFE_CI_TEMP','REFERENCE_NOT_PINNED',
@@ -625,7 +629,7 @@ public static class C545DCompareIO {
     'OUTPUT_MIRROR_REFUSED','RECORDER_MIRROR_NOT_EXACT','STAGED_EXE_CHANGED',
     'STAGED_GIO_CHANGED','DUMMY_SECRET_SETUP_FAILED','FINITE_RTSP_COMPILE_FAILED',
     'FINITE_RTSP_NOT_READY','RECORDER_LIVE_GATE_NOT_PASSED','MP4_TOO_SMALL',
-    'LIVE_MP4_DISCOVER_FAILED','LIVE_MP4_CAPS_INVALID','LIVE_MP4_DECODE_FAILED','LIVE_MP4_TOPOLOGY_COMPILE_FAILED','LIVE_MP4_TOPOLOGY_FAILED','LIVE_MP4_SOURCE_IDENTITY_FAILED','SYNC_SOURCE_COVERAGE','SYNC_DECODER_COMPILE','SYNC_DECODE_COVERAGE','SYNC_PROVISIONAL_THRESHOLD','SYNC_TRACE_BUILD','SR_CLOCK_TRACE_COVERAGE','REF_META_MIRROR','REF_META_COVERAGE','SYNC_TRACE_COVERAGE','SYNC_FRAME_TRACE_COVERAGE','SYNC_RTP_TRACE_COVERAGE',
+    'LIVE_MP4_DISCOVER_FAILED','LIVE_MP4_CAPS_INVALID','LIVE_MP4_DECODE_FAILED','LIVE_MP4_TOPOLOGY_COMPILE_FAILED','LIVE_MP4_TOPOLOGY_FAILED','LIVE_MP4_SOURCE_IDENTITY_FAILED','SYNC_SOURCE_COVERAGE','SYNC_DECODER_COMPILE','SYNC_DECODE_COVERAGE','SYNC_PROVISIONAL_THRESHOLD','SYNC_TRACE_BUILD','SR_CLOCK_TRACE_COVERAGE','REF_META_MIRROR','REF_META_COVERAGE','REF_ID_COVERAGE','SYNC_TRACE_COVERAGE','SYNC_FRAME_TRACE_COVERAGE','SYNC_RTP_TRACE_COVERAGE',
     'ORIGINAL_BYTES_CHANGED','EARLY_STOP_MARKER','Recording graph qualification mismatch','Negotiated codec mismatch','Recorder log bound','Unexpected AppInfo route scans','Recording child not qualified','Recorder exit timeout','STAGED_GLIB_CHANGED')
   $reason=if($_.Exception.Message -in $known){$_.Exception.Message}else{'BLOCKED'}
   # Numeric source line and bounded exception class only; no raw error text.

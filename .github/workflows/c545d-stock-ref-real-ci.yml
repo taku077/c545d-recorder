@@ -6,6 +6,7 @@ on:
       - '.github/workflows/c545d-stock-ref-real-ci.yml'
       - 'tests/Measure-C545DStockRefRealCI.ps1'
       - 'tests/c545d_sync_ref_real_trace_ci.c'
+      - 'tests/check_c545d_video_reference_identity_ci.py'
       - 'tests/check_c545d_frame_identity_trace_ci.py'
       - 'tests/check_c545d_jitter_stage_trace_ci.py'
       - 'tests/check_c545d_rtsp_sr_trace_ci.py'
@@ -32,6 +33,8 @@ jobs:
           }
           if(@($errors).Count){throw 'Reference census controller syntax'}
           Write-Output 'C545D_REF_AST_PASS'
+          python tests/check_c545d_video_reference_identity_ci.py --selftest
+          if($LASTEXITCODE -ne 0){throw 'Reference identity fixture failed'}
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
