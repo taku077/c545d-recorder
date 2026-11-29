@@ -1,3 +1,7 @@
+### UPDATE 2026-11-29 JST — **candidate natural VM transition source/fixture gate PASS; native build started**
+
+- [#46234846098](https://github.com/taku077/c545d-recorder/actions/runs/46234846098) exact ba14bcc9: fixture job141258500188 SUCCESS, actual C545D_CANDIDATE_TRANS_FIXTURE_PASS positive3 negative5, C545D_CANDIDATE_TRANS_SOURCE_PASS points9 trim0 addresses_logged0. Windows job141258538054 checkout/MSVC/source-PDB preflight SUCCESS; native build in progress. Fixture TRANS_PASS is synthetic, NOT actual native result. Next inspect exact job and actual 15 transition windows, retain evidence on failure, no duplicate build or host action. GIO HOLD.
+
 ### UPDATE 2026-11-29 JST — **reversed-order VM comparison SUCCESS; path candidate benefit reproduced, candidate-only natural transitions introduced**
 
 - Resumed exact PR62/main 25289cdf; auto-refresh #46180039317 SUCCESS. [#46179965165 SUCCESS](https://github.com/taku077/c545d-recorder/actions/runs/46179965165) exact b1e2f5b7 fixtures141087060137 and Windows141087111014 SUCCESS; source inventory4/4 PDB2 exports1899/2047, all four children exit0, env24 bad0, final same DLL hashes, exact258 registry scans/1 control, all cross0, graph count39 identical SHA256, all518 scans32 manifests success34 callbacks, candidate8288 native paths success0 fallback. Actual ROUTE_VM_COMPARE_PASS (not fixture). Candidate ran first, extra VM sampling; independent direct JS replay of 8344 rows,1036 resource/1036 VM/1028 CPU/44 heap points, exact endpoint arithmetic and block medians.
