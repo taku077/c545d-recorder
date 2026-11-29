@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import shutil
 import sys
 import tempfile
 
@@ -48,14 +49,17 @@ def diagnose(sdk,stage,media,role):
     counts={}
     with tempfile.TemporaryDirectory(prefix="fragment-diagnostic-",dir=stage) as tmp:
         scratch=Path(tmp)
+        # Use local ASCII relative names in gst-launch graph syntax.
+        # Windows backslashes in property values may be interpreted as escapes.
+        shutil.copyfile(media,scratch/"sample.mp4")
         for kind,chain,unit in (
             ("video",["h264parse","!","avdec_h264","!","videoconvert","!","videoscale","!",
                       "video/x-raw,format=RGB,width=16,height=4,pixel-aspect-ratio=1/1"],192),
             ("audio",["aacparse","!","avdec_aac","!","audioconvert","!","audioresample","!",
                       "audio/x-raw,format=S16LE,rate=48000,channels=1"],2)):
             dest=scratch/(kind+".raw")
-            rc,_=execute([gst,"-q","filesrc","location="+str(media),"!","qtdemux","name=d",
-                          "d."+kind+"_0","!","queue","!",*chain,"!","filesink","location="+str(dest)],scratch)
+            rc,_=execute([gst,"-q","filesrc","location=sample.mp4","!","qtdemux","name=d",
+                          "d."+kind+"_0","!","queue","!",*chain,"!","filesink","location="+dest.name],scratch)
             size=dest.stat().st_size if dest.exists() else 0
             aligned=int(size%unit==0)
             count=size//unit
