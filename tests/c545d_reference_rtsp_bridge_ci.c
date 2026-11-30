@@ -524,8 +524,8 @@ static gboolean run(const gchar *mp4_path){
     out=gst_parse_launch(
       "mp4mux name=mux ! filesink name=output sync=false "
       "compositor name=m sink_0::xpos=0 sink_1::xpos=1280 ! video/x-raw,format=I420,width=2560,height=720,framerate=15/1 ! queue max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! x264enc pass=qual quantizer=24 bitrate=15000 speed-preset=medium key-int-max=30 bframes=3 rc-lookahead=10 ! video/x-h264,profile=high ! h264parse ! queue max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! mux.video_0 "
-      "appsrc name=o0 format=time block=false max-buffers=8 max-bytes=0 max-time=0 caps=\"video/x-raw,format=I420,width=1280,height=720,framerate=15/1\" ! identity name=d0 ! videorate ! m.sink_0 "
-      "appsrc name=o1 format=time block=false max-buffers=8 max-bytes=0 max-time=0 caps=\"video/x-raw,format=I420,width=1280,height=720,framerate=15/1\" ! identity name=d1 ! videorate ! m.sink_1 "
+      "appsrc name=o0 format=time block=false max-buffers=8 max-bytes=0 max-time=0 caps=\"video/x-raw,format=I420,width=1280,height=720,framerate=15/1\" ! identity name=d0 ! videorate name=rate0 ! m.sink_0 "
+      "appsrc name=o1 format=time block=false max-buffers=8 max-bytes=0 max-time=0 caps=\"video/x-raw,format=I420,width=1280,height=720,framerate=15/1\" ! identity name=d1 ! videorate name=rate1 ! m.sink_1 "
       "appsrc name=o2 format=time block=false max-buffers=8 max-bytes=0 max-time=0 caps=\"audio/x-raw,format=S16LE,layout=interleaved,rate=8000,channels=1\" ! identity name=d2 ! audioresample ! audio/x-raw,rate=48000,channels=1 ! audioconvert ! avenc_aac bitrate=192000 aac-coder=twoloop ! aacparse ! queue max-size-buffers=0 max-size-bytes=0 max-size-time=8000000000 ! mux.audio_0",&err);
     if(!out||err){failed_stage=2;goto done;}
     GstElement *file=gst_bin_get_by_name(GST_BIN(out),"output");
@@ -610,7 +610,7 @@ static gboolean run(const gchar *mp4_path){
         if(audit_ntp(b,&meta)!=RT_OK){failed_stage=27;goto done;}
       }
       if(k<2){
-        VRefRow row={0};vref_read(b,&row);RefGroup group;
+        VRefRow row={0};vref_read(b,&row);RefGroup group={0};
         /* For a resolved AU the original two endpoints are still in RTP.
          * Use the saved conflict key, not the canonicalized single value. */
         const VRefRow *evidence=resolved?&conflict:&row;
@@ -685,7 +685,7 @@ static gboolean run(const gchar *mp4_path){
   }
   msg=gst_bus_timed_pop_filtered(ob,5*GST_SECOND,GST_MESSAGE_EOS|GST_MESSAGE_ERROR);
   if(!msg||GST_MESSAGE_TYPE(msg)!=GST_MESSAGE_EOS){failed_stage=17;goto done;}
-  for(guint k=0;k<3;k++)if(received[k]!=(k==2?550:330)||sent[k]!=received[k]||census[k].count!=sent[k]||census[k].invalid){failed_stage=18;failed_track=k;goto done;}
+  for(guint k=0;k<3;k++)if(received[k]!=(k==2?550u:330u)||sent[k]!=received[k]||census[k].count!=sent[k]||census[k].invalid){failed_stage=18;failed_track=k;goto done;}
   g_mutex_lock(&audio.lock);gboolean audio_complete=audio.n==550&&audio.used==550&&!audio.bad;g_mutex_unlock(&audio.lock);
   if(!audio_complete){failed_stage=21;goto done;}
   for(guint k=0;k<2;k++)for(guint j=0;j<4;j++){
@@ -699,6 +699,18 @@ static gboolean run(const gchar *mp4_path){
   g_mutex_unlock(&sr.lock);
   if(!sr_complete){failed_stage=26;goto done;}
   if(mp4_path){
+    /* Capture counters before NULL resets them. Never infer duplicated
+     * content from the counter alone: the decoder barcode is independent. */
+    const gchar *rate_names[]={"rate0","rate1"};
+    for(guint k=0;k<2;k++){
+      GstElement *rate=gst_bin_get_by_name(GST_BIN(out),rate_names[k]);
+      if(!rate){failed_stage=29;failed_track=k;goto done;}
+      guint64 input=0,output=0,duplicate=0,drop=0;
+      g_object_get(rate,"in",&input,"out",&output,"duplicate",&duplicate,"drop",&drop,NULL);
+      printf("C545D_RTSP_MP4_RATE,track=%u,in=%llu,out=%llu,duplicate=%llu,drop=%llu\n",k,
+        (unsigned long long)input,(unsigned long long)output,(unsigned long long)duplicate,(unsigned long long)drop);
+      gst_object_unref(rate);
+    }
     /* EOS above is mandatory before closing and decoding the completed file. */
     gst_element_set_state(out,GST_STATE_NULL);
     if(!mp4_roundtrip(mp4_path,census)){failed_stage=28;goto done;}
