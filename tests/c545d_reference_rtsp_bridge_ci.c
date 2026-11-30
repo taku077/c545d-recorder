@@ -448,12 +448,13 @@ static gboolean conflict_integration_selftest(void){
   return ok;
 }
 
-typedef struct {guint count,invalid;guint64 last;} Census;
+typedef struct {guint count,invalid;guint64 last,pts[550];} Census;
 typedef struct {guint64 peak,full_polls,wait_peak_ns;guint stalls;gint flow;} QueueAudit;
 static void sink_handoff(GstElement *e,GstBuffer *b,GstPad *pad,gpointer user){
   (void)e;(void)pad;Census *s=user;
   guint64 pts=GST_BUFFER_PTS(b);
   if(!GST_CLOCK_TIME_IS_VALID(pts)||(s->count&&pts<=s->last))s->invalid++;
+  if(s->count<G_N_ELEMENTS(s->pts))s->pts[s->count]=pts;else s->invalid++;
   s->last=pts;s->count++;
 }
 /* Single producer. Caller checks capacity before pulling or releasing a
@@ -691,6 +692,8 @@ done:
   g_mutex_clear(&audio.lock);
   printf("C545D_RTSP_CONFLICT_CENSUS,left=%u,right=%u\n",resolved_count[0],resolved_count[1]);
   for(guint k=0;k<3;k++){
+    for(guint i=0;i<MIN(census[k].count,(guint)G_N_ELEMENTS(census[k].pts));i++)
+      printf("C545D_TRUTH_OUTPUT,track=%u,index=%u,pts_ns=%llu\n",k,i,(unsigned long long)census[k].pts[i]);
     printf("C545D_RTSP_BRIDGE_TRACK,track=%u,received=%u,valid=%u,first_ref=%u,sent=%u,output=%u,invalid=%u,peak_held=%u\n",k,received[k],valid[k],first_ref[k],sent[k],census[k].count,census[k].invalid,peak[k]);
     printf("C545D_RTSP_BRIDGE_META,track=%u,duplicate_rows=%u,extra_copies=%u,max_count=%u\n",k,duplicate_rows[k],duplicate_extra[k],max_meta[k]);
     printf("C545D_RTSP_BRIDGE_PTS,track=%u,interval_peak_ns=%llu,nonincreasing=%u\n",k,(unsigned long long)pts_delta[k],pts_reverse[k]);

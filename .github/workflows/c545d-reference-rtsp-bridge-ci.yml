@@ -7,6 +7,9 @@ on:
       - 'tests/c545d_reference_rtsp_bridge_ci.c'
       - 'tests/c545d_ci_rtp_trace_server.c'
       - 'tests/c545d_sync_rtp_source_ci.h'
+      - 'tests/c545d_sync_rtp_truth_source_ci.h'
+      - 'tests/c545d_ci_rtp_truth_server.c'
+      - 'tests/check_c545d_rtsp_truth_ci.py'
       - 'tests/c545d_reference_retime_model_ci.h'
       - 'tests/c545d_reference_startup_ci.h'
       - 'tests/c545d_reference_normalize_ci.h'
@@ -51,11 +54,14 @@ jobs:
           & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_reference_rtsp_bridge_ci.c "/Fe:$exe" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstvideo-1.0.lib gstaudio-1.0.lib gstrtp-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
           if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $exe)){throw 'Calibration build'}
           $serverExe=Join-Path $root ('reference-bridge-server-'+[guid]::NewGuid().ToString('N')+'.exe')
-          & cl.exe /nologo /W4 /MD /O2 /TC /DC545D_CI_RTSP_SYNC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_ci_rtp_trace_server.c "/Fe:$serverExe" /link "/LIBPATH:$sdk/lib" gstrtspserver-1.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+          & cl.exe /nologo /W4 /MD /O2 /TC /DC545D_CI_RTSP_SYNC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_ci_rtp_truth_server.c "/Fe:$serverExe" /link "/LIBPATH:$sdk/lib" gstrtspserver-1.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
           if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $serverExe)){throw 'Server build'}
           if(@(Get-NetTCPConnection -LocalPort 554 -State Listen -ErrorAction SilentlyContinue).Count){throw 'Loopback port occupied'}
           $log=Join-Path $root ('bridge-server-'+[guid]::NewGuid().ToString('N')+'.log')
           $errLog=$log+'.err'
+          $receiverLog=$log+'.receiver'
+          $flush=$log+'.flush'
+          $env:C545D_CI_TRUTH_FLUSH_PATH=$flush
           $server=$null
           $inspect=$null
           try{
@@ -81,10 +87,23 @@ jobs:
             $errBytes=if(Test-Path -LiteralPath $errLog){(Get-Item -LiteralPath $errLog).Length}else{0}
             Write-Output "C545D_BRIDGE_READY,ready=$([int]$ready),alive=$alive,exit=$exitCode,elapsed_ms=$($timer.ElapsedMilliseconds),stdout_bytes=$outBytes,stderr_bytes=$errBytes"
             if(!$ready -or !$alive){throw 'Loopback fixture not ready'}
-            & $exe
-            if($LASTEXITCODE -ne 0){throw 'Reference RTSP bridge incomplete'}
+            & $exe | Tee-Object -FilePath $receiverLog
+            $bridgeRc=$LASTEXITCODE
+            [IO.File]::WriteAllText($flush,'CI_RECEIVER_EXITED')
+            $truthReady=$false
+            for($i=0;$i -lt 100;$i++){
+              if($server.HasExited){break}
+              try{if((Get-Content -LiteralPath $log -Raw).Contains('C545D_TRUTH_SOURCE_DONE,left=')){$truthReady=$true;break}}catch{}
+              Start-Sleep -Milliseconds 100
+            }
+            Write-Output "C545D_TRUTH_FLUSH,receiver_exit=$bridgeRc,ready=$([int]$truthReady)"
+            if(!$truthReady){throw 'Source truth flush incomplete'}
+            if($bridgeRc -ne 0){throw 'Reference RTSP bridge incomplete'}
+            & python tests/check_c545d_rtsp_truth_ci.py $log $receiverLog
+            if($LASTEXITCODE -ne 0){throw 'Source truth comparison incomplete'}
           }finally{
             if($server){if(!$server.HasExited){$server.Kill();[void]$server.WaitForExit(5000)};$server.Dispose()}
             if($inspect){if(!$inspect.HasExited){$inspect.Kill();[void]$inspect.WaitForExit(5000)};$inspect.Dispose()}
-            Remove-Item -LiteralPath $log,$errLog,($log+'.inspect'),($log+'.inspect.err'),$serverExe,$exe -Force -ErrorAction SilentlyContinue
+            Remove-Item Env:C545D_CI_TRUTH_FLUSH_PATH -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $log,$errLog,$receiverLog,$flush,($log+'.inspect'),($log+'.inspect.err'),$serverExe,$exe -Force -ErrorAction SilentlyContinue
           }
