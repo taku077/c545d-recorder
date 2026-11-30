@@ -8,6 +8,7 @@
 #define REF0 (100*GST_SECOND)
 typedef struct { gint entered,release,seen,bad; guint track; } Audit;
 static guint64 offset(guint k){return k*5*GST_MSECOND;}
+static guint64 receiver_bias(guint k){return k*17*GST_MSECOND;}
 static GstPadProbeReturn observe(GstPad *pad,GstPadProbeInfo *info,gpointer data){
   Audit *a=data;GstBuffer *b=GST_PAD_PROBE_INFO_BUFFER(info);
   gint seq=g_atomic_int_add(&a->seen,1);
@@ -28,7 +29,7 @@ static GstPadProbeReturn observe(GstPad *pad,GstPadProbeInfo *info,gpointer data
 static GstBuffer *input(guint k,guint seq,GstCaps *caps){
   GstBuffer *b=gst_buffer_new_allocate(NULL,128,NULL);
   if(!b)return NULL;
-  GST_BUFFER_PTS(b)=3*GST_SECOND+offset(k)+(guint64)seq*STEP;
+  GST_BUFFER_PTS(b)=3*GST_SECOND+offset(k)+receiver_bias(k)+(guint64)seq*STEP;
   GST_BUFFER_DTS(b)=GST_BUFFER_PTS(b);GST_BUFFER_DURATION(b)=STEP;
   guint64 ref=REF0+offset(k)+(guint64)seq*STEP;
   if(!gst_buffer_add_reference_timestamp_meta(b,caps,ref,GST_CLOCK_TIME_NONE)||
@@ -59,7 +60,7 @@ static gboolean attempt(RtClock *clock,guint k,guint64 gen,const GstSegment *seg
   C545dRtAdmission result=c545d_retime_admit(clock,k,gen,seg,b,origin,s,3,384,&reason,&flow);
   return result==expected&&reason==expected_reason&&GST_BUFFER_PTS(b)==pts&&GST_BUFFER_DTS(b)==dts&&
     audit_ntp(b,&ntp)==RT_OK&&ntp.count==2&&
-    (result==C545D_RT_PUSHED?(flow==GST_FLOW_OK&&clock->last_run[k]==pts-GST_SECOND):same_clock(clock,&prior));
+    (result==C545D_RT_PUSHED?(flow==GST_FLOW_OK&&clock->last_run[k]==pts-GST_SECOND-receiver_bias(k)):same_clock(clock,&prior));
 }
 static gboolean run(RtClock *clock,guint k){
   Audit a={0};a.track=k;
@@ -110,7 +111,7 @@ int main(void){
      g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted"))return 2;
   gst_init(NULL,NULL);
   RtClock clock={0};guint64 refs[3],runs[3];
-  for(guint k=0;k<3;k++){refs[k]=REF0+offset(k);runs[k]=ORIGIN+offset(k);}
+  for(guint k=0;k<3;k++){refs[k]=REF0+offset(k);runs[k]=ORIGIN+offset(k)+receiver_bias(k);}
   gboolean ok=rt_begin(&clock,1,refs,runs,FALSE)==RT_DOMAIN&&!clock.ready&&
     rt_begin(&clock,1,refs,runs,TRUE)==RT_OK;
   for(guint k=0;k<3&&ok;k++)ok=run(&clock,k);
