@@ -11,7 +11,7 @@
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | pending | [#46414220332](https://github.com/taku077/c545d-recorder/actions/runs/46414220332) |
+| C545D active development handoff auto-refresh | in_progress | [#46414220332](https://github.com/taku077/c545d-recorder/actions/runs/46414220332) |
 | C545D repeated corrected RTSP heap and virtual memory census | in_progress | [#46414217256](https://github.com/taku077/c545d-recorder/actions/runs/46414217256) |
 
 ## Current development findings from the active PR
