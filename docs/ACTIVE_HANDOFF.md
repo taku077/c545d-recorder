@@ -3,16 +3,15 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `9ef873edf3b7e0a5edbddc76836ddf0544e142e9`
-- **PR updated at (UTC):** `2026-11-30T16:15:34Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/9ef873edf3b7e0a5edbddc76836ddf0544e142e9/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `d0ad241547024e71aee43b01fabacb9eb43dfbfd`
+- **PR updated at (UTC):** `2026-11-30T16:16:01Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/d0ad241547024e71aee43b01fabacb9eb43dfbfd/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46459801157](https://github.com/taku077/c545d-recorder/actions/runs/46459801157) |
-| C545D native worker actual loopback RTSP input observation (CI ONLY) | in_progress | [#46459793274](https://github.com/taku077/c545d-recorder/actions/runs/46459793274) |
+| C545D active development handoff auto-refresh | in_progress | [#46459899631](https://github.com/taku077/c545d-recorder/actions/runs/46459899631) |
 
 ## Current development findings from the active PR
 
