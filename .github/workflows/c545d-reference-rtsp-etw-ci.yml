@@ -83,6 +83,7 @@ jobs:
           New-Item -ItemType Directory -Path $private|Out-Null
           $etl=Join-Path $private 'heap.etl'
           $raw=Join-Path $private 'tool.txt'
+          $env:C545D_ETW_PRIVATE=$private
           $env:C545D_ETW_PRE=Join-Path $private 'pre.signal'
           $env:C545D_ETW_GO=Join-Path $private 'go.signal'
           $env:C545D_ETW_POST=Join-Path $private 'post.signal'
@@ -191,7 +192,7 @@ jobs:
           }finally{
             if($heapOn){& $xperf -stop HeapSession *> $raw}
             if($kernelOn){& $xperf -stop *> $raw}
-            Remove-Item Env:C545D_ETW_PRE,Env:C545D_ETW_GO,Env:C545D_ETW_POST,Env:C545D_ETW_ACK -ErrorAction SilentlyContinue
+            Remove-Item Env:C545D_ETW_PRIVATE,Env:C545D_ETW_PRE,Env:C545D_ETW_GO,Env:C545D_ETW_POST,Env:C545D_ETW_ACK -ErrorAction SilentlyContinue
             Remove-Item -LiteralPath $private -Recurse -Force -ErrorAction SilentlyContinue
             foreach($proc in @($receiver,$server,$inspect)){
               if($proc){if(!$proc.HasExited){$proc.Kill();[void]$proc.WaitForExit(5000)};$proc.Dispose()}
