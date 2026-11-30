@@ -98,34 +98,16 @@ jobs:
             $decodeRc=$LASTEXITCODE
             $marks
             if($decodeRc -ne 0){throw 'CONTENT_MARKER_MISSING'}
-            $sourceMarks=@(Get-Content -LiteralPath $log|Where-Object {$_ -cmatch '^C545D_TRUTH_CONTENT_MARKER,track=[012],index=0,ordinal=\d+,offset_ns=\d+
-          }finally{
-            if($server){if(!$server.HasExited){$server.Kill();if(!$server.WaitForExit(5000)){throw 'SERVER_CLEANUP'}};$server.Dispose()}
-            if($dir -and (Test-Path -LiteralPath $dir)){Remove-Item -LiteralPath $dir -Recurse -Force}
-            Remove-Item -LiteralPath $log,"$log.err" -Force -ErrorAction SilentlyContinue
-          }
-})
+            $sourceMarks=@(Get-Content -LiteralPath $log|Where-Object {$_ -cmatch '^C545D_TRUTH_CONTENT_MARKER,track=[012],index=0,ordinal=\d+,offset_ns=\d+$'})
             $sourceMarks
             $srcPts=@{};$dstPts=@{}
             foreach($k in @(0,1,2)){
               $a=@($sourceMarks|Where-Object {$_.StartsWith("C545D_TRUTH_CONTENT_MARKER,track=$k,")})
               $b=@($marks|Where-Object {$_.StartsWith("C545D_NATIVE_DECODE_MARK,track=$k,")})
               if($a.Count -ne 1 -or $b.Count -ne 1){throw 'CONTENT_COVERAGE'}
-              if($a[0] -cnotmatch '^C545D_TRUTH_CONTENT_MARKER,track=\d+,index=0,ordinal=(\d+),offset_ns=(\d+)
-          }finally{
-            if($server){if(!$server.HasExited){$server.Kill();if(!$server.WaitForExit(5000)){throw 'SERVER_CLEANUP'}};$server.Dispose()}
-            if($dir -and (Test-Path -LiteralPath $dir)){Remove-Item -LiteralPath $dir -Recurse -Force}
-            Remove-Item -LiteralPath $log,"$log.err" -Force -ErrorAction SilentlyContinue
-          }
-){throw 'SOURCE_MARK'}
+              if($a[0] -cnotmatch '^C545D_TRUTH_CONTENT_MARKER,track=\d+,index=0,ordinal=(\d+),offset_ns=(\d+)$'){throw 'SOURCE_MARK'}
               $ordinal=[long]$Matches[1];$srcPts[$k]=[long]$Matches[2]
-              if($b[0] -cnotmatch '^C545D_NATIVE_DECODE_MARK,track=\d+,found=1,ordinal=(\d+),pts_ns=(\d+),buffers=([1-9]\d*)
-          }finally{
-            if($server){if(!$server.HasExited){$server.Kill();if(!$server.WaitForExit(5000)){throw 'SERVER_CLEANUP'}};$server.Dispose()}
-            if($dir -and (Test-Path -LiteralPath $dir)){Remove-Item -LiteralPath $dir -Recurse -Force}
-            Remove-Item -LiteralPath $log,"$log.err" -Force -ErrorAction SilentlyContinue
-          }
-){throw 'DECODE_MARK'}
+              if($b[0] -cnotmatch '^C545D_NATIVE_DECODE_MARK,track=\d+,found=1,ordinal=(\d+),pts_ns=(\d+),buffers=([1-9]\d*)$'){throw 'DECODE_MARK'}
               $decodedOrdinal=[long]$Matches[1];$dstPts[$k]=[long]$Matches[2]
               if($k -lt 2 -and ($decodedOrdinal -lt $ordinal -or $decodedOrdinal -gt $ordinal+1)){throw 'VIDEO_MARKER_ID'}
               if($k -eq 2 -and $decodedOrdinal -ne 4294967295){throw 'AUDIO_MARKER_ID'}
