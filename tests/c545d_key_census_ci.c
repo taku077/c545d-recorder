@@ -50,6 +50,15 @@ static int capture(HANDLE process,HANDLE known,ULONG key_type,Census *out){
 done:
   VirtualFree(p,0,MEM_RELEASE);return good;
 }
+/* Query-only handles, never all-access, for the prospective observer path.
+ * Reject stale process identity before collecting any type counts. */
+static int capture_identity(HANDLE process,DWORD pid,FILETIME expected,ULONG key_type,Census *out){
+  FILETIME created,exited,kernel,user;
+  ZeroMemory(out,sizeof(*out));
+  if(GetProcessId(process)!=pid||!GetProcessTimes(process,&created,&exited,&kernel,&user)||
+     CompareFileTime(&created,&expected)!=0)return 0;
+  return capture(process,NULL,key_type,out);
+}
 static int hosted(void){
   wchar_t a[32],b[32],c[32];
   return GetEnvironmentVariableW(L"GITHUB_ACTIONS",a,32)&&!wcscmp(a,L"true")&&
@@ -89,6 +98,9 @@ int wmain(int argc,wchar_t **argv){
   SECURITY_ATTRIBUTES sa={sizeof(sa),NULL,TRUE};
   HANDLE ev[6]={0};PROCESS_INFORMATION pi={0};STARTUPINFOW si={0};si.cb=sizeof(si);
   wchar_t exe[32768],cmd[32768];DWORD exit_code=3;int ok=0,stage=1;
+  HANDLE read_query=NULL,limited=NULL;
+  FILETIME created,exited,kernel,user,wrong;
+  Census low={0},stale={0};int limited_ok=0,stale_rejected=0;
   DWORD len=GetModuleFileNameW(NULL,exe,32768);
   if(!len||len>=32000)goto done;
   for(int i=0;i<6;i++)if(!(ev[i]=CreateEventW(&sa,TRUE,FALSE,NULL)))goto done;
@@ -98,11 +110,21 @@ int wmain(int argc,wchar_t **argv){
     (unsigned long long)(uintptr_t)ev[4],(unsigned long long)(uintptr_t)ev[5])<0)goto done;
   if(!CreateProcessW(exe,cmd,NULL,NULL,TRUE,CREATE_NO_WINDOW,NULL,NULL,&si,&pi))goto done;
   stage=2;
-  if(WaitForSingleObject(ev[0],10000)!=WAIT_OBJECT_0||!capture(pi.hProcess,NULL,cal.type,&base))goto done;
+  if(WaitForSingleObject(ev[0],10000)!=WAIT_OBJECT_0||
+     !GetProcessTimes(pi.hProcess,&created,&exited,&kernel,&user))goto done;
+  read_query=OpenProcess(PROCESS_QUERY_INFORMATION,FALSE,pi.dwProcessId);
+  limited=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pi.dwProcessId);
+  if(!read_query||!capture_identity(read_query,pi.dwProcessId,created,cal.type,&base))goto done;
+  wrong=created;wrong.dwLowDateTime^=1;
+  stale_rejected=!capture_identity(read_query,pi.dwProcessId,wrong,cal.type,&stale)&&
+                 stale.total==0&&stale.keys==0;
+  if(!stale_rejected)goto done;
+  limited_ok=limited&&capture_identity(limited,pi.dwProcessId,created,cal.type,&low)&&
+             low.total==base.total&&low.keys==base.keys;
   stage=3;
-  if(!SetEvent(ev[1])||WaitForSingleObject(ev[2],10000)!=WAIT_OBJECT_0||!capture(pi.hProcess,NULL,cal.type,&held))goto done;
+  if(!SetEvent(ev[1])||WaitForSingleObject(ev[2],10000)!=WAIT_OBJECT_0||!capture_identity(read_query,pi.dwProcessId,created,cal.type,&held))goto done;
   stage=4;
-  if(!SetEvent(ev[3])||WaitForSingleObject(ev[4],10000)!=WAIT_OBJECT_0||!capture(pi.hProcess,NULL,cal.type,&released))goto done;
+  if(!SetEvent(ev[3])||WaitForSingleObject(ev[4],10000)!=WAIT_OBJECT_0||!capture_identity(read_query,pi.dwProcessId,created,cal.type,&released))goto done;
   stage=5;
   if(held.keys!=base.keys+NKEYS||held.total!=base.total+NKEYS||
      released.keys!=base.keys||released.total!=base.total)goto done;
@@ -110,6 +132,8 @@ int wmain(int argc,wchar_t **argv){
      !GetExitCodeProcess(pi.hProcess,&exit_code)||exit_code)goto done;
   ok=1;stage=0;
 done:
+  if(limited)CloseHandle(limited);
+  if(read_query)CloseHandle(read_query);
   if(pi.hProcess){
     /* Only disposable child created above, never a recorder. */
     if(WaitForSingleObject(pi.hProcess,0)==WAIT_TIMEOUT){TerminateProcess(pi.hProcess,3);WaitForSingleObject(pi.hProcess,5000);}
@@ -117,6 +141,8 @@ done:
   }
   if(pi.hThread)CloseHandle(pi.hThread);
   for(int i=0;i<6;i++)if(ev[i])CloseHandle(ev[i]);
+  printf("C545D_KEY_CENSUS_ACCESS,query_only_complete=%d,limited_baseline_match=%d,stale_start_rejected=%d,host_qualified=0\n",
+    ok,limited_ok,stale_rejected);
   printf("C545D_KEY_CENSUS_CAPABILITY,complete=%d,stage=%d,base_total=%lu,held_total=%lu,released_total=%lu,base_keys=%lu,held_keys=%lu,released_keys=%lu,expected_delta=%d,host_qualified=0\n",
     ok,stage,(unsigned long)base.total,(unsigned long)held.total,(unsigned long)released.total,
     (unsigned long)base.keys,(unsigned long)held.keys,(unsigned long)released.keys,NKEYS);
