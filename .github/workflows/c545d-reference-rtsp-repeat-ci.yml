@@ -118,6 +118,31 @@ jobs:
             & python tests/check_c545d_reconnect_resources_ci.py $receiverLog
             if($LASTEXITCODE -ne 0){throw 'Repeated lifecycle evidence incomplete'}
             Write-Output 'C545D_REPEAT_RESULT,complete=1,fault_epochs=5,full_epochs=1,same_receiver=1,production_qualification_implied=0'
+          }catch{
+            # Preserve only bounded, numeric failure markers before cleanup.
+            # No receiver stderr, paths, arbitrary messages or packet logs.
+            $markers='^C545D_(RECONNECT_(PARTIAL_EOS|PARTIAL_DECODE|FAULT_RESULT|EPOCH_CLEANUP|EPOCH_BEGIN|ARMED)|RTSP_MP4_(FILE|VIDEO_CAPS_REJECT|VIDEO_REJECT|VIDEO_REJECT_PIXEL|ID_REJECT|AUDIO_REJECT|DRAIN_TIMEOUT|DECODE_DRAIN|TIMING|REJECT_SUMMARY|CHECKER_CENSUS|RESULT)|RTSP_BRIDGE_(TRACK|RESULT)|LIFECYCLE_RESULT),[a-z0-9_=-]+(?:,[a-z0-9_=-]+)*
+              if($proc){if(!$proc.HasExited){$proc.Kill();[void]$proc.WaitForExit(5000)};$proc.Dispose()}
+            }
+            if(Test-Path -LiteralPath $receiverLog){Get-Content -LiteralPath $receiverLog -Tail 30}
+            Remove-Item Env:C545D_CI_RECONNECT_READY,Env:C545D_CI_RECONNECT_PARTIAL,Env:C545D_CI_RECONNECT_REPEAT,Env:C545D_CI_TRUTH_FLUSH_PATH,Env:C545D_CI_RTSP_MP4 -ErrorAction SilentlyContinue
+            foreach($suffix in @('.ready','.flush','.receiver','.receiver.err','.epoch6','.inspect','.inspect.err')){
+              Remove-Item -LiteralPath ($log+$suffix) -Force -ErrorAction SilentlyContinue
+            }
+            for($g=1;$g -le 6;$g++){
+              Remove-Item -LiteralPath "$log.server.$g","$log.err.$g","$ready.$g" -Force -ErrorAction SilentlyContinue
+            }
+            Remove-Item -LiteralPath $serverExe,$exe -Force -ErrorAction SilentlyContinue
+          }
+
+            if(Test-Path -LiteralPath $receiverLog){
+              Get-Content -LiteralPath $receiverLog -ErrorAction SilentlyContinue |
+                Where-Object { $_ -cmatch $markers } | Select-Object -Last 160 |
+                ForEach-Object {Write-Output ('C545D_FAILURE_EVIDENCE '+$_)}
+            }
+            if($receiver -and $receiver.HasExited){Write-Output "C545D_FAILURE_RECEIVER,exited=1,exit_code=$($receiver.ExitCode)"}
+            elseif($receiver){Write-Output 'C545D_FAILURE_RECEIVER,exited=0'}
+            throw
           }finally{
             foreach($proc in @($receiver,$server,$inspect)){
               if($proc){if(!$proc.HasExited){$proc.Kill();[void]$proc.WaitForExit(5000)};$proc.Dispose()}
