@@ -618,6 +618,78 @@ static gboolean tracer_positive_control(void){
   printf("C545D_TRACER_CONTROL_NATIVE,complete=%d\n",ok);fflush(stdout);
   return ok;
 }
+/* Separate hosted diagnostic; reuse the established HeapWalk semantics.
+ * Fixed arrays, no allocation or logging under heap lock, never compact.
+ * Region commit is OPTIONAL and excludes some large-block regions.
+ * VirtualQuery totals describe address-space pages, not ownership of BUSY
+ * blocks or an exact decomposition of PrivateUsage. */
+static gboolean heap_snapshot(guint64 generation,const gchar *phase){
+  if(g_strcmp0(g_getenv("C545D_CI_RECONNECT_HEAP"),"1"))return TRUE;
+#ifdef _WIN32
+  HANDLE heaps[256],after[256];
+  DWORD n=GetProcessHeaps(G_N_ELEMENTS(heaps),heaps),errors=0,unknown=0,regions=0;
+  guint64 busy=0,blocks=0,overhead=0,region_commit=0,free_bytes=0,entries=0;
+  guint64 bins[6]={0},bin_bytes[6]={0};
+  guint64 begin=gst_util_get_timestamp();
+  if(!n||n>G_N_ELEMENTS(heaps))return FALSE;
+  for(DWORD i=0;i<n;i++){
+    PROCESS_HEAP_ENTRY e={0};
+    if(!HeapLock(heaps[i])){errors++;continue;}
+    for(;;){
+      if(!HeapWalk(heaps[i],&e)){
+        if(GetLastError()!=ERROR_NO_MORE_ITEMS)errors++;
+        break;
+      }
+      if(++entries>2000000){errors++;break;}
+      if(e.wFlags&PROCESS_HEAP_REGION){
+        regions++;
+        if(e.Region.dwCommittedSize)region_commit+=e.Region.dwCommittedSize;else unknown++;
+      }else if(e.wFlags&PROCESS_HEAP_ENTRY_BUSY){
+        guint64 size=e.cbData;
+        guint k=size<=64?0:size<=256?1:size<=1024?2:size<=4096?3:size<=65536?4:5;
+        busy+=size;blocks++;overhead+=e.cbOverhead;bins[k]++;bin_bytes[k]+=size;
+      }else if(!(e.wFlags&PROCESS_HEAP_UNCOMMITTED_RANGE))free_bytes+=e.cbData;
+    }
+    if(!HeapUnlock(heaps[i]))errors++;
+    if(entries>2000000)break;
+  }
+  DWORD n2=GetProcessHeaps(G_N_ELEMENTS(after),after);
+  gboolean stable=n2==n;
+  if(stable)for(DWORD i=0;i<n;i++){
+    gboolean found=FALSE;
+    for(DWORD j=0;j<n2;j++)if(heaps[i]==after[j])found=TRUE;
+    if(!found)stable=FALSE;
+  }
+  SYSTEM_INFO si;GetSystemInfo(&si);
+  guintptr pos=(guintptr)si.lpMinimumApplicationAddress,limit=(guintptr)si.lpMaximumApplicationAddress;
+  guint64 private_commit=0,private_reserve=0,mapped_commit=0,image_commit=0,other_commit=0;
+  guint vm_rows=0,vm_errors=0;
+  while(pos<=limit){
+    MEMORY_BASIC_INFORMATION m;
+    if(++vm_rows>200000||!VirtualQuery((LPCVOID)pos,&m,sizeof(m))){vm_errors++;break;}
+    guintptr base=(guintptr)m.BaseAddress;
+    if(!m.RegionSize||m.RegionSize>G_MAXSIZE-base||base+m.RegionSize<=pos){vm_errors++;break;}
+    if(m.State==MEM_COMMIT){
+      if(m.Type==MEM_PRIVATE)private_commit+=m.RegionSize;
+      else if(m.Type==MEM_MAPPED)mapped_commit+=m.RegionSize;
+      else if(m.Type==MEM_IMAGE)image_commit+=m.RegionSize;
+      else other_commit+=m.RegionSize;
+    }else if(m.State==MEM_RESERVE&&m.Type==MEM_PRIVATE)private_reserve+=m.RegionSize;
+    pos=base+m.RegionSize;
+  }
+  printf("C545D_HEAP_SNAPSHOT,generation=%llu,phase=%s,heaps=%lu,stable=%d,errors=%lu,entries=%llu,busy_blocks=%llu,busy_bytes=%llu,busy_overhead=%llu,free_bytes=%llu,regions=%u,unknown_regions=%u,reported_region_commit=%llu,private_commit=%llu,private_reserve=%llu,mapped_commit=%llu,image_commit=%llu,other_commit=%llu,vm_errors=%u,elapsed_ns=%llu\n",
+    (unsigned long long)generation,phase,(unsigned long)n,stable,(unsigned long)errors,(unsigned long long)entries,
+    (unsigned long long)blocks,(unsigned long long)busy,(unsigned long long)overhead,(unsigned long long)free_bytes,
+    regions,unknown,(unsigned long long)region_commit,(unsigned long long)private_commit,(unsigned long long)private_reserve,
+    (unsigned long long)mapped_commit,(unsigned long long)image_commit,(unsigned long long)other_commit,vm_errors,
+    (unsigned long long)(gst_util_get_timestamp()-begin));
+  for(guint k=0;k<6;k++)printf("C545D_HEAP_BIN,generation=%llu,phase=%s,bin=%u,blocks=%llu,bytes=%llu\n",
+    (unsigned long long)generation,phase,k,(unsigned long long)bins[k],(unsigned long long)bin_bytes[k]);
+  return !errors&&stable&&!vm_errors;
+#else
+  (void)generation;(void)phase;return FALSE;
+#endif
+}
 static gboolean resource_sample(guint64 generation,const gchar *phase){
 #ifdef _WIN32
   HANDLE proc=GetCurrentProcess();PROCESS_MEMORY_COUNTERS_EX m={0};
@@ -646,6 +718,7 @@ static gboolean run(const gchar *mp4_path,gboolean split_mode,guint64 generation
   LifeAudit life={0};
   if(lifecycle){life_valid=resource_sample(generation,"before");
     if(!tracer_snapshot(generation,"before"))life_valid=FALSE;
+    if(!heap_snapshot(generation,"before"))life_valid=FALSE;
   }
   gboolean ok=FALSE,active=FALSE;GError *err=NULL;
   GstElement *in=NULL,*out=NULL,*sink[3]={NULL},*src[3]={NULL},*dst[3]={NULL};
@@ -977,6 +1050,7 @@ done:
     guint remaining=life_alive(&life,TRUE,generation);
     if(!resource_sample(generation,"settle_2s"))life_valid=FALSE;
     if(!tracer_snapshot(generation,"settle_2s"))life_valid=FALSE;
+    if(!heap_snapshot(generation,"settle_2s"))life_valid=FALSE;
     life_valid=life_valid&&life.n==15&&remaining==0;
     printf("C545D_LIFECYCLE_RESULT,generation=%llu,complete=%d,watched=%u,immediate_alive=%u,remaining=%u,production_qualification_implied=0\n",
       (unsigned long long)generation,life_valid,life.n,immediate,remaining);
