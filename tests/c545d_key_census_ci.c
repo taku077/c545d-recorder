@@ -145,9 +145,9 @@ done:
   for(int i=0;i<NKEYS;i++)if(keys[i])RegCloseKey(keys[i]);
   return ok?0:3;
 }
-/* Hosted-only helper contract test. No inherited handles, no production
- * invocation, no arbitrary process termination. Exit code verifies the
- * fixture's known census; this is not yet the observer result protocol. */
+/* Hosted-only helper test. Only the allowlisted pipe writer is inherited.
+ * Worker receives identity, not expected counts; parent verifies fixture truth.
+ * No production invocation or arbitrary process termination. */
 /* Fixed-size versioned numeric wire format; unavailable never means zero keys.
  * All values checked against the caller's expected process identity. */
 typedef struct {
@@ -175,14 +175,28 @@ static int wire_selftest(void){
   bad.total=bad.keys=0;
   return wire_valid(&bad,789,t,4,sizeof(bad));
 }
+static int parse_number(const wchar_t *s,unsigned long long max,unsigned long long *v){
+  unsigned long long n=0;
+  if(!s||!*s)return 0;
+  for(;*s;s++){
+    if(*s<L'0'||*s>L'9')return 0;
+    unsigned d=(unsigned)(*s-L'0');
+    if(d>max||n>(max-d)/10)return 0;
+    n=n*10+d;
+  }
+  *v=n;return 1;
+}
 static int helper(wchar_t **argv){
-  DWORD pid=(DWORD)_wcstoui64(argv[2],NULL,10);
-  FILETIME expected;
-  expected.dwLowDateTime=(DWORD)_wcstoui64(argv[3],NULL,10);
-  expected.dwHighDateTime=(DWORD)_wcstoui64(argv[4],NULL,10);
-  DWORD total=(DWORD)_wcstoui64(argv[5],NULL,10),keys=(DWORD)_wcstoui64(argv[6],NULL,10);
-  int hang=!wcscmp(argv[7],L"hang");
-  if(!hang&&wcscmp(argv[7],L"normal"))return 3;
+  unsigned long long pid64=0,lo=0,hi=0,out64=0;
+  if(!parse_number(argv[2],UINT32_MAX,&pid64)||!pid64||
+     !parse_number(argv[3],UINT32_MAX,&lo)||!parse_number(argv[4],UINT32_MAX,&hi)||
+     !parse_number(argv[6],UINTPTR_MAX,&out64)||!out64)return 3;
+  DWORD pid=(DWORD)pid64;
+  FILETIME expected={(DWORD)lo,(DWORD)hi};
+  int hang=!wcscmp(argv[5],L"hang");
+  if(!hang&&wcscmp(argv[5],L"normal"))return 3;
+  HANDLE output=(HANDLE)(uintptr_t)out64;
+  if(GetFileType(output)!=FILE_TYPE_PIPE)return 3;
   query=(QUERY)GetProcAddress(GetModuleHandleW(L"ntdll.dll"),"NtQueryInformationProcess");
   HKEY key=NULL; Census cal={0},result={0};RetryInfo info={0};
   if(!query||RegOpenKeyExW(HKEY_CURRENT_USER,L"Software",0,KEY_READ,&key)!=ERROR_SUCCESS)return 3;
@@ -192,8 +206,7 @@ static int helper(wchar_t **argv){
   if(!target)return 3;
   int good=capture_bounded(target,pid,expected,cal.type,&result,&info);
   CloseHandle(target);
-  if(good&&(result.total!=total||result.keys!=keys))return 3;
-  HANDLE output=(HANDLE)(uintptr_t)_wcstoui64(argv[8],NULL,10);
+  /* Counts are discovered, never supplied by caller. */
   HelperResult r={1,pid,expected.dwLowDateTime,expected.dwHighDateTime,good?1u:0u,
     good?result.total:0,good?result.keys:0,info.attempts,info.elapsed_us};
   DWORD written=0;
@@ -218,9 +231,9 @@ static int helper_case(const wchar_t *exe,DWORD pid,FILETIME created,Census know
   if(!si.lpAttributeList||!InitializeProcThreadAttributeList(si.lpAttributeList,1,0,&attr_size))goto finish;
   initialized=1;
   if(!UpdateProcThreadAttribute(si.lpAttributeList,0,PROC_THREAD_ATTRIBUTE_HANDLE_LIST,&output,sizeof(output),NULL,NULL))goto finish;
-  if(swprintf_s(cmd,32768,L"\"%s\" --helper %lu %lu %lu %lu %lu %s %llu",exe,
+  if(swprintf_s(cmd,32768,L"\"%s\" --helper %lu %lu %lu %s %llu",exe,
       (unsigned long)pid,(unsigned long)created.dwLowDateTime,(unsigned long)created.dwHighDateTime,
-      (unsigned long)known.total,(unsigned long)known.keys,mode==2?L"hang":L"normal",
+      mode==2?L"hang":L"normal",
       (unsigned long long)(uintptr_t)output)<0)goto finish;
   if(!CreateProcessW(exe,cmd,NULL,NULL,TRUE,CREATE_NO_WINDOW|EXTENDED_STARTUPINFO_PRESENT,NULL,NULL,&si.StartupInfo,&p))goto finish;
   CloseHandle(output);output=NULL;
@@ -252,8 +265,14 @@ finish:
 int wmain(int argc,wchar_t **argv){
   if(!hosted())return 2;
   if(argc==10&&!wcscmp(argv[1],L"--child"))return child(argv);
-  if(argc==9&&!wcscmp(argv[1],L"--helper"))return helper(argv);
+  if(argc==7&&!wcscmp(argv[1],L"--helper"))return helper(argv);
   if(argc!=1)return 2;
+  unsigned long long number=0;
+  if(!parse_number(L"4294967295",UINT32_MAX,&number)||number!=UINT32_MAX||
+     parse_number(L"4294967296",UINT32_MAX,&number)||parse_number(L"-1",UINT32_MAX,&number)||
+     parse_number(L"1x",UINT32_MAX,&number)||parse_number(L"",UINT32_MAX,&number)||
+     parse_number(L" 1",UINT32_MAX,&number)||parse_number(L"18446744073709551616",UINT64_MAX,&number))return 3;
+  puts("C545D_KEY_HELPER_ARGS_PASS,positive=1,negative=6,expected_counts_supplied=0");
   if(!wire_selftest())return 3;
   puts("C545D_KEY_WIRE_SELFTEST,positive=2,negative=9,bytes=40");
   query=(QUERY)GetProcAddress(GetModuleHandleW(L"ntdll.dll"),"NtQueryInformationProcess");
