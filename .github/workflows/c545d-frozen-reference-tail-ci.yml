@@ -164,13 +164,6 @@ jobs:
                 }finally{
                   foreach($key in $keys){[Environment]::SetEnvironmentVariable($key,$saved[$key],'Process')}
                 }
-                Await-TraceGate $receiver $env:C545D_ETW_PRE
-                Invoke-Xperf @('-on','BASE')
-                $kernelOn=$true
-                Invoke-Xperf @('-start','HeapSession','-heap','-Pids',"$($receiver.Id)",'-BufferSize','1024','-MinBuffers','128','-MaxBuffers','128','-FileMode','Sequential','-MaxFile','512','-stackwalk','HeapAlloc+HeapRealloc')
-                $heapOn=$true
-                [IO.File]::WriteAllText($env:C545D_ETW_GO,'CI_GO')
-                Write-Output 'C545D_REFERENCE_ETW_STARTED,pre_gst_init=1,owned=1'
               }else{
                 $release=if($g -eq 2){$ready}else{"$ready.$g"}
                 [IO.File]::WriteAllText($release,'CI_NEW_EPOCH')
