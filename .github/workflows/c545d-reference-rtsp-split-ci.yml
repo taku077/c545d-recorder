@@ -109,7 +109,7 @@ jobs:
             Write-Output "C545D_RTSP_MP4_DUAL_GATE,bridge_exit=$bridgeRc,truth_exit=$truthRc"
             if($bridgeRc -ne 0){throw 'Reference RTSP bridge or MP4 incomplete'}
             if($truthRc -ne 0){throw 'Source truth comparison incomplete'}
-            & python tests/check_c545d_mp4_content_ci.py $log $receiverLog
+            & python tests/check_c545d_mp4_content_ci.py $log $receiverLog --split
             if($LASTEXITCODE -ne 0){throw 'Decoded MP4 content timeline incomplete'}
           }finally{
             if($server){if(!$server.HasExited){$server.Kill();[void]$server.WaitForExit(5000)};$server.Dispose()}

@@ -24,7 +24,7 @@ static gboolean truth_poll(gpointer unused){
   fflush(stdout);g_mutex_unlock(&sync_lock);return G_SOURCE_REMOVE;
 }
 static GstClockTime sync_epoch=GST_CLOCK_TIME_NONE;
-static const guint offsets_ms[3]={2000,5000,9000};
+static const guint offsets_ms[4]={2000,8000,14000,20000};
 typedef struct { guint track, emitted, sequence; gboolean failed; } SyncTrack;
 static void sync_fail(SyncTrack *s){
   if(!s->failed){
@@ -71,10 +71,10 @@ static GstPadProbeReturn sync_probe(GstPad *pad,GstPadProbeInfo *info,gpointer d
   }else truth_overflow++;
   g_mutex_unlock(&sync_lock);
   /* During preroll or clock negotiation emit only black/silence. */
-  guint marker=3;
+  guint marker=4;
   if(GST_CLOCK_TIME_IS_VALID(epoch)&&GST_CLOCK_TIME_IS_VALID(absolute)&&absolute>=epoch){
     GstClockTime rel=absolute-epoch;
-    for(guint i=0;i<3;i++){
+    for(guint i=0;i<4;i++){
       GstClockTime start=offsets_ms[i]*GST_MSECOND;
       if(rel>=start&&rel<start+240*GST_MSECOND){marker=i;break;}
     }
@@ -95,7 +95,7 @@ static GstPadProbeReturn sync_probe(GstPad *pad,GstPadProbeInfo *info,gpointer d
       guint8 *dst=GST_VIDEO_FRAME_PLANE_DATA(&vf,p);
       gint stride=GST_VIDEO_FRAME_PLANE_STRIDE(&vf,p);
       guint h=GST_VIDEO_FRAME_COMP_HEIGHT(&vf,p),w=GST_VIDEO_FRAME_COMP_WIDTH(&vf,p);
-      for(guint y=0;y<h;y++)memset(dst+y*stride,p?128:(marker<3?235:16),w);
+      for(guint y=0;y<h;y++)memset(dst+y*stride,p?128:(marker<4?235:16),w);
     }
     /* Synthetic-only top-band barcode: two sentinels, 10-bit identity.
      * Main bright-marker classifier samples the central image, not this band. */
@@ -116,10 +116,10 @@ static GstPadProbeReturn sync_probe(GstPad *pad,GstPadProbeInfo *info,gpointer d
     if(GST_CLOCK_TIME_IS_VALID(epoch)&&GST_CLOCK_TIME_IS_VALID(absolute)&&absolute>=epoch)
       g_print("C545D_RTP_SOURCE_RAW,track=%u,id=%u,running=%llu\n",s->track,id,(unsigned long long)stamp);
     gst_video_frame_unmap(&vf);
-  }else if(marker==3){
+  }else if(marker==4){
     gst_buffer_memset(buf,0,0,gst_buffer_get_size(buf));
   }
-  if(marker<3&&!(s->emitted&(1u<<marker))){
+  if(marker<4&&!(s->emitted&(1u<<marker))){
     s->emitted|=1u<<marker;
     if(ordinal!=G_MAXUINT&&GST_CLOCK_TIME_IS_VALID(absolute)&&absolute>=truth_origin)
       g_print("C545D_TRUTH_CONTENT_MARKER,track=%u,index=%u,ordinal=%u,offset_ns=%llu\n",

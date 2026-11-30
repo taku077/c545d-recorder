@@ -3,10 +3,10 @@
  * associate both video halves by synthetic barcode, and compare against
  * the explicitly rebased common zero media origin, not the first displayed
  * (possibly repeated) video frame. No fitted offset or per-track re-anchoring.
- * Content onset audit: independent source oracle, fixed three markers. */
+ * Content onset audit: independent source oracle, fixed four markers. */
 #include <glib/gstdio.h>
 #define MP4_FRAME_MAX 336u
-#define MP4_MARKERS 3u
+#define MP4_MARKERS 4u
 #define MP4_AUDIO_WINDOW 240u /* 5 ms at 48 kHz */
 typedef struct {
   guint frames, seen[2], last[2], absent[2], checker_tail[2], bad, video_reject, audio_reject;
@@ -174,7 +174,7 @@ static gboolean mp4_video(GstSample *s,Mp4Audit *a,const Census c[3],guint64 ori
  * consecutive high/low windows to reject isolated codec ringing.
  * Timestamp is the beginning of the first qualifying high window.
  * Energy threshold 2000 RMS, well below synthetic source tone.
- * No sample payload retention, bounded three marker rows. */
+ * No sample payload retention, bounded four marker rows. */
 static gboolean mp4_audio_content(Mp4Audit *a,const guint8 *d,guint n){
   for(guint j=0;j<n;j++){
     gint64 sample=(gint16)GST_READ_UINT16_LE(d+2*j);
@@ -411,8 +411,14 @@ static gboolean mp4_standalone(const gchar *dir,const Census c[3],guint count,co
       f,(unsigned long long)first,(unsigned long long)last,(unsigned long long)af,(unsigned long long)ae,
       (unsigned long long)boundary,(unsigned long long)audio.audio_gap);
     for(guint i=0;i<audio.content_n[2];i++)
-      printf("C545D_SPLIT_STANDALONE_AUDIO_MARKER,fragment=%u,index=%u,pts_ns=%llu\n",
-        f,audio_markers+i,(unsigned long long)(opened[f]+audio.content_pts[2][i]));
+      printf("C545D_SPLIT_CONTENT_MARKER,track=2,index=%u,ordinal=%u,pts_ns=%llu,fragment=%u\n",
+        audio_markers+i,G_MAXUINT,(unsigned long long)(opened[f]+audio.content_pts[2][i]),f);
+    for(guint k=0;k<2;k++)for(guint i=0;i<video.content_n[k];i++){
+      guint64 t=video.content_pts[k][i];
+      if(t>=opened[f]&&t<closed[f])
+        printf("C545D_SPLIT_CONTENT_MARKER,track=%u,index=%u,ordinal=%u,pts_ns=%llu,fragment=%u\n",
+          k,i,video.content_id[k][i],(unsigned long long)t,f);
+    }
     stage=8;
     if(rt_distance(first,opened[f])>1||last>closed[f]+GST_SECOND/15+1||
        (f&&boundary>gst_util_uint64_scale_int_round(1024,GST_SECOND,48000)+1)||
@@ -430,7 +436,7 @@ fragment_done:
     if(!good)goto done;
   }
   ok=decoded==count&&video.seen[0]==330&&video.seen[1]==330&&video.last[0]==329&&video.last[1]==329&&
-    video.content_n[0]==3&&video.content_n[1]==3&&audio_markers==3&&
+    video.content_n[0]==MP4_MARKERS&&video.content_n[1]==MP4_MARKERS&&audio_markers==MP4_MARKERS&&
     video.video_peak[0]<=GST_SECOND/15+1&&video.video_peak[1]<=GST_SECOND/15+1&&
     video.pair_peak<=GST_SECOND/15+1&&total_audio>=1056000-2048&&total_audio<=1056000+2048;
 done:
