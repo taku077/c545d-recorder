@@ -958,24 +958,33 @@ int main(void){
   const gchar *reconnect=g_getenv("C545D_CI_RECONNECT_READY");
   guint64 generation=1;
   if(reconnect){
-    if(g_file_test(reconnect,G_FILE_TEST_EXISTS))return 3;
-    gboolean first_ok=FALSE;
-    if(!g_strcmp0(g_getenv("C545D_CI_RECONNECT_PARTIAL"),"1")){
-      GError *first_err=NULL;gchar *first_dir=g_dir_make_tmp("c545d-rtsp-interrupted-XXXXXX",&first_err);
-      if(!first_dir){if(first_err)g_error_free(first_err);return 3;}
-      gchar *first_path=g_build_filename(first_dir,"interrupted.mp4",NULL);
-      first_ok=run(first_path,FALSE,1,TRUE);
-      if(g_file_test(first_path,G_FILE_TEST_EXISTS)&&g_remove(first_path)!=0)first_ok=FALSE;
-      if(g_rmdir(first_dir)!=0)first_ok=FALSE;
-      g_free(first_path);g_free(first_dir);
-    }else first_ok=run(NULL,FALSE,1,TRUE);
-    if(!first_ok)return 3;
-    puts("C545D_RECONNECT_FIRST_CLEANUP,complete=1");fflush(stdout);
-    guint64 begin=gst_util_get_timestamp();
-    while(!g_file_test(reconnect,G_FILE_TEST_IS_REGULAR)&&gst_util_get_timestamp()-begin<90*GST_SECOND)g_usleep(100000);
-    if(!g_file_test(reconnect,G_FILE_TEST_IS_REGULAR))return 3;
-    generation=2;
-    puts("C545D_RECONNECT_SECOND_BEGIN,generation=2");fflush(stdout);
+    gboolean repeat=!g_strcmp0(g_getenv("C545D_CI_RECONNECT_REPEAT"),"1");
+    guint interrupted=repeat?5u:1u;
+    if(repeat&&g_strcmp0(g_getenv("C545D_CI_RECONNECT_PARTIAL"),"1"))return 3;
+    for(guint i=1;i<=interrupted;i++){
+      gchar *ready=i==1?g_strdup(reconnect):g_strdup_printf("%s.%u",reconnect,i+1);
+      if(g_file_test(ready,G_FILE_TEST_EXISTS)){g_free(ready);return 3;}
+      gboolean first_ok=FALSE;
+      if(!g_strcmp0(g_getenv("C545D_CI_RECONNECT_PARTIAL"),"1")){
+        GError *first_err=NULL;gchar *first_dir=g_dir_make_tmp("c545d-rtsp-interrupted-XXXXXX",&first_err);
+        if(!first_dir){if(first_err)g_error_free(first_err);g_free(ready);return 3;}
+        gchar *first_path=g_build_filename(first_dir,"interrupted.mp4",NULL);
+        first_ok=run(first_path,FALSE,i,TRUE);
+        if(g_file_test(first_path,G_FILE_TEST_EXISTS)&&g_remove(first_path)!=0)first_ok=FALSE;
+        if(g_rmdir(first_dir)!=0)first_ok=FALSE;
+        g_free(first_path);g_free(first_dir);
+      }else first_ok=run(NULL,FALSE,i,TRUE);
+      if(!first_ok){g_free(ready);return 3;}
+      if(i==1)puts("C545D_RECONNECT_FIRST_CLEANUP,complete=1");
+      printf("C545D_RECONNECT_EPOCH_CLEANUP,generation=%u,complete=1\n",i);fflush(stdout);
+      guint64 begin=gst_util_get_timestamp();
+      while(!g_file_test(ready,G_FILE_TEST_IS_REGULAR)&&gst_util_get_timestamp()-begin<90*GST_SECOND)g_usleep(100000);
+      gboolean ready_ok=g_file_test(ready,G_FILE_TEST_IS_REGULAR);g_free(ready);
+      if(!ready_ok)return 3;
+      generation=i+1;
+      if(i==1)puts("C545D_RECONNECT_SECOND_BEGIN,generation=2");
+      printf("C545D_RECONNECT_EPOCH_BEGIN,generation=%llu\n",(unsigned long long)generation);fflush(stdout);
+    }
   }
   if(g_strcmp0(g_getenv("C545D_CI_RTSP_MP4"),"1"))return run(NULL,FALSE,generation,FALSE)?0:3;
   gboolean split_mode=!g_strcmp0(g_getenv("C545D_CI_RTSP_SPLIT"),"1");
