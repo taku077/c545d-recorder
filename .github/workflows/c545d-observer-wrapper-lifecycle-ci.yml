@@ -1,0 +1,162 @@
+name: C545D detached observer wrapper lifecycle (CI ONLY)
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-observer-wrapper-lifecycle-ci.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  wrapper-lifecycle:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 2dc4212131eb7a367564e260bcaf9d35dc6271bd
+          path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 09362d619672a3e1719bde620506fc4563dde108
+          path: candidate
+          persist-credentials: false
+      - name: Exercise pinned CMD wrappers with detached isolated observer processes
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $ProgressPreference='SilentlyContinue'
+          $root=Join-Path $env:RUNNER_TEMP ('observer wrapper '+[guid]::NewGuid().ToString('N'))
+          $oldLocal=$env:LOCALAPPDATA
+          $stages=@()
+          $owned=@()
+          function Get-OwnedObserver([string]$stage){
+            $scriptPath=Join-Path $stage 'diagnostics\C545D-WeeklyObserver.ps1'
+            @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object {
+              $_.CommandLine -and $_.CommandLine.IndexOf($scriptPath,[StringComparison]::OrdinalIgnoreCase) -ge 0 -and
+              $_.CommandLine -notmatch '(?i)\s-ExportNow(?:\s|$)'
+            })
+          }
+          function Invoke-Wrapper([string]$stage,[string]$name){
+            $command='call "'+(Join-Path $stage $name)+'" <nul'
+            & $env:ComSpec /d /c $command
+            if($LASTEXITCODE -ne 0){throw 'WRAPPER_EXIT'}
+          }
+          function Wait-OneObserver([string]$stage){
+            $deadline=[datetime]::UtcNow.AddSeconds(20)
+            do{
+              $p=@(Get-OwnedObserver $stage)
+              if($p.Count -eq 1){return $p[0]}
+              if($p.Count -gt 1){throw 'DUPLICATE_OBSERVER'}
+              Start-Sleep -Milliseconds 250
+            }while([datetime]::UtcNow -lt $deadline)
+            throw 'OBSERVER_NOT_STARTED'
+          }
+          function Stop-OwnedObserver($p,[string]$stage){
+            $live=@(Get-OwnedObserver $stage|Where-Object {$_.ProcessId -eq $p.ProcessId -and $_.CreationDate -eq $p.CreationDate})
+            if($live.Count -ne 1){throw 'OWNED_PROCESS_IDENTITY'}
+            $proc=Get-Process -Id $p.ProcessId -ErrorAction Stop
+            $proc.Kill()
+            if(-not $proc.WaitForExit(10000)){throw 'OWNED_PROCESS_EXIT'}
+            $proc.Dispose()
+          }
+          New-Item -ItemType Directory -Path $root|Out-Null
+          try{
+            $env:LOCALAPPDATA=Join-Path $root 'localappdata'
+            New-Item -ItemType Directory -Path $env:LOCALAPPDATA|Out-Null
+            $history=Join-Path $env:LOCALAPPDATA 'C545D_GStreamer\WeeklyObserver'
+            $files=@('START_WEEKLY_OBSERVER.cmd','EXPORT_WEEKLY_REPORT.cmd',
+              'diagnostics/C545D-WeeklyObserver.ps1','diagnostics/C545DMetadataJournalV04.cs','diagnostics/C545DMetadataWriterV04.cs')
+            $pins=@('2dc4212131eb7a367564e260bcaf9d35dc6271bd','09362d619672a3e1719bde620506fc4563dde108')
+            $specs=@('baseline','candidate')
+            for($i=0;$i -lt 2;$i++){
+              $src=Join-Path $env:GITHUB_WORKSPACE $specs[$i]
+              if((git -C $src rev-parse HEAD) -cne $pins[$i]){throw 'SOURCE_IDENTITY'}
+              $dst=Join-Path $root $specs[$i]
+              New-Item -ItemType Directory -Path (Join-Path $dst 'diagnostics') -Force|Out-Null
+              foreach($f in $files){
+                $from=Join-Path $src $f
+                $to=Join-Path $dst $f
+                Copy-Item -LiteralPath $from -Destination $to
+                if((Get-FileHash -LiteralPath $from).Hash -cne (Get-FileHash -LiteralPath $to).Hash){throw 'COPY_HASH'}
+              }
+              $stages+=$dst
+            }
+            $versions=@('0.4.0','0.4.1','0.4.0')
+            $sequence=@(0,1,0)
+            $state0=$null
+            $hashes=@{}
+            $previous=@()
+            for($i=0;$i -lt 3;$i++){
+              $stage=$stages[$sequence[$i]]
+              $other=$stages[1-$sequence[$i]]
+              Invoke-Wrapper $stage 'START_WEEKLY_OBSERVER.cmd'
+              $p=Wait-OneObserver $stage
+              $deadline=[datetime]::UtcNow.AddSeconds(20)
+              do{
+                $metrics=@(Get-ChildItem -LiteralPath $history -Recurse -Filter '*.csv' -File -ErrorAction SilentlyContinue)
+                $rows=@($metrics|ForEach-Object {Import-Csv -LiteralPath $_.FullName})
+                if($rows.Count -ge ($i+1)){break}
+                Start-Sleep -Milliseconds 250
+              }while([datetime]::UtcNow -lt $deadline)
+              if($rows.Count -ne ($i+1)){throw 'SAMPLE_NOT_READY'}
+              # An independent synchronous contender must actually report mutex rejection.
+              $otherScript=Join-Path $other 'diagnostics\C545D-WeeklyObserver.ps1'
+              $savedPreference=$ErrorActionPreference
+              try{
+                $ErrorActionPreference='Continue'
+                $reject=@(& powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $otherScript -Once 2>&1)
+                $rejectCode=$LASTEXITCODE
+              }finally{$ErrorActionPreference=$savedPreference}
+              if($rejectCode -eq 0 -or ($reject -join ' ') -notmatch 'OBSERVER_ALREADY_RUNNING'){throw 'MUTEX_REJECTION'}
+              # Also launch the actual alternative-version CMD; it must not remain alive.
+              Invoke-Wrapper $other 'START_WEEKLY_OBSERVER.cmd'
+              Start-Sleep -Seconds 4
+              $live=@(Get-OwnedObserver $stage)
+              if($live.Count -ne 1 -or $live[0].ProcessId -ne $p.ProcessId -or $live[0].CreationDate -ne $p.CreationDate -or
+                 @(Get-OwnedObserver $other).Count -ne 0){throw 'SINGLETON_FAILED'}
+              # Actual export CMD runs concurrently with the original observer.
+              Invoke-Wrapper $stage 'EXPORT_WEEKLY_REPORT.cmd'
+              $reports=@(Get-ChildItem -LiteralPath (Join-Path $history 'reports') -Filter 'C545D_SAFE_WEEKLY_*.zip' -File)
+              if($reports.Count -ne ($i+1)){throw 'REPORT_COUNT'}
+              $fresh=@($reports|Where-Object {-not $hashes.ContainsKey($_.Name)})
+              if($fresh.Count -ne 1){throw 'REPORT_REPLACED'}
+              foreach($old in $reports){
+                if($hashes.ContainsKey($old.Name) -and (Get-FileHash -LiteralPath $old.FullName).Hash -cne $hashes[$old.Name]){throw 'OLD_REPORT_CHANGED'}
+              }
+              $hashes[$fresh[0].Name]=(Get-FileHash -LiteralPath $fresh[0].FullName).Hash
+              $expanded=Join-Path $root ('report'+$i)
+              Expand-Archive -LiteralPath $fresh[0].FullName -DestinationPath $expanded
+              $m=Get-Content -LiteralPath (Join-Path $expanded 'manifest.json') -Raw|ConvertFrom-Json
+              if($m.schema_version -ne 1 -or $m.diagnostics_version -cne $versions[$i] -or
+                 $m.actual_samples -ne ($i+1) -or $m.automatic_upload -ne $false -or
+                 $m.heavy_etw -ne 'disabled' -or $m.package_identity.status -ne 'not_found'){throw 'REPORT_CONTRACT'}
+              $rows=@(Import-Csv -LiteralPath (Join-Path $expanded 'process_metrics.csv'))
+              if($rows.Count -ne ($i+1)){throw 'REPORT_ROWS'}
+              $serialized=@($rows|ForEach-Object {ConvertTo-Json -InputObject $_ -Compress})
+              for($j=0;$j -lt $previous.Count;$j++){
+                if($serialized[$j] -cne $previous[$j]){throw 'PREVIOUS_SAMPLE_CHANGED'}
+              }
+              $previous=$serialized
+              $state=Get-Content -LiteralPath (Join-Path $history 'observer_state.json') -Raw|ConvertFrom-Json
+              if($i -eq 0){$state0=$state}
+              foreach($key in @('schema_version','started_utc','window_from_utc','next_cut_utc','report_count','sample_save_failures','scheduled_export_failures')){
+                if([string]$state.$key -cne [string]$state0.$key){throw 'STATE_CHANGED'}
+              }
+              if($state.sample_save_failures -ne 0 -or $state.scheduled_export_failures -ne 0 -or $state.report_count -ne 0){throw 'STATE_FAILURE'}
+              if(([datetimeoffset]::Parse($state.next_cut_utc)-[datetimeoffset]::Parse($state.started_utc)).TotalHours -ne 72){throw 'CADENCE_CHANGED'}
+              # Dispose only the identity-checked disposable observer; never a recorder.
+              Stop-OwnedObserver $p $stage
+              if(@(Get-OwnedObserver $stage).Count -ne 0){throw 'OBSERVER_STILL_RUNNING'}
+            }
+            Write-Host 'C545D_OBSERVER_WRAPPER_LIFECYCLE_PASS,versions=0.4.0/0.4.1/0.4.0,starts=6,exports=3,mutex_rejections=3,prior_rows_preserved=1,prior_zip_hashes_preserved=1,cadence_preserved=1,real_recorder=0,owned_ci_stop_only=1,release_HOLD=1'
+          }finally{
+            foreach($stage in $stages){
+              foreach($p in @(Get-OwnedObserver $stage)){
+                Stop-OwnedObserver $p $stage
+              }
+            }
+            $env:LOCALAPPDATA=$oldLocal
+            Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+          }
