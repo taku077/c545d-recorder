@@ -1,0 +1,131 @@
+name: C545D observer scheduled export stop contention (CI ONLY)
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-observer-stop-contention-ci.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  contention:
+    runs-on: windows-2022
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: c8d53650acd83539ff9345230a8bc4a3d033ea2c
+          persist-credentials: false
+      - name: Stop during controlled scheduled export and retain completed history
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $pin='c8d53650acd83539ff9345230a8bc4a3d033ea2c'
+          if((git rev-parse HEAD) -cne $pin){throw 'SOURCE_IDENTITY'}
+          $root=Join-Path $env:RUNNER_TEMP ('observer contention '+[guid]::NewGuid().ToString('N'))
+          $children=New-Object 'System.Collections.Generic.List[System.Diagnostics.Process]'
+          New-Item -ItemType Directory -Path $root|Out-Null
+          try{
+            $src=Join-Path $env:GITHUB_WORKSPACE 'diagnostics\C545D-WeeklyObserver.ps1'
+            $text=[IO.File]::ReadAllText($src)
+            $anchor='   return (New-SafeBundleCore $root $begin $end $reason)'
+            if([regex]::Matches($text,[regex]::Escape($anchor)).Count -ne 1){throw 'EXACT_OVERLAY_ANCHOR'}
+            $overlay=@'
+           if($reason -ceq 'scheduled'){
+             [IO.File]::WriteAllText($env:C545D_CI_ENTERED,'1')
+             $limit=[datetime]::UtcNow.AddSeconds(75)
+             while(-not [IO.File]::Exists($env:C545D_CI_RELEASE)){
+               if([datetime]::UtcNow -ge $limit){throw 'CI_RELEASE_TIMEOUT'}
+               Start-Sleep -Milliseconds 100
+             }
+           }
+          '@
+            $candidate=Join-Path $root 'C545D-WeeklyObserver.ps1'
+            [IO.File]::WriteAllText($candidate,$text.Replace($anchor,($overlay+[Environment]::NewLine+$anchor)),(New-Object Text.UTF8Encoding($false)))
+            function Start-Owned([string]$script,[string]$history,[string]$mode,[string]$name){
+              $args=@('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"'+$script+'"'),'-RootDirectory',('"'+$history+'"'),'-RecorderLogDirectory',('"'+(Join-Path $root 'absent-logs')+'"'),'-MetadataJournalRoot',('"'+(Join-Path $root 'absent-journal')+'"'),'-WriterReceiptRoot',('"'+(Join-Path $root 'absent-receipts')+'"'))
+              if($mode){$args+=$mode}
+              $proc=Start-Process powershell.exe -ArgumentList $args -PassThru -RedirectStandardOutput (Join-Path $root ($name+'.out')) -RedirectStandardError (Join-Path $root ($name+'.err'))
+              if($proc.Handle -eq [IntPtr]::Zero){throw 'PROCESS_HANDLE'}
+              $children.Add($proc)
+              return $proc
+            }
+            function Wait-Exit($p,[int]$ms){
+              if(-not $p.WaitForExit($ms)){throw 'CHILD_TIMEOUT'}
+              if($null -eq $p.ExitCode){throw 'EXIT_UNAVAILABLE'}
+            }
+            foreach($arm in @('timeout','concurrent')){
+              $history=Join-Path $root $arm
+              $env:C545D_CI_ENTERED=Join-Path $root ($arm+'.entered')
+              $env:C545D_CI_RELEASE=Join-Path $root ($arm+'.release')
+              $seed=Start-Owned $src $history '-Once' ($arm+'-seed')
+              Wait-Exit $seed 15000
+              if($seed.ExitCode -ne 0){throw 'SEED_FAILED'}
+              $old=Start-Owned $src $history '-ExportNow' ($arm+'-prior')
+              Wait-Exit $old 15000
+              if($old.ExitCode -ne 0){throw 'PRIOR_EXPORT'}
+              $prior=@(Get-ChildItem -LiteralPath (Join-Path $history 'reports') -Filter '*.zip' -File)
+              if($prior.Count -ne 1){throw 'PRIOR_COUNT'}
+              $priorHash=(Get-FileHash -LiteralPath $prior[0].FullName).Hash
+              $statePath=Join-Path $history 'observer_state.json'
+              $state=Get-Content -LiteralPath $statePath -Raw|ConvertFrom-Json
+              $cut=[datetime]::UtcNow.AddSeconds(-1)
+              $state.started_utc=$cut.AddHours(-72).ToString('o')
+              $state.window_from_utc=$state.started_utc
+              $state.next_cut_utc=$cut.ToString('o')
+              [IO.File]::WriteAllText($statePath,($state|ConvertTo-Json),(New-Object Text.UTF8Encoding($false)))
+              $owner=Start-Owned $candidate $history '' ($arm+'-owner')
+              $deadline=[datetime]::UtcNow.AddSeconds(20)
+              while(-not(Test-Path -LiteralPath $env:C545D_CI_ENTERED)){
+                if($owner.HasExited -or [datetime]::UtcNow -ge $deadline){throw 'EXPORT_GATE_NOT_REACHED'}
+                Start-Sleep -Milliseconds 100
+              }
+              $clock=[Diagnostics.Stopwatch]::StartNew()
+              $stop1=Start-Owned $src $history '-StopObserver' ($arm+'-stop1')
+              if($arm -ceq 'timeout'){
+                Wait-Exit $stop1 40000
+                $clock.Stop()
+                $err=Get-Content -LiteralPath (Join-Path $root ($arm+'-stop1.err')) -Raw
+                if($stop1.ExitCode -eq 0 -or $err -notmatch 'OBSERVER_STOP_TIMEOUT' -or $clock.ElapsedMilliseconds -lt 29500 -or $clock.ElapsedMilliseconds -gt 40000){throw 'STOP_TIMEOUT_CONTRACT'}
+                if($owner.HasExited){throw 'PREMATURE_OWNER_EXIT'}
+                Write-Host ('C545D_OBSERVER_TIMEOUT,elapsed_ms='+$clock.ElapsedMilliseconds+',owner_alive=1')
+                [IO.File]::WriteAllText($env:C545D_CI_RELEASE,'1')
+              }else{
+                $stop2=Start-Owned $src $history '-StopObserver' ($arm+'-stop2')
+                # Observe the actual stop event, not just a sleep, before releasing export.
+                $normalized=[IO.Path]::GetFullPath($history).TrimEnd('\','/').ToUpperInvariant()
+                $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+                $sha=[Security.Cryptography.SHA256]::Create()
+                try{$hash=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($sid+'|'+$normalized))).Replace('-','')}
+                finally{$sha.Dispose()}
+                $e=[Threading.EventWaitHandle]::OpenExisting('Local\C545D_WeeklyObserver_Stop_'+$hash)
+                try{if(-not $e.WaitOne(10000)){throw 'STOP_EVENT_NOT_SIGNALED'}}finally{$e.Dispose()}
+                Start-Sleep -Milliseconds 1500
+                if($stop1.HasExited -or $stop2.HasExited -or $owner.HasExited){throw 'CONCURRENT_PREMATURE_EXIT'}
+                [IO.File]::WriteAllText($env:C545D_CI_RELEASE,'1')
+                foreach($p in @($stop1,$stop2)){Wait-Exit $p 15000;if($p.ExitCode -ne 0){throw 'CONCURRENT_STOP_EXIT'}}
+              }
+              Wait-Exit $owner 15000
+              if($owner.ExitCode -ne 0){throw 'OWNER_EXIT'}
+              if((Get-FileHash -LiteralPath $prior[0].FullName).Hash -cne $priorHash){throw 'PRIOR_ZIP_CHANGED'}
+              $reports=@(Get-ChildItem -LiteralPath (Join-Path $history 'reports') -Filter '*.zip' -File)
+              $fresh=@($reports|Where-Object {$_.Name -ne $prior[0].Name})
+              if($reports.Count -ne 2 -or $fresh.Count -ne 1){throw 'SCHEDULED_REPORT_COUNT'}
+              $expanded=Join-Path $root ($arm+'-expanded')
+              Expand-Archive -LiteralPath $fresh[0].FullName -DestinationPath $expanded
+              $m=Get-Content -LiteralPath (Join-Path $expanded 'manifest.json') -Raw|ConvertFrom-Json
+              if($m.diagnostics_version -cne '0.4.2' -or $m.automatic_upload -ne $false -or $m.heavy_etw -ne 'disabled'){throw 'REPORT_CONTRACT'}
+              $after=Get-Content -LiteralPath $statePath -Raw|ConvertFrom-Json
+              if($after.report_count -ne 1 -or $after.sample_save_failures -ne 0 -or $after.scheduled_export_failures -ne 0 -or [datetimeoffset]::Parse($after.window_from_utc) -ne [datetimeoffset]::Parse($state.next_cut_utc) -or ([datetimeoffset]::Parse($after.next_cut_utc)-[datetimeoffset]::Parse($state.next_cut_utc)).TotalDays -ne 7){throw 'STATE_COMMIT'}
+              if(@(Get-ChildItem -LiteralPath (Join-Path $history 'reports') -Filter '*.partial' -File).Count -ne 0){throw 'PARTIAL_REMAINS'}
+              Write-Host "C545D_OBSERVER_EXPORT_STOP_ARM,arm=$arm,prior_preserved=1,scheduled_zip=1,state_committed=1,clean_exit=1"
+            }
+            Write-Host 'C545D_OBSERVER_EXPORT_STOP_PASS,arms=2,timeout=1,concurrent=2,prior_zip_preserved=2,scheduled_zip_valid=2,clean_owner_exit=2,controlled_overlay=1,real_recorder=0,release_HOLD=1'
+          }finally{
+            foreach($p in $children){
+              try{if(-not $p.HasExited){$p.Kill();[void]$p.WaitForExit(10000)}}finally{$p.Dispose()}
+            }
+            Remove-Item Env:C545D_CI_ENTERED -ErrorAction SilentlyContinue
+            Remove-Item Env:C545D_CI_RELEASE -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+          }
