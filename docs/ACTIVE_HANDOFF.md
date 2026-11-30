@@ -11,7 +11,8 @@
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| Same-SHA CI not found | unknown | - |
+| C545D active development handoff auto-refresh | in_progress | [#46473032027](https://github.com/taku077/c545d-recorder/actions/runs/46473032027) |
+| C545D native worker evidence-qualified startup to MP4 (CI ONLY) | in_progress | [#46473021622](https://github.com/taku077/c545d-recorder/actions/runs/46473021622) |
 
 ## Current development findings from the active PR
 
