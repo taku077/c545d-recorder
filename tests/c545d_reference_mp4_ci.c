@@ -28,7 +28,15 @@ static GstBuffer *make(guint k,guint i,GstCaps *ntp){
   if(k==2){
     for(guint j=0;j<320;j++)GST_WRITE_UINT16_LE(m.data+2*j,marker(k,i)?12000:0);
   }else{
-    memset(m.data,marker(k,i)?235:16,1280*720);memset(m.data+1280*720,128,m.size-1280*720);
+    /* Deterministic moving texture outside the central marker area.
+     * Same source pixels in both arms; avoid degenerate flat-field MP4s. */
+    memset(m.data,marker(k,i)?235:16,1280*720);
+    memset(m.data+1280*720,128,m.size-1280*720);
+    for(guint y=0;y<192;y++)for(guint x=0;x<1280;x++){
+      guint xx=(x+13*i+31*k)/8, yy=(y+7*i)/8;
+      guint z=(xx*73u)^(yy*151u)^((xx+yy)*37u);
+      m.data[y*1280+x]=(guint8)(32+z%192);
+    }
   }
   gst_buffer_unmap(b,&m);
   GST_BUFFER_PTS(b)=ts(k,i)+bias(k);GST_BUFFER_DURATION(b)=ts(k,i+1)-ts(k,i);
@@ -41,7 +49,7 @@ static gboolean read_video(GstAppSink *sink,Result *r){
   while(r->frames<100){
     GstSample *s=gst_app_sink_try_pull_sample(sink,3*GST_SECOND);
     if(!s)return gst_app_sink_is_eos(sink)&&hits[0]==3&&hits[1]==3;
-    GstBuffer *b=gst_sample_get_buffer(s);GstVideoInfo vi;GstVideoFrame vf;
+    GstBuffer *b=gst_sample_get_buffer(s);GstVideoInfo vi;GstVideoFrame vf={0};
     gboolean ok=b&&GST_BUFFER_PTS_IS_VALID(b)&&(!r->frames||gst_segment_to_running_time(gst_sample_get_segment(s),GST_FORMAT_TIME,GST_BUFFER_PTS(b))>last)&&
       gst_video_info_from_caps(&vi,gst_sample_get_caps(s))&&GST_VIDEO_INFO_WIDTH(&vi)==2560&&GST_VIDEO_INFO_HEIGHT(&vi)==720&&GST_VIDEO_INFO_FPS_N(&vi)==15&&GST_VIDEO_INFO_FPS_D(&vi)==1&&
       GST_VIDEO_INFO_FORMAT(&vi)==GST_VIDEO_FORMAT_I420&&gst_video_frame_map(&vf,&vi,b,GST_MAP_READ);
@@ -87,7 +95,7 @@ static gboolean run(guint arm,Result *r,const gchar *path){
   GstSegment seg;gst_segment_init(&seg,GST_FORMAT_TIME);
   p=gst_parse_launch(
     "mp4mux name=mux ! filesink name=out sync=false "
-    "compositor name=m sink_0::xpos=0 sink_1::xpos=1280 ! video/x-raw,format=I420,width=2560,height=720,framerate=15/1 ! queue max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! x264enc pass=qual quantizer=24 bitrate=15000 speed-preset=medium key-int-max=30 bframes=3 rc-lookahead=10 ! h264parse ! queue max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! mux.video_0 "
+    "compositor name=m sink_0::xpos=0 sink_1::xpos=1280 ! video/x-raw,format=I420,width=2560,height=720,framerate=15/1 ! queue max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! x264enc pass=qual quantizer=24 bitrate=15000 speed-preset=medium key-int-max=30 bframes=3 rc-lookahead=10 ! video/x-h264,profile=high ! h264parse ! queue max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! mux.video_0 "
     "appsrc name=v0 format=time max-bytes=130000000 caps=\"video/x-raw,format=I420,width=1280,height=720,framerate=15/1\" ! videorate ! m.sink_0 "
     "appsrc name=v1 format=time max-bytes=130000000 caps=\"video/x-raw,format=I420,width=1280,height=720,framerate=15/1\" ! videorate ! m.sink_1 "
     "appsrc name=a format=time max-bytes=1048576 caps=\"audio/x-raw,format=S16LE,layout=interleaved,rate=8000,channels=1\" ! audioresample ! audio/x-raw,rate=48000,channels=1 ! audioconvert ! avenc_aac bitrate=192000 aac-coder=twoloop ! aacparse ! queue max-size-buffers=0 max-size-bytes=0 max-size-time=8000000000 ! mux.audio_0",&err);
@@ -126,10 +134,13 @@ static gboolean run(guint arm,Result *r,const gchar *path){
   gst_element_set_state(p,GST_STATE_NULL);
   for(guint k=0;k<3;k++){gst_object_unref(src[k]);src[k]=NULL;}
   gst_object_unref(file);file=NULL;gst_object_unref(p);p=NULL;
-  GStatBuf info;CHECK(g_stat(path,&info)==0&&info.st_size>30000);
+  GStatBuf info;
+  gboolean stat_ok=g_stat(path,&info)==0;
+  printf("C545D_REF_MP4_FILE,arm=%u,stat_ok=%d,bytes=%llu\n",arm,stat_ok,(unsigned long long)(stat_ok?info.st_size:0));
+  CHECK(stat_ok&&info.st_size>30000);
   p=gst_parse_launch(
     "filesrc name=input ! qtdemux name=d "
-    "d.video_0 ! queue max-size-buffers=0 max-size-bytes=0 max-size-time=8000000000 ! h264parse ! avdec_h264 ! videoconvert ! video/x-raw,format=I420 ! appsink name=vs sync=false async=false max-buffers=100 "
+    "d.video_0 ! queue max-size-buffers=0 max-size-bytes=0 max-size-time=8000000000 ! h264parse ! video/x-h264,profile=high ! avdec_h264 ! videoconvert ! video/x-raw,format=I420 ! appsink name=vs sync=false async=false max-buffers=100 "
     "d.audio_0 ! queue max-size-buffers=0 max-size-bytes=0 max-size-time=8000000000 ! aacparse ! avdec_aac ! audioconvert ! audio/x-raw,format=S16LE,rate=48000,channels=1 ! appsink name=as sync=false async=false max-buffers=400",&err);
   CHECK(p&&!err);
   file=gst_bin_get_by_name(GST_BIN(p),"input");vs=gst_bin_get_by_name(GST_BIN(p),"vs");as=gst_bin_get_by_name(GST_BIN(p),"as");
@@ -144,7 +155,7 @@ static gboolean run(guint arm,Result *r,const gchar *path){
     guint64 target=truth+(arm?0:bias(k));
     guint64 error=rt_distance(r->onset[k][j],target);
     printf("C545D_REF_MP4_MARKER,arm=%u,track=%u,index=%u,observed_ns=%llu,truth_ns=%llu,error_ns=%llu\n",arm,k,j,(unsigned long long)r->onset[k][j],(unsigned long long)truth,(unsigned long long)error);
-    CHECK(error<=(k==2?45*GST_MSECOND:GST_SECOND/15+1));
+    CHECK(error<=(guint64)(k==2?45*GST_MSECOND:GST_SECOND/15+1));
   }
   if(arm)CHECK(r->frames>=89&&r->frames<=91);
   printf("C545D_REF_MP4_RESULT,arm=%u,frames=%u,samples=%llu,inferred=%u,complete=1\n",arm,r->frames,(unsigned long long)r->samples,r->inferred);
@@ -163,12 +174,12 @@ int main(void){
   GError *err=NULL;gchar *dir=g_dir_make_tmp("c545d-reference-mp4-XXXXXX",&err);
   if(!dir){if(err)g_error_free(err);return 3;}
   gchar *p0=g_build_filename(dir,"baseline.mp4",NULL),*p1=g_build_filename(dir,"corrected.mp4",NULL);
-  gboolean a=run(0,&r[0],p0),b=run(1,&r[1],p1);
-  if(g_file_test(p0,G_FILE_TEST_EXISTS)&&g_remove(p0)!=0)a=FALSE;
-  if(g_file_test(p1,G_FILE_TEST_EXISTS)&&g_remove(p1)!=0)b=FALSE;
-  if(g_rmdir(dir)!=0)a=FALSE;
+  gboolean baseline_ok=run(0,&r[0],p0),corrected_ok=run(1,&r[1],p1);
+  if(g_file_test(p0,G_FILE_TEST_EXISTS)&&g_remove(p0)!=0)baseline_ok=FALSE;
+  if(g_file_test(p1,G_FILE_TEST_EXISTS)&&g_remove(p1)!=0)corrected_ok=FALSE;
+  if(g_rmdir(dir)!=0)baseline_ok=FALSE;
   g_free(p0);g_free(p1);g_free(dir);
-  if(!a||!b)return 3;
+  if(!baseline_ok||!corrected_ok)return 3;
   guint64 peak[2]={0,0};
   for(guint a=0;a<2;a++)for(guint j=0;j<3;j++)for(guint k=1;k<3;k++)peak[a]=MAX(peak[a],rt_distance(r[a].onset[0][j],r[a].onset[k][j]));
   printf("C545D_REF_MP4_COMPARE,baseline_peak_ns=%llu,corrected_peak_ns=%llu\n",(unsigned long long)peak[0],(unsigned long long)peak[1]);
