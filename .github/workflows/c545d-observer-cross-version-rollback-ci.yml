@@ -1,0 +1,100 @@
+name: C545D observer exact cross-version rollback (CI ONLY)
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-observer-cross-version-rollback-ci.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  observer-cross-version:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 2dc4212131eb7a367564e260bcaf9d35dc6271bd
+          path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 09362d619672a3e1719bde620506fc4563dde108
+          path: candidate
+          persist-credentials: false
+      - name: Exact old-new-old observer sources, shared history, no recorder
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $ProgressPreference='SilentlyContinue'
+          $base=Join-Path $env:GITHUB_WORKSPACE 'baseline'
+          $next=Join-Path $env:GITHUB_WORKSPACE 'candidate'
+          if((git -C $base rev-parse HEAD) -cne '2dc4212131eb7a367564e260bcaf9d35dc6271bd' -or
+             (git -C $next rev-parse HEAD) -cne '09362d619672a3e1719bde620506fc4563dde108'){throw 'SOURCE_IDENTITY'}
+          $root=Join-Path $env:RUNNER_TEMP ('observer-cross-version-'+[guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $root|Out-Null
+          try {
+            $history=Join-Path $root 'history'
+            $inputs=@('C545D-WeeklyObserver.ps1','C545DMetadataJournalV04.cs','C545DMetadataWriterV04.cs')
+            $scripts=@()
+            foreach($spec in @('baseline','candidate')){
+              $src=Join-Path $env:GITHUB_WORKSPACE $spec
+              $dst=Join-Path $root ($spec+'\diagnostics')
+              New-Item -ItemType Directory -Path $dst -Force|Out-Null
+              foreach($file in $inputs){
+                $from=Join-Path (Join-Path $src 'diagnostics') $file
+                Copy-Item -LiteralPath $from -Destination $dst
+                if((Get-FileHash -LiteralPath $from).Hash -cne (Get-FileHash -LiteralPath (Join-Path $dst $file)).Hash){throw 'COPY_HASH'}
+              }
+              $scripts+=Join-Path $dst $inputs[0]
+            }
+            $versions=@('0.4.0','0.4.1','0.4.0')
+            $sequence=@($scripts[0],$scripts[1],$scripts[0])
+            $state0=$null
+            $previous=@()
+            $reportHashes=@{}
+            for($i=0;$i -lt 3;$i++){
+              $scriptPath=$sequence[$i]
+              $common=@('-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',$scriptPath,
+                '-RootDirectory',$history,'-RecorderLogDirectory',(Join-Path $root 'absent-logs'),
+                '-MetadataJournalRoot',(Join-Path $root 'absent-journal'),'-WriterReceiptRoot',(Join-Path $root 'absent-receipts'))
+              & powershell.exe @common -Once
+              if($LASTEXITCODE -ne 0){throw 'ONCE_FAILED'}
+              $state=Get-Content -LiteralPath (Join-Path $history 'observer_state.json') -Raw|ConvertFrom-Json
+              if($i -eq 0){$state0=$state}
+              foreach($key in @('schema_version','started_utc','window_from_utc','next_cut_utc','report_count','sample_save_failures','scheduled_export_failures')){
+                if([string]$state.$key -cne [string]$state0.$key){throw 'STATE_CHANGED'}
+              }
+              if($state.sample_save_failures -ne 0 -or $state.scheduled_export_failures -ne 0 -or $state.report_count -ne 0){throw 'STATE_FAILURE'}
+              $due=[datetimeoffset]::Parse($state.next_cut_utc)-[datetimeoffset]::Parse($state.started_utc)
+              if($due.TotalHours -ne 72){throw 'CADENCE_CHANGED'}
+              & powershell.exe @common -ExportNow
+              if($LASTEXITCODE -ne 0){throw 'EXPORT_FAILED'}
+              $reports=@(Get-ChildItem -LiteralPath (Join-Path $history 'reports') -Filter 'C545D_SAFE_WEEKLY_*.zip' -File)
+              if($reports.Count -ne ($i+1)){throw 'REPORT_COUNT'}
+              $fresh=@($reports|Where-Object {-not $reportHashes.ContainsKey($_.Name)})
+              if($fresh.Count -ne 1){throw 'REPORT_REPLACED'}
+              foreach($old in $reports){
+                if($reportHashes.ContainsKey($old.Name) -and (Get-FileHash -LiteralPath $old.FullName).Hash -cne $reportHashes[$old.Name]){throw 'OLD_REPORT_CHANGED'}
+              }
+              $reportHashes[$fresh[0].Name]=(Get-FileHash -LiteralPath $fresh[0].FullName).Hash
+              $expanded=Join-Path $root ('expanded'+$i)
+              Expand-Archive -LiteralPath $fresh[0].FullName -DestinationPath $expanded
+              $m=Get-Content -LiteralPath (Join-Path $expanded 'manifest.json') -Raw|ConvertFrom-Json
+              if($m.schema_version -ne 1 -or $m.diagnostics_version -cne $versions[$i] -or
+                 $m.actual_samples -ne ($i+1) -or $m.automatic_upload -ne $false -or
+                 $m.heavy_etw -ne 'disabled' -or $m.package_identity.status -ne 'not_found' -or
+                 $m.package_identity.report_window_attribution -ne 'not_proven'){throw 'REPORT_CONTRACT'}
+              $rows=@(Import-Csv -LiteralPath (Join-Path $expanded 'process_metrics.csv'))
+              if($rows.Count -ne ($i+1)){throw 'SAMPLE_COUNT'}
+              $serialized=@($rows|ForEach-Object {ConvertTo-Json -InputObject $_ -Compress})
+              for($j=0;$j -lt $previous.Count;$j++){
+                if($serialized[$j] -cne $previous[$j]){throw 'PREVIOUS_SAMPLE_CHANGED'}
+              }
+              $previous=$serialized
+              Start-Sleep -Milliseconds 1100
+            }
+            Write-Host 'C545D_OBSERVER_CROSS_VERSION_PASS,versions=0.4.0/0.4.1/0.4.0,samples=3,prior_zip_hashes_preserved=1,cadence_preserved=1,standalone_identity_unknown=1,live_key_enabled=0,real_recorder=0,release_HOLD=1'
+          } finally {
+            Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+          }
