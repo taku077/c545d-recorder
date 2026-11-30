@@ -11,6 +11,7 @@
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
+| C545D active development handoff auto-refresh | in_progress | [#46461202859](https://github.com/taku077/c545d-recorder/actions/runs/46461202859) |
 | C545D native worker startup PTS gap evidence (CI ONLY) | in_progress | [#46461195100](https://github.com/taku077/c545d-recorder/actions/runs/46461195100) |
 
 ## Current development findings from the active PR
