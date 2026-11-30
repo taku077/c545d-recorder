@@ -12,6 +12,7 @@ on:
       - 'tests/c545d_ci_rtp_truth_server.c'
       - 'tests/check_c545d_rtsp_truth_ci.py'
       - 'tests/check_c545d_mp4_content_ci.py'
+      - 'tests/check_c545d_split_aac_ci.py'
       - 'tests/c545d_reference_retime_model_ci.h'
       - 'tests/c545d_reference_startup_ci.h'
       - 'tests/c545d_reference_normalize_ci.h'
@@ -111,6 +112,8 @@ jobs:
             if($truthRc -ne 0){throw 'Source truth comparison incomplete'}
             & python tests/check_c545d_mp4_content_ci.py $log $receiverLog --split
             if($LASTEXITCODE -ne 0){throw 'Decoded MP4 content timeline incomplete'}
+            & python tests/check_c545d_split_aac_ci.py $receiverLog
+            if($LASTEXITCODE -ne 0){throw 'AAC access-unit identity or endpoint accounting incomplete'}
           }finally{
             if($server){if(!$server.HasExited){$server.Kill();[void]$server.WaitForExit(5000)};$server.Dispose()}
             if($inspect){if(!$inspect.HasExited){$inspect.Kill();[void]$inspect.WaitForExit(5000)};$inspect.Dispose()}
