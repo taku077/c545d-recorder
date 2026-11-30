@@ -3,18 +3,16 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `2c33eccf9a3fd62340a5ef3a868fce7b1f42247f`
-- **PR updated at (UTC):** `2026-11-30T11:47:40Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/2c33eccf9a3fd62340a5ef3a868fce7b1f42247f/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `303db3e99bdbc56d11430bda4369e172ee1f72a1`
+- **PR updated at (UTC):** `2026-11-30T11:49:04Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/303db3e99bdbc56d11430bda4369e172ee1f72a1/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46412567052](https://github.com/taku077/c545d-recorder/actions/runs/46412567052) |
-| C545D detached weekly companion Windows 10 PowerShell 5.1 | in_progress | [#46412562241](https://github.com/taku077/c545d-recorder/actions/runs/46412562241) |
-| Windows native EXE controller (stage 2) | in_progress | [#46412562168](https://github.com/taku077/c545d-recorder/actions/runs/46412562168) |
-| C545D metadata ZIP integration (CI only) | in_progress | [#46412562047](https://github.com/taku077/c545d-recorder/actions/runs/46412562047) |
+| C545D active development handoff auto-refresh | in_progress | [#46412774774](https://github.com/taku077/c545d-recorder/actions/runs/46412774774) |
+| C545D repeated corrected RTSP reconnect resource census | in_progress | [#46412768472](https://github.com/taku077/c545d-recorder/actions/runs/46412768472) |
 
 ## Current development findings from the active PR
 
