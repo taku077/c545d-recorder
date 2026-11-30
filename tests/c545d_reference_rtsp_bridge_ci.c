@@ -491,7 +491,64 @@ static gboolean room(GstAppSrc *src,QueueAudit *a,guint64 *since,gboolean *timeo
   if(now-*since>=GST_SECOND){a->stalls++;*timeout=TRUE;}
   return FALSE;
 }
-static gboolean run(const gchar *mp4_path){
+#define C545D_SPLIT_MAX 8u
+typedef struct {
+  GMutex lock;
+  guint opens,closes,bad;
+  guint64 opened[C545D_SPLIT_MAX],closed[C545D_SPLIT_MAX];
+} SplitAudit;
+static GstBusSyncReply split_observe(GstBus *bus,GstMessage *message,gpointer data){
+  (void)bus;SplitAudit *a=data;
+  if(GST_MESSAGE_TYPE(message)!=GST_MESSAGE_ELEMENT)return GST_BUS_PASS;
+  const GstStructure *s=gst_message_get_structure(message);
+  if(!s)return GST_BUS_PASS;
+  gboolean opening=gst_structure_has_name(s,"splitmuxsink-fragment-opened");
+  if(!opening&&!gst_structure_has_name(s,"splitmuxsink-fragment-closed"))return GST_BUS_PASS;
+  guint64 t=GST_CLOCK_TIME_NONE;
+  const gchar *location=gst_structure_get_string(s,"location");
+  gchar *name=location?g_path_get_basename(location):NULL;
+  g_mutex_lock(&a->lock);
+  guint i=opening?a->opens:a->closes;
+  gchar *expected=g_strdup_printf("segment-%03u.mp4",i);
+  if(i>=C545D_SPLIT_MAX||!name||g_strcmp0(name,expected)||
+     !gst_structure_get_uint64(s,"running-time",&t)||!GST_CLOCK_TIME_IS_VALID(t))a->bad++;
+  else if(opening){a->opened[i]=t;a->opens++;}
+  else{a->closed[i]=t;a->closes++;}
+  g_free(expected);g_mutex_unlock(&a->lock);g_free(name);
+  return GST_BUS_PASS;
+}
+static gboolean split_files(const gchar *dir,SplitAudit *a){
+  gboolean ok=!a->bad&&a->opens>=4&&a->opens<=C545D_SPLIT_MAX&&a->opens==a->closes;
+  guint count=0;
+  for(guint i=0;i<a->opens&&i<C545D_SPLIT_MAX;i++){
+    gchar *name=g_strdup_printf("segment-%03u.mp4",i),*path=g_build_filename(dir,name,NULL);
+    GStatBuf st;gboolean present=g_file_test(path,G_FILE_TEST_IS_REGULAR)&&g_stat(path,&st)==0&&st.st_size>0;
+    printf("C545D_SPLIT_FILE,index=%u,opened_ns=%llu,closed_ns=%llu,present=%d,bytes=%llu\n",
+      i,(unsigned long long)a->opened[i],(unsigned long long)a->closed[i],present,(unsigned long long)(present?st.st_size:0));
+    if(!present||a->closed[i]<a->opened[i]||(i&&a->opened[i]<=a->opened[i-1]))ok=FALSE;
+    g_free(path);g_free(name);
+  }
+  GDir *d=g_dir_open(dir,0,NULL);
+  if(!d)ok=FALSE;
+  else{
+    const gchar *name;
+    while((name=g_dir_read_name(d))){
+      if(++count>C545D_SPLIT_MAX){ok=FALSE;break;}
+      gboolean known=FALSE;
+      for(guint i=0;i<a->opens&&i<C545D_SPLIT_MAX;i++){
+        gchar *expected=g_strdup_printf("segment-%03u.mp4",i);
+        if(!g_strcmp0(name,expected))known=TRUE;
+        g_free(expected);
+      }
+      if(!known)ok=FALSE;
+    }
+    g_dir_close(d);
+  }
+  ok=ok&&count==a->opens;
+  printf("C545D_SPLIT_CENSUS,complete=%d,opened=%u,closed=%u,files=%u,bad=%u\n",ok,a->opens,a->closes,count,a->bad);
+  return ok;
+}
+static gboolean run(const gchar *mp4_path,gboolean split_mode){
   gboolean ok=FALSE,active=FALSE;GError *err=NULL;
   GstElement *in=NULL,*out=NULL,*sink[3]={NULL},*src[3]={NULL},*dst[3]={NULL};
   GstBus *ib=NULL,*ob=NULL;GstMessage *msg=NULL;
@@ -505,6 +562,7 @@ static gboolean run(const gchar *mp4_path){
   guint received[3]={0},sent[3]={0},valid[3]={0},first_ref[3]={0},peak[3]={0};
   guint inferred=0,reason=0,failed_track=3,failed_stage=0;
   guint64 peak_bytes=0,output_origin=0;
+  SplitAudit split_audit={0};g_mutex_init(&split_audit.lock);
   QueueAudit qa[3]={{0}};guint64 full_since[3]={0};
   guint cursor[3]={0};gboolean draining=FALSE;
   guint duplicate_rows[3]={0},duplicate_extra[3]={0},max_meta[3]={0};
@@ -521,16 +579,22 @@ static gboolean run(const gchar *mp4_path){
     "t. ! application/x-rtp,media=audio,encoding-name=PCMA ! fakesink sync=false async=false",&err);
   if(!in||err){failed_stage=1;goto done;}
   if(mp4_path){
-    out=gst_parse_launch(
-      "mp4mux name=mux ! filesink name=output sync=false "
-      "compositor name=m sink_0::xpos=0 sink_1::xpos=1280 ! video/x-raw,format=I420,width=2560,height=720,framerate=15/1 ! queue max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! x264enc pass=qual quantizer=24 bitrate=15000 speed-preset=medium key-int-max=30 bframes=3 rc-lookahead=10 ! video/x-h264,profile=high ! h264parse ! queue max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! mux.video_0 "
+    const gchar *mux=split_mode?
+      "splitmuxsink name=mux max-size-time=6000000000 max-size-bytes=0 async-finalize=false send-keyframe-requests=true ":
+      "mp4mux name=mux ! filesink name=output sync=false ";
+    const gchar *video_pad=split_mode?"mux.video":"mux.video_0";
+    gchar *pipeline=g_strdup_printf("%s"
+
+      "compositor name=m sink_0::xpos=0 sink_1::xpos=1280 ! video/x-raw,format=I420,width=2560,height=720,framerate=15/1 ! queue max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! x264enc pass=qual quantizer=24 bitrate=15000 speed-preset=medium key-int-max=30 bframes=3 rc-lookahead=10 ! video/x-h264,profile=high ! h264parse ! queue max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! %s "
       "appsrc name=o0 format=time block=false max-buffers=8 max-bytes=0 max-time=0 caps=\"video/x-raw,format=I420,width=1280,height=720,framerate=15/1\" ! identity name=d0 ! videorate name=rate0 ! m.sink_0 "
       "appsrc name=o1 format=time block=false max-buffers=8 max-bytes=0 max-time=0 caps=\"video/x-raw,format=I420,width=1280,height=720,framerate=15/1\" ! identity name=d1 ! videorate name=rate1 ! m.sink_1 "
-      "appsrc name=o2 format=time block=false max-buffers=8 max-bytes=0 max-time=0 caps=\"audio/x-raw,format=S16LE,layout=interleaved,rate=8000,channels=1\" ! identity name=d2 ! audioresample ! audio/x-raw,rate=48000,channels=1 ! audioconvert ! avenc_aac bitrate=192000 aac-coder=twoloop ! aacparse ! queue max-size-buffers=0 max-size-bytes=0 max-size-time=8000000000 ! mux.audio_0",&err);
+      "appsrc name=o2 format=time block=false max-buffers=8 max-bytes=0 max-time=0 caps=\"audio/x-raw,format=S16LE,layout=interleaved,rate=8000,channels=1\" ! identity name=d2 ! audioresample ! audio/x-raw,rate=48000,channels=1 ! audioconvert ! avenc_aac bitrate=192000 aac-coder=twoloop ! aacparse ! queue max-size-buffers=0 max-size-bytes=0 max-size-time=8000000000 ! mux.audio_0",mux,video_pad);
+    out=gst_parse_launch(pipeline,&err);g_free(pipeline);
     if(!out||err){failed_stage=2;goto done;}
-    GstElement *file=gst_bin_get_by_name(GST_BIN(out),"output");
+    GstElement *file=gst_bin_get_by_name(GST_BIN(out),split_mode?"mux":"output");
     if(!file){failed_stage=2;goto done;}
-    g_object_set(file,"location",mp4_path,NULL);gst_object_unref(file);
+    gchar *location=split_mode?g_build_filename(mp4_path,"segment-%03d.mp4",NULL):g_strdup(mp4_path);
+    g_object_set(file,"location",location,NULL);g_free(location);gst_object_unref(file);
   }else out=gst_parse_launch(
     "appsrc name=o0 format=time block=false max-buffers=8 max-bytes=0 max-time=0 caps=\"video/x-raw,format=I420,width=1280,height=720,framerate=15/1\" ! fakesink name=d0 signal-handoffs=true sync=false async=false "
     "appsrc name=o1 format=time block=false max-buffers=8 max-bytes=0 max-time=0 caps=\"video/x-raw,format=I420,width=1280,height=720,framerate=15/1\" ! fakesink name=d1 signal-handoffs=true sync=false async=false "
@@ -561,6 +625,7 @@ static gboolean run(const gchar *mp4_path){
     if(!vref_attach(&vt[k][j],in,trace_names[k][j],j)){failed_stage=24;failed_track=k;goto done;}
   g_signal_connect(in,"deep-element-added",G_CALLBACK(sr_element),&sr);
   ib=gst_element_get_bus(in);ob=gst_element_get_bus(out);
+  if(split_mode&&ob)gst_bus_set_sync_handler(ob,split_observe,&split_audit,NULL);
   if(!ib||!ob||gst_element_set_state(out,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE||
      gst_element_set_state(in,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE){failed_stage=4;goto done;}
   guint64 wall=gst_util_get_timestamp(),start=GST_CLOCK_TIME_NONE;
@@ -728,7 +793,8 @@ static gboolean run(const gchar *mp4_path){
     }
     /* EOS above is mandatory before closing and decoding the completed file. */
     gst_element_set_state(out,GST_STATE_NULL);
-    if(!mp4_roundtrip(mp4_path,census)){failed_stage=28;goto done;}
+    if(split_mode&&!split_files(mp4_path,&split_audit)){failed_stage=31;goto done;}
+    if(!mp4_roundtrip(mp4_path,census,split_mode)){failed_stage=28;goto done;}
   }
   ok=TRUE;
 done:
@@ -757,6 +823,8 @@ done:
     if(sink[k])gst_object_unref(sink[k]);if(src[k])gst_object_unref(src[k]);if(dst[k])gst_object_unref(dst[k]);
   }
   printf("C545D_RTSP_BRIDGE_RESULT,complete=%d,active=%d,stage=%u,reason=%u,track=%u,peak_held_bytes=%llu,production_qualification_implied=0\n",ok,active,failed_stage,reason,failed_track,(unsigned long long)peak_bytes);
+  if(split_mode&&ob)gst_bus_set_sync_handler(ob,NULL,NULL,NULL);
+  g_mutex_clear(&split_audit.lock);
   if(msg)gst_message_unref(msg);if(ib)gst_object_unref(ib);if(ob)gst_object_unref(ob);
   if(in)gst_object_unref(in);if(out)gst_object_unref(out);if(err)g_error_free(err);
   g_mutex_clear(&sr.lock);
@@ -765,12 +833,19 @@ done:
 int main(void){
   if(g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||g_strcmp0(g_getenv("RUNNER_OS"),"Windows")||g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted"))return 2;
   gst_init(NULL,NULL);if(!sr_selftest()||!conflict_selftest()||!conflict_integration_selftest())return 3;
-  if(g_strcmp0(g_getenv("C545D_CI_RTSP_MP4"),"1"))return run(NULL)?0:3;
+  if(g_strcmp0(g_getenv("C545D_CI_RTSP_MP4"),"1"))return run(NULL,FALSE)?0:3;
+  gboolean split_mode=!g_strcmp0(g_getenv("C545D_CI_RTSP_SPLIT"),"1");
   GError *err=NULL;gchar *dir=g_dir_make_tmp("c545d-rtsp-mp4-XXXXXX",&err);
   if(!dir){if(err)g_error_free(err);return 3;}
-  gchar *path=g_build_filename(dir,"recording.mp4",NULL);
-  gboolean ok=run(path);
-  if(g_file_test(path,G_FILE_TEST_EXISTS)&&g_remove(path)!=0)ok=FALSE;
+  gchar *path=split_mode?g_strdup(dir):g_build_filename(dir,"recording.mp4",NULL);
+  gboolean ok=run(path,split_mode);
+  if(split_mode){
+    for(guint i=0;i<C545D_SPLIT_MAX;i++){
+      gchar *name=g_strdup_printf("segment-%03u.mp4",i),*file=g_build_filename(dir,name,NULL);
+      if(g_file_test(file,G_FILE_TEST_EXISTS)&&g_remove(file)!=0)ok=FALSE;
+      g_free(file);g_free(name);
+    }
+  }else if(g_file_test(path,G_FILE_TEST_EXISTS)&&g_remove(path)!=0)ok=FALSE;
   if(g_rmdir(dir)!=0)ok=FALSE;
   g_free(path);g_free(dir);return ok?0:3;
 }

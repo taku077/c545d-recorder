@@ -221,23 +221,27 @@ static gboolean mp4_audio(GstSample *s,Mp4Audit *a){
   }
   gst_buffer_unmap(b,&m);return ok;
 }
-static gboolean mp4_roundtrip(const gchar *path,const Census c[3]){
+static gboolean mp4_roundtrip(const gchar *path,const Census c[3],gboolean split_mode){
   gboolean ok=FALSE;GError *err=NULL;GstElement *p=NULL,*file=NULL,*sinks[2]={NULL};
   GstBus *bus=NULL;GstMessage *msg=NULL;Mp4Audit a={0};guint stage=1;
   if(!mp4_checker_selftest())goto done;
-  GStatBuf info;gboolean exists=g_stat(path,&info)==0;
-  printf("C545D_RTSP_MP4_FILE,stat_ok=%d,bytes=%llu\n",exists,(unsigned long long)(exists?info.st_size:0));
-  if(!exists||info.st_size<=0)goto done;
+  if(!split_mode){
+    GStatBuf info;gboolean exists=g_stat(path,&info)==0;
+    printf("C545D_RTSP_MP4_FILE,stat_ok=%d,bytes=%llu\n",exists,(unsigned long long)(exists?info.st_size:0));
+    if(!exists||info.st_size<=0)goto done;
+  }
   stage=2;
-  p=gst_parse_launch(
-    "filesrc name=input ! qtdemux name=d "
-    "d.video_0 ! queue max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! h264parse ! video/x-h264,profile=high ! avdec_h264 ! videoconvert ! video/x-raw,format=I420 ! appsink name=vs sync=false async=false max-buffers=8 drop=false "
-    "d.audio_0 ! queue max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! aacparse ! avdec_aac ! audioconvert ! audio/x-raw,format=S16LE,rate=48000,channels=1 ! appsink name=as sync=false async=false max-buffers=16 drop=false",&err);
+  gchar *pipeline=g_strdup_printf("%s %s ! queue max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! h264parse ! video/x-h264,profile=high ! avdec_h264 ! videoconvert ! video/x-raw,format=I420 ! appsink name=vs sync=false async=false max-buffers=8 drop=false "
+    "d.audio_0 ! queue max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! aacparse ! avdec_aac ! audioconvert ! audio/x-raw,format=S16LE,rate=48000,channels=1 ! appsink name=as sync=false async=false max-buffers=16 drop=false",
+    split_mode?"splitmuxsrc name=d num-open-fragments=2 num-lookahead=1":"filesrc name=input ! qtdemux name=d",
+    split_mode?"d.video":"d.video_0");
+  p=gst_parse_launch(pipeline,&err);g_free(pipeline);
   if(!p||err)goto done;
-  file=gst_bin_get_by_name(GST_BIN(p),"input");sinks[0]=gst_bin_get_by_name(GST_BIN(p),"vs");sinks[1]=gst_bin_get_by_name(GST_BIN(p),"as");
+  file=gst_bin_get_by_name(GST_BIN(p),split_mode?"d":"input");sinks[0]=gst_bin_get_by_name(GST_BIN(p),"vs");sinks[1]=gst_bin_get_by_name(GST_BIN(p),"as");
   bus=gst_element_get_bus(p);
   if(!file||!sinks[0]||!sinks[1]||!bus)goto done;
-  g_object_set(file,"location",path,NULL);
+  gchar *location=split_mode?g_build_filename(path,"segment-*.mp4",NULL):g_strdup(path);
+  g_object_set(file,"location",location,NULL);g_free(location);
   stage=3;
   if(gst_element_set_state(p,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;
   gboolean eos_seen=FALSE;
