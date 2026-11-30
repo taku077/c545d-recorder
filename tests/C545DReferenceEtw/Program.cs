@@ -8,25 +8,30 @@ internal static class Program {
 #pragma warning restore CS0618
  // Only module-family evidence, not a symbolized source method or ownership proof.
  static string ModuleBucket(string? name){
-  if(string.IsNullOrEmpty(name))return "unknown";
-  string n=name.ToLowerInvariant();
+  if(string.IsNullOrWhiteSpace(name))return "unmapped";
+  string n=Path.GetFileName(name).ToLowerInvariant();
   if(n.EndsWith(".dll",StringComparison.Ordinal)||n.EndsWith(".exe",StringComparison.Ordinal))n=n[..^4];
-  if(Regex.IsMatch(n,@"^(ntdll|kernelbase|kernel32|ucrtbase|msvcrt|vcruntime[0-9_]+|msvcp[0-9_]+|api-ms-win-[a-z0-9-]+)$"))return "system";
+  if(Regex.IsMatch(n,@"^(ntdll|kernelbase|kernel32|ucrtbase|msvcrt|vcruntime[0-9_]+|msvcp[0-9_]+|api-ms-win-[a-z0-9-]+)$"))return "system_allocator";
+  if(Regex.IsMatch(n,@"^(combase|ole32|oleaut32|rpcrt4|runtimeobject|winrt|windows[.]applicationmodel(?:[.][a-z0-9_-]+)*|windows[.]storage(?:[.][a-z0-9_-]+)*|twinapi(?:[.]appcore)?|apphelp|advapi32|sechost|ws2_32|mswsock|winhttp|wininet|nsi|dnsapi|bcrypt|crypt32|user32|win32u|shcore|shell32|shlwapi|ntmarta|version)$"))return n;
   if(Regex.IsMatch(n,@"^(?:lib)?(?:gst[a-z0-9_-]*|gstreamer|glib|gio|gobject|gmodule|gthread|avcodec|avutil|swscale|swresample|x264)[a-z0-9_.-]{0,80}$"))return n;
   if(n.StartsWith("jitter-calibration-",StringComparison.Ordinal))return "reference_receiver";
-  return "unknown";
+  return "other_module";
  }
+ // Keep order, collapse adjacent duplicates, and report only allowlisted
+ // module families. Unmapped/other frames never hide a deeper known frame.
  static string OriginBucket(TraceEvent e){
   var stack=e.CallStack();
   if(stack is null)return "no_stack";
+  var chain=new List<string>();
   int depth=0;
   while(stack is not null){
    if(++depth>256)return "depth_limit";
    string m=ModuleBucket(stack.CodeAddress.ModuleFile?.Name);
-   if(m!="system")return m;
+   if(chain.Count==0||chain[^1]!=m)chain.Add(m);
    stack=stack.Caller;
   }
-  return "system_only";
+  // Preserve unknown segments and allocator context; do not assert ownership.
+  return string.Join(">",chain);
  }
  static int Main(string[] a){
   try{
@@ -146,7 +151,7 @@ internal static class Program {
      matched++;string bucket=list[0];buckets[bucket]=buckets.GetValueOrDefault(bucket)+1;
     }
     if(matched+missing+duplicate+multiAlloc[i]!=cohortCounts[i]||buckets.Values.Sum()!=matched)return 3;
-    foreach(var kv in buckets)Console.WriteLine($"C545D_REFERENCE_ALLOC_STACK_MODULE,generation={i+1},module={kv.Key},count={kv.Value}");
+    foreach(var kv in buckets)Console.WriteLine($"C545D_REFERENCE_ALLOC_STACK_CHAIN,generation={i+1},chain={kv.Key},count={kv.Value}");
     Console.WriteLine($"C545D_REFERENCE_ALLOC_STACK_PHASE,generation={i+1},direct_cohort={cohortCounts[i]},multiple_raw_alloc={multiAlloc[i]},matched={matched},missing={missing},duplicate={duplicate}");
    }
    Console.WriteLine($"C545D_REFERENCE_ALLOC_STACK_RESULT,complete=1,target_count={targets.Count},etlx_default256_alloc={etlxSelected},module_only=1,owner_proven=0,raw_uploaded=0");
