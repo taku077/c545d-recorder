@@ -124,6 +124,8 @@ static int child(wchar_t **argv){
   if(!SetEvent(ev[2])||WaitForSingleObject(ev[3],WAIT_MS)!=WAIT_OBJECT_0)goto done;
   for(int i=0;i<NKEYS;i++){if(RegCloseKey(keys[i])!=ERROR_SUCCESS)goto done;keys[i]=NULL;}
   if(!SetEvent(ev[4])||WaitForSingleObject(ev[5],WAIT_MS)!=WAIT_OBJECT_0)goto done;
+  /* Recreate the real-report scale before starting active churn. */
+  for(int i=0;i<NKEYS;i++)if(RegOpenKeyExW(HKEY_CURRENT_USER,L"Software",0,KEY_READ,&keys[i])!=ERROR_SUCCESS)goto done;
   if(!SetEvent(ev[6]))goto done;
   ULONGLONG until=GetTickCount64()+WAIT_MS;
   while(GetTickCount64()<until){
@@ -135,6 +137,9 @@ static int child(wchar_t **argv){
     Sleep(1);
     if(RegCloseKey(rotating)!=ERROR_SUCCESS)goto done;
     Sleep(1);
+  }
+  if(ok)for(int i=0;i<NKEYS;i++){
+    if(RegCloseKey(keys[i])!=ERROR_SUCCESS){ok=0;goto done;}keys[i]=NULL;
   }
 done:
   for(int i=0;i<NKEYS;i++)if(keys[i])RegCloseKey(keys[i]);
@@ -159,7 +164,9 @@ int wmain(int argc,wchar_t **argv){
   Census low={0},stale={0};int limited_ok=0,stale_rejected=0;
   unsigned accepted=0,rejected=0,seen_empty=0,seen_held=0;int exited_rejected=0;
   unsigned first_ok=0,attempt_total=0,attempt_max=0,soft_over=0;
-  unsigned long long elapsed_sum=0,elapsed_max=0;
+  unsigned long long elapsed_sum=0,elapsed_max=0,cpu_delta=0;
+  FILETIME self_c,self_e,self_k0,self_u0,self_k1,self_u1;
+  DWORD self_handles0=0,self_handles1=0;
   RetryInfo stale_info={0},dead_info={0};
   LARGE_INTEGER freq={0},t0={0},t1={0};unsigned long long held_us=0;
   DWORD len=GetModuleFileNameW(NULL,exe,32768);
@@ -196,6 +203,7 @@ int wmain(int argc,wchar_t **argv){
      released.keys!=base.keys||released.total!=base.total)goto done;
   stage=6;
   if(!SetEvent(ev[5])||WaitForSingleObject(ev[6],WAIT_MS)!=WAIT_OBJECT_0)goto done;
+  if(!GetProcessHandleCount(GetCurrentProcess(),&self_handles0)||!GetProcessTimes(GetCurrentProcess(),&self_c,&self_e,&self_k0,&self_u0))goto done;
   for(unsigned i=0;i<CHURN_SAMPLES;i++){
     Census live={0};
     RetryInfo ri={0};
@@ -208,8 +216,8 @@ int wmain(int argc,wchar_t **argv){
     if(ri.elapsed_us>RETRY_BUDGET_US)soft_over++;
     if(good){
       if(ri.attempts==1)first_ok++;
-      if(live.total==base.total&&live.keys==base.keys)seen_empty++;
-      else if(live.total==base.total+1&&live.keys==base.keys+1)seen_held++;
+      if(live.total==held.total&&live.keys==held.keys)seen_empty++;
+      else if(live.total==held.total+1&&live.keys==held.keys+1)seen_held++;
       else goto done;
       accepted++;
     }else{
@@ -218,7 +226,12 @@ int wmain(int argc,wchar_t **argv){
     }
     Sleep(1);
   }
-  if(!accepted||accepted+rejected!=CHURN_SAMPLES||!seen_empty||!seen_held)goto done;
+  if(!GetProcessHandleCount(GetCurrentProcess(),&self_handles1)||!GetProcessTimes(GetCurrentProcess(),&self_c,&self_e,&self_k1,&self_u1))goto done;
+  ULARGE_INTEGER k0,k1,u0,u1;k0.LowPart=self_k0.dwLowDateTime;k0.HighPart=self_k0.dwHighDateTime;k1.LowPart=self_k1.dwLowDateTime;k1.HighPart=self_k1.dwHighDateTime;
+  u0.LowPart=self_u0.dwLowDateTime;u0.HighPart=self_u0.dwHighDateTime;u1.LowPart=self_u1.dwLowDateTime;u1.HighPart=self_u1.dwHighDateTime;
+  if(k1.QuadPart<k0.QuadPart||u1.QuadPart<u0.QuadPart)goto done;
+  cpu_delta=k1.QuadPart-k0.QuadPart+u1.QuadPart-u0.QuadPart;
+  if(!accepted||accepted+rejected!=CHURN_SAMPLES||!seen_empty||!seen_held||self_handles0!=self_handles1)goto done;
   stage=7;
   if(!SetEvent(ev[7])||WaitForSingleObject(pi.hProcess,WAIT_MS)!=WAIT_OBJECT_0||
      !GetExitCodeProcess(pi.hProcess,&exit_code)||exit_code)goto done;
@@ -237,6 +250,8 @@ done:
   }
   if(pi.hThread)CloseHandle(pi.hThread);
   for(int i=0;i<8;i++)if(ev[i])CloseHandle(ev[i]);
+  printf("C545D_KEY_CENSUS_ACTIVE_SCALE,held_total=%lu,samples=%u,self_handles_before=%lu,self_handles_after=%lu,self_cpu_100ns=%llu,host_qualified=0\n",
+    (unsigned long)held.total,CHURN_SAMPLES,(unsigned long)self_handles0,(unsigned long)self_handles1,cpu_delta);
   printf("C545D_KEY_CENSUS_RETRY,samples=%u,first_ok=%u,accepted=%u,rescued=%u,unavailable=%u,attempt_total=%u,attempt_max=%u,elapsed_sum_us=%llu,elapsed_max_us=%llu,soft_budget_over=%u,stale_attempts=%u,exited_attempts=%u,host_qualified=0\n",
     CHURN_SAMPLES,first_ok,accepted,accepted-first_ok,rejected,attempt_total,attempt_max,elapsed_sum,elapsed_max,soft_over,stale_info.attempts,dead_info.attempts);
   printf("C545D_KEY_CENSUS_CHURN,samples=%u,accepted=%u,rejected=%u,empty=%u,held=%u,exited_rejected=%d,host_qualified=0\n",
