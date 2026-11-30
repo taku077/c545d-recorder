@@ -3,16 +3,15 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `9eb0af05402e87cd07f50ec39104327a115f6107`
-- **PR updated at (UTC):** `2026-11-30T17:08:28Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/9eb0af05402e87cd07f50ec39104327a115f6107/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `a15b902260a20d08591f418fe08a8649008ad441`
+- **PR updated at (UTC):** `2026-11-30T17:09:07Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/a15b902260a20d08591f418fe08a8649008ad441/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46469922677](https://github.com/taku077/c545d-recorder/actions/runs/46469922677) |
-| C545D native worker evidence-qualified startup to MP4 (CI ONLY) | in_progress | [#46469914425](https://github.com/taku077/c545d-recorder/actions/runs/46469914425) |
+| C545D active development handoff auto-refresh | in_progress | [#46470042645](https://github.com/taku077/c545d-recorder/actions/runs/46470042645) |
 
 ## Current development findings from the active PR
 
