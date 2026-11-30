@@ -145,9 +145,61 @@ done:
   for(int i=0;i<NKEYS;i++)if(keys[i])RegCloseKey(keys[i]);
   return ok?0:3;
 }
+/* Hosted-only helper contract test. No inherited handles, no production
+ * invocation, no arbitrary process termination. Exit code verifies the
+ * fixture's known census; this is not yet the observer result protocol. */
+static int helper(wchar_t **argv){
+  DWORD pid=(DWORD)_wcstoui64(argv[2],NULL,10);
+  FILETIME expected;
+  expected.dwLowDateTime=(DWORD)_wcstoui64(argv[3],NULL,10);
+  expected.dwHighDateTime=(DWORD)_wcstoui64(argv[4],NULL,10);
+  DWORD total=(DWORD)_wcstoui64(argv[5],NULL,10),keys=(DWORD)_wcstoui64(argv[6],NULL,10);
+  int hang=!wcscmp(argv[7],L"hang");
+  if(!hang&&wcscmp(argv[7],L"normal"))return 3;
+  query=(QUERY)GetProcAddress(GetModuleHandleW(L"ntdll.dll"),"NtQueryInformationProcess");
+  HKEY key=NULL; Census cal={0},result={0};RetryInfo info={0};
+  if(!query||RegOpenKeyExW(HKEY_CURRENT_USER,L"Software",0,KEY_READ,&key)!=ERROR_SUCCESS)return 3;
+  int valid=capture(GetCurrentProcess(),(HANDLE)key,0,&cal,NULL);
+  if(RegCloseKey(key)!=ERROR_SUCCESS||!valid)return 3;
+  HANDLE target=OpenProcess(PROCESS_QUERY_INFORMATION|SYNCHRONIZE,FALSE,pid);
+  if(!target)return 3;
+  int good=capture_bounded(target,pid,expected,cal.type,&result,&info);
+  CloseHandle(target);
+  if(!good)return 4;
+  if(result.total!=total||result.keys!=keys)return 3;
+  if(hang)Sleep(10000); /* injected delayed completion, not a stuck NT API */
+  return 0;
+}
+static int helper_case(const wchar_t *exe,DWORD pid,FILETIME created,Census known,
+                       int mode,unsigned long long *elapsed_ms){
+  wchar_t cmd[32768];PROCESS_INFORMATION p={0};STARTUPINFOW si={0};si.cb=sizeof(si);
+  DWORD code=99;int ok=0;
+  if(mode==1)created.dwLowDateTime^=1;
+  if(swprintf_s(cmd,32768,L"\"%s\" --helper %lu %lu %lu %lu %lu %s",exe,
+      (unsigned long)pid,(unsigned long)created.dwLowDateTime,(unsigned long)created.dwHighDateTime,
+      (unsigned long)known.total,(unsigned long)known.keys,mode==2?L"hang":L"normal")<0)return 0;
+  ULONGLONG begin=GetTickCount64();
+  if(!CreateProcessW(exe,cmd,NULL,NULL,FALSE,CREATE_NO_WINDOW,NULL,NULL,&si,&p))return 0;
+  DWORD wait=WaitForSingleObject(p.hProcess,mode==2?250:5000);
+  if(wait==WAIT_OBJECT_0){
+    ok=GetExitCodeProcess(p.hProcess,&code)&&((mode==0&&code==0)||(mode==1&&code==4));
+  }else if(wait==WAIT_TIMEOUT&&mode==2){
+    /* This handle belongs only to the helper created above. Termination is
+     * asynchronous; require a subsequent signaled wait, never kill by PID. */
+    ok=TerminateProcess(p.hProcess,9)&&WaitForSingleObject(p.hProcess,5000)==WAIT_OBJECT_0&&
+       GetExitCodeProcess(p.hProcess,&code)&&code==9;
+  }
+  if(WaitForSingleObject(p.hProcess,0)==WAIT_TIMEOUT){
+    TerminateProcess(p.hProcess,9);WaitForSingleObject(p.hProcess,5000);ok=0;
+  }
+  CloseHandle(p.hThread);CloseHandle(p.hProcess);
+  *elapsed_ms=GetTickCount64()-begin;
+  return ok;
+}
 int wmain(int argc,wchar_t **argv){
   if(!hosted())return 2;
   if(argc==10&&!wcscmp(argv[1],L"--child"))return child(argv);
+  if(argc==8&&!wcscmp(argv[1],L"--helper"))return helper(argv);
   if(argc!=1)return 2;
   query=(QUERY)GetProcAddress(GetModuleHandleW(L"ntdll.dll"),"NtQueryInformationProcess");
   if(!query)return 3;
@@ -167,6 +219,7 @@ int wmain(int argc,wchar_t **argv){
   unsigned long long elapsed_sum=0,elapsed_max=0,cpu_delta=0;
   FILETIME self_c,self_e,self_k0,self_u0,self_k1,self_u1;
   DWORD self_handles0=0,self_handles1=0;
+  unsigned long long helper_ms[3]={0};int helper_ok=0,helper_stale=0,helper_timeout=0,target_unchanged=0;
   RetryInfo stale_info={0},dead_info={0};
   LARGE_INTEGER freq={0},t0={0},t1={0};unsigned long long held_us=0;
   DWORD len=GetModuleFileNameW(NULL,exe,32768);
@@ -196,6 +249,14 @@ int wmain(int argc,wchar_t **argv){
      !capture_identity(read_query,pi.dwProcessId,created,cal.type,&held)||
      !QueryPerformanceCounter(&t1)||freq.QuadPart<=0||t1.QuadPart<t0.QuadPart)goto done;
   held_us=(unsigned long long)((double)(t1.QuadPart-t0.QuadPart)*1000000.0/(double)freq.QuadPart);
+  stage=8;
+  helper_ok=helper_case(exe,pi.dwProcessId,created,held,0,&helper_ms[0]);
+  helper_stale=helper_case(exe,pi.dwProcessId,created,held,1,&helper_ms[1]);
+  helper_timeout=helper_case(exe,pi.dwProcessId,created,held,2,&helper_ms[2]);
+  Census post_helper={0};
+  target_unchanged=capture_identity(read_query,pi.dwProcessId,created,cal.type,&post_helper)&&
+    post_helper.total==held.total&&post_helper.keys==held.keys;
+  if(!helper_ok||!helper_stale||!helper_timeout||!target_unchanged)goto done;
   stage=4;
   if(!SetEvent(ev[3])||WaitForSingleObject(ev[4],WAIT_MS)!=WAIT_OBJECT_0||!capture_identity(read_query,pi.dwProcessId,created,cal.type,&released))goto done;
   stage=5;
@@ -250,6 +311,8 @@ done:
   }
   if(pi.hThread)CloseHandle(pi.hThread);
   for(int i=0;i<8;i++)if(ev[i])CloseHandle(ev[i]);
+  printf("C545D_KEY_HELPER_ISOLATION,normal=%d,stale_rejected=%d,timeout_reaped=%d,target_unchanged=%d,normal_ms=%llu,stale_ms=%llu,timeout_total_ms=%llu,wait_budget_ms=250,host_qualified=0\n",
+    helper_ok,helper_stale,helper_timeout,target_unchanged,helper_ms[0],helper_ms[1],helper_ms[2]);
   printf("C545D_KEY_CENSUS_ACTIVE_SCALE,held_total=%lu,samples=%u,self_handles_before=%lu,self_handles_after=%lu,self_cpu_100ns=%llu,host_qualified=0\n",
     (unsigned long)held.total,CHURN_SAMPLES,(unsigned long)self_handles0,(unsigned long)self_handles1,cpu_delta);
   printf("C545D_KEY_CENSUS_RETRY,samples=%u,first_ok=%u,accepted=%u,rescued=%u,unavailable=%u,attempt_total=%u,attempt_max=%u,elapsed_sum_us=%llu,elapsed_max_us=%llu,soft_budget_over=%u,stale_attempts=%u,exited_attempts=%u,host_qualified=0\n",
