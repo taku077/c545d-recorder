@@ -115,6 +115,7 @@ static gboolean run(void){
   guint received[3]={0},sent[3]={0},valid[3]={0},first_ref[3]={0},peak[3]={0};
   guint inferred=0,reason=0,failed_track=3,failed_stage=0;
   guint64 peak_bytes=0;
+  guint duplicate_rows[3]={0},duplicate_extra[3]={0},max_meta[3]={0};
   in=gst_parse_launch(
     "rtspsrc name=w location=rtsp://127.0.0.1:554/stream1 protocols=tcp latency=750 drop-on-latency=true add-reference-timestamp-meta=true "
     "w. ! application/x-rtp,media=video,encoding-name=H264 ! rtph264depay ! h264parse ! avdec_h264 ! videoconvert ! video/x-raw,format=I420,width=1280,height=720 ! appsink name=v0 sync=false async=false max-buffers=8 drop=false "
@@ -167,9 +168,15 @@ static gboolean run(void){
       }
       last_pts[k]=pts;
       if(k<2?!video_verify(sample,k,received[k]-1,&video_last[k]):!audio_verify(&audio,b)){failed_stage=20;goto done;}
-      guint64 ref;RtResult rc=start_ref(b,&ref);
-      if(rc!=RT_OK){failed_stage=8;reason=rc;goto done;}
-      if(GST_CLOCK_TIME_IS_VALID(ref)){valid[k]++;if(!first_ref[k])first_ref[k]=received[k];}
+      NtpAudit meta;RtResult rc=audit_ntp(b,&meta);
+      max_meta[k]=MAX(max_meta[k],meta.count);
+      if(rc!=RT_OK){
+        printf("C545D_RTSP_BRIDGE_META_CONFLICT,track=%u,index=%u,count=%u,invalid=%u,caps_diff=%u,duration_diff=%u,span_ns=%llu\n",
+          k,received[k],meta.count,meta.invalid,meta.caps_diff,meta.duration_diff,(unsigned long long)meta.span);
+        failed_stage=8;reason=rc;goto done;
+      }
+      if(meta.count>1){duplicate_rows[k]++;duplicate_extra[k]+=meta.count-1;}
+      if(meta.count){valid[k]++;if(!first_ref[k])first_ref[k]=received[k];}
       if(!GST_CLOCK_TIME_IS_VALID(start)){start=gst_util_get_timestamp();start_init(&gate,1,start);}
       if(have_seg[k]&&(seg->start!=segments[k].start||seg->stop!=segments[k].stop||seg->base!=segments[k].base||
          seg->offset!=segments[k].offset||seg->time!=segments[k].time||seg->rate!=segments[k].rate||
@@ -240,6 +247,7 @@ done:
   g_mutex_clear(&audio.lock);
   for(guint k=0;k<3;k++){
     printf("C545D_RTSP_BRIDGE_TRACK,track=%u,received=%u,valid=%u,first_ref=%u,sent=%u,output=%u,invalid=%u,peak_held=%u\n",k,received[k],valid[k],first_ref[k],sent[k],census[k].count,census[k].invalid,peak[k]);
+    printf("C545D_RTSP_BRIDGE_META,track=%u,duplicate_rows=%u,extra_copies=%u,max_count=%u\n",k,duplicate_rows[k],duplicate_extra[k],max_meta[k]);
     printf("C545D_RTSP_BRIDGE_PTS,track=%u,interval_peak_ns=%llu,nonincreasing=%u\n",k,(unsigned long long)pts_delta[k],pts_reverse[k]);
     if(sink[k])gst_object_unref(sink[k]);if(src[k])gst_object_unref(src[k]);if(dst[k])gst_object_unref(dst[k]);
   }

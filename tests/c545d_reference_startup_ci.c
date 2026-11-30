@@ -128,6 +128,36 @@ static gboolean run(void){
   CHECK(rt_map(&local,0,1,&output_seg,GST_BUFFER_PTS(norm),BASE,FALSE,&mapped_pts)==RT_OK&&mapped_pts==100*GST_MSECOND);
   gst_buffer_unref(norm);gst_clear_buffer(&b);
   puts("C545D_START_NORMALIZE_PASS,source_segment_reject=1,output_segment_accept=1,shared_payload=1");
+  /* Exact duplicates are canonicalized only on a new raw header.
+   * A one-ns discrepancy, different domain or duration still fails. */
+  GstCaps *ncap=gst_caps_new_empty_simple("timestamp/x-ntp");
+  GstCaps *other=gst_caps_new_simple("timestamp/x-ntp","host",G_TYPE_STRING,"fixture.invalid",NULL);
+  NtpAudit audit;
+  b=make(3*GST_SECOND,40*GST_MSECOND,BASE,FALSE);
+  CHECK(gst_buffer_add_reference_timestamp_meta(b,ncap,BASE,40*GST_MSECOND));
+  CHECK(gst_buffer_add_reference_timestamp_meta(b,ncap,BASE,40*GST_MSECOND));
+  CHECK(audit_ntp(b,&audit)==RT_OK&&audit.count==3&&audit.span==0);
+  norm=NULL;
+  CHECK(normalize_raw(&seg,b,&norm)==RT_OK&&norm);
+  CHECK(audit_ntp(norm,&audit)==RT_OK&&audit.count==1);
+  CHECK(audit_ntp(b,&audit)==RT_OK&&audit.count==3);
+  CHECK(start_ref(norm,&nref)==RT_OK&&nref==BASE&&gst_buffer_peek_memory(b,0)==gst_buffer_peek_memory(norm,0));
+  gst_clear_buffer(&norm);
+  CHECK(gst_buffer_add_reference_timestamp_meta(b,ncap,BASE+1,40*GST_MSECOND));
+  CHECK(audit_ntp(b,&audit)==RT_DOMAIN&&audit.span==1);
+  CHECK(normalize_raw(&seg,b,&norm)==RT_DOMAIN&&!norm);
+  gst_clear_buffer(&b);
+  b=make(3*GST_SECOND,40*GST_MSECOND,BASE,FALSE);
+  CHECK(gst_buffer_add_reference_timestamp_meta(b,other,BASE,40*GST_MSECOND));
+  CHECK(audit_ntp(b,&audit)==RT_DOMAIN&&audit.caps_diff==1);
+  CHECK(normalize_raw(&seg,b,&norm)==RT_DOMAIN&&!norm);
+  gst_clear_buffer(&b);
+  b=make(3*GST_SECOND,40*GST_MSECOND,BASE,FALSE);
+  CHECK(gst_buffer_add_reference_timestamp_meta(b,ncap,BASE,20*GST_MSECOND));
+  CHECK(audit_ntp(b,&audit)==RT_DOMAIN&&audit.duration_diff==1);
+  CHECK(normalize_raw(&seg,b,&norm)==RT_DOMAIN&&!norm);
+  gst_clear_buffer(&b);gst_caps_unref(ncap);gst_caps_unref(other);
+  puts("C545D_START_NTP_PASS,exact_copies=3,canonical=1,source_unchanged=1,conflicting_time=1,conflicting_caps=1,conflicting_duration=1");
   puts("C545D_START_PASS,buffers=18,inferred=6,rollback=1,timeout=1,byte_bound=1,discont=1,generation=1,production_qualification_implied=0");
   ok=TRUE;
 done:
