@@ -56,7 +56,7 @@ jobs:
             if($files.Count -lt 2 -or $files.Count -gt 4){throw 'SPLIT_COUNT'}
             foreach($f in $files){
               if($f.Length -lt 1024){throw 'MP4_FILE_GATE'}
-              & "$sdk/bin/gst-launch-1.0.exe" -q filesrc "location=$($f.FullName)" '!' qtdemux name=d d.video_0 '!' queue '!' h264parse '!' avdec_h264 '!' 'video/x-raw,width=2560,height=720,framerate=15/1' '!' fakesink sync=false d.audio_0 '!' queue '!' aacparse '!' avdec_aac '!' 'audio/x-raw,rate=48000,channels=1' '!' fakesink sync=false
+              & "$sdk/bin/gst-launch-1.0.exe" -q filesrc "location=$($f.FullName.Replace('\','/'))" '!' qtdemux name=d d.video_0 '!' queue '!' h264parse '!' avdec_h264 '!' 'video/x-raw,width=2560,height=720,framerate=15/1' '!' fakesink sync=false d.audio_0 '!' queue '!' aacparse '!' avdec_aac '!' 'audio/x-raw,rate=48000,channels=1' '!' fakesink sync=false
               if($LASTEXITCODE -ne 0){throw 'MP4_DECODE_GATE'}
             }
             Write-Output "C545D_NATIVE_OUTPUT_SPLIT_DECODE_PASS,files=$($files.Count),video_caps=1,audio_caps=1,content_qualified=0,real_hour=0,real_camera=0"
