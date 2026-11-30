@@ -41,7 +41,9 @@ static RtResult start_ref(GstBuffer *b,guint64 *ref){
   if(n>1||(n==1&&!GST_CLOCK_TIME_IS_VALID(*ref)))return RT_DOMAIN;
   return RT_OK;
 }
-static RtResult start_add(StartGate *g,guint k,guint64 generation,guint64 now,const GstSegment *seg,GstBuffer *b){
+/* For synthetic fixtures only, caller may establish continuity independently
+ * of receiver PTS via decoded identities and RTP evidence. Default unchanged. */
+static RtResult start_add_checked(StartGate *g,guint k,guint64 generation,guint64 now,const GstSegment *seg,GstBuffer *b,gboolean identity_verified){
   if(g->closed||generation!=g->generation||k>=RT_TRACKS)return RT_DISCONT;
   if(!start_time_ok(g,now))return RT_GAP;
   if(!b||!seg||seg->format!=GST_FORMAT_TIME||seg->rate!=1.0||seg->applied_rate!=1.0)return RT_SEGMENT;
@@ -54,12 +56,15 @@ static RtResult start_add(StartGate *g,guint k,guint64 generation,guint64 now,co
   if(g->n[k]){
     StartRow *prev=&g->rows[k][g->n[k]-1];
     if(seg->start!=prev->seg.start||seg->stop!=prev->seg.stop||seg->base!=prev->seg.base||seg->offset!=prev->seg.offset||seg->time!=prev->seg.time)return RT_SEGMENT;
-    if(run<=prev->run||rt_distance(run-prev->run,prev->duration)>START_TOL)return RT_GAP;
+    if(!identity_verified&&(run<=prev->run||rt_distance(run-prev->run,prev->duration)>START_TOL))return RT_GAP;
   }
   RtResult rc=start_ref(b,&ref);if(rc!=RT_OK)return rc;
   StartRow *r=&g->rows[k][g->n[k]++];
   r->buf=gst_buffer_ref(b);r->seg=*seg;r->run=run;r->duration=duration;r->ref=ref;
   g->duration[k]+=duration;g->bytes+=gst_buffer_get_size(b);return RT_OK;
+}
+static RtResult start_add(StartGate *g,guint k,guint64 generation,guint64 now,const GstSegment *seg,GstBuffer *b){
+  return start_add_checked(g,k,generation,now,seg,b,FALSE);
 }
 /* All-or-nothing output. Inferred reference values never written as metadata.
  * Caller must prove continuity/domain; duration-only inference is provisional. */

@@ -6,7 +6,86 @@
 #include <gst/app/gstappsrc.h>
 #include <gst/app/gstappsink.h>
 #include <stdio.h>
+#include <gst/video/video.h>
+#include <gst/rtp/gstrtpbuffer.h>
 #define OUT_LIMIT 8u
+/* Only synthetic media has this visual ID. Audio requires exact received
+ * RTP PTS, SSRC/sequence/timestamp progression, count and canonical PCM hash.
+ * Fixed numeric table, no retained packet references or streaming logs. */
+#define AUDIO_ROWS 600u
+typedef struct {guint64 pts,hash;guint32 ssrc,stamp;guint16 seq;} AudioRow;
+typedef struct {GMutex lock;AudioRow rows[AUDIO_ROWS];guint n,used,bad;} AudioEvidence;
+static guint16 alaw_word(guint8 x){
+  guint a=x^0x55u,seg=(a>>4)&7u,q=a&15u;
+  gint t=(gint)(seg?((2u*q+33u)<<(seg+2)):((2u*q+1u)<<3));
+  return (guint16)((a&128u)?t:-t);
+}
+static guint64 signature(const guint8 *d,gboolean encoded){
+  guint64 h=G_GUINT64_CONSTANT(14695981039346656037);
+  for(guint i=0;i<320;i++){
+    guint16 v=encoded?alaw_word(d[i]):GST_READ_UINT16_LE(d+2*i);
+    h=(h^(guint64)v)*G_GUINT64_CONSTANT(1099511628211);
+  }
+  return h;
+}
+static void audio_observe(AudioEvidence *e,GstBuffer *b){
+  GstRTPBuffer r=GST_RTP_BUFFER_INIT;
+  g_mutex_lock(&e->lock);
+  if(!b||!gst_rtp_buffer_map(b,GST_MAP_READ,&r)){e->bad++;goto done;}
+  const guint8 *d=(const guint8*)gst_rtp_buffer_get_payload(&r);
+  if(e->n>=AUDIO_ROWS||!d||gst_rtp_buffer_get_payload_len(&r)!=320||
+     gst_rtp_buffer_get_payload_type(&r)!=8||!GST_BUFFER_PTS_IS_VALID(b)){e->bad++;goto unmap;}
+  AudioRow row={GST_BUFFER_PTS(b),signature(d,TRUE),gst_rtp_buffer_get_ssrc(&r),
+    gst_rtp_buffer_get_timestamp(&r),gst_rtp_buffer_get_seq(&r)};
+  if(e->n){
+    AudioRow *p=&e->rows[e->n-1];
+    if(row.ssrc!=p->ssrc||(guint16)(row.seq-p->seq)!=1||
+       (guint32)(row.stamp-p->stamp)!=320)e->bad++;
+  }
+  e->rows[e->n++]=row;
+unmap:
+  gst_rtp_buffer_unmap(&r);
+done:
+  g_mutex_unlock(&e->lock);
+}
+static GstPadProbeReturn audio_probe(GstPad *pad,GstPadProbeInfo *info,gpointer data){
+  (void)pad;AudioEvidence *e=data;
+  if(GST_PAD_PROBE_INFO_TYPE(info)&GST_PAD_PROBE_TYPE_BUFFER)audio_observe(e,GST_PAD_PROBE_INFO_BUFFER(info));
+  else if(GST_PAD_PROBE_INFO_TYPE(info)&GST_PAD_PROBE_TYPE_BUFFER_LIST){
+    GstBufferList *list=GST_PAD_PROBE_INFO_BUFFER_LIST(info);
+    if(list)for(guint i=0;i<gst_buffer_list_length(list);i++)audio_observe(e,gst_buffer_list_get(list,i));
+  }
+  return GST_PAD_PROBE_OK;
+}
+static gboolean audio_verify(AudioEvidence *e,GstBuffer *b){
+  GstMapInfo m;
+  if(!gst_buffer_map(b,&m,GST_MAP_READ))return FALSE;
+  gboolean ok=m.size==640;
+  guint64 hash=ok?signature(m.data,FALSE):0;
+  gst_buffer_unmap(b,&m);
+  g_mutex_lock(&e->lock);
+  ok=ok&&!e->bad&&e->used<e->n&&e->rows[e->used].pts==GST_BUFFER_PTS(b)&&e->rows[e->used].hash==hash;
+  if(ok)e->used++;
+  g_mutex_unlock(&e->lock);return ok;
+}
+static gboolean video_verify(GstSample *sample,guint k,guint count,guint *last){
+  GstVideoInfo vi;GstVideoFrame vf={0};GstBuffer *b=gst_sample_get_buffer(sample);
+  if(!gst_video_info_from_caps(&vi,gst_sample_get_caps(sample))||GST_VIDEO_INFO_FORMAT(&vi)!=GST_VIDEO_FORMAT_I420||
+     GST_VIDEO_INFO_WIDTH(&vi)!=1280||GST_VIDEO_INFO_HEIGHT(&vi)!=720||!gst_video_frame_map(&vf,&vi,b,GST_MAP_READ))return FALSE;
+  const guint8 *y=GST_VIDEO_FRAME_COMP_DATA(&vf,0);gint stride=GST_VIDEO_FRAME_COMP_STRIDE(&vf,0);
+  guint id=0;gboolean ok=stride>0;
+  for(guint bit=0;ok&&bit<12;bit++){
+    guint x=(bit+2)*1280/16,yy=3*720/32,sum=0;
+    for(gint dy=-2;dy<=2;dy++)for(gint dx=-2;dx<=2;dx++)sum+=y[((gint)yy+dy)*stride+(gint)x+dx];
+    guint v=sum>=25*180?1:sum<=25*70?0:2;
+    if(v==2||(bit==0&&v!=1)||(bit==11&&v!=0))ok=FALSE;
+    if(bit>0&&bit<11&&v==1)id|=1u<<(bit-1);
+  }
+  gst_video_frame_unmap(&vf);
+  ok=ok&&id>=k*512&&id<k*512+330&&(!count||id==*last+1);
+  if(ok)*last=id;return ok;
+}
+
 typedef struct {guint count,invalid;guint64 last;} Census;
 static void sink_handoff(GstElement *e,GstBuffer *b,GstPad *pad,gpointer user){
   (void)e;(void)pad;Census *s=user;
@@ -27,6 +106,9 @@ static gboolean run(void){
   GstElement *in=NULL,*out=NULL,*sink[3]={NULL},*src[3]={NULL},*dst[3]={NULL};
   GstBus *ib=NULL,*ob=NULL;GstMessage *msg=NULL;
   GstSample *sample=NULL;GstBuffer *mapped=NULL;
+  GstElement *depay=NULL;GstPad *apad=NULL;gulong token=0;
+  AudioEvidence audio={0};g_mutex_init(&audio.lock);
+  guint video_last[2]={0};guint64 pts_delta[3]={0},last_pts[3]={0};guint pts_reverse[3]={0};
   GstSegment segments[3];gboolean have_seg[3]={FALSE,FALSE,FALSE};
   StartGate gate={0};StartBatch batch={0};RtClock clock={0};Census census[3]={{0}};
   guint received[3]={0},sent[3]={0},valid[3]={0},first_ref[3]={0},peak[3]={0};
@@ -35,7 +117,7 @@ static gboolean run(void){
   in=gst_parse_launch(
     "rtspsrc name=w location=rtsp://127.0.0.1:554/stream1 protocols=tcp latency=750 drop-on-latency=true add-reference-timestamp-meta=true "
     "w. ! application/x-rtp,media=video,encoding-name=H264 ! rtph264depay ! h264parse ! avdec_h264 ! videoconvert ! video/x-raw,format=I420,width=1280,height=720 ! appsink name=v0 sync=false async=false max-buffers=8 drop=false "
-    "w. ! application/x-rtp,media=audio,encoding-name=PCMA ! rtppcmadepay2 ! alawdec ! audio/x-raw,format=S16LE,rate=8000,channels=1 ! appsink name=a sync=false async=false max-buffers=8 drop=false "
+    "w. ! application/x-rtp,media=audio,encoding-name=PCMA ! rtppcmadepay2 name=ap ! alawdec ! audio/x-raw,format=S16LE,rate=8000,channels=1 ! appsink name=a sync=false async=false max-buffers=8 drop=false "
     "rtspsrc name=t location=rtsp://127.0.0.1:554/stream6 protocols=tcp latency=750 drop-on-latency=true add-reference-timestamp-meta=true "
     "t. ! application/x-rtp,media=video,encoding-name=H264 ! rtph264depay ! h264parse ! avdec_h264 ! videoconvert ! video/x-raw,format=I420,width=1280,height=720 ! appsink name=v1 sync=false async=false max-buffers=8 drop=false "
     "t. ! application/x-rtp,media=audio,encoding-name=PCMA ! fakesink sync=false async=false",&err);
@@ -53,6 +135,12 @@ static gboolean run(void){
     if(!sink[k]||!src[k]||!dst[k]){failed_stage=3;goto done;}
     g_signal_connect(dst[k],"handoff",G_CALLBACK(sink_handoff),&census[k]);
   }
+  depay=gst_bin_get_by_name(GST_BIN(in),"ap");
+  if(!depay){failed_stage=19;goto done;}
+  apad=gst_element_get_static_pad(depay,"sink");
+  if(!apad){failed_stage=19;goto done;}
+  token=gst_pad_add_probe(apad,GST_PAD_PROBE_TYPE_BUFFER|GST_PAD_PROBE_TYPE_BUFFER_LIST,audio_probe,&audio,NULL);
+  if(!token){failed_stage=19;goto done;}
   ib=gst_element_get_bus(in);ob=gst_element_get_bus(out);
   if(!ib||!ob||gst_element_set_state(out,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE||
      gst_element_set_state(in,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE){failed_stage=4;goto done;}
@@ -71,12 +159,19 @@ static gboolean run(void){
       GstBuffer *b=gst_sample_get_buffer(sample);
       const GstSegment *seg=gst_sample_get_segment(sample);
       if(!b||!seg){failed_stage=7;goto done;}
+      guint64 pts=GST_BUFFER_PTS(b);
+      if(received[k]>1&&GST_CLOCK_TIME_IS_VALID(pts)&&GST_CLOCK_TIME_IS_VALID(last_pts[k])){
+        if(pts<=last_pts[k])pts_reverse[k]++;
+        else pts_delta[k]=MAX(pts_delta[k],rt_distance(pts-last_pts[k],k==2?40*GST_MSECOND:GST_SECOND/15));
+      }
+      last_pts[k]=pts;
+      if(k<2?!video_verify(sample,k,received[k]-1,&video_last[k]):!audio_verify(&audio,b)){failed_stage=20;goto done;}
       guint64 ref;RtResult rc=start_ref(b,&ref);
       if(rc!=RT_OK){failed_stage=8;reason=rc;goto done;}
       if(GST_CLOCK_TIME_IS_VALID(ref)){valid[k]++;if(!first_ref[k])first_ref[k]=received[k];}
       if(!GST_CLOCK_TIME_IS_VALID(start)){start=gst_util_get_timestamp();start_init(&gate,1,start);}
       if(!active){
-        rc=start_add(&gate,k,1,gst_util_get_timestamp(),seg,b);
+        rc=start_add_checked(&gate,k,1,gst_util_get_timestamp(),seg,b,TRUE);
         if(rc!=RT_OK){failed_stage=9;reason=rc;goto done;}
         segments[k]=*seg;have_seg[k]=TRUE;
         peak[k]=MAX(peak[k],gate.n[k]);peak_bytes=MAX(peak_bytes,gate.bytes);
@@ -117,13 +212,20 @@ static gboolean run(void){
   msg=gst_bus_timed_pop_filtered(ob,5*GST_SECOND,GST_MESSAGE_EOS|GST_MESSAGE_ERROR);
   if(!msg||GST_MESSAGE_TYPE(msg)!=GST_MESSAGE_EOS){failed_stage=17;goto done;}
   for(guint k=0;k<3;k++)if(received[k]!=(k==2?550:330)||sent[k]!=received[k]||census[k].count!=sent[k]||census[k].invalid){failed_stage=18;failed_track=k;goto done;}
+  g_mutex_lock(&audio.lock);gboolean audio_complete=audio.n==550&&audio.used==550&&!audio.bad;g_mutex_unlock(&audio.lock);
+  if(!audio_complete){failed_stage=21;goto done;}
   ok=TRUE;
 done:
   if(sample)gst_sample_unref(sample);gst_clear_buffer(&mapped);start_batch_clear(&batch);start_clear(&gate);
   if(in)gst_element_set_state(in,GST_STATE_NULL);
   if(out)gst_element_set_state(out,GST_STATE_NULL);
+  if(token)gst_pad_remove_probe(apad,token);
+  if(apad)gst_object_unref(apad);if(depay)gst_object_unref(depay);
+  printf("C545D_RTSP_BRIDGE_EVIDENCE,rtp_rows=%u,matched=%u,bad=%u,video_last_left=%u,video_last_right=%u\n",audio.n,audio.used,audio.bad,video_last[0],video_last[1]);
+  g_mutex_clear(&audio.lock);
   for(guint k=0;k<3;k++){
     printf("C545D_RTSP_BRIDGE_TRACK,track=%u,received=%u,valid=%u,first_ref=%u,sent=%u,output=%u,invalid=%u,peak_held=%u\n",k,received[k],valid[k],first_ref[k],sent[k],census[k].count,census[k].invalid,peak[k]);
+    printf("C545D_RTSP_BRIDGE_PTS,track=%u,interval_peak_ns=%llu,nonincreasing=%u\n",k,(unsigned long long)pts_delta[k],pts_reverse[k]);
     if(sink[k])gst_object_unref(sink[k]);if(src[k])gst_object_unref(src[k]);if(dst[k])gst_object_unref(dst[k]);
   }
   printf("C545D_RTSP_BRIDGE_RESULT,complete=%d,active=%d,stage=%u,reason=%u,track=%u,peak_held_bytes=%llu,production_qualification_implied=0\n",ok,active,failed_stage,reason,failed_track,(unsigned long long)peak_bytes);
