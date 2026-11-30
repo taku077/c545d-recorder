@@ -39,8 +39,39 @@ def selftest():
         raise ValueError("negative fixture accepted")
     print("C545D_HEAP_EXACT_SELFTEST,positive=1,negative=3")
 
+PHASES=("fault_entry","input_null","output_null","after_decode","after_unref")
+def phase_qualify(log):
+    d=rows(log,"C545D_HEAP256_PHASE")
+    need(set(d)=={(g,p) for g in range(1,6) for p in PHASES},"phase coverage")
+    for x in d.values():
+        need(set(x)=={"valid","default_blocks","other_blocks","elapsed_ns"} and x["valid"]==1,"phase fields")
+    return d
+
+def phase_selftest():
+    lines=[f"C545D_HEAP256_PHASE,generation={g},phase={p},valid=1,default_blocks={g},other_blocks=1,elapsed_ns=10" for g in range(1,6) for p in PHASES]
+    phase_qualify("\n".join(lines))
+    for bad in (lines[:-1],lines+[lines[0]],[lines[0].replace("valid=1","valid=0")]+lines[1:]):
+        try:
+            phase_qualify("\n".join(bad))
+        except ValueError:
+            continue
+        raise ValueError("negative phase fixture accepted")
+    print("C545D_HEAP256_PHASE_SELFTEST,positive=1,negative=3")
+
 def analyze(log):
     e=qualify(log)
+    d=phase_qualify(log)
+    for g in range(1,6):
+        before=e[g,"before",256]["blocks"]
+        settled=e[g,"settle_2s",256]["blocks"]
+        previous=before
+        for phase in PHASES:
+            x=d[g,phase]
+            total=x["default_blocks"]+x["other_blocks"]
+            print(f"C545D_HEAP256_PHASE_DELTA,generation={g},phase={phase},total={total},delta={total-previous},default_blocks={x['default_blocks']},other_blocks={x['other_blocks']}")
+            previous=total
+        print(f"C545D_HEAP256_PHASE_DELTA,generation={g},phase=settle_2s,total={settled},delta={settled-previous},net={settled-before}")
+    print("C545D_HEAP256_PHASE_RESULT,complete=1,rows=25,owner_proven=0,atomic_snapshot=0")
     changed=0
     for i in SIZES:
         v=[e[g,"settle_2s",i]["blocks"] for g in range(2,6)]
@@ -54,6 +85,7 @@ if __name__=="__main__":
     try:
         if sys.argv[1]=="--selftest":
             selftest()
+            phase_selftest()
         else:
             analyze(Path(sys.argv[1]).read_text(encoding="utf-8-sig"))
     except (ValueError,KeyError,IndexError,OSError) as e:
