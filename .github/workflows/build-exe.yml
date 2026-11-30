@@ -20,6 +20,7 @@ on:
       - 'tests/Test-C545DObserverOverheadCI.ps1'
       - 'diagnostics/C545D*V04*'
       - 'START_WEEKLY_OBSERVER.cmd'
+      - 'STOP_WEEKLY_OBSERVER.cmd'
       - 'EXPORT_WEEKLY_REPORT.cmd'
       - '.github/workflows/build-exe.yml'
       - '*.ps1'
@@ -125,7 +126,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $bundle = 'dist/C545D_Recorder'
           New-Item -ItemType Directory -Path $bundle -Force | Out-Null
-          $required = @('C545D_SettingsBridge.ps1','C545D_App.ps1','Record.ps1','RecordGUIWorker.ps1','SegmentNamer.ps1','SegmentNamerWorker.ps1','CommonSettings.ps1','RecoverPending.ps1','C545D_Start.vbs','START_DIAGNOSTIC.cmd','EXPORT_SAFE_LOGS.cmd','Export-SafeDiagnostics.ps1','START_SEI_FILTER_DIAGNOSTIC.cmd','START_WEEKLY_OBSERVER.cmd','EXPORT_WEEKLY_REPORT.cmd','README.txt')
+          $required = @('C545D_SettingsBridge.ps1','C545D_App.ps1','Record.ps1','RecordGUIWorker.ps1','SegmentNamer.ps1','SegmentNamerWorker.ps1','CommonSettings.ps1','RecoverPending.ps1','C545D_Start.vbs','START_DIAGNOSTIC.cmd','EXPORT_SAFE_LOGS.cmd','Export-SafeDiagnostics.ps1','START_SEI_FILTER_DIAGNOSTIC.cmd','START_WEEKLY_OBSERVER.cmd','STOP_WEEKLY_OBSERVER.cmd','EXPORT_WEEKLY_REPORT.cmd','README.txt')
           foreach ($item in $required) {
             if (-not (Test-Path -LiteralPath $item -PathType Leaf)) { throw "Missing $item" }
             Copy-Item -LiteralPath $item -Destination $bundle -Force
@@ -148,7 +149,7 @@ jobs:
           $identityFiles=@('C545D_Recorder.exe','Record.ps1','RecordGUIWorker.ps1','SegmentNamer.ps1','SegmentNamerWorker.ps1',
             'diagnostics/C545D-WeeklyObserver.ps1','plugins/gstc545dsei.dll')
           $identityFiles+=@($metadataModules|ForEach-Object {'diagnostics/'+$_})
-          $identity=[ordered]@{schema_version=1;source_commit=$env:GITHUB_SHA;observer_version='0.4.1';
+          $identity=[ordered]@{schema_version=1;source_commit=$env:GITHUB_SHA;observer_version='0.4.2';
             metadata_candidate_version='0.4.0';metadata_default_enabled=0;host_runtime_verified=0;files=[ordered]@{}}
           foreach($file in $identityFiles){
             $identity.files[$file]=(Get-FileHash -LiteralPath (Join-Path $bundle $file) -Algorithm SHA256).Hash
@@ -270,7 +271,7 @@ jobs:
           $ErrorActionPreference='Stop'
           $bundle='dist/C545D_Recorder'
           $source=(Resolve-Path (Join-Path $bundle 'diagnostics/C545D-WeeklyObserver.ps1')).Path
-          foreach($cmd in @('START_WEEKLY_OBSERVER.cmd','EXPORT_WEEKLY_REPORT.cmd')){
+          foreach($cmd in @('START_WEEKLY_OBSERVER.cmd','STOP_WEEKLY_OBSERVER.cmd','EXPORT_WEEKLY_REPORT.cmd')){
             if(-not(Test-Path (Join-Path $bundle $cmd))){throw 'Weekly monitor launcher missing from ZIP'}
             $data=[IO.File]::ReadAllText((Join-Path $bundle $cmd))
             if($data -notmatch 'C545D-WeeklyObserver.ps1' -or
