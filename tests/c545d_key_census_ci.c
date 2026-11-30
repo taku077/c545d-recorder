@@ -21,8 +21,11 @@ typedef struct {DWORD total,keys,type; BOOL matched;} Census;
 #define NKEYS 65536
 #define WAIT_MS 30000
 #define CHURN_SAMPLES 128
+#define RETRY_MAX 4u
+#define RETRY_BUDGET_US 50000ull
 static QUERY query;
-static int capture(HANDLE process,HANDLE known,ULONG key_type,Census *out){
+static int capture(HANDLE process,HANDLE known,ULONG key_type,Census *out,BOOL *retryable){
+  if(retryable)*retryable=FALSE;
   DWORD before=0,after=0; ULONG size=65536,used=0; LONG st;
   Snapshot *p=NULL;
   ZeroMemory(out,sizeof(*out));
@@ -41,7 +44,8 @@ static int capture(HANDLE process,HANDLE known,ULONG key_type,Census *out){
   }
   int good=0;
   if(used<16||used>size||p->count>(used-16)/sizeof(Entry)||p->count>UINT32_MAX||
-     !GetProcessHandleCount(process,&after)||before!=after||p->count!=after)goto done;
+     !GetProcessHandleCount(process,&after))goto done;
+  if(before!=after||p->count!=after){if(retryable)*retryable=TRUE;goto done;}
   out->total=(DWORD)p->count;
   for(ULONG_PTR i=0;i<p->count;i++){
     if(!p->e[i].type||p->e[i].type>255)goto done;
@@ -50,13 +54,14 @@ static int capture(HANDLE process,HANDLE known,ULONG key_type,Census *out){
   }
   good=!known||out->matched;
 done:
-  if(!VirtualFree(p,0,MEM_RELEASE))good=0;
+  if(!VirtualFree(p,0,MEM_RELEASE)){good=0;if(retryable)*retryable=FALSE;}
   if(!good)ZeroMemory(out,sizeof(*out));
   return good;
 }
 /* Query-only handles, never all-access, for the prospective observer path.
  * Reject stale process identity before collecting any type counts. */
-static int capture_identity(HANDLE process,DWORD pid,FILETIME expected,ULONG key_type,Census *out){
+static int capture_identity_ex(HANDLE process,DWORD pid,FILETIME expected,ULONG key_type,Census *out,BOOL *retryable){
+  if(retryable)*retryable=FALSE;
   FILETIME created,exited,kernel,user;
   ZeroMemory(out,sizeof(*out));
   if(GetProcessId(process)!=pid||!GetProcessTimes(process,&created,&exited,&kernel,&user)||
@@ -64,11 +69,40 @@ static int capture_identity(HANDLE process,DWORD pid,FILETIME expected,ULONG key
   /* GetExitCodeProcess is not a reliable liveness discriminator for exit
    * code STILL_ACTIVE. Use the separate SYNCHRONIZE right for an exit gate. */
   if(WaitForSingleObject(process,0)!=WAIT_TIMEOUT)return 0;
-  if(!capture(process,NULL,key_type,out))return 0;
+  if(!capture(process,NULL,key_type,out,retryable)){
+    if(WaitForSingleObject(process,0)!=WAIT_TIMEOUT&&retryable)*retryable=FALSE;
+    return 0;
+  }
   if(WaitForSingleObject(process,0)!=WAIT_TIMEOUT){
     ZeroMemory(out,sizeof(*out));return 0;
   }
   return 1;
+}
+static int capture_identity(HANDLE process,DWORD pid,FILETIME expected,ULONG key_type,Census *out){
+  return capture_identity_ex(process,pid,expected,key_type,out,NULL);
+}
+typedef struct {unsigned attempts;unsigned long long elapsed_us;} RetryInfo;
+/* Soft inter-attempt budget, not cancellation of a synchronous OS query. */
+static int capture_bounded(HANDLE process,DWORD pid,FILETIME expected,ULONG key_type,
+                           Census *out,RetryInfo *info){
+  LARGE_INTEGER freq,start,now;
+  ZeroMemory(out,sizeof(*out));ZeroMemory(info,sizeof(*info));
+  if(!QueryPerformanceFrequency(&freq)||freq.QuadPart<=0||!QueryPerformanceCounter(&start))return 0;
+  for(unsigned i=0;i<RETRY_MAX;i++){
+    if(!QueryPerformanceCounter(&now)||now.QuadPart<start.QuadPart)return 0;
+    if(i&&(double)(now.QuadPart-start.QuadPart)*1000000.0/(double)freq.QuadPart>=RETRY_BUDGET_US)break;
+    BOOL retryable=FALSE;
+    info->attempts++;
+    int good=capture_identity_ex(process,pid,expected,key_type,out,&retryable);
+    if(!QueryPerformanceCounter(&now)||now.QuadPart<start.QuadPart){ZeroMemory(out,sizeof(*out));return 0;}
+    info->elapsed_us=(unsigned long long)((double)(now.QuadPart-start.QuadPart)*1000000.0/(double)freq.QuadPart);
+    if(good)return 1;
+    if(!retryable||info->elapsed_us>=RETRY_BUDGET_US||i+1==RETRY_MAX)break;
+    Sleep(2);
+  }
+  if(QueryPerformanceCounter(&now)&&now.QuadPart>=start.QuadPart)
+    info->elapsed_us=(unsigned long long)((double)(now.QuadPart-start.QuadPart)*1000000.0/(double)freq.QuadPart);
+  return 0;
 }
 static int hosted(void){
   wchar_t a[32],b[32],c[32];
@@ -114,7 +148,7 @@ int wmain(int argc,wchar_t **argv){
   if(!query)return 3;
   HKEY key=NULL; Census cal={0},base={0},held={0},released={0};
   if(RegOpenKeyExW(HKEY_CURRENT_USER,L"Software",0,KEY_READ,&key)!=ERROR_SUCCESS)return 3;
-  int calibrated=capture(GetCurrentProcess(),(HANDLE)key,0,&cal);
+  int calibrated=capture(GetCurrentProcess(),(HANDLE)key,0,&cal,NULL);
   RegCloseKey(key);
   if(!calibrated)return 3;
   SECURITY_ATTRIBUTES sa={sizeof(sa),NULL,TRUE};
@@ -124,6 +158,9 @@ int wmain(int argc,wchar_t **argv){
   FILETIME created,exited,kernel,user,wrong;
   Census low={0},stale={0};int limited_ok=0,stale_rejected=0;
   unsigned accepted=0,rejected=0,seen_empty=0,seen_held=0;int exited_rejected=0;
+  unsigned first_ok=0,attempt_total=0,attempt_max=0,soft_over=0;
+  unsigned long long elapsed_sum=0,elapsed_max=0;
+  RetryInfo stale_info={0},dead_info={0};
   LARGE_INTEGER freq={0},t0={0},t1={0};unsigned long long held_us=0;
   DWORD len=GetModuleFileNameW(NULL,exe,32768);
   if(!len||len>=32000)goto done;
@@ -141,8 +178,8 @@ int wmain(int argc,wchar_t **argv){
   limited=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,pi.dwProcessId);
   if(!read_query||!capture_identity(read_query,pi.dwProcessId,created,cal.type,&base))goto done;
   wrong=created;wrong.dwLowDateTime^=1;
-  stale_rejected=!capture_identity(read_query,pi.dwProcessId,wrong,cal.type,&stale)&&
-                 stale.total==0&&stale.keys==0;
+  stale_rejected=!capture_bounded(read_query,pi.dwProcessId,wrong,cal.type,&stale,&stale_info)&&
+                 stale.total==0&&stale.keys==0&&stale_info.attempts==1;
   if(!stale_rejected)goto done;
   limited_ok=limited&&capture_identity(limited,pi.dwProcessId,created,cal.type,&low)&&
              low.total==base.total&&low.keys==base.keys;
@@ -161,7 +198,16 @@ int wmain(int argc,wchar_t **argv){
   if(!SetEvent(ev[5])||WaitForSingleObject(ev[6],WAIT_MS)!=WAIT_OBJECT_0)goto done;
   for(unsigned i=0;i<CHURN_SAMPLES;i++){
     Census live={0};
-    if(capture_identity(read_query,pi.dwProcessId,created,cal.type,&live)){
+    RetryInfo ri={0};
+    int good=capture_bounded(read_query,pi.dwProcessId,created,cal.type,&live,&ri);
+    if(!ri.attempts||ri.attempts>RETRY_MAX)goto done;
+    attempt_total+=ri.attempts;
+    if(ri.attempts>attempt_max)attempt_max=ri.attempts;
+    elapsed_sum+=ri.elapsed_us;
+    if(ri.elapsed_us>elapsed_max)elapsed_max=ri.elapsed_us;
+    if(ri.elapsed_us>RETRY_BUDGET_US)soft_over++;
+    if(good){
+      if(ri.attempts==1)first_ok++;
       if(live.total==base.total&&live.keys==base.keys)seen_empty++;
       else if(live.total==base.total+1&&live.keys==base.keys+1)seen_held++;
       else goto done;
@@ -177,8 +223,8 @@ int wmain(int argc,wchar_t **argv){
   if(!SetEvent(ev[7])||WaitForSingleObject(pi.hProcess,WAIT_MS)!=WAIT_OBJECT_0||
      !GetExitCodeProcess(pi.hProcess,&exit_code)||exit_code)goto done;
   Census dead={0};
-  exited_rejected=!capture_identity(read_query,pi.dwProcessId,created,cal.type,&dead)&&
-                  !dead.total&&!dead.keys&&!dead.type&&!dead.matched;
+  exited_rejected=!capture_bounded(read_query,pi.dwProcessId,created,cal.type,&dead,&dead_info)&&
+                  !dead.total&&!dead.keys&&!dead.type&&!dead.matched&&dead_info.attempts==1;
   if(!exited_rejected)goto done;
   ok=1;stage=0;
 done:
@@ -191,6 +237,8 @@ done:
   }
   if(pi.hThread)CloseHandle(pi.hThread);
   for(int i=0;i<8;i++)if(ev[i])CloseHandle(ev[i]);
+  printf("C545D_KEY_CENSUS_RETRY,samples=%u,first_ok=%u,accepted=%u,rescued=%u,unavailable=%u,attempt_total=%u,attempt_max=%u,elapsed_sum_us=%llu,elapsed_max_us=%llu,soft_budget_over=%u,stale_attempts=%u,exited_attempts=%u,host_qualified=0\n",
+    CHURN_SAMPLES,first_ok,accepted,accepted-first_ok,rejected,attempt_total,attempt_max,elapsed_sum,elapsed_max,soft_over,stale_info.attempts,dead_info.attempts);
   printf("C545D_KEY_CENSUS_CHURN,samples=%u,accepted=%u,rejected=%u,empty=%u,held=%u,exited_rejected=%d,host_qualified=0\n",
     CHURN_SAMPLES,accepted,rejected,seen_empty,seen_held,exited_rejected);
   printf("C545D_KEY_CENSUS_SCALE,expected_delta=%d,held_snapshot_us=%llu,buffer_cap_bytes=%u,host_qualified=0\n",NKEYS,held_us,LIMIT);
