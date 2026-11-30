@@ -20,6 +20,7 @@ typedef struct {DWORD total,keys,type; BOOL matched;} Census;
 #define LIMIT (16u*1024u*1024u)
 #define NKEYS 65536
 #define WAIT_MS 30000
+#define CHURN_SAMPLES 128
 static QUERY query;
 static int capture(HANDLE process,HANDLE known,ULONG key_type,Census *out){
   DWORD before=0,after=0; ULONG size=65536,used=0; LONG st;
@@ -60,7 +61,14 @@ static int capture_identity(HANDLE process,DWORD pid,FILETIME expected,ULONG key
   ZeroMemory(out,sizeof(*out));
   if(GetProcessId(process)!=pid||!GetProcessTimes(process,&created,&exited,&kernel,&user)||
      CompareFileTime(&created,&expected)!=0)return 0;
-  return capture(process,NULL,key_type,out);
+  /* GetExitCodeProcess is not a reliable liveness discriminator for exit
+   * code STILL_ACTIVE. Use the separate SYNCHRONIZE right for an exit gate. */
+  if(WaitForSingleObject(process,0)!=WAIT_TIMEOUT)return 0;
+  if(!capture(process,NULL,key_type,out))return 0;
+  if(WaitForSingleObject(process,0)!=WAIT_TIMEOUT){
+    ZeroMemory(out,sizeof(*out));return 0;
+  }
+  return 1;
 }
 static int hosted(void){
   wchar_t a[32],b[32],c[32];
@@ -69,8 +77,8 @@ static int hosted(void){
     GetEnvironmentVariableW(L"RUNNER_ENVIRONMENT",c,32)&&!wcscmp(c,L"github-hosted");
 }
 static int child(wchar_t **argv){
-  HANDLE ev[6];static HKEY keys[NKEYS];int ok=0;
-  for(int i=0;i<6;i++)ev[i]=(HANDLE)(uintptr_t)_wcstoui64(argv[i+2],NULL,10);
+  HANDLE ev[8];static HKEY keys[NKEYS];int ok=0;
+  for(int i=0;i<8;i++)ev[i]=(HANDLE)(uintptr_t)_wcstoui64(argv[i+2],NULL,10);
   /* First HKCU access may initialize an additional process-local cached
    * root handle. Perform the exact same read-only open/close before taking
    * the baseline; retain strict expected delta and return-to-baseline checks. */
@@ -82,14 +90,25 @@ static int child(wchar_t **argv){
   if(!SetEvent(ev[2])||WaitForSingleObject(ev[3],WAIT_MS)!=WAIT_OBJECT_0)goto done;
   for(int i=0;i<NKEYS;i++){if(RegCloseKey(keys[i])!=ERROR_SUCCESS)goto done;keys[i]=NULL;}
   if(!SetEvent(ev[4])||WaitForSingleObject(ev[5],WAIT_MS)!=WAIT_OBJECT_0)goto done;
-  ok=1;
+  if(!SetEvent(ev[6]))goto done;
+  ULONGLONG until=GetTickCount64()+WAIT_MS;
+  while(GetTickCount64()<until){
+    DWORD stop=WaitForSingleObject(ev[7],0);
+    if(stop==WAIT_OBJECT_0){ok=1;break;}
+    if(stop!=WAIT_TIMEOUT)goto done;
+    HKEY rotating=NULL;
+    if(RegOpenKeyExW(HKEY_CURRENT_USER,L"Software",0,KEY_READ,&rotating)!=ERROR_SUCCESS)goto done;
+    Sleep(1);
+    if(RegCloseKey(rotating)!=ERROR_SUCCESS)goto done;
+    Sleep(1);
+  }
 done:
   for(int i=0;i<NKEYS;i++)if(keys[i])RegCloseKey(keys[i]);
   return ok?0:3;
 }
 int wmain(int argc,wchar_t **argv){
   if(!hosted())return 2;
-  if(argc==8&&!wcscmp(argv[1],L"--child"))return child(argv);
+  if(argc==10&&!wcscmp(argv[1],L"--child"))return child(argv);
   if(argc!=1)return 2;
   query=(QUERY)GetProcAddress(GetModuleHandleW(L"ntdll.dll"),"NtQueryInformationProcess");
   if(!query)return 3;
@@ -99,25 +118,27 @@ int wmain(int argc,wchar_t **argv){
   RegCloseKey(key);
   if(!calibrated)return 3;
   SECURITY_ATTRIBUTES sa={sizeof(sa),NULL,TRUE};
-  HANDLE ev[6]={0};PROCESS_INFORMATION pi={0};STARTUPINFOW si={0};si.cb=sizeof(si);
+  HANDLE ev[8]={0};PROCESS_INFORMATION pi={0};STARTUPINFOW si={0};si.cb=sizeof(si);
   wchar_t exe[32768],cmd[32768];DWORD exit_code=3;int ok=0,stage=1;
   HANDLE read_query=NULL,limited=NULL;
   FILETIME created,exited,kernel,user,wrong;
   Census low={0},stale={0};int limited_ok=0,stale_rejected=0;
+  unsigned accepted=0,rejected=0,seen_empty=0,seen_held=0;int exited_rejected=0;
   LARGE_INTEGER freq={0},t0={0},t1={0};unsigned long long held_us=0;
   DWORD len=GetModuleFileNameW(NULL,exe,32768);
   if(!len||len>=32000)goto done;
-  for(int i=0;i<6;i++)if(!(ev[i]=CreateEventW(&sa,TRUE,FALSE,NULL)))goto done;
-  if(swprintf_s(cmd,32768,L"\"%s\" --child %llu %llu %llu %llu %llu %llu",exe,
+  for(int i=0;i<8;i++)if(!(ev[i]=CreateEventW(&sa,TRUE,FALSE,NULL)))goto done;
+  if(swprintf_s(cmd,32768,L"\"%s\" --child %llu %llu %llu %llu %llu %llu %llu %llu",exe,
     (unsigned long long)(uintptr_t)ev[0],(unsigned long long)(uintptr_t)ev[1],
     (unsigned long long)(uintptr_t)ev[2],(unsigned long long)(uintptr_t)ev[3],
-    (unsigned long long)(uintptr_t)ev[4],(unsigned long long)(uintptr_t)ev[5])<0)goto done;
+    (unsigned long long)(uintptr_t)ev[4],(unsigned long long)(uintptr_t)ev[5],
+    (unsigned long long)(uintptr_t)ev[6],(unsigned long long)(uintptr_t)ev[7])<0)goto done;
   if(!CreateProcessW(exe,cmd,NULL,NULL,TRUE,CREATE_NO_WINDOW,NULL,NULL,&si,&pi))goto done;
   stage=2;
   if(WaitForSingleObject(ev[0],WAIT_MS)!=WAIT_OBJECT_0||
      !GetProcessTimes(pi.hProcess,&created,&exited,&kernel,&user))goto done;
-  read_query=OpenProcess(PROCESS_QUERY_INFORMATION,FALSE,pi.dwProcessId);
-  limited=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pi.dwProcessId);
+  read_query=OpenProcess(PROCESS_QUERY_INFORMATION|SYNCHRONIZE,FALSE,pi.dwProcessId);
+  limited=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,pi.dwProcessId);
   if(!read_query||!capture_identity(read_query,pi.dwProcessId,created,cal.type,&base))goto done;
   wrong=created;wrong.dwLowDateTime^=1;
   stale_rejected=!capture_identity(read_query,pi.dwProcessId,wrong,cal.type,&stale)&&
@@ -136,8 +157,29 @@ int wmain(int argc,wchar_t **argv){
   stage=5;
   if(held.keys!=base.keys+NKEYS||held.total!=base.total+NKEYS||
      released.keys!=base.keys||released.total!=base.total)goto done;
-  if(!SetEvent(ev[5])||WaitForSingleObject(pi.hProcess,WAIT_MS)!=WAIT_OBJECT_0||
+  stage=6;
+  if(!SetEvent(ev[5])||WaitForSingleObject(ev[6],WAIT_MS)!=WAIT_OBJECT_0)goto done;
+  for(unsigned i=0;i<CHURN_SAMPLES;i++){
+    Census live={0};
+    if(capture_identity(read_query,pi.dwProcessId,created,cal.type,&live)){
+      if(live.total==base.total&&live.keys==base.keys)seen_empty++;
+      else if(live.total==base.total+1&&live.keys==base.keys+1)seen_held++;
+      else goto done;
+      accepted++;
+    }else{
+      if(live.total||live.keys||live.type||live.matched)goto done;
+      rejected++;
+    }
+    Sleep(1);
+  }
+  if(!accepted||accepted+rejected!=CHURN_SAMPLES||!seen_empty||!seen_held)goto done;
+  stage=7;
+  if(!SetEvent(ev[7])||WaitForSingleObject(pi.hProcess,WAIT_MS)!=WAIT_OBJECT_0||
      !GetExitCodeProcess(pi.hProcess,&exit_code)||exit_code)goto done;
+  Census dead={0};
+  exited_rejected=!capture_identity(read_query,pi.dwProcessId,created,cal.type,&dead)&&
+                  !dead.total&&!dead.keys&&!dead.type&&!dead.matched;
+  if(!exited_rejected)goto done;
   ok=1;stage=0;
 done:
   if(limited)CloseHandle(limited);
@@ -148,7 +190,9 @@ done:
     CloseHandle(pi.hProcess);
   }
   if(pi.hThread)CloseHandle(pi.hThread);
-  for(int i=0;i<6;i++)if(ev[i])CloseHandle(ev[i]);
+  for(int i=0;i<8;i++)if(ev[i])CloseHandle(ev[i]);
+  printf("C545D_KEY_CENSUS_CHURN,samples=%u,accepted=%u,rejected=%u,empty=%u,held=%u,exited_rejected=%d,host_qualified=0\n",
+    CHURN_SAMPLES,accepted,rejected,seen_empty,seen_held,exited_rejected);
   printf("C545D_KEY_CENSUS_SCALE,expected_delta=%d,held_snapshot_us=%llu,buffer_cap_bytes=%u,host_qualified=0\n",NKEYS,held_us,LIMIT);
   printf("C545D_KEY_CENSUS_ACCESS,query_only_complete=%d,limited_baseline_match=%d,stale_start_rejected=%d,host_qualified=0\n",
     ok,limited_ok,stale_rejected);
