@@ -1,0 +1,81 @@
+#include <string.h>
+#include "c545d_reference_startup_ci.h"
+#include <stdio.h>
+#define BASE (G_GUINT64_CONSTANT(3900000000)*GST_SECOND)
+#define CHECK(x) do{if(!(x)){printf("C545D_START_FAIL,line=%d\n",__LINE__);goto done;}}while(0)
+static guint destroyed;
+static void dead(gpointer p,GstMiniObject *o){(void)p;(void)o;destroyed++;}
+static GstBuffer *make(guint64 run,guint64 duration,guint64 ref,gboolean first){
+  GstBuffer *b=gst_buffer_new_allocate(NULL,64,NULL);
+  GST_BUFFER_PTS(b)=run;GST_BUFFER_DURATION(b)=duration;
+  if(first)GST_BUFFER_FLAG_SET(b,GST_BUFFER_FLAG_DISCONT);
+  if(GST_CLOCK_TIME_IS_VALID(ref)){
+    GstCaps *caps=gst_caps_new_empty_simple("timestamp/x-ntp");
+    gst_buffer_add_reference_timestamp_meta(b,caps,ref,duration);gst_caps_unref(caps);
+  }
+  return b;
+}
+static gboolean run(void){
+  gboolean ok=FALSE;StartGate g={0};StartBatch out={0};RtClock clock={0};
+  GstSegment seg;gst_segment_init(&seg,GST_FORMAT_TIME);
+  GstBuffer *b=NULL;
+  start_init(&g,1,0);
+  for(guint k=0;k<3;k++)for(guint i=0;i<6;i++){
+    guint64 dt=k==2?(guint64)i*40*GST_MSECOND:gst_util_uint64_scale(i,GST_SECOND,15);
+    guint64 duration=k==2?40*GST_MSECOND:gst_util_uint64_scale(i+1,GST_SECOND,15)-dt;
+    guint64 ref=BASE+k*10*GST_MSECOND+dt;
+    b=make(3*GST_SECOND+k*50*GST_MSECOND+dt,duration,i<k+1?GST_CLOCK_TIME_NONE:ref,i==0);
+    gst_mini_object_weak_ref(GST_MINI_OBJECT(b),dead,NULL);
+    CHECK(start_add(&g,k,1,i*GST_MSECOND,&seg,b)==RT_OK);
+    gst_clear_buffer(&b);
+    if(k<2)CHECK(start_activate(&g,10*GST_MSECOND,TRUE,TRUE,&clock,&out)==RT_WAIT&&!clock.ready);
+  }
+  CHECK(start_activate(&g,10*GST_MSECOND,FALSE,TRUE,&clock,&out)==RT_DOMAIN&&!clock.ready);
+  CHECK(start_activate(&g,10*GST_MSECOND,TRUE,FALSE,&clock,&out)==RT_DOMAIN&&!clock.ready);
+  CHECK(start_activate(&g,10*GST_MSECOND,TRUE,TRUE,&clock,&out)==RT_OK&&g.closed&&clock.ready&&out.inferred==6);
+  CHECK(destroyed==18);
+  for(guint k=0;k<3;k++){
+    CHECK(out.n[k]==6);
+    for(guint i=0;i<6;i++){
+      guint64 dt=k==2?(guint64)i*40*GST_MSECOND:gst_util_uint64_scale(i,GST_SECOND,15);
+      CHECK(GST_BUFFER_PTS(out.buf[k][i])==3*GST_SECOND+k*10*GST_MSECOND+dt);
+      guint64 ref;CHECK(start_ref(out.buf[k][i],&ref)==RT_OK);
+      CHECK(GST_CLOCK_TIME_IS_VALID(ref)==(i>=k+1));
+    }
+  }
+  start_batch_clear(&out);
+  start_init(&g,2,0);
+  b=make(3*GST_SECOND,40*GST_MSECOND,BASE,TRUE);
+  CHECK(start_add(&g,0,1,0,&seg,b)==RT_DISCONT);
+  CHECK(start_add(&g,0,2,START_TIME+1,&seg,b)==RT_GAP);
+  CHECK(start_add(&g,0,2,0,&seg,b)==RT_OK);
+  CHECK(start_add(&g,0,2,0,&seg,b)==RT_DISCONT);
+  gst_clear_buffer(&b);
+  b=make(3*GST_SECOND+80*GST_MSECOND,40*GST_MSECOND,BASE+80*GST_MSECOND,FALSE);
+  CHECK(start_add(&g,0,2,0,&seg,b)==RT_GAP);
+  gst_clear_buffer(&b);
+  CHECK(start_activate(&g,START_TIME+1,TRUE,TRUE,&clock,&out)==RT_GAP&&clock.generation==1);
+  start_clear(&g);
+  /* Verify capacity rejection without allocating large payloads. */
+  start_init(&g,2,0);g.bytes=START_BYTES;
+  b=make(3*GST_SECOND,40*GST_MSECOND,BASE,TRUE);
+  CHECK(start_add(&g,0,2,0,&seg,b)==RT_RANGE&&g.n[0]==0);
+  gst_clear_buffer(&b);start_clear(&g);
+  /* Transaction rollback after one track has been mapped: missing reference
+   * after acquisition in track1 must leave no output and no new clock. */
+  start_init(&g,2,0);
+  for(guint k=0;k<3;k++)for(guint i=0;i<2;i++){
+    b=make(3*GST_SECOND+i*40*GST_MSECOND,40*GST_MSECOND,k==1&&i==1?GST_CLOCK_TIME_NONE:BASE+i*40*GST_MSECOND,i==0);
+    CHECK(start_add(&g,k,2,0,&seg,b)==RT_OK);gst_clear_buffer(&b);
+  }
+  CHECK(start_activate(&g,0,TRUE,TRUE,&clock,&out)==RT_WAIT&&clock.generation==1&&!out.n[0]&&!out.n[1]&&!out.n[2]&&!g.closed);
+  start_clear(&g);
+  puts("C545D_START_PASS,buffers=18,inferred=6,rollback=1,timeout=1,byte_bound=1,discont=1,generation=1,production_qualification_implied=0");
+  ok=TRUE;
+done:
+  gst_clear_buffer(&b);start_batch_clear(&out);start_clear(&g);return ok;
+}
+int main(void){
+  if(g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||g_strcmp0(g_getenv("RUNNER_OS"),"Windows")||g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted"))return 2;
+  gst_init(NULL,NULL);return run()?0:3;
+}
