@@ -1,0 +1,88 @@
+name: C545D native worker actual loopback RTSP to MP4 candidate (CI ONLY)
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - 'tests/c545d_native_live_mp4_candidate_ci.c'
+      - 'tests/c545d_native_graph_v2_ci.h'
+      - 'tests/c545d_native_start_drain_ci.h'
+      - 'tests/c545d_native_retime_admission_ci.h'
+      - 'tests/c545d_native_admission_ci.h'
+      - 'tests/c545d_reference_normalize_ci.h'
+      - 'tests/c545d_reference_startup_ci.h'
+      - 'tests/c545d_reference_retime_model_ci.h'
+      - 'tests/c545d_ci_rtp_truth_server.c'
+      - '.github/workflows/c545d-native-live-mp4-candidate-ci.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  graph:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Exercise strict live startup and native MP4 output
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'
+          $sdk=Join-Path $env:RUNNER_TEMP 'gst-1.28.8'
+          $installer=Join-Path $env:RUNNER_TEMP 'sdk.exe'
+          Invoke-WebRequest 'https://gstreamer.freedesktop.org/data/pkg/windows/1.28.8/msvc/gstreamer-1.0-msvc-x86_64-1.28.8.exe' -OutFile $installer -TimeoutSec 180
+          if((Get-Item $installer).Length -lt 15000000){throw 'SDK_DOWNLOAD'}
+          $p=Start-Process $installer -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/TYPE=devel',"/DIR=$sdk") -PassThru -Wait
+          if($p.ExitCode -ne 0){throw 'SDK_INSTALL'}
+          $ref=Get-Content docs/CORE_GIO_SDK_1288_REFERENCE.json -Raw|ConvertFrom-Json
+          if(@($ref.dll_sha256.PSObject.Properties).Count -ne 6){throw 'SDK_REFERENCE_COUNT'}
+          foreach($entry in $ref.dll_sha256.PSObject.Properties){
+            if((Get-FileHash (Join-Path "$sdk/bin" $entry.Name)).Hash -cne $entry.Value){throw 'SDK_REFERENCE_HASH'}
+          }
+          $env:PATH="$sdk/bin;$env:PATH"
+          foreach($key in @('GST_TRACERS','GST_DEBUG','GST_PLUGIN_PATH','GST_PLUGIN_PATH_1_0','GST_PLUGIN_SYSTEM_PATH')){Remove-Item "Env:$key" -ErrorAction SilentlyContinue}
+          $env:GST_REGISTRY=Join-Path $env:RUNNER_TEMP 'native-live-mp4-candidate-registry.bin'
+          $env:GST_PLUGIN_SCANNER=Join-Path $sdk 'libexec/gstreamer-1.0/gst-plugin-scanner.exe'
+          $env:GST_PLUGIN_SYSTEM_PATH_1_0=Join-Path $sdk 'lib/gstreamer-1.0'
+          $exe=Join-Path $env:RUNNER_TEMP 'native-live-mp4-candidate.exe'
+          & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_live_mp4_candidate_ci.c "/Fe:$exe" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+          if($LASTEXITCODE -ne 0){throw 'COMPILE'}
+          $serverExe=Join-Path $env:RUNNER_TEMP 'native-rtsp-server.exe'
+          & cl.exe /nologo /W4 /MD /O2 /TC /DC545D_CI_RTSP_SYNC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_ci_rtp_truth_server.c "/Fe:$serverExe" /link "/LIBPATH:$sdk/lib" gstrtspserver-1.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+          if($LASTEXITCODE -ne 0){throw 'SERVER_COMPILE'}
+          $server=$null
+          $log=Join-Path $env:RUNNER_TEMP 'native-rtsp-server.log'
+          try{
+            $server=Start-Process -FilePath $serverExe -ArgumentList 'server' -PassThru -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+            $deadline=[DateTime]::UtcNow.AddSeconds(60)
+            $ready=$false
+            while([DateTime]::UtcNow -lt $deadline){
+              if($server.HasExited){throw 'SERVER_EXIT'}
+              if((Test-Path $log) -and (Select-String -LiteralPath $log -SimpleMatch 'C545D_FINITE_RTSP_SERVER,ready=1,loopback_only=1' -Quiet)){$ready=$true;break}
+              Start-Sleep -Milliseconds 100
+            }
+            if(!$ready){throw 'SERVER_READY'}
+            $dir=Join-Path $env:RUNNER_TEMP ('native-live-mp4-'+[guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $dir|Out-Null
+            $rows=@(& $exe (Join-Path $dir 'segment-%03d.mp4'))
+            $rc=$LASTEXITCODE
+            $rows
+            if($rc -ne 0){throw 'LIVE_STARTUP_OR_MUX_GATE'}
+            if($rows.Count -ne 5 -or $rows[-1] -cne 'C545D_NATIVE_LIVE_MP4_CANDIDATE_PASS,tracks=3,rtsp=1,eos=1,real_camera=0,production_integrated=0'){throw 'LIVE_MARKER'}
+            foreach($k in @(0,1,2)){
+              $prefix="C545D_NATIVE_LIVE_TRACK,track=$k,"
+              if(@($rows|Where-Object {$_.StartsWith($prefix)}).Count -ne 1){throw 'LIVE_TRACK_COVERAGE'}
+            }
+            $files=@(Get-ChildItem -LiteralPath $dir -Filter '*.mp4' -File)
+            if($files.Count -ne 1 -or $files[0].Length -lt 1024){throw 'MP4_FILE_GATE'}
+            & "$sdk/bin/gst-launch-1.0.exe" -q filesrc "location=$($files[0].FullName)" '!' qtdemux name=d d.video_0 '!' queue '!' h264parse '!' avdec_h264 '!' 'video/x-raw,width=2560,height=720,framerate=15/1' '!' fakesink sync=false d.audio_0 '!' queue '!' aacparse '!' avdec_aac '!' 'audio/x-raw,rate=48000,channels=1' '!' fakesink sync=false
+            if($LASTEXITCODE -ne 0){throw 'MP4_DECODE_GATE'}
+            Write-Output 'C545D_NATIVE_LIVE_MP4_DECODE_PASS,files=1,video_caps=1,audio_caps=1,content_qualified=0,real_camera=0'
+          }finally{
+            if($server){if(!$server.HasExited){$server.Kill();if(!$server.WaitForExit(5000)){throw 'SERVER_CLEANUP'}};$server.Dispose()}
+            if($dir -and (Test-Path -LiteralPath $dir)){Remove-Item -LiteralPath $dir -Recurse -Force}
+            Remove-Item -LiteralPath $log,"$log.err" -Force -ErrorAction SilentlyContinue
+          }
