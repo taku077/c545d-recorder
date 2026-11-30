@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <gst/video/video.h>
 #include <gst/rtp/gstrtpbuffer.h>
+#include <gst/rtp/gstrtcpbuffer.h>
 #define OUT_LIMIT 8u
 /* Only synthetic media has this visual ID. Audio requires exact received
  * RTP PTS, SSRC/sequence/timestamp progression, count and canonical PCM hash.
@@ -92,7 +93,7 @@ static gboolean video_verify(GstSample *sample,guint k,guint count,guint *last){
 #define VIDEO_TRACE_RTP 16384u
 #define VIDEO_TRACE_MEDIA 1024u
 typedef struct {
-  guint64 pts,lo,hi;
+  guint64 pts,lo,hi,observed;
   guint32 ssrc,stamp;
   guint count,invalid,marker;
 } VRefRow;
@@ -104,7 +105,7 @@ typedef struct {
   guint stage;
 } VRefTrace;
 static void vref_read(GstBuffer *b,VRefRow *r){
-  r->pts=GST_BUFFER_PTS(b);r->lo=GST_CLOCK_TIME_NONE;r->hi=0;
+  r->pts=GST_BUFFER_PTS(b);r->lo=GST_CLOCK_TIME_NONE;r->hi=0;r->observed=gst_util_get_timestamp();
   gpointer it=NULL;GstMeta *m;
   while((m=gst_buffer_iterate_meta_filtered(b,&it,GST_REFERENCE_TIMESTAMP_META_API_TYPE))){
     GstReferenceTimestampMeta *ref=(GstReferenceTimestampMeta*)m;
@@ -181,6 +182,106 @@ static void vref_clear(VRefTrace *t){
   g_free(t->rows);g_mutex_clear(&t->lock);
 }
 
+/* CI-only wire SR census: do not modify packets or choose a reference.
+ * Observer time is an upper-bound chronology at depay input, not the
+ * jitterbuffer's internal anchor-update instant. */
+#define SR_LIMIT 512u
+typedef struct { guint32 ssrc,stamp; guint64 ntp,observed; } WireSR;
+typedef struct { GMutex lock; WireSR rows[SR_LIMIT]; guint n,dropped,bad,pads; } SRAudit;
+static gboolean sr_predict(const WireSR *s,guint32 stamp,guint64 *out){
+  if(!s->ntp||!GST_CLOCK_TIME_IS_VALID(s->ntp))return FALSE;
+  guint32 d=stamp-s->stamp;
+  if(d==0x80000000u)return FALSE;
+  gboolean backward=d>0x80000000u;
+  guint32 ticks=backward?(guint32)(0u-d):d;
+  /* bounded extrapolation for the finite 90kHz video fixture */
+  if(ticks>90000u*60u)return FALSE;
+  guint64 ns=gst_util_uint64_scale(ticks,GST_SECOND,90000);
+  if(backward){if(ns>s->ntp)return FALSE;*out=s->ntp-ns;}
+  else{if(ns>=GST_CLOCK_TIME_NONE-s->ntp)return FALSE;*out=s->ntp+ns;}
+  return TRUE;
+}
+static void sr_observe(SRAudit *a,GstBuffer *b){
+  GstRTCPBuffer r=GST_RTCP_BUFFER_INIT;GstRTCPPacket p;
+  g_mutex_lock(&a->lock);
+  if(!b||!gst_rtcp_buffer_map(b,GST_MAP_READ,&r)){a->bad++;goto done;}
+  if(gst_rtcp_buffer_get_first_packet(&r,&p))do{
+    if(gst_rtcp_packet_get_type(&p)!=GST_RTCP_TYPE_SR)continue;
+    guint32 ssrc=0,stamp=0;guint64 ntp=0;
+    gst_rtcp_packet_sr_get_sender_info(&p,&ssrc,&ntp,&stamp,NULL,NULL);
+    if(!ntp){a->bad++;continue;}
+    if(a->n>=SR_LIMIT){a->dropped++;continue;}
+    WireSR row={ssrc,stamp,gst_util_uint64_scale(ntp,GST_SECOND,G_GUINT64_CONSTANT(1)<<32),gst_util_get_timestamp()};
+    a->rows[a->n++]=row;
+  }while(gst_rtcp_packet_move_to_next(&p));
+  gst_rtcp_buffer_unmap(&r);
+done:g_mutex_unlock(&a->lock);
+}
+static GstPadProbeReturn sr_probe(GstPad *pad,GstPadProbeInfo *info,gpointer user){
+  (void)pad;SRAudit *a=user;
+  if(GST_PAD_PROBE_INFO_TYPE(info)&GST_PAD_PROBE_TYPE_BUFFER)sr_observe(a,GST_PAD_PROBE_INFO_BUFFER(info));
+  else if(GST_PAD_PROBE_INFO_TYPE(info)&GST_PAD_PROBE_TYPE_BUFFER_LIST){
+    GstBufferList *l=GST_PAD_PROBE_INFO_BUFFER_LIST(info);
+    if(l)for(guint i=0;i<gst_buffer_list_length(l);i++)sr_observe(a,gst_buffer_list_get(l,i));
+  }
+  return GST_PAD_PROBE_OK;
+}
+static void sr_pad(GstElement *e,GstPad *pad,gpointer user){
+  (void)e;SRAudit *a=user;
+  if(g_strcmp0(GST_PAD_NAME(pad),"sink_rtcp"))return;
+  GQuark q=g_quark_from_static_string("c545d-bridge-wire-sr");
+  if(!g_object_replace_qdata(G_OBJECT(pad),q,NULL,GINT_TO_POINTER(1),NULL,NULL))return;
+  gulong id=gst_pad_add_probe(pad,GST_PAD_PROBE_TYPE_BUFFER|GST_PAD_PROBE_TYPE_BUFFER_LIST,sr_probe,a,NULL);
+  g_mutex_lock(&a->lock);if(id)a->pads++;else a->bad++;g_mutex_unlock(&a->lock);
+}
+static void sr_element(GstBin *root,GstBin *bin,GstElement *e,gpointer user){
+  (void)root;(void)bin;
+  GstElementFactory *f=gst_element_get_factory(e);
+  if(!f||g_strcmp0(gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(f)),"rtpjitterbuffer"))return;
+  g_signal_connect(e,"pad-added",G_CALLBACK(sr_pad),user);
+  GstPad *pad=gst_element_get_static_pad(e,"sink_rtcp");
+  if(pad){sr_pad(e,pad,user);gst_object_unref(pad);}
+}
+static void sr_compare(SRAudit *a,VRefTrace *t,guint track,const VRefRow *target){
+  guint joins=0,keys=0,markers=0,eligible=0,lo_exact=0,hi_exact=0,lo_prior=0,hi_prior=0;
+  guint64 lo_min=GST_CLOCK_TIME_NONE,hi_min=GST_CLOCK_TIME_NONE;
+  guint32 ssrc=0,stamp=0;
+  if(target)for(guint i=0;i<t->n;i++){
+    VRefRow *r=&t->rows[i];
+    if(r->pts!=target->pts)continue;
+    if(!joins){ssrc=r->ssrc;stamp=r->stamp;keys=1;}
+    else if(ssrc!=r->ssrc||stamp!=r->stamp)keys=2;
+    joins++;markers+=r->marker;
+  }
+  if(joins&&keys==1&&markers==1)for(guint i=0;i<a->n;i++){
+    WireSR *s=&a->rows[i];guint64 pred;
+    if(s->ssrc!=ssrc||!sr_predict(s,stamp,&pred))continue;
+    eligible++;
+    guint64 dl=rt_distance(pred,target->lo),dh=rt_distance(pred,target->hi);
+    lo_min=MIN(lo_min,dl);hi_min=MIN(hi_min,dh);
+    lo_exact+=dl==0;hi_exact+=dh==0;
+    /* A matching prior report must precede at least one corresponding
+     * observed packet. This is necessary, not proof of causation. */
+    gboolean lp=FALSE,hp=FALSE;
+    for(guint j=0;j<t->n;j++){
+      VRefRow *r=&t->rows[j];
+      if(r->pts!=target->pts||r->count!=1||r->invalid||s->observed>r->observed)continue;
+      lp|=dl==0&&r->lo==target->lo;hp|=dh==0&&r->lo==target->hi;
+    }
+    lo_prior+=lp;hi_prior+=hp;
+  }
+  printf("C545D_RTSP_SR_COMPARE,track=%u,joins=%u,keys=%u,markers=%u,eligible=%u,lo_exact=%u,hi_exact=%u,lo_prior=%u,hi_prior=%u,lo_residual_ns=%llu,hi_residual_ns=%llu\n",
+    track,joins,keys,markers,eligible,lo_exact,hi_exact,lo_prior,hi_prior,(unsigned long long)lo_min,(unsigned long long)hi_min);
+}
+static gboolean sr_selftest(void){
+  WireSR s={1,0xfffffff0u,10*GST_SECOND,0};guint64 p=0;
+  if(!sr_predict(&s,0x20u,&p)||p!=10*GST_SECOND+gst_util_uint64_scale(48,GST_SECOND,90000))return FALSE;
+  if(!sr_predict(&s,0xffffffe0u,&p)||p!=10*GST_SECOND-gst_util_uint64_scale(16,GST_SECOND,90000))return FALSE;
+  if(sr_predict(&s,s.stamp+0x80000000u,&p)||sr_predict(&s,s.stamp+90000u*61u,&p))return FALSE;
+  s.ntp=1;if(sr_predict(&s,s.stamp-90000u,&p))return FALSE;
+  puts("C545D_RTSP_SR_SELFTEST,wrap=1,backward=1,half_range=1,distance_bound=1,underflow=1");return TRUE;
+}
+
 typedef struct {guint count,invalid;guint64 last;} Census;
 typedef struct {guint64 peak,full_polls,wait_peak_ns;guint stalls;gint flow;} QueueAudit;
 static void sink_handoff(GstElement *e,GstBuffer *b,GstPad *pad,gpointer user){
@@ -234,6 +335,7 @@ static gboolean run(void){
   QueueAudit qa[3]={{0}};guint64 full_since[3]={0};
   guint cursor[3]={0};gboolean draining=FALSE;
   guint duplicate_rows[3]={0},duplicate_extra[3]={0},max_meta[3]={0};
+  SRAudit sr={0};g_mutex_init(&sr.lock);
   VRefTrace vt[2][4]={0};VRefRow conflict={0};guint conflict_track=3;
   for(guint k=0;k<2;k++)for(guint j=0;j<4;j++)g_mutex_init(&vt[k][j].lock);
   in=gst_parse_launch(
@@ -266,6 +368,7 @@ static gboolean run(void){
   const gchar *trace_names[2][4]={{"vd0","vd0","vp0","vc0"},{"vd1","vd1","vp1","vc1"}};
   for(guint k=0;k<2;k++)for(guint j=0;j<4;j++)
     if(!vref_attach(&vt[k][j],in,trace_names[k][j],j)){failed_stage=24;failed_track=k;goto done;}
+  g_signal_connect(in,"deep-element-added",G_CALLBACK(sr_element),&sr);
   ib=gst_element_get_bus(in);ob=gst_element_get_bus(out);
   if(!ib||!ob||gst_element_set_state(out,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE||
      gst_element_set_state(in,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE){failed_stage=4;goto done;}
@@ -384,11 +487,17 @@ static gboolean run(void){
     g_mutex_unlock(&t->lock);
     if(!complete){failed_stage=25;failed_track=k;goto done;}
   }
+  g_mutex_lock(&sr.lock);
+  gboolean sr_complete=sr.n>0&&sr.pads>0&&!sr.dropped&&!sr.bad;
+  g_mutex_unlock(&sr.lock);
+  if(!sr_complete){failed_stage=26;goto done;}
   ok=TRUE;
 done:
   if(sample)gst_sample_unref(sample);gst_clear_buffer(&mapped);gst_clear_buffer(&normalized);start_batch_clear(&batch);start_clear(&gate);
   if(in)gst_element_set_state(in,GST_STATE_NULL);
   if(out)gst_element_set_state(out,GST_STATE_NULL);
+  printf("C545D_RTSP_SR_CENSUS,rows=%u,pads=%u,dropped=%u,bad=%u\n",sr.n,sr.pads,sr.dropped,sr.bad);
+  for(guint k=0;k<2;k++)sr_compare(&sr,&vt[k][0],k,conflict_track==k?&conflict:NULL);
   for(guint k=0;k<2;k++)for(guint j=0;j<4;j++){
     vref_report(&vt[k][j],k,j,conflict_track==k?&conflict:NULL);
     vref_clear(&vt[k][j]);
@@ -408,9 +517,10 @@ done:
   printf("C545D_RTSP_BRIDGE_RESULT,complete=%d,active=%d,stage=%u,reason=%u,track=%u,peak_held_bytes=%llu,production_qualification_implied=0\n",ok,active,failed_stage,reason,failed_track,(unsigned long long)peak_bytes);
   if(msg)gst_message_unref(msg);if(ib)gst_object_unref(ib);if(ob)gst_object_unref(ob);
   if(in)gst_object_unref(in);if(out)gst_object_unref(out);if(err)g_error_free(err);
+  g_mutex_clear(&sr.lock);
   return ok;
 }
 int main(void){
   if(g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||g_strcmp0(g_getenv("RUNNER_OS"),"Windows")||g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted"))return 2;
-  gst_init(NULL,NULL);return run()?0:3;
+  gst_init(NULL,NULL);if(!sr_selftest())return 3;return run()?0:3;
 }
