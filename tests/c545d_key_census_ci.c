@@ -148,6 +148,33 @@ done:
 /* Hosted-only helper contract test. No inherited handles, no production
  * invocation, no arbitrary process termination. Exit code verifies the
  * fixture's known census; this is not yet the observer result protocol. */
+/* Fixed-size versioned numeric wire format; unavailable never means zero keys.
+ * All values checked against the caller's expected process identity. */
+typedef struct {
+  uint32_t version,pid,start_low,start_high,status,total,keys,attempts;
+  uint64_t elapsed_us;
+} HelperResult;
+static int wire_valid(const HelperResult *r,DWORD pid,FILETIME start,DWORD code,DWORD bytes){
+  if(bytes!=sizeof(*r)||r->version!=1||r->pid!=pid||
+     r->start_low!=start.dwLowDateTime||r->start_high!=start.dwHighDateTime||
+     r->attempts<1||r->attempts>RETRY_MAX)return 0;
+  if(r->status==1)return code==0&&r->total>0&&r->keys<=r->total;
+  return r->status==0&&code==4&&!r->total&&!r->keys;
+}
+static int wire_selftest(void){
+  FILETIME t={123,456};
+  HelperResult r={1,789,123,456,1,65613,65538,2,5000},bad;
+  if(sizeof(r)!=40||!wire_valid(&r,789,t,0,sizeof(r)))return 0;
+  if(wire_valid(&r,789,t,4,sizeof(r))||wire_valid(&r,789,t,0,sizeof(r)-1)||
+     wire_valid(&r,789,t,0,sizeof(r)+1)||wire_valid(&r,790,t,0,sizeof(r)))return 0;
+  bad=r;bad.version=2;if(wire_valid(&bad,789,t,0,sizeof(bad)))return 0;
+  bad=r;bad.start_low++;if(wire_valid(&bad,789,t,0,sizeof(bad)))return 0;
+  bad=r;bad.keys=bad.total+1;if(wire_valid(&bad,789,t,0,sizeof(bad)))return 0;
+  bad=r;bad.attempts=5;if(wire_valid(&bad,789,t,0,sizeof(bad)))return 0;
+  bad=r;bad.status=0;if(wire_valid(&bad,789,t,4,sizeof(bad)))return 0;
+  bad.total=bad.keys=0;
+  return wire_valid(&bad,789,t,4,sizeof(bad));
+}
 static int helper(wchar_t **argv){
   DWORD pid=(DWORD)_wcstoui64(argv[2],NULL,10);
   FILETIME expected;
@@ -165,42 +192,70 @@ static int helper(wchar_t **argv){
   if(!target)return 3;
   int good=capture_bounded(target,pid,expected,cal.type,&result,&info);
   CloseHandle(target);
-  if(!good)return 4;
-  if(result.total!=total||result.keys!=keys)return 3;
-  if(hang)Sleep(10000); /* injected delayed completion, not a stuck NT API */
-  return 0;
+  if(good&&(result.total!=total||result.keys!=keys))return 3;
+  HANDLE output=(HANDLE)(uintptr_t)_wcstoui64(argv[8],NULL,10);
+  HelperResult r={1,pid,expected.dwLowDateTime,expected.dwHighDateTime,good?1u:0u,
+    good?result.total:0,good?result.keys:0,info.attempts,info.elapsed_us};
+  DWORD written=0;
+  if(!WriteFile(output,&r,sizeof(r),&written,NULL)||written!=sizeof(r))return 3;
+  CloseHandle(output);
+  if(hang)Sleep(10000); /* even a valid early result MUST be ignored on timeout */
+  return good?0:4;
 }
 static int helper_case(const wchar_t *exe,DWORD pid,FILETIME created,Census known,
                        int mode,unsigned long long *elapsed_ms){
-  wchar_t cmd[32768];PROCESS_INFORMATION p={0};STARTUPINFOW si={0};si.cb=sizeof(si);
-  DWORD code=99;int ok=0;
-  if(mode==1)created.dwLowDateTime^=1;
-  if(swprintf_s(cmd,32768,L"\"%s\" --helper %lu %lu %lu %lu %lu %s",exe,
-      (unsigned long)pid,(unsigned long)created.dwLowDateTime,(unsigned long)created.dwHighDateTime,
-      (unsigned long)known.total,(unsigned long)known.keys,mode==2?L"hang":L"normal")<0)return 0;
+  wchar_t cmd[32768];PROCESS_INFORMATION p={0};STARTUPINFOEXW si={0};si.StartupInfo.cb=sizeof(si);
+  SECURITY_ATTRIBUTES sa={sizeof(sa),NULL,TRUE};
+  HANDLE input=NULL,output=NULL;
+  SIZE_T attr_size=0;
+  DWORD code=99;int ok=0,initialized=0;
   ULONGLONG begin=GetTickCount64();
-  if(!CreateProcessW(exe,cmd,NULL,NULL,FALSE,CREATE_NO_WINDOW,NULL,NULL,&si,&p))return 0;
+  if(mode==1)created.dwLowDateTime^=1;
+  if(!CreatePipe(&input,&output,&sa,4096)||!SetHandleInformation(input,HANDLE_FLAG_INHERIT,0))goto finish;
+  InitializeProcThreadAttributeList(NULL,1,0,&attr_size);
+  if(!attr_size)goto finish;
+  si.lpAttributeList=(LPPROC_THREAD_ATTRIBUTE_LIST)HeapAlloc(GetProcessHeap(),0,attr_size);
+  if(!si.lpAttributeList||!InitializeProcThreadAttributeList(si.lpAttributeList,1,0,&attr_size))goto finish;
+  initialized=1;
+  if(!UpdateProcThreadAttribute(si.lpAttributeList,0,PROC_THREAD_ATTRIBUTE_HANDLE_LIST,&output,sizeof(output),NULL,NULL))goto finish;
+  if(swprintf_s(cmd,32768,L"\"%s\" --helper %lu %lu %lu %lu %lu %s %llu",exe,
+      (unsigned long)pid,(unsigned long)created.dwLowDateTime,(unsigned long)created.dwHighDateTime,
+      (unsigned long)known.total,(unsigned long)known.keys,mode==2?L"hang":L"normal",
+      (unsigned long long)(uintptr_t)output)<0)goto finish;
+  if(!CreateProcessW(exe,cmd,NULL,NULL,TRUE,CREATE_NO_WINDOW|EXTENDED_STARTUPINFO_PRESENT,NULL,NULL,&si.StartupInfo,&p))goto finish;
+  CloseHandle(output);output=NULL;
   DWORD wait=WaitForSingleObject(p.hProcess,mode==2?250:5000);
-  if(wait==WAIT_OBJECT_0){
-    ok=GetExitCodeProcess(p.hProcess,&code)&&((mode==0&&code==0)||(mode==1&&code==4));
+  if(wait==WAIT_OBJECT_0&&mode!=2){
+    HelperResult r={0};DWORD available=0,read=0;
+    /* No blocking read: accept only one exact-size record after child exit. */
+    ok=GetExitCodeProcess(p.hProcess,&code)&&PeekNamedPipe(input,NULL,0,NULL,&available,NULL)&&
+       available==sizeof(r)&&ReadFile(input,&r,sizeof(r),&read,NULL)&&wire_valid(&r,pid,created,code,read)&&
+       ((mode==0&&r.status==1&&r.total==known.total&&r.keys==known.keys)||(mode==1&&r.status==0));
   }else if(wait==WAIT_TIMEOUT&&mode==2){
-    /* This handle belongs only to the helper created above. Termination is
-     * asynchronous; require a subsequent signaled wait, never kill by PID. */
+    /* Deliberately discard any already written result on timeout. */
     ok=TerminateProcess(p.hProcess,9)&&WaitForSingleObject(p.hProcess,5000)==WAIT_OBJECT_0&&
        GetExitCodeProcess(p.hProcess,&code)&&code==9;
   }
-  if(WaitForSingleObject(p.hProcess,0)==WAIT_TIMEOUT){
-    TerminateProcess(p.hProcess,9);WaitForSingleObject(p.hProcess,5000);ok=0;
+finish:
+  if(p.hProcess){
+    if(WaitForSingleObject(p.hProcess,0)==WAIT_TIMEOUT){
+      TerminateProcess(p.hProcess,9);WaitForSingleObject(p.hProcess,5000);ok=0;
+    }
+    CloseHandle(p.hThread);CloseHandle(p.hProcess);
   }
-  CloseHandle(p.hThread);CloseHandle(p.hProcess);
+  if(initialized)DeleteProcThreadAttributeList(si.lpAttributeList);
+  if(si.lpAttributeList)HeapFree(GetProcessHeap(),0,si.lpAttributeList);
+  if(input)CloseHandle(input);if(output)CloseHandle(output);
   *elapsed_ms=GetTickCount64()-begin;
   return ok;
 }
 int wmain(int argc,wchar_t **argv){
   if(!hosted())return 2;
   if(argc==10&&!wcscmp(argv[1],L"--child"))return child(argv);
-  if(argc==8&&!wcscmp(argv[1],L"--helper"))return helper(argv);
+  if(argc==9&&!wcscmp(argv[1],L"--helper"))return helper(argv);
   if(argc!=1)return 2;
+  if(!wire_selftest())return 3;
+  puts("C545D_KEY_WIRE_SELFTEST,positive=2,negative=9,bytes=40");
   query=(QUERY)GetProcAddress(GetModuleHandleW(L"ntdll.dll"),"NtQueryInformationProcess");
   if(!query)return 3;
   HKEY key=NULL; Census cal={0},base={0},held={0},released={0};
