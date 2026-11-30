@@ -1,0 +1,174 @@
+name: C545D socket residual exact allocation stack comparison (CI ONLY)
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-socket-residual-stack-ci.yml'
+      - 'tests/c545d_socket_residual_stack_ci.c'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  controls:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [raw, stock, patched]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Verify original run and frozen artifact before extracting
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'
+          $pin='4c44612b35080740d0da9aec9beecca19cb139bd'
+          $repo='taku077/c545d-recorder'
+          $run=gh api "repos/$repo/actions/runs/46438996542"|ConvertFrom-Json
+          if($LASTEXITCODE -ne 0 -or $run.id -ne 46438996542 -or $run.head_sha -cne '66331fc166748db5771fb9fab1003676266aa0e4' -or $run.conclusion -cne 'success'){throw 'RUN_IDENTITY'}
+          $artifact=gh api "repos/$repo/actions/artifacts/15388568651"|ConvertFrom-Json
+          $digest='d867d4dc74cd7d07d8ec2e0e1eceb944e408dd8771536a81afac48d7f38ce5bb'
+          if($LASTEXITCODE -ne 0 -or $artifact.id -ne 15388568651 -or $artifact.workflow_run.id -ne $run.id -or $artifact.expired -or $artifact.digest -cne ('sha256:'+$digest)){throw 'ARTIFACT_IDENTITY'}
+          $zip=Join-Path $env:RUNNER_TEMP 'frozen-dual-input.zip'
+          & cmd.exe /d /c ('gh api repos/'+$repo+'/actions/artifacts/15388568651/zip > "'+$zip+'"')
+          if($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $zip).Hash -cne $digest.ToUpperInvariant()){throw 'ARCHIVE_DIGEST'}
+          $expected=@('INTEGRATION_INPUT_IDENTITY.json','gio-2.0-0.dll','glib-2.0-0.dll','c545d_dedicated_watch.dll')
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $z=[IO.Compression.ZipFile]::OpenRead($zip)
+          try{
+            $names=@($z.Entries|ForEach-Object {$_.FullName})
+            if($names.Count -ne 4 -or @($expected|Where-Object {$_ -cnotin $names}).Count -ne 0){throw 'ARCHIVE_INVENTORY'}
+            if(($z.Entries|Measure-Object -Property Length -Sum).Sum -gt 30MB){throw 'ARCHIVE_SIZE'}
+          }finally{$z.Dispose()}
+          $dir=Join-Path $env:RUNNER_TEMP 'frozen-dual-input'
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir
+          $m=Get-Content (Join-Path $dir 'INTEGRATION_INPUT_IDENTITY.json') -Raw|ConvertFrom-Json
+          if($m.schema_version -ne 1 -or $m.scope -cne 'integration_input_ci_only' -or $m.source_commit -cne $pin -or $m.workflow_sha -cne $run.head_sha -or [string]$m.run_id -ne '46438996542' -or $m.glib_upstream -cne 'ca20e4ac71864f08e980dc044ac96c06d5482b37' -or $m.sdk_version -cne '1.28.8' -or $m.export_names.glib -ne 1899 -or $m.export_names.gio -ne 2047 -or $m.pdb_matches -ne 2 -or $m.local_rtsp_recording_pass -ne $true -or $m.host_approved -ne $false -or $m.release_hold -ne $true){throw 'MANIFEST_IDENTITY'}
+          if(@($m.files.PSObject.Properties).Count -ne 3){throw 'DLL_COUNT'}
+          foreach($name in @($expected|Where-Object {$_ -clike '*.dll'})){
+            $hash=$m.files.PSObject.Properties[$name].Value
+            if($hash -cnotmatch '^[A-F0-9]{64}$' -or (Get-FileHash (Join-Path $dir $name)).Hash -cne $hash){throw 'DLL_DIGEST'}
+          }
+          "C545D_FROZEN_DIR=$dir"|Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host 'C545D_FROZEN_INPUT_REUSE_PASS,run_identity=1,outer_digest=1,manifest=1,dll_hashes=3,rebuild=0,release_HOLD=1'
+      - name: Install exact reference SDK on disposable runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'
+          $sdk=Join-Path $env:RUNNER_TEMP 'gst-1.28.8'
+          $installer=Join-Path $env:RUNNER_TEMP 'sdk.exe'
+          Invoke-WebRequest 'https://gstreamer.freedesktop.org/data/pkg/windows/1.28.8/msvc/gstreamer-1.0-msvc-x86_64-1.28.8.exe' -OutFile $installer -TimeoutSec 180
+          if((Get-Item $installer).Length -lt 15000000){throw 'SDK_DOWNLOAD'}
+          $p=Start-Process $installer -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/TYPE=devel',"/DIR=$sdk") -PassThru -Wait
+          if($p.ExitCode -ne 0){throw 'SDK_INSTALL'}
+          $ref=Get-Content docs/CORE_GIO_SDK_1288_REFERENCE.json -Raw|ConvertFrom-Json
+          $m=Get-Content (Join-Path $env:C545D_FROZEN_DIR 'INTEGRATION_INPUT_IDENTITY.json') -Raw|ConvertFrom-Json
+          if(@($ref.dll_sha256.PSObject.Properties).Count -ne 6 -or @($m.sdk_reference_hashes.PSObject.Properties).Count -ne 6){throw 'SDK_REFERENCE_COUNT'}
+          foreach($entry in $ref.dll_sha256.PSObject.Properties){
+            if($m.sdk_reference_hashes.PSObject.Properties[$entry.Name].Value -cne $entry.Value -or (Get-FileHash (Join-Path "$sdk/bin" $entry.Name)).Hash -cne $entry.Value){throw 'SDK_REFERENCE_HASH'}
+          }
+          "C545D_SDK_ROOT=$sdk"|Out-File $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Capture and join residual allocation identities on one isolated socket arm
+        shell: pwsh
+        env:
+          C545D_SOCKET_VARIANT: ${{ matrix.variant }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $sdk=$env:C545D_SDK_ROOT
+          $variant=$env:C545D_SOCKET_VARIANT
+          if($variant -cnotin @('raw','stock','patched')){throw 'VARIANT'}
+          $root=Join-Path $env:RUNNER_TEMP ('socket-stack-'+[guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $root|Out-Null
+          $proc=$null;$heapOn=$false;$kernelOn=$false
+          $xperf=(Get-Command xperf.exe -ErrorAction SilentlyContinue).Source
+          if(-not $xperf){$xperf=Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Windows Kits/10/Windows Performance Toolkit/xperf.exe'}
+          $raw=Join-Path $root 'tool.txt'
+          function Invoke-Xperf([string[]]$a){
+            & $xperf @a *> $raw
+            if($LASTEXITCODE -ne 0){throw 'PRIVATE_XPERF'}
+          }
+          function Await-Gate([string]$name){
+            $deadline=[datetime]::UtcNow.AddSeconds(60)
+            while(-not(Test-Path -LiteralPath (Join-Path $root $name))){
+              if($proc.HasExited -or [datetime]::UtcNow -ge $deadline){throw 'TRACE_GATE'}
+              Start-Sleep -Milliseconds 100
+            }
+          }
+          try{
+            if(-not(Test-Path -LiteralPath $xperf)){throw 'WPT_MISSING'}
+            $existing=@(& logman.exe query -ets 2>$null)
+            if($LASTEXITCODE -ne 0 -or @($existing|Where-Object {$_ -match '(?i)\bHeapSession\b|\bNT Kernel Logger\b'}).Count){throw 'EXISTING_TRACE'}
+            $env:PATH="$sdk/bin;$env:PATH"
+            $source='tests/c545d_socket_residual_stack_ci.c'
+            $exe=Join-Path $root 'socket-layer.exe'
+            if($variant -ceq 'raw'){
+              $arm=1
+              & cl.exe /nologo /W4 /MD /O2 /TC /DRAW_ONLY $source "/Fe:$exe" /link ws2_32.lib psapi.lib
+            }else{
+              $arm=2
+              & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" $source "/Fe:$exe" /link "/LIBPATH:$sdk/lib" gio-2.0.lib gobject-2.0.lib glib-2.0.lib ws2_32.lib psapi.lib
+            }
+            if($LASTEXITCODE -ne 0 -or -not(Test-Path $exe)){throw 'BUILD'}
+            $dllDir=Join-Path $sdk 'bin'
+            $m=Get-Content (Join-Path $env:C545D_FROZEN_DIR 'INTEGRATION_INPUT_IDENTITY.json') -Raw|ConvertFrom-Json
+            if($variant -ceq 'patched'){
+              $dllDir=$root
+              foreach($entry in $m.files.PSObject.Properties){
+                Copy-Item -LiteralPath (Join-Path $env:C545D_FROZEN_DIR $entry.Name) -Destination $root
+                if((Get-FileHash (Join-Path $root $entry.Name)).Hash -cne $entry.Value){throw 'PATCH_COPY'}
+              }
+              $env:C545D_CI_DEFER_APPINFO='1';$env:C545D_DIAG_UWP_CACHE_DISPLAYNAME='1';$env:C545D_DIAG_UWP_CACHE_EVENT_BRIDGE='1';$env:C545D_DIAG_UWP_NATIVE_PATH='1'
+              $env:C545D_DIAG_UWP_C_BRIDGE_DLL=Join-Path $root 'c545d_dedicated_watch.dll'
+            }
+            $env:C545D_SOCKET_EXPECT_GIO=Join-Path $dllDir 'gio-2.0-0.dll'
+            $env:C545D_SOCKET_EXPECT_GLIB=Join-Path $dllDir 'glib-2.0-0.dll'
+            $env:C545D_SOCKET_TRACE_PRIVATE=$root
+            $reader=Join-Path $root 'reader'
+            dotnet build tests/C545DReferenceEtw/C545DReferenceEtw.csproj -c Release -o $reader --nologo
+            if($LASTEXITCODE -ne 0){throw 'READER_BUILD'}
+            $log=Join-Path $root 'socket.out';$etl=Join-Path $root 'heap.etl'
+            $proc=Start-Process -FilePath $exe -ArgumentList "$arm" -PassThru -RedirectStandardOutput $log -RedirectStandardError (Join-Path $root 'socket.err')
+            if($proc.Handle -eq [IntPtr]::Zero){throw 'PROCESS_HANDLE'}
+            Await-Gate 'pre.signal'
+            Invoke-Xperf @('-on','BASE');$kernelOn=$true
+            Invoke-Xperf @('-start','HeapSession','-heap','-Pids',"$($proc.Id)",'-BufferSize','1024','-MinBuffers','128','-MaxBuffers','128','-FileMode','Sequential','-MaxFile','512','-stackwalk','HeapAlloc+HeapRealloc');$heapOn=$true
+            [IO.File]::WriteAllText((Join-Path $root 'go.signal'),'CI_GO')
+            Await-Gate 'post.signal'
+            & $xperf -loggers *> $raw
+            if($LASTEXITCODE -ne 0){throw 'LOGGER_STATUS'}
+            $stat=[IO.File]::ReadAllText($raw)
+            $start=[regex]::Match($stat,'(?im)^\s*Logger Name\s*:\s*HeapSession\s*$')
+            if(-not $start.Success){throw 'HEAP_SESSION'}
+            $tail=$stat.Substring($start.Index+$start.Length)
+            $next=[regex]::Match($tail,'(?im)^\s*Logger Name\s*:')
+            if($next.Success){$tail=$tail.Substring(0,$next.Index)}
+            foreach($field in @('Events Lost','Log Buffers Lost')){
+              $m0=[regex]::Match($tail,('(?im)^\s*'+$field+'\s*:\s*(\d+)\s*$'))
+              if(-not $m0.Success -or $m0.Groups[1].Value -ne '0'){throw 'HEAP_LOSS'}
+            }
+            Invoke-Xperf @('-stop','-stop','HeapSession','-d',$etl);$heapOn=$false;$kernelOn=$false
+            if($proc.HasExited -or -not(Test-Path $etl) -or (Get-Item $etl).Length -gt 512MB){throw 'TRACE_INVALID'}
+            [IO.File]::WriteAllText((Join-Path $root 'ack.signal'),'CI_ACK')
+            if(-not $proc.WaitForExit(15000) -or $proc.ExitCode -ne 0){throw 'SOCKET_EXIT'}
+            $expectedWeak=if($variant -ceq 'raw'){0}else{160}
+            $rows=@(Get-Content -LiteralPath $log)
+            if(@($rows|Where-Object {$_ -ceq "C545D_SOCKET_LAYER_PASS,arm=$arm,cycles=160,weak_released=$expectedWeak,loopback=1,leak_proven=0"}).Count -ne 1){throw 'LIFECYCLE'}
+            $rows|Where-Object {$_ -cmatch '^C545D_SOCKET_(MODULE_IDENTITY|SNAPSHOT|LAYER_PASS),'}|Write-Output
+            & dotnet (Join-Path $reader 'C545DReferenceEtw.dll') $etl "$($proc.Id)" $log
+            if($LASTEXITCODE -ne 0){throw 'EXACT_STACK_READER'}
+            Write-Host "C545D_SOCKET_STACK_ARM_PASS,variant=$variant,cycles=160,pre_wsa_startup=1,prestop_loss_zero=1,raw_uploaded=0,owner_proven=0,release_HOLD=1"
+          }finally{
+            if($heapOn){& $xperf -stop HeapSession *> $raw}
+            if($kernelOn){& $xperf -stop *> $raw}
+            if($proc){if(!$proc.HasExited){$proc.Kill();[void]$proc.WaitForExit(5000)};$proc.Dispose()}
+            Remove-Item Env:C545D_SOCKET_TRACE_PRIVATE -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+          }
