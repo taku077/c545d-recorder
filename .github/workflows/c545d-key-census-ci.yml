@@ -23,13 +23,51 @@ jobs:
           $ErrorActionPreference='Stop'
           $exe=Join-Path $env:RUNNER_TEMP 'c545d-key-census-ci.exe'
           $worker=Join-Path $env:RUNNER_TEMP 'c545d-key-worker-ci.exe'
+          $candidate=$null
           try{
             & cl.exe /nologo /W4 /O2 /TC tests/c545d_key_census_ci.c "/Fe:$exe" /link advapi32.lib
             if($LASTEXITCODE -ne 0){throw 'Key census build failed'}
             & cl.exe /nologo /W4 /O2 /TC /DC545D_KEY_WORKER_ONLY tests/c545d_key_census_ci.c "/Fe:$worker" /link advapi32.lib
             if($LASTEXITCODE -ne 0){throw 'Separate worker build failed'}
-            & $exe $worker
-            if($LASTEXITCODE -ne 0){throw 'Key census native capability incomplete'}
+            # CI-only candidate subpackage, not the production recorder ZIP.
+            $candidate=Join-Path $env:RUNNER_TEMP ('key-candidate-'+[guid]::NewGuid().ToString('N'))
+            $bundle=Join-Path $candidate 'bundle'
+            $unpack=Join-Path $candidate 'unpack'
+            New-Item -ItemType Directory -Path $bundle -Force|Out-Null
+            $name='C545D-KeyCensus.exe'
+            $builtHash=(Get-FileHash -LiteralPath $worker -Algorithm SHA256).Hash
+            Copy-Item -LiteralPath $worker -Destination (Join-Path $bundle $name)
+            $identity=[ordered]@{schema_version=1;source_commit=$env:GITHUB_SHA;worker_sha256=$builtHash;hosted_only=$true;default_enabled=$false}
+            $identity|ConvertTo-Json -Compress|Set-Content -LiteralPath (Join-Path $bundle 'KEY_IDENTITY.json') -Encoding UTF8
+            $zip=Join-Path $candidate 'key-candidate.zip'
+            Compress-Archive -LiteralPath @((Join-Path $bundle $name),(Join-Path $bundle 'KEY_IDENTITY.json')) -DestinationPath $zip
+            Expand-Archive -LiteralPath $zip -DestinationPath $unpack
+            function Test-CandidateWorker([string]$dir,[string]$trustedHash){
+              try{
+                $entries=@(Get-ChildItem -LiteralPath $dir -Force)
+                if($entries.Count -ne 2 -or @($entries|Where-Object {$_.PSIsContainer -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)}).Count){return $false}
+                $manifest=Get-Content -LiteralPath (Join-Path $dir 'KEY_IDENTITY.json') -Raw|ConvertFrom-Json
+                return ($manifest.schema_version -eq 1 -and $manifest.source_commit -ceq $env:GITHUB_SHA -and
+                  $manifest.hosted_only -eq $true -and $manifest.default_enabled -eq $false -and
+                  $manifest.worker_sha256 -ceq $trustedHash -and
+                  (Get-FileHash -LiteralPath (Join-Path $dir 'C545D-KeyCensus.exe') -Algorithm SHA256).Hash -ceq $trustedHash)
+              }catch{return $false}
+            }
+            if(-not(Test-CandidateWorker $unpack $builtHash)){throw 'Candidate worker identity mismatch'}
+            $candidateExe=Join-Path $unpack $name
+            & $exe $candidateExe
+            if($LASTEXITCODE -ne 0){throw 'Extracted candidate worker capability incomplete'}
+            # No invalid copy is executed. Validate the gate with corruption,
+            # missing worker and a manifest claiming the corrupt hash.
+            [IO.File]::AppendAllText($candidateExe,'CI_TAMPER')
+            if(Test-CandidateWorker $unpack $builtHash){throw 'Tampered worker accepted'}
+            $identity.worker_sha256=(Get-FileHash -LiteralPath $candidateExe -Algorithm SHA256).Hash
+            $identity|ConvertTo-Json -Compress|Set-Content -LiteralPath (Join-Path $unpack 'KEY_IDENTITY.json') -Encoding UTF8
+            if(Test-CandidateWorker $unpack $builtHash){throw 'Tampered worker plus manifest accepted'}
+            Remove-Item -LiteralPath $candidateExe -Force
+            if(Test-CandidateWorker $unpack $builtHash){throw 'Missing worker accepted'}
+            Write-Host 'C545D_KEY_CANDIDATE_PACKAGE_PASS,extracted_worker_tested=1,hash_match=1,tampered_rejected=1,manifest_tamper_rejected=1,missing_rejected=1,hosted_only=1,production_zip_changed=0'
           }finally{
+            if($candidate -and (Test-Path -LiteralPath $candidate)){Remove-Item -LiteralPath $candidate -Recurse -Force -ErrorAction SilentlyContinue}
             Remove-Item -LiteralPath $exe,$worker -ErrorAction SilentlyContinue
           }
