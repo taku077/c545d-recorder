@@ -1,0 +1,27 @@
+name: C545D HeapWalk allocation size identity calibration
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - 'tests/c545d_heap_size_map_ci.c'
+      - '.github/workflows/c545d-heap-size-map-ci.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  size-map:
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Match owned requested sizes to HeapWalk block sizes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          & cl.exe /nologo /W4 /WX /MD /O2 /TC tests/c545d_heap_size_map_ci.c /Fe:c545d_heap_size_map_ci.exe
+          if($LASTEXITCODE -ne 0){throw 'Size calibration build failed'}
+          & ./c545d_heap_size_map_ci.exe
+          if($LASTEXITCODE -ne 0){throw 'Size identity calibration incomplete'}
