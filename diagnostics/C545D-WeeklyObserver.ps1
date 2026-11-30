@@ -657,7 +657,16 @@ function Read-GStreamerRuntimeIdentity {
 # Additive report-only analysis. Historical v1 daily CSVs remain untouched.
 # CPU percent is one logical processor=100%, not Task Manager host percent.
 # Only adjacent valid same-PID/start samples with gap<=90s contribute to CPU.
-function Get-ReportProcessTrends($rows,[datetime]$begin,[datetime]$end){
+function Get-ReportProcessTrends($rows,[datetime]$begin,[datetime]$end,$media=$null){
+ # Rename timestamps are publication events, not mux boundaries or ownership evidence.
+ $renameStatus='source_unavailable'
+ $renameTimes=@()
+ if($null -ne $media -and $media.status -eq 'complete' -and
+    $media.watcher_losses -eq 0 -and $media.watcher_errors -eq 0){
+   $renameTimes=@($media.events | Where-Object event -eq 'MP4_RENAME_AFTER_CLOSED' |
+     ForEach-Object {ToUtc ([string]$_.utc_time)} | Sort-Object)
+   $renameStatus='observed_log_only'
+ }
  $ordered=@($rows | Sort-Object utc_time)
  $valid=@($ordered | Where-Object status -eq 'OK')
  $groups=@($valid | Group-Object -Property pid,start_utc)
@@ -705,6 +714,8 @@ function Get-ReportProcessTrends($rows,[datetime]$begin,[datetime]$end){
    }
    $cpuTicks=0.0;$cpuSeconds=0.0;$cpuIntervals=0;$badCpu=0;$jumps=0
    $phases=New-Object 'int[]' 60
+   $jumpHandles=0L;$jumpPrivate=0L;$nearRename=0;$eligibleRename=0;$renameIndex=0
+   $nearestSeconds=$null
    $previous=$null
    foreach($row in $g){
      $t=ToUtc ([string]$row.utc_time)
@@ -717,6 +728,22 @@ function Get-ReportProcessTrends($rows,[datetime]$begin,[datetime]$end){
          $dh=[long]$row.handle_count-[long]$previous.handle_count
          if($dh -gt 100){
            $jumps++
+           $jumpHandles+=$dh
+           $jumpPrivate+=([long]$row.private_bytes-[long]$previous.private_bytes)
+           # Exclude incomplete +/-90s report-boundary windows. Linear scan of
+           # sorted publication timestamps, restarted for each process identity.
+           if($renameStatus -eq 'observed_log_only' -and
+              $t.AddSeconds(-90) -ge $begin -and $t.AddSeconds(90) -lt $end){
+             $eligibleRename++
+             while($renameIndex -lt $renameTimes.Count -and $renameTimes[$renameIndex] -lt $t){$renameIndex++}
+             $distance=[double]::PositiveInfinity
+             if($renameIndex -lt $renameTimes.Count){$distance=[Math]::Min($distance,($renameTimes[$renameIndex]-$t).TotalSeconds)}
+             if($renameIndex -gt 0){$distance=[Math]::Min($distance,($t-$renameTimes[$renameIndex-1]).TotalSeconds)}
+             if($distance -le 90){$nearRename++}
+             if(-not [double]::IsInfinity($distance) -and ($null -eq $nearestSeconds -or $distance -lt $nearestSeconds)){
+               $nearestSeconds=[Math]::Round($distance,3)
+             }
+           }
            $phase=[int][Math]::Floor((($t-$start).TotalMinutes)%60)
            if($phase -ge 0 -and $phase -lt 60){$phases[$phase]++}
          }
@@ -741,6 +768,13 @@ function Get-ReportProcessTrends($rows,[datetime]$begin,[datetime]$end){
      after_warmup_slopes=$slopes;cpu_one_core_percent=$cpuPercent;cpu_covered_seconds=[Math]::Round($cpuSeconds,3)
      cpu_intervals=$cpuIntervals;negative_cpu_intervals=$badCpu
      handle_jumps_gt100=$jumps;handle_jump_phase_minutes=$phases
+     handle_jump_sum=$jumpHandles;private_delta_during_handle_jumps=$jumpPrivate
+     rename_proximity=[ordered]@{
+       status=$renameStatus;threshold_seconds=90;eligible_jumps=$eligibleRename
+       near_observed_rename=$(if($renameStatus -eq 'observed_log_only'){$nearRename}else{$null})
+       nearest_observed_rename_seconds=$nearestSeconds
+       semantics='sample_end_vs_logged_publication_not_mux_boundary_or_causality'
+     }
    })
  }
  $leading=$null;$trailing=$null
@@ -749,7 +783,7 @@ function Get-ReportProcessTrends($rows,[datetime]$begin,[datetime]$end){
    $trailing=[Math]::Round(($end-(ToUtc ([string]$ordered[-1].utc_time))).TotalSeconds,3)
  }
  return [ordered]@{
-   analysis_version=1;scope='pid_and_process_start_identity_not_ownership'
+   analysis_version=2;scope='pid_and_process_start_identity_not_ownership'
    expected_default_seconds=60;large_gap_threshold_seconds=90
    large_internal_gaps=$gapCount;duplicate_or_nonincreasing_times=$duplicate
    max_internal_interval_seconds=[Math]::Round($maxGap,3)
@@ -825,7 +859,7 @@ function New-SafeBundleCore([string]$root,[datetime]$begin,[datetime]$end,[strin
      expected_sample_interval_seconds=60
      actual_samples=$samples.Count;valid_process_samples=$okay
      unavailable_process_samples=$samples.Count-$okay
-     missing_intervals='not_classified';derived_trend_summary_version=1
+     missing_intervals='not_classified';derived_trend_summary_version=2
      observer_storage_failures=(Read-ObserverFailureSummary $root)
      recording_integrity='closed_rename_events_only_not_media_integrity'
      namer_event_source_status=$media.status
@@ -845,7 +879,7 @@ function New-SafeBundleCore([string]$root,[datetime]$begin,[datetime]$end,[strin
    }
    $summary=[ordered]@{
      actual_samples=$samples.Count;valid_samples=$okay
-     process_analysis=(Get-ReportProcessTrends $samples $begin $end)
+     process_analysis=(Get-ReportProcessTrends $samples $begin $end $media)
      not_running=@($samples|Where-Object status -eq 'NOT_RUNNING').Count
      ambiguous_gstreamer_process=@($samples|Where-Object status -eq 'MULTIPLE_PROCESSES').Count
      memory_leak_proven=$false
@@ -1044,6 +1078,19 @@ function Test-Observer {
    $gap=[pscustomobject]@{utc_time=(UtcText $now.AddMinutes(20).AddSeconds(30));status='NOT_RUNNING';pid='';start_utc=''}
    $b=Get-ReportProcessTrends @($fixture+$gap) $now $now.AddHours(1)
    if($b.process_trends[0].cpu_intervals -ne 2 -or $b.process_trends[0].handle_jumps_gt100 -ne 2){throw 'SELFTEST_PROCESS_GAP_BRIDGED'}
+   $mediaFixture=[pscustomobject]@{status='complete';watcher_losses=0;watcher_errors=0;events=@(
+     [pscustomobject]@{event='MP4_RENAME_AFTER_CLOSED';utc_time=(UtcText $now.AddMinutes(21))}
+   )}
+   $c=Get-ReportProcessTrends $fixture $now $now.AddHours(1) $mediaFixture
+   $trend=$c.process_trends[0]
+   if($trend.handle_jump_sum -ne 600 -or $trend.private_delta_during_handle_jumps -ne 300 -or
+      $trend.rename_proximity.eligible_jumps -ne 3 -or $trend.rename_proximity.near_observed_rename -ne 2 -or
+      $trend.rename_proximity.nearest_observed_rename_seconds -ne 0){throw 'SELFTEST_JUMP_RENAME_PROXIMITY'}
+   $mediaFixture.watcher_losses=1
+   $e=Get-ReportProcessTrends $fixture $now $now.AddHours(1) $mediaFixture
+   if($null -ne $e.process_trends[0].rename_proximity.near_observed_rename -or
+      $e.process_trends[0].rename_proximity.status -ne 'source_unavailable'){throw 'SELFTEST_RENAME_LOSS'}
+   Write-Output 'C545D_OBSERVER_JUMP_PROXIMITY_PASS,positive=1,loss_rejected=1,report_only=1'
    Write-Output 'C545D_OBSERVER_TREND_SELFTEST_PASS,identity=2,handle_jumps=3,cpu_gap_policy=1,warmup=1,legacy_schema=1,invalid_gap_rejected=1'
    $row=Get-ObserverRow
    Assert-ObserverRow $row
