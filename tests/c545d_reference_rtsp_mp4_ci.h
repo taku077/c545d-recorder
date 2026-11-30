@@ -3,15 +3,22 @@
  * associate both video halves by synthetic barcode, and compare against
  * the explicitly rebased common zero media origin, not the first displayed
  * (possibly repeated) video frame. No fitted offset or per-track re-anchoring.
- * AAC continuity/count and start-time audit are not audio content alignment. */
+ * Content onset audit: independent source oracle, fixed three markers. */
 #include <glib/gstdio.h>
 #define MP4_FRAME_MAX 336u
+#define MP4_MARKERS 3u
+#define MP4_AUDIO_WINDOW 240u /* 5 ms at 48 kHz */
 typedef struct {
   guint frames, seen[2], last[2], absent[2], checker_tail[2], bad, video_reject, audio_reject;
   gboolean ended[2];
   guint64 video_peak[2], pair_peak, audio_first, audio_samples, audio_gap;
   guint64 video_pts[MP4_FRAME_MAX];
   gint ids[MP4_FRAME_MAX][2];
+  gboolean content_on[3];
+  guint content_n[3],content_id[2][MP4_MARKERS];
+  guint64 content_pts[3][MP4_MARKERS];
+  guint win_n,high_run,low_run;
+  guint64 win_energy,high_start;
 } Mp4Audit;
 /* Pinned compositor 1.28.8 planar I420 background: alternating 8x8
  * luma tiles 80/160, neutral chroma. Validate 16 separated 16x16 cells
@@ -116,6 +123,21 @@ static gboolean mp4_video(GstSample *s,Mp4Audit *a,const Census c[3]){
     }
     gst_video_frame_unmap(&vf);return FALSE;
   }
+  /* Separate central marker from top-band identity. No fitting of
+   * brightness event times to the source markers. */
+  for(guint k=0;k<2;k++)if(ids[k]>=0){
+    guint sum=0;
+    for(gint dy=-2;dy<=2;dy++)for(gint dx=-2;dx<=2;dx++)
+      sum+=y[(360+dy)*stride+(gint)(640+k*1280)+dx];
+    if(sum>25*70&&sum<25*180){a->video_reject=9;gst_video_frame_unmap(&vf);return FALSE;}
+    gboolean on=sum>=25*180;
+    if(on&&!a->content_on[k]){
+      if(a->content_n[k]>=MP4_MARKERS){a->video_reject=9;gst_video_frame_unmap(&vf);return FALSE;}
+      guint i=a->content_n[k]++;
+      a->content_pts[k][i]=pts;a->content_id[k][i]=(guint)ids[k];
+    }
+    a->content_on[k]=on;
+  }
   gst_video_frame_unmap(&vf);
   for(guint k=0;k<2;k++){
     if(ids[k]<0){
@@ -146,6 +168,37 @@ static gboolean mp4_video(GstSample *s,Mp4Audit *a,const Census c[3]){
   a->ids[a->frames][0]=ids[0];a->ids[a->frames][1]=ids[1];a->frames++;
   return TRUE;
 }
+/* PCM envelope: 5ms windows across AAC buffer boundaries, three
+ * consecutive high/low windows to reject isolated codec ringing.
+ * Timestamp is the beginning of the first qualifying high window.
+ * Energy threshold 2000 RMS, well below synthetic source tone.
+ * No sample payload retention, bounded three marker rows. */
+static gboolean mp4_audio_content(Mp4Audit *a,const guint8 *d,guint n){
+  for(guint j=0;j<n;j++){
+    gint64 sample=(gint16)GST_READ_UINT16_LE(d+2*j);
+    a->win_energy+=(guint64)(sample*sample);
+    if(++a->win_n!=MP4_AUDIO_WINDOW)continue;
+    guint64 first=a->audio_samples+j+1-MP4_AUDIO_WINDOW;
+    gboolean high=a->win_energy>=G_GUINT64_CONSTANT(4000000)*MP4_AUDIO_WINDOW;
+    a->win_energy=0;a->win_n=0;
+    if(high){
+      a->low_run=0;
+      if(!a->high_run)a->high_start=first;
+      if(a->high_run<3)a->high_run++;
+      if(!a->content_on[2]&&a->high_run==3){
+        if(a->content_n[2]>=MP4_MARKERS)return FALSE;
+        a->content_pts[2][a->content_n[2]++]=a->audio_first+
+          gst_util_uint64_scale(a->high_start,GST_SECOND,48000);
+        a->content_on[2]=TRUE;
+      }
+    }else{
+      a->high_run=0;
+      if(a->low_run<3)a->low_run++;
+      if(a->low_run==3)a->content_on[2]=FALSE;
+    }
+  }
+  return TRUE;
+}
 static gboolean mp4_audio(GstSample *s,Mp4Audit *a){
   GstBuffer *b=gst_sample_get_buffer(s);GstMapInfo m;GstCaps *caps=gst_sample_get_caps(s);
   if(!b||!caps||!gst_buffer_map(b,&m,GST_MAP_READ)){a->audio_reject=1;return FALSE;}
@@ -157,8 +210,9 @@ static gboolean mp4_audio(GstSample *s,Mp4Audit *a){
     if(!a->audio_samples)a->audio_first=pts;
     guint64 expect=a->audio_first+gst_util_uint64_scale_int_round(a->audio_samples,GST_SECOND,48000);
     a->audio_gap=MAX(a->audio_gap,rt_distance(pts,expect));
+    ok=mp4_audio_content(a,m.data,(guint)(m.size/2));
     a->audio_samples+=m.size/2;
-    ok=a->audio_samples<=1056000+4096;
+    ok=ok&&a->audio_samples<=1056000+4096;
   }
   if(!ok){
     a->audio_reject=2;
@@ -238,11 +292,17 @@ static gboolean mp4_roundtrip(const gchar *path,const Census c[3]){
   if(a.video_peak[0]>GST_SECOND/15+1||a.video_peak[1]>GST_SECOND/15+1||
      a.pair_peak>GST_SECOND/15+1||audio_error>45*GST_MSECOND||a.audio_gap>GST_SECOND/48000+1||
      a.audio_samples<1056000-2048||a.audio_samples>1056000+2048)goto done;
+  stage=11;
+  for(guint k=0;k<3;k++)if(a.content_n[k]!=MP4_MARKERS||a.content_on[k])goto done;
   stage=0;ok=TRUE;
 done:
   if(p)gst_element_set_state(p,GST_STATE_NULL);
   for(guint i=0;i<a.frames;i++)
     printf("C545D_RTSP_MP4_FRAME,index=%u,pts_ns=%llu,left_id=%d,right_id=%d\n",i,(unsigned long long)a.video_pts[i],a.ids[i][0],a.ids[i][1]);
+  for(guint k=0;k<3;k++)for(guint i=0;i<a.content_n[k];i++)
+    printf("C545D_MP4_CONTENT_MARKER,track=%u,index=%u,ordinal=%u,pts_ns=%llu\n",
+      k,i,k<2?a.content_id[k][i]:G_MAXUINT,(unsigned long long)a.content_pts[k][i]);
+  printf("C545D_MP4_CONTENT_CENSUS,left=%u,right=%u,audio=%u\n",a.content_n[0],a.content_n[1],a.content_n[2]);
   printf("C545D_RTSP_MP4_REJECT_SUMMARY,video_reason=%u,audio_reason=%u,audio_first_ns=%llu,audio_gap_ns=%llu\n",
     a.video_reject,a.audio_reject,(unsigned long long)a.audio_first,(unsigned long long)a.audio_gap);
   printf("C545D_RTSP_MP4_CHECKER_CENSUS,left=%u,right=%u\n",a.checker_tail[0],a.checker_tail[1]);

@@ -50,6 +50,7 @@ static GstPadProbeReturn sync_probe(GstPad *pad,GstPadProbeInfo *info,gpointer d
   if(owner)gst_object_unref(owner);
   GstClockTime now=gst_clock_get_time(sync_clock);
   GstClockTime absolute=GST_CLOCK_TIME_NONE,epoch;
+  guint ordinal=G_MAXUINT;
   if(GST_CLOCK_TIME_IS_VALID(stamp)&&GST_CLOCK_TIME_IS_VALID(base)&&base>0&&
      stamp<GST_CLOCK_TIME_NONE-base){
     GstClockTime candidate=base+stamp;
@@ -64,9 +65,10 @@ static GstPadProbeReturn sync_probe(GstPad *pad,GstPadProbeInfo *info,gpointer d
     }
   }
   epoch=sync_epoch;
-  if(s->track<3&&truth_n[s->track]<TRUTH_ROWS)
-    truth_time[s->track][truth_n[s->track]++]=GST_CLOCK_TIME_IS_VALID(absolute)&&absolute>=truth_origin?absolute-truth_origin:GST_CLOCK_TIME_NONE;
-  else truth_overflow++;
+  if(s->track<3&&truth_n[s->track]<TRUTH_ROWS){
+    ordinal=truth_n[s->track]++;
+    truth_time[s->track][ordinal]=GST_CLOCK_TIME_IS_VALID(absolute)&&absolute>=truth_origin?absolute-truth_origin:GST_CLOCK_TIME_NONE;
+  }else truth_overflow++;
   g_mutex_unlock(&sync_lock);
   /* During preroll or clock negotiation emit only black/silence. */
   guint marker=3;
@@ -119,6 +121,9 @@ static GstPadProbeReturn sync_probe(GstPad *pad,GstPadProbeInfo *info,gpointer d
   }
   if(marker<3&&!(s->emitted&(1u<<marker))){
     s->emitted|=1u<<marker;
+    if(ordinal!=G_MAXUINT&&GST_CLOCK_TIME_IS_VALID(absolute)&&absolute>=truth_origin)
+      g_print("C545D_TRUTH_CONTENT_MARKER,track=%u,index=%u,ordinal=%u,offset_ns=%llu\n",
+        s->track,marker,ordinal,(unsigned long long)(absolute-truth_origin));
     g_print("C545D_SYNC_SOURCE_MARKER,track=%u,index=%u,offset_ns=%llu\n",
       s->track,marker,(unsigned long long)(absolute-epoch));
     fflush(stdout);
