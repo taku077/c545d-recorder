@@ -100,9 +100,13 @@ jobs:
             }
             Write-Output "C545D_TRUTH_FLUSH,receiver_exit=$bridgeRc,ready=$([int]$truthReady)"
             if(!$truthReady){throw 'Source truth flush incomplete'}
-            if($bridgeRc -ne 0){throw 'Reference RTSP bridge incomplete'}
+            # Preserve independent raw timeline evidence even when only
+            # downstream MP4 decode fails. Both gates remain mandatory.
             & python tests/check_c545d_rtsp_truth_ci.py $log $receiverLog
-            if($LASTEXITCODE -ne 0){throw 'Source truth comparison incomplete'}
+            $truthRc=$LASTEXITCODE
+            Write-Output "C545D_RTSP_MP4_DUAL_GATE,bridge_exit=$bridgeRc,truth_exit=$truthRc"
+            if($bridgeRc -ne 0){throw 'Reference RTSP bridge or MP4 incomplete'}
+            if($truthRc -ne 0){throw 'Source truth comparison incomplete'}
           }finally{
             if($server){if(!$server.HasExited){$server.Kill();[void]$server.WaitForExit(5000)};$server.Dispose()}
             if($inspect){if(!$inspect.HasExited){$inspect.Kill();[void]$inspect.WaitForExit(5000)};$inspect.Dispose()}
