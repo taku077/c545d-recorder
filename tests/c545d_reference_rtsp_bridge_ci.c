@@ -449,6 +449,7 @@ static gboolean conflict_integration_selftest(void){
 }
 
 typedef struct {guint count,invalid;guint64 last,pts[550];} Census;
+#include "c545d_reference_rtsp_mp4_ci.h"
 typedef struct {guint64 peak,full_polls,wait_peak_ns;guint stalls;gint flow;} QueueAudit;
 static void sink_handoff(GstElement *e,GstBuffer *b,GstPad *pad,gpointer user){
   (void)e;(void)pad;Census *s=user;
@@ -456,6 +457,11 @@ static void sink_handoff(GstElement *e,GstBuffer *b,GstPad *pad,gpointer user){
   if(!GST_CLOCK_TIME_IS_VALID(pts)||(s->count&&pts<=s->last))s->invalid++;
   if(s->count<G_N_ELEMENTS(s->pts))s->pts[s->count]=pts;else s->invalid++;
   s->last=pts;s->count++;
+}
+static GstPadProbeReturn mp4_handoff(GstPad *pad,GstPadProbeInfo *info,gpointer user){
+  if(GST_PAD_PROBE_INFO_TYPE(info)&GST_PAD_PROBE_TYPE_BUFFER)
+    sink_handoff(NULL,GST_PAD_PROBE_INFO_BUFFER(info),pad,user);
+  return GST_PAD_PROBE_OK;
 }
 /* Single producer. Caller checks capacity before pulling or releasing a
  * batch row; this function rechecks it and never exceeds OUT_LIMIT. */
@@ -485,7 +491,7 @@ static gboolean room(GstAppSrc *src,QueueAudit *a,guint64 *since,gboolean *timeo
   if(now-*since>=GST_SECOND){a->stalls++;*timeout=TRUE;}
   return FALSE;
 }
-static gboolean run(void){
+static gboolean run(const gchar *mp4_path){
   gboolean ok=FALSE,active=FALSE;GError *err=NULL;
   GstElement *in=NULL,*out=NULL,*sink[3]={NULL},*src[3]={NULL},*dst[3]={NULL};
   GstBus *ib=NULL,*ob=NULL;GstMessage *msg=NULL;
@@ -514,7 +520,18 @@ static gboolean run(void){
     "t. ! application/x-rtp,media=video,encoding-name=H264 ! rtph264depay name=vd1 ! h264parse name=vp1 ! avdec_h264 name=vc1 ! videoconvert ! video/x-raw,format=I420,width=1280,height=720 ! appsink name=v1 sync=false async=false max-buffers=8 drop=false "
     "t. ! application/x-rtp,media=audio,encoding-name=PCMA ! fakesink sync=false async=false",&err);
   if(!in||err){failed_stage=1;goto done;}
-  out=gst_parse_launch(
+  if(mp4_path){
+    out=gst_parse_launch(
+      "mp4mux name=mux ! filesink name=output sync=false "
+      "compositor name=m sink_0::xpos=0 sink_1::xpos=1280 ! video/x-raw,format=I420,width=2560,height=720,framerate=15/1 ! queue max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! x264enc pass=qual quantizer=24 bitrate=15000 speed-preset=medium key-int-max=30 bframes=3 rc-lookahead=10 ! video/x-h264,profile=high ! h264parse ! queue max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! mux.video_0 "
+      "appsrc name=o0 format=time block=false max-buffers=8 max-bytes=0 max-time=0 caps=\"video/x-raw,format=I420,width=1280,height=720,framerate=15/1\" ! identity name=d0 ! videorate ! m.sink_0 "
+      "appsrc name=o1 format=time block=false max-buffers=8 max-bytes=0 max-time=0 caps=\"video/x-raw,format=I420,width=1280,height=720,framerate=15/1\" ! identity name=d1 ! videorate ! m.sink_1 "
+      "appsrc name=o2 format=time block=false max-buffers=8 max-bytes=0 max-time=0 caps=\"audio/x-raw,format=S16LE,layout=interleaved,rate=8000,channels=1\" ! identity name=d2 ! audioresample ! audio/x-raw,rate=48000,channels=1 ! audioconvert ! avenc_aac bitrate=192000 aac-coder=twoloop ! aacparse ! queue max-size-buffers=0 max-size-bytes=0 max-size-time=8000000000 ! mux.audio_0",&err);
+    if(!out||err){failed_stage=2;goto done;}
+    GstElement *file=gst_bin_get_by_name(GST_BIN(out),"output");
+    if(!file){failed_stage=2;goto done;}
+    g_object_set(file,"location",mp4_path,NULL);gst_object_unref(file);
+  }else out=gst_parse_launch(
     "appsrc name=o0 format=time block=false max-buffers=8 max-bytes=0 max-time=0 caps=\"video/x-raw,format=I420,width=1280,height=720,framerate=15/1\" ! fakesink name=d0 signal-handoffs=true sync=false async=false "
     "appsrc name=o1 format=time block=false max-buffers=8 max-bytes=0 max-time=0 caps=\"video/x-raw,format=I420,width=1280,height=720,framerate=15/1\" ! fakesink name=d1 signal-handoffs=true sync=false async=false "
     "appsrc name=o2 format=time block=false max-buffers=8 max-bytes=0 max-time=0 caps=\"audio/x-raw,format=S16LE,layout=interleaved,rate=8000,channels=1\" ! fakesink name=d2 signal-handoffs=true sync=false async=false",&err);
@@ -525,7 +542,13 @@ static gboolean run(void){
     src[k]=gst_bin_get_by_name(GST_BIN(out),onames[k]);
     dst[k]=gst_bin_get_by_name(GST_BIN(out),dnames[k]);
     if(!sink[k]||!src[k]||!dst[k]){failed_stage=3;goto done;}
-    g_signal_connect(dst[k],"handoff",G_CALLBACK(sink_handoff),&census[k]);
+    if(mp4_path){
+      GstPad *p=gst_element_get_static_pad(dst[k],"sink");
+      if(!p){failed_stage=3;goto done;}
+      gulong hook=gst_pad_add_probe(p,GST_PAD_PROBE_TYPE_BUFFER,mp4_handoff,&census[k],NULL);
+      gst_object_unref(p);
+      if(!hook){failed_stage=3;goto done;}
+    }else g_signal_connect(dst[k],"handoff",G_CALLBACK(sink_handoff),&census[k]);
   }
   depay=gst_bin_get_by_name(GST_BIN(in),"ap");
   if(!depay){failed_stage=19;goto done;}
@@ -675,6 +698,11 @@ static gboolean run(void){
   gboolean sr_complete=sr.n>0&&sr.pads>0&&!sr.dropped&&!sr.bad;
   g_mutex_unlock(&sr.lock);
   if(!sr_complete){failed_stage=26;goto done;}
+  if(mp4_path){
+    /* EOS above is mandatory before closing and decoding the completed file. */
+    gst_element_set_state(out,GST_STATE_NULL);
+    if(!mp4_roundtrip(mp4_path,census)){failed_stage=28;goto done;}
+  }
   ok=TRUE;
 done:
   if(sample)gst_sample_unref(sample);gst_clear_buffer(&mapped);gst_clear_buffer(&normalized);gst_clear_buffer(&resolved);start_batch_clear(&batch);start_clear(&gate);
@@ -709,5 +737,13 @@ done:
 }
 int main(void){
   if(g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||g_strcmp0(g_getenv("RUNNER_OS"),"Windows")||g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted"))return 2;
-  gst_init(NULL,NULL);if(!sr_selftest()||!conflict_selftest()||!conflict_integration_selftest())return 3;return run()?0:3;
+  gst_init(NULL,NULL);if(!sr_selftest()||!conflict_selftest()||!conflict_integration_selftest())return 3;
+  if(g_strcmp0(g_getenv("C545D_CI_RTSP_MP4"),"1"))return run(NULL)?0:3;
+  GError *err=NULL;gchar *dir=g_dir_make_tmp("c545d-rtsp-mp4-XXXXXX",&err);
+  if(!dir){if(err)g_error_free(err);return 3;}
+  gchar *path=g_build_filename(dir,"recording.mp4",NULL);
+  gboolean ok=run(path);
+  if(g_file_test(path,G_FILE_TEST_EXISTS)&&g_remove(path)!=0)ok=FALSE;
+  if(g_rmdir(dir)!=0)ok=FALSE;
+  g_free(path);g_free(dir);return ok?0:3;
 }
