@@ -3,16 +3,16 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `9050686717da008fe588c6afe30ef5c89e0c83fd`
-- **PR updated at (UTC):** `2026-11-30T15:02:47Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/9050686717da008fe588c6afe30ef5c89e0c83fd/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `0c22804c97df4cfbf4dcb1efc96ddd192f65e59f`
+- **PR updated at (UTC):** `2026-11-30T15:03:02Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/0c22804c97df4cfbf4dcb1efc96ddd192f65e59f/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46445744052](https://github.com/taku077/c545d-recorder/actions/runs/46445744052) |
-| .github/workflows/c545d-robust-mp4-content-ci.yml | failure | [#46445734021](https://github.com/taku077/c545d-recorder/actions/runs/46445734021) |
+| C545D active development handoff auto-refresh | in_progress | [#46445792998](https://github.com/taku077/c545d-recorder/actions/runs/46445792998) |
+| C545D robust MP4 early and later fault content diagnostics (CI ONLY) | in_progress | [#46445783518](https://github.com/taku077/c545d-recorder/actions/runs/46445783518) |
 
 ## Current development findings from the active PR
 
