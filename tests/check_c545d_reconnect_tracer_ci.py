@@ -9,7 +9,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-MARK = re.compile(r"^C545D_TRACER_(BEGIN|END),generation=(\d+),phase=(before|settle_2s)$")
+MARK = re.compile(r"^C545D_TRACER_(BEGIN|END),generation=(\d+),phase=(before|settle_2s|baseline|held|released)$")
 ROW = re.compile(r"\bobject-alive,\s+type-name=\(string\)([A-Za-z0-9_]+),")
 TOTAL = re.compile(r"\blisted (\d+) alive objects\b")
 EMPTY = "No objects alive currently"
@@ -56,7 +56,16 @@ def analyze(log):
             totals.append(int(m[1]))
         elif EMPTY in line:
             empty_notices+=1
-    need(current is None and set(snapshots)=={(g,p) for g in range(1,7) for p in ("before","settle_2s")}, "snapshot coverage")
+    expected={(g,p) for g in range(1,7) for p in ("before","settle_2s")}
+    expected.update((0,p) for p in ("baseline","held","released"))
+    need(current is None and set(snapshots)==expected, "snapshot coverage")
+    baseline,held,released=(snapshots[0,p] for p in ("baseline","held","released"))
+    # Require both object families to be visible, and no new residual
+    # objects after dropping the two deliberate references.
+    need(held["GstBuffer"]==baseline["GstBuffer"]+1 and held["GstPad"]==baseline["GstPad"]+1, "positive control invisible")
+    need(all(held[k]>=n for k,n in baseline.items()), "control baseline changed")
+    need(released==baseline, "positive control release mismatch")
+    print(f"C545D_TRACER_CONTROL_RESULT,complete=1,buffer_delta={held['GstBuffer']-baseline['GstBuffer']},pad_delta={held['GstPad']-baseline['GstPad']},release_delta={sum(released.values())-sum(baseline.values())}")
     for (g,p),c in sorted(snapshots.items()):
         print(f"C545D_TRACER_CENSUS,generation={g},phase={p},total={sum(c.values())},types={len(c)}")
         for typ,n in sorted(c.items()):
@@ -65,7 +74,7 @@ def analyze(log):
     for typ in sorted(set().union(*warm)):
         vals=[x[typ] for x in warm]
         print(f"C545D_TRACER_TREND,type={typ},g2={vals[0]},g3={vals[1]},g4={vals[2]},g5={vals[3]},delta={vals[-1]-vals[0]}")
-    print("C545D_TRACER_RESULT,complete=1,snapshots=12,leak_free_qualified=0")
+    print("C545D_TRACER_RESULT,complete=1,snapshots=15,recording_snapshots=12,positive_control=1,leak_free_qualified=0")
 
 def diagnostic(log):
     current = None
@@ -113,6 +122,11 @@ def selftest():
             body=(EMPTY+"\nlisted 0 alive objects") if phase=="before" else (
                 "object-alive, type-name=(string)GstBuffer, ref-count=(uint)1;\nlisted 1 alive objects")
             chunks.append(f"C545D_TRACER_BEGIN,generation={g},phase={phase}\n{body}\nC545D_TRACER_END,generation={g},phase={phase}")
+    for phase in ("baseline","held","released"):
+        body=(EMPTY+"\nlisted 0 alive objects") if phase!="held" else (
+            "object-alive, type-name=(string)GstBuffer, ref-count=(uint)1;\n"
+            "object-alive, type-name=(string)GstPad, ref-count=(uint)1;\nlisted 2 alive objects")
+        chunks.append(f"C545D_TRACER_BEGIN,generation=0,phase={phase}\n{body}\nC545D_TRACER_END,generation=0,phase={phase}")
     good="\n".join(chunks)
     with redirect_stdout(io.StringIO()):
         analyze(good)
@@ -126,6 +140,8 @@ def selftest():
         good.replace("type-name=(string)GstBuffer","type-name=(string)bad type",1),
         good.replace("listed 1 alive objects",EMPTY+"\nlisted 1 alive objects",1),
         "\n".join(chunks[:-1]),
+        good.replace("type-name=(string)GstPad","type-name=(string)GstCaps",1),
+        good.replace(chunks[-1],chunks[-1].replace(EMPTY+"\nlisted 0 alive objects","object-alive, type-name=(string)GstPad, ref-count=(uint)1;\nlisted 1 alive objects")),
     ]
     for i,fixture in enumerate(bad):
         with redirect_stdout(io.StringIO()):

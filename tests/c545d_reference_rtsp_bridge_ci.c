@@ -602,6 +602,22 @@ static gboolean tracer_snapshot(guint64 generation,const gchar *phase){
   g_list_free_full(tracers,(GDestroyNotify)gst_object_unref);
   return TRUE;
 }
+/* Positive control before any RTSP pipeline: own exactly one buffer
+ * and one pad, observe both while held, then release our own references.
+ * Never transfer ownership through get-live-objects. */
+static gboolean tracer_positive_control(void){
+  if(g_strcmp0(g_getenv("C545D_CI_RECONNECT_TRACER"),"1"))return TRUE;
+  if(!tracer_snapshot(0,"baseline"))return FALSE;
+  GstBuffer *buffer=gst_buffer_new();
+  GstPad *pad=gst_pad_new("ci-tracer-control",GST_PAD_SRC);
+  gboolean ok=buffer&&pad;
+  if(ok)ok=tracer_snapshot(0,"held");
+  if(buffer)gst_buffer_unref(buffer);
+  if(pad)gst_object_unref(pad);
+  if(!tracer_snapshot(0,"released"))ok=FALSE;
+  printf("C545D_TRACER_CONTROL_NATIVE,complete=%d\n",ok);fflush(stdout);
+  return ok;
+}
 static gboolean resource_sample(guint64 generation,const gchar *phase){
 #ifdef _WIN32
   HANDLE proc=GetCurrentProcess();PROCESS_MEMORY_COUNTERS_EX m={0};
@@ -979,6 +995,7 @@ done:
 int main(void){
   if(g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||g_strcmp0(g_getenv("RUNNER_OS"),"Windows")||g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted"))return 2;
   gst_init(NULL,NULL);if(!sr_selftest()||!conflict_selftest()||!conflict_integration_selftest())return 3;
+  if(!tracer_positive_control())return 3;
   const gchar *reconnect=g_getenv("C545D_CI_RECONNECT_READY");
   guint64 generation=1;
   if(reconnect){
