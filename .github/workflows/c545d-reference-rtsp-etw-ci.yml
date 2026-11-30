@@ -1,0 +1,208 @@
+name: C545D reference receiver isolated ETW capture
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-reference-rtsp-etw-ci.yml'
+      - 'tests/patch_c545d_reference_etw_gate_ci.py'
+      - 'tests/C545DReferenceEtw/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  alaw-timestamp:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Repeat five interrupted MP4 epochs and verify final full epoch
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'
+          $sdk=Join-Path $env:RUNNER_TEMP 'gst-1.28.8'
+          $installer=Join-Path $env:RUNNER_TEMP 'sdk.exe'
+          Invoke-WebRequest 'https://gstreamer.freedesktop.org/data/pkg/windows/1.28.8/msvc/gstreamer-1.0-msvc-x86_64-1.28.8.exe' -OutFile $installer -TimeoutSec 180
+          if((Get-Item $installer).Length -lt 15000000){throw 'SDK download truncated'}
+          $p=Start-Process $installer -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/TYPE=devel',"/DIR=$sdk") -PassThru -Wait
+          if($p.ExitCode -ne 0){throw 'SDK install failed'}
+          $refHash=(Get-FileHash "$sdk/bin/gio-2.0-0.dll" -Algorithm SHA256).Hash
+          $reference=Get-Content docs/CORE_GIO_SDK_1288_REFERENCE.json -Raw|ConvertFrom-Json
+          if($refHash -ne 'A875107C180FB248236D1E96E14F362F117124DF2FEE1237FA2142B7B363941B'){throw 'SDK GIO provenance mismatch'}
+          foreach($entry in $reference.dll_sha256.PSObject.Properties){
+            if((Get-FileHash (Join-Path "$sdk/bin" $entry.Name) -Algorithm SHA256).Hash -ne $entry.Value){throw 'SDK dependency provenance mismatch'}
+          }
+          $env:LIB="$sdk/lib;$env:LIB"; $env:INCLUDE="$sdk/include;$env:INCLUDE"
+          $env:PKG_CONFIG_PATH="$sdk/lib/pkgconfig;$env:PKG_CONFIG_PATH"
+          $env:CMAKE_PREFIX_PATH="$sdk;$env:CMAKE_PREFIX_PATH"
+          $env:PATH="$sdk/bin;$env:PATH"
+          foreach($key in @('GST_TRACERS','GST_DEBUG','GST_PLUGIN_PATH','GST_PLUGIN_PATH_1_0','GST_PLUGIN_SYSTEM_PATH')){Remove-Item "Env:$key" -ErrorAction SilentlyContinue}
+          $env:GST_REGISTRY=Join-Path $env:RUNNER_TEMP ('identity-registry-'+[guid]::NewGuid().ToString('N')+'.bin')
+          $env:GST_PLUGIN_SCANNER=Join-Path $sdk 'libexec/gstreamer-1.0/gst-plugin-scanner.exe'
+          $env:GST_PLUGIN_SYSTEM_PATH_1_0=Join-Path $sdk 'lib/gstreamer-1.0'
+          $root=(Resolve-Path $env:RUNNER_TEMP).Path
+          $exe=Join-Path $root ('jitter-calibration-'+[guid]::NewGuid().ToString('N')+'.exe')
+          & python tests/check_c545d_reconnect_heap_exact_ci.py --selftest
+          if($LASTEXITCODE -ne 0){throw 'Exact heap fixture failed'}
+          $exactSource='tests/c545d_reference_rtsp_heap_exact_generated.c'
+          & python tests/patch_c545d_reconnect_heap_exact_ci.py tests/c545d_reference_rtsp_bridge_ci.c $exactSource
+          if($LASTEXITCODE -ne 0){throw 'Exact heap overlay failed'}
+          & python tests/patch_c545d_reference_etw_gate_ci.py $exactSource
+          if($LASTEXITCODE -ne 0){throw 'ETW gate overlay failed'}
+          & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" $exactSource "/Fe:$exe" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstvideo-1.0.lib gstaudio-1.0.lib gstrtp-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+          if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $exe)){throw 'Calibration build'}
+          $serverExe=Join-Path $root ('reference-bridge-server-'+[guid]::NewGuid().ToString('N')+'.exe')
+          & cl.exe /nologo /W4 /MD /O2 /TC /DC545D_CI_RTSP_SYNC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_ci_rtp_truth_server.c "/Fe:$serverExe" /link "/LIBPATH:$sdk/lib" gstrtspserver-1.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+          if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $serverExe)){throw 'Server build'}
+          if(@(Get-NetTCPConnection -LocalPort 554 -State Listen -ErrorAction SilentlyContinue).Count){throw 'Loopback port occupied'}
+          $log=Join-Path $root ('repeat-'+[guid]::NewGuid().ToString('N'))
+          $ready=$log+'.ready';$flush=$log+'.flush';$receiverLog=$log+'.receiver'
+          $env:C545D_CI_RECONNECT_READY=$ready
+          $env:C545D_CI_RECONNECT_PARTIAL='1'
+          $env:C545D_CI_RECONNECT_REPEAT='1'
+          $env:C545D_CI_RECONNECT_HEAP='1'
+          $env:C545D_CI_TRUTH_FLUSH_PATH=$flush
+          $env:C545D_CI_RTSP_MP4='1'
+          function Await-Line($proc,[string]$path,[string]$needle,[int]$seconds){
+            $watch=[Diagnostics.Stopwatch]::StartNew()
+            while($watch.Elapsed.TotalSeconds -lt $seconds){
+              if($proc.HasExited){return $false}
+              try{if((Get-Content -LiteralPath $path -Raw -ErrorAction Stop).Contains($needle)){return $true}}catch{}
+              Start-Sleep -Milliseconds 100
+            }
+            return $false
+          }
+          $server=$null;$receiver=$null;$inspect=$null
+          $kernelOn=$false;$heapOn=$false
+          $xperf=(Get-Command xperf.exe -ErrorAction SilentlyContinue).Source
+          if(-not $xperf){$xperf=Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Windows Kits/10/Windows Performance Toolkit/xperf.exe'}
+          if(-not(Test-Path -LiteralPath $xperf -PathType Leaf)){throw 'WPT missing'}
+          $private=$log+'.private'
+          New-Item -ItemType Directory -Path $private|Out-Null
+          $etl=Join-Path $private 'heap.etl'
+          $raw=Join-Path $private 'tool.txt'
+          $env:C545D_ETW_PRE=Join-Path $private 'pre.signal'
+          $env:C545D_ETW_GO=Join-Path $private 'go.signal'
+          $env:C545D_ETW_POST=Join-Path $private 'post.signal'
+          $env:C545D_ETW_ACK=Join-Path $private 'ack.signal'
+          function Await-TraceGate($proc,$path){
+            for($i=0;$i -lt 300;$i++){
+              if($proc.HasExited){throw 'Receiver exited before ETW gate'}
+              if(Test-Path -LiteralPath $path -PathType Leaf){return}
+              Start-Sleep -Milliseconds 100
+            }
+            throw 'Trace gate timeout'
+          }
+          function Invoke-Xperf([string[]]$a){
+            & $xperf @a *> $raw
+            if($LASTEXITCODE -ne 0){throw 'Private Xperf action failed'}
+          }
+          try{
+            $inspect=Start-Process -FilePath "$sdk/bin/gst-inspect-1.0.exe" -ArgumentList 'rtph264depay' -PassThru -RedirectStandardOutput ($log+'.inspect') -RedirectStandardError ($log+'.inspect.err')
+            if(!$inspect.WaitForExit(90000) -or $inspect.ExitCode -ne 0){throw 'Registry preparation failed'}
+            $existing=@(& logman.exe query -ets 2>$null)
+            if($LASTEXITCODE -ne 0 -or @($existing | Where-Object {$_ -match '(?i)\bHeapSession\b|\bNT Kernel Logger\b'}).Count){throw 'Existing ETW session or unavailable status'}
+            dotnet build tests/C545DReferenceEtw/C545DReferenceEtw.csproj -c Release -o $private --nologo
+            if($LASTEXITCODE -ne 0){throw 'Trace reader build failed'}
+            for($g=1;$g -le 6;$g++){
+              $serverLog="$log.server.$g"
+              $server=Start-Process -FilePath $serverExe -ArgumentList 'server' -PassThru -RedirectStandardOutput $serverLog -RedirectStandardError "$log.err.$g"
+              if(!(Await-Line $server $serverLog 'C545D_FINITE_RTSP_SERVER,ready=1,loopback_only=1' 60)){throw "Server not ready: $g"}
+              if($g -eq 1){
+                $receiver=Start-Process -FilePath $exe -PassThru -RedirectStandardOutput $receiverLog -RedirectStandardError ($log+'.receiver.err')
+                Await-TraceGate $receiver $env:C545D_ETW_PRE
+                Invoke-Xperf @('-on','BASE')
+                $kernelOn=$true
+                Invoke-Xperf @('-start','HeapSession','-heap','-Pids',"$($receiver.Id)",'-BufferSize','1024','-MinBuffers','128','-MaxBuffers','128','-FileMode','Sequential','-MaxFile','512','-stackwalk','HeapAlloc+HeapRealloc')
+                $heapOn=$true
+                [IO.File]::WriteAllText($env:C545D_ETW_GO,'CI_GO')
+                Write-Output 'C545D_REFERENCE_ETW_STARTED,pre_gst_init=1,owned=1'
+              }else{
+                $release=if($g -eq 2){$ready}else{"$ready.$g"}
+                [IO.File]::WriteAllText($release,'CI_NEW_EPOCH')
+              }
+              Write-Output "C545D_REPEAT_SERVER,generation=$g,server_pid=$($server.Id),receiver_pid=$($receiver.Id)"
+              if($g -eq 6){break}
+              if(!(Await-Line $receiver $receiverLog "C545D_RECONNECT_ARMED,generation=$g," 30)){throw "Epoch not armed: $g"}
+              if($server.HasExited -or $receiver.HasExited){throw "Invalid fault window: $g"}
+              $server.Kill()
+              if(!$server.WaitForExit(5000)){throw "Owned server did not exit: $g"}
+              $server.Dispose();$server=$null
+              Write-Output "C545D_REPEAT_TCP_KILLED,generation=$g,owned=1"
+              if(!(Await-Line $receiver $receiverLog "C545D_RECONNECT_EPOCH_CLEANUP,generation=$g,complete=1" 60)){throw "Epoch cleanup incomplete: $g"}
+              if($g -eq 5){
+                Await-TraceGate $receiver $env:C545D_ETW_POST
+                & $xperf -loggers *> $raw
+                if($LASTEXITCODE -ne 0){throw 'Logger status unavailable'}
+                $stat=[IO.File]::ReadAllText($raw)
+                $start=[regex]::Match($stat,'(?im)^\s*Logger Name\s*:\s*HeapSession\s*$')
+                if(-not $start.Success){throw 'HeapSession missing'}
+                $tail=$stat.Substring($start.Index+$start.Length)
+                $next=[regex]::Match($tail,'(?im)^\s*Logger Name\s*:')
+                if($next.Success){$tail=$tail.Substring(0,$next.Index)}
+                foreach($field in @('Events Lost','Log Buffers Lost')){
+                  $m=[regex]::Match($tail,('(?im)^\s*'+$field+'\s*:\s*(\d+)\s*$'))
+                  if(-not $m.Success -or $m.Groups[1].Value -ne '0'){throw 'Heap logger loss or missing status'}
+                }
+                Invoke-Xperf @('-stop','-stop','HeapSession','-d',$etl)
+                $heapOn=$false;$kernelOn=$false
+                if($receiver.HasExited -or -not(Test-Path $etl) -or (Get-Item $etl).Length -gt 512MB){throw 'Trace invalid or receiver exited'}
+                Write-Output 'C545D_REFERENCE_ETW_STOP,after_epoch5=1,receiver_alive=1,prestop_heap_loss_zero=1'
+                [IO.File]::WriteAllText($env:C545D_ETW_ACK,'CI_ACK')
+              }
+            }
+            if(!$receiver.WaitForExit(180000)){throw 'Final receiver timeout'}
+            $rc=$receiver.ExitCode
+            $all=Get-Content -LiteralPath $receiverLog -Raw
+            Write-Output $all
+            if($rc -ne 0){throw 'Repeated receiver failed'}
+            $parts=$all.Split([string[]]@('C545D_RECONNECT_EPOCH_BEGIN,generation=6'),[StringSplitOptions]::None)
+            if($parts.Count -ne 2){throw 'Final epoch boundary missing'}
+            $epochLog=$log+'.epoch6'
+            [IO.File]::WriteAllText($epochLog,$parts[1])
+            [IO.File]::WriteAllText($flush,'CI_RECEIVER_EXITED')
+            if(!(Await-Line $server $serverLog 'C545D_TRUTH_SOURCE_DONE,left=' 15)){throw 'Final source truth unavailable'}
+            & python tests/check_c545d_rtsp_truth_ci.py $serverLog $epochLog
+            if($LASTEXITCODE -ne 0){throw 'Final epoch source truth failed'}
+            & python tests/check_c545d_mp4_content_ci.py $serverLog $epochLog
+            if($LASTEXITCODE -ne 0){throw 'Final epoch content truth failed'}
+            & python tests/check_c545d_reconnect_resources_ci.py $receiverLog
+            if($LASTEXITCODE -ne 0){throw 'Repeated lifecycle evidence incomplete'}
+            & python tests/check_c545d_reconnect_heap_ci.py $receiverLog
+            if($LASTEXITCODE -ne 0){throw 'Heap snapshot coverage incomplete'}
+            & python tests/check_c545d_reconnect_heap_exact_ci.py $receiverLog
+            if($LASTEXITCODE -ne 0){throw 'Exact heap histogram coverage incomplete'}
+            & dotnet (Join-Path $private 'C545DReferenceEtw.dll') $etl "$($receiver.Id)" $receiverLog
+            if($LASTEXITCODE -ne 0){throw 'Reference ETW event/fence validation incomplete'}
+            Write-Output 'C545D_REPEAT_RESULT,complete=1,fault_epochs=5,full_epochs=1,same_receiver=1,production_qualification_implied=0'
+          }catch{
+            # Preserve only bounded numeric failure markers before cleanup.
+            $markers='^C545D_(RECONNECT_(PARTIAL_EOS|PARTIAL_DECODE|FAULT_RESULT|EPOCH_CLEANUP|EPOCH_BEGIN|ARMED)|RTSP_MP4_(FILE|VIDEO_CAPS_REJECT|VIDEO_REJECT|VIDEO_REJECT_PIXEL|ID_REJECT|AUDIO_REJECT|DRAIN_TIMEOUT|DECODE_DRAIN|TIMING|REJECT_SUMMARY|CHECKER_CENSUS|RESULT)|RTSP_BRIDGE_(TRACK|RESULT)|LIFECYCLE_RESULT),[a-z0-9_]+=-?[0-9]+(?:,[a-z0-9_]+=-?[0-9]+)*$'
+            if(Test-Path -LiteralPath $receiverLog){
+              Get-Content -LiteralPath $receiverLog -ErrorAction SilentlyContinue |
+                Where-Object { $_ -cmatch $markers } | Select-Object -Last 160 |
+                ForEach-Object {Write-Output ('C545D_FAILURE_EVIDENCE '+$_)}
+            }
+            if($receiver -and $receiver.HasExited){Write-Output "C545D_FAILURE_RECEIVER,exited=1,exit_code=$($receiver.ExitCode)"}
+            elseif($receiver){Write-Output 'C545D_FAILURE_RECEIVER,exited=0'}
+            throw
+          }finally{
+            if($heapOn){& $xperf -stop HeapSession *> $raw}
+            if($kernelOn){& $xperf -stop *> $raw}
+            Remove-Item Env:C545D_ETW_PRE,Env:C545D_ETW_GO,Env:C545D_ETW_POST,Env:C545D_ETW_ACK -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $private -Recurse -Force -ErrorAction SilentlyContinue
+            foreach($proc in @($receiver,$server,$inspect)){
+              if($proc){if(!$proc.HasExited){$proc.Kill();[void]$proc.WaitForExit(5000)};$proc.Dispose()}
+            }
+            if(Test-Path -LiteralPath $receiverLog){Get-Content -LiteralPath $receiverLog -Tail 30}
+            Remove-Item Env:C545D_CI_RECONNECT_READY,Env:C545D_CI_RECONNECT_PARTIAL,Env:C545D_CI_RECONNECT_REPEAT,Env:C545D_CI_RECONNECT_HEAP,Env:C545D_CI_TRUTH_FLUSH_PATH,Env:C545D_CI_RTSP_MP4 -ErrorAction SilentlyContinue
+            foreach($suffix in @('.ready','.flush','.receiver','.receiver.err','.epoch6','.inspect','.inspect.err')){
+              Remove-Item -LiteralPath ($log+$suffix) -Force -ErrorAction SilentlyContinue
+            }
+            for($g=1;$g -le 6;$g++){
+              Remove-Item -LiteralPath "$log.server.$g","$log.err.$g","$ready.$g" -Force -ErrorAction SilentlyContinue
+            }
+            Remove-Item -LiteralPath $serverExe,$exe -Force -ErrorAction SilentlyContinue
+          }
