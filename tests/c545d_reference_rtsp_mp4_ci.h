@@ -221,6 +221,16 @@ static gboolean mp4_audio(GstSample *s,Mp4Audit *a){
   }
   gst_buffer_unmap(b,&m);return ok;
 }
+/* Source element pad names are inherited from its underlying demuxer.
+ * Report actual names/caps; no media payload or unbounded per-frame logs. */
+static void mp4_pad_added(GstElement *element,GstPad *pad,gpointer unused){
+  (void)element;(void)unused;
+  GstCaps *caps=gst_pad_get_current_caps(pad);
+  const gchar *type=caps&&!gst_caps_is_empty(caps)&&!gst_caps_is_any(caps)?
+    gst_structure_get_name(gst_caps_get_structure(caps,0)):"unknown";
+  printf("C545D_RTSP_MP4_SOURCE_PAD,name=%s,type=%s\n",GST_PAD_NAME(pad),type);
+  if(caps)gst_caps_unref(caps);
+}
 static gboolean mp4_roundtrip(const gchar *path,const Census c[3],gboolean split_mode){
   gboolean ok=FALSE;GError *err=NULL;GstElement *p=NULL,*file=NULL,*sinks[2]={NULL};
   GstBus *bus=NULL;GstMessage *msg=NULL;Mp4Audit a={0};guint stage=1;
@@ -231,15 +241,18 @@ static gboolean mp4_roundtrip(const gchar *path,const Census c[3],gboolean split
     if(!exists||info.st_size<=0)goto done;
   }
   stage=2;
-  gchar *pipeline=g_strdup_printf("%s %s ! queue max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! h264parse ! video/x-h264,profile=high ! avdec_h264 ! videoconvert ! video/x-raw,format=I420 ! appsink name=vs sync=false async=false max-buffers=8 drop=false "
+  gchar *pipeline=g_strdup_printf("%s d.video_0 ! queue max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! h264parse ! video/x-h264,profile=high ! avdec_h264 ! videoconvert ! video/x-raw,format=I420 ! appsink name=vs sync=false async=false max-buffers=8 drop=false "
     "d.audio_0 ! queue max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! aacparse ! avdec_aac ! audioconvert ! audio/x-raw,format=S16LE,rate=48000,channels=1 ! appsink name=as sync=false async=false max-buffers=16 drop=false",
-    split_mode?"splitmuxsrc name=d num-open-fragments=2 num-lookahead=1":"filesrc name=input ! qtdemux name=d",
-    split_mode?"d.video":"d.video_0");
+    split_mode?"splitmuxsrc name=d num-open-fragments=2 num-lookahead=1":"filesrc name=input ! qtdemux name=d");
   p=gst_parse_launch(pipeline,&err);g_free(pipeline);
   if(!p||err)goto done;
   file=gst_bin_get_by_name(GST_BIN(p),split_mode?"d":"input");sinks[0]=gst_bin_get_by_name(GST_BIN(p),"vs");sinks[1]=gst_bin_get_by_name(GST_BIN(p),"as");
   bus=gst_element_get_bus(p);
   if(!file||!sinks[0]||!sinks[1]||!bus)goto done;
+  GstElement *demux=gst_bin_get_by_name(GST_BIN(p),"d");
+  if(!demux)goto done;
+  g_signal_connect(demux,"pad-added",G_CALLBACK(mp4_pad_added),NULL);
+  gst_object_unref(demux);
   gchar *location=split_mode?g_build_filename(path,"segment-*.mp4",NULL):g_strdup(path);
   g_object_set(file,"location",location,NULL);g_free(location);
   stage=3;
@@ -274,7 +287,12 @@ static gboolean mp4_roundtrip(const gchar *path,const Census c[3],gboolean split
     if(!progress)g_usleep(1000);
   }
   stage=7;
-  if(!gst_app_sink_is_eos(GST_APP_SINK(sinks[0]))||!gst_app_sink_is_eos(GST_APP_SINK(sinks[1])))goto done;
+  if(!gst_app_sink_is_eos(GST_APP_SINK(sinks[0]))||!gst_app_sink_is_eos(GST_APP_SINK(sinks[1]))){
+    printf("C545D_RTSP_MP4_DRAIN_TIMEOUT,video_rows=%u,audio_rows=%u,video_eos=%d,audio_eos=%d,bus_eos=%d\n",
+      decode_rows[0],decode_rows[1],gst_app_sink_is_eos(GST_APP_SINK(sinks[0])),
+      gst_app_sink_is_eos(GST_APP_SINK(sinks[1])),eos_seen);
+    goto done;
+  }
   if(!eos_seen){
     msg=gst_bus_timed_pop_filtered(bus,5*GST_SECOND,GST_MESSAGE_EOS|GST_MESSAGE_ERROR);
     if(!msg||GST_MESSAGE_TYPE(msg)!=GST_MESSAGE_EOS)goto done;
