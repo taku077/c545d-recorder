@@ -57,18 +57,34 @@ jobs:
           $log=Join-Path $root ('bridge-server-'+[guid]::NewGuid().ToString('N')+'.log')
           $errLog=$log+'.err'
           $server=$null
+          $inspect=$null
           try{
+            $timer=[Diagnostics.Stopwatch]::StartNew()
+            $inspect=Start-Process -FilePath "$sdk/bin/gst-inspect-1.0.exe" -ArgumentList 'rtph264depay' -PassThru -RedirectStandardOutput ($log+'.inspect') -RedirectStandardError ($log+'.inspect.err')
+            if(!$inspect.WaitForExit(90000)){ $inspect.Kill();throw 'Plugin registry preparation timeout' }
+            $registryOk=[int](Test-Path -LiteralPath $env:GST_REGISTRY)
+            Write-Output "C545D_BRIDGE_REGISTRY,exit=$($inspect.ExitCode),exists=$registryOk,elapsed_ms=$($timer.ElapsedMilliseconds)"
+            if($inspect.ExitCode -ne 0 -or !$registryOk){throw 'Plugin registry preparation failed'}
+            $inspect.Dispose();$inspect=$null
+            $timer.Restart()
             $server=Start-Process -FilePath $serverExe -ArgumentList 'server' -PassThru -RedirectStandardOutput $log -RedirectStandardError $errLog
             $ready=$false
-            for($i=0;$i -lt 100;$i++){
+            for($i=0;$i -lt 600;$i++){
               if($server.HasExited){break}
               try{if((Get-Content -LiteralPath $log -Raw).Contains('C545D_FINITE_RTSP_SERVER,ready=1,loopback_only=1')){$ready=$true;break}}catch{}
               Start-Sleep -Milliseconds 100
             }
-            if(!$ready){throw 'Loopback fixture not ready'}
+            $server.Refresh()
+            $alive=[int](!$server.HasExited)
+            $exitCode=if($alive){0}else{$server.ExitCode}
+            $outBytes=if(Test-Path -LiteralPath $log){(Get-Item -LiteralPath $log).Length}else{0}
+            $errBytes=if(Test-Path -LiteralPath $errLog){(Get-Item -LiteralPath $errLog).Length}else{0}
+            Write-Output "C545D_BRIDGE_READY,ready=$([int]$ready),alive=$alive,exit=$exitCode,elapsed_ms=$($timer.ElapsedMilliseconds),stdout_bytes=$outBytes,stderr_bytes=$errBytes"
+            if(!$ready -or !$alive){throw 'Loopback fixture not ready'}
             & $exe
             if($LASTEXITCODE -ne 0){throw 'Reference RTSP bridge incomplete'}
           }finally{
             if($server){if(!$server.HasExited){$server.Kill();[void]$server.WaitForExit(5000)};$server.Dispose()}
-            Remove-Item -LiteralPath $log,$errLog,$serverExe,$exe -Force -ErrorAction SilentlyContinue
+            if($inspect){if(!$inspect.HasExited){$inspect.Kill();[void]$inspect.WaitForExit(5000)};$inspect.Dispose()}
+            Remove-Item -LiteralPath $log,$errLog,($log+'.inspect'),($log+'.inspect.err'),$serverExe,$exe -Force -ErrorAction SilentlyContinue
           }
