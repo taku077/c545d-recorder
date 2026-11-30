@@ -89,8 +89,8 @@ jobs:
           $root=(Resolve-Path $env:RUNNER_TEMP).Path
           $receiverDir=Join-Path $root ('frozen-reference-'+[guid]::NewGuid().ToString('N'))
           New-Item -ItemType Directory -Path $receiverDir|Out-Null
-          $m=Get-Content (Join-Path $env:C545D_FROZEN_DIR 'INTEGRATION_INPUT_IDENTITY.json') -Raw|ConvertFrom-Json
-          foreach($entry in $m.files.PSObject.Properties){
+          $frozenIdentity=Get-Content (Join-Path $env:C545D_FROZEN_DIR 'INTEGRATION_INPUT_IDENTITY.json') -Raw|ConvertFrom-Json
+          foreach($entry in $frozenIdentity.files.PSObject.Properties){
             Copy-Item -LiteralPath (Join-Path $env:C545D_FROZEN_DIR $entry.Name) -Destination $receiverDir
             if((Get-FileHash (Join-Path $receiverDir $entry.Name)).Hash -cne $entry.Value){throw 'STAGED_DLL_HASH'}
           }
@@ -102,7 +102,7 @@ jobs:
               $modules=@($proc.Modules|Where-Object {$_.ModuleName -ieq $name})
               $expected=Join-Path $receiverDir $name
               if($modules.Count -ne 1 -or $modules[0].FileName -ine $expected -or
-                 (Get-FileHash -LiteralPath $expected).Hash -cne $m.files.PSObject.Properties[$name].Value){throw 'LOADED_DUAL_PATH_OR_HASH'}
+                 (Get-FileHash -LiteralPath $expected).Hash -cne $frozenIdentity.files.PSObject.Properties[$name].Value){throw 'LOADED_DUAL_PATH_OR_HASH'}
             }
             Write-Host "C545D_FROZEN_REFERENCE_MODULES,generation=$generation,loaded_paths=2,disk_hashes=2"
           }
@@ -250,7 +250,7 @@ jobs:
             if($LASTEXITCODE -ne 0){throw 'Exact heap histogram coverage incomplete'}
             & dotnet (Join-Path $private 'C545DReferenceEtw.dll') $etl "$($receiver.Id)" $receiverLog
             if($LASTEXITCODE -ne 0){throw 'Reference ETW event/fence validation incomplete'}
-            foreach($entry in $m.files.PSObject.Properties){
+            foreach($entry in $frozenIdentity.files.PSObject.Properties){
               if((Get-FileHash (Join-Path $receiverDir $entry.Name)).Hash -cne $entry.Value){throw 'STAGED_DLL_CHANGED'}
             }
             Write-Output 'C545D_REPEAT_RESULT,complete=1,fault_epochs=5,full_epochs=1,same_receiver=1,production_qualification_implied=0'
