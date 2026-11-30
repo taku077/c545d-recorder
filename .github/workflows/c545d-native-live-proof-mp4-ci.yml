@@ -68,9 +68,25 @@ jobs:
             if(!$ready){throw 'SERVER_READY'}
             $dir=Join-Path $env:RUNNER_TEMP ('native-live-mp4-'+[guid]::NewGuid().ToString('N'))
             New-Item -ItemType Directory -Path $dir|Out-Null
-            $rows=@(& $exe (Join-Path $dir 'segment-%03d.mp4'))
-            $rc=$LASTEXITCODE
-            $rows
+            $stdout=Join-Path $dir 'worker.stdout'
+            $stderr=Join-Path $dir 'worker.stderr'
+            $worker=$null
+            try{
+              $worker=Start-Process -FilePath $exe -ArgumentList ('"'+(Join-Path $dir 'segment-%03d.mp4')+'"') -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+              if(!$worker.WaitForExit(90000)){
+                $worker.Kill()
+                if(!$worker.WaitForExit(5000)){throw 'CI_WORKER_CLEANUP'}
+                Get-Content -LiteralPath $stdout
+                Get-Content -LiteralPath $stderr
+                throw 'CI_WORKER_DEADLINE'
+              }
+              $rc=$worker.ExitCode
+              $rows=@(Get-Content -LiteralPath $stdout)
+              Get-Content -LiteralPath $stderr
+              $rows
+            }finally{
+              if($worker){if(!$worker.HasExited){$worker.Kill();$null=$worker.WaitForExit(5000)};$worker.Dispose()}
+            }
             if($rc -ne 0){throw 'LIVE_STARTUP_OR_MUX_GATE'}
             if($rows.Count -ne 7 -or $rows[-1] -cne 'C545D_NATIVE_LIVE_PROOF_MP4_CANDIDATE_PASS,tracks=3,rtsp=1,eos=1,real_camera=0,production_integrated=0'){throw 'LIVE_MARKER'}
             if(@($rows|Where-Object {$_ -ceq 'C545D_NATIVE_START_PROOF_SELFTEST_PASS,negative=9,wrap=1'}).Count -ne 1){throw 'PROOF_FIXTURE'}
