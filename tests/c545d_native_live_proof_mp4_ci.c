@@ -2,7 +2,10 @@
  * Trust flag applies ONLY to the owned synthetic shared-clock truth server.
  * Only exact synthetic barcode+RTP pair evidence may override a startup PTS gap.
  * No fabricated references or relaxation of post-anchor missing references.
- * One serialized producer. Short output; actual hour rollover not qualified. */
+ * One serialized producer. Drain ordering is per track: active input for a
+ * track is allowed only after every startup row of THAT track is admitted.
+ * Common origin is fixed and the clock's last_ref/last_run are per track.
+ * Short output; actual hour rollover not qualified. */
 #include "c545d_native_graph_v2_ci.h"
 #include "c545d_native_start_drain_ci.h"
 #include "c545d_native_retime_admission_ci.h"
@@ -49,7 +52,9 @@ static gboolean run(const gchar *path){
   const gchar *names[3]={"v0","v1","a"},*outputs[3]={"o0","o1","o2"};
   const guint64 limits[3]={8,8,8},bytes[3]={16*1024*1024,16*1024*1024,256*1024};
   guint stage=1,track=3,reason=RT_OK,sent[3]={0},startup[3]={0},inferred=0;
-  gboolean ok=FALSE,active=FALSE,gate_started=FALSE,started_output=FALSE;
+  gboolean ok=FALSE,active=FALSE,gate_started=FALSE,started_output=FALSE,eos[3]={0};
+  guint64 progress_at=0;gboolean announced_drain=FALSE;
+  const guint extra[3]={30,30,50};
   guint64 first=0,wall=gst_util_get_timestamp(),full_since[3]={0};
   GstSample *pending[3]={0};
   Trace *tr=g_new0(Trace,2);Decoded prev[2]={{0}};guint proven[2]={0};
@@ -73,14 +78,26 @@ static gboolean run(const gchar *path){
     msg=gst_bus_pop_filtered(ib,GST_MESSAGE_ERROR);if(msg)goto done;
     msg=gst_bus_pop_filtered(ob,GST_MESSAGE_ERROR);if(msg)goto done;
     if(active&&started_output&&drain.bytes){
-      stage=5;C545dDrainResult dr=c545d_drain_step(&drain,&batch,src,limits,bytes);
+      stage=5;
+      guint before[3]={drain.cursor[0],drain.cursor[1],drain.cursor[2]};
+      C545dDrainResult dr=c545d_drain_step(&drain,&batch,src,limits,bytes);
       if(dr==C545D_DRAIN_ERROR)goto done;
-      if(dr==C545D_DRAIN_WAIT){g_usleep(1000);continue;}
-      for(guint k=0;k<3;k++)sent[k]=startup[k];checkpoint("startup_drained");
+      for(guint k=0;k<3;k++){
+        guint advanced=drain.cursor[k]-before[k];
+        sent[k]+=advanced;
+        if(advanced)progress=TRUE;
+      }
+      if(dr==C545D_DRAIN_DONE&&!announced_drain){announced_drain=TRUE;checkpoint("startup_drained");}
     }
     for(guint k=0;k<3;k++){
       track=k;
-      if(active&&sent[k]>=startup[k]+30)continue;
+      if(active){
+        if(drain.cursor[k]!=startup[k]||eos[k])continue;
+        if(sent[k]>=startup[k]+extra[k]){
+          if(gst_app_src_end_of_stream(src[k])!=GST_FLOW_OK)goto done;
+          eos[k]=TRUE;progress=TRUE;continue;
+        }
+      }
       if(!pending[k]){
         sample=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),5*GST_MSECOND);
         if(!sample)continue;
@@ -134,21 +151,37 @@ static gboolean run(const gchar *path){
         if(!c545d_drain_init(&drain,&batch))goto done;
         gst_app_src_set_caps(src[2],caps[2]);
         checkpoint("output_play_begin");if(gst_element_set_state(out,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;checkpoint("output_play_end");
-        active=TRUE;started_output=TRUE;
+        active=TRUE;started_output=TRUE;progress_at=gst_util_get_timestamp();
+        fprintf(stderr,"C545D_NATIVE_LIVE_STARTUP,rows=%u/%u/%u,bytes=%llu\n",startup[0],startup[1],startup[2],(unsigned long long)drain.bytes);fflush(stderr);
       }else if(reason!=RT_WAIT)goto done;
     }
-    if(active&&!drain.bytes&&sent[0]>=startup[0]+30&&sent[1]>=startup[1]+30&&sent[2]>=startup[2]+30)break;
-    if(!progress)g_usleep(1000);
+    if(active&&!drain.bytes&&eos[0]&&eos[1]&&eos[2])break;
+    if(progress){if(active)progress_at=gst_util_get_timestamp();}
+    else{
+      if(active&&gst_util_get_timestamp()-progress_at>5*GST_SECOND){
+        stage=drain.bytes?5:6;reason=RT_WAIT;checkpoint("no_progress");goto done;
+      }
+      g_usleep(1000);
+    }
   }
-  stage=7;track=3;
-  if(!active||drain.bytes||sent[0]<startup[0]+30||sent[1]<startup[1]+30||sent[2]<startup[2]+30)goto done;
+  track=3;
+  if(!active||drain.bytes||!eos[0]||!eos[1]||!eos[2]){
+    stage=active?(drain.bytes?5:6):4;reason=RT_WAIT;goto done;
+  }
+  stage=7;
   checkpoint("input_stop_begin");if(gst_element_set_state(in,GST_STATE_NULL)==GST_STATE_CHANGE_FAILURE)goto done;checkpoint("input_stop_end");
-  for(guint k=0;k<3;k++)if(gst_app_src_end_of_stream(src[k])!=GST_FLOW_OK){track=k;goto done;}
   checkpoint("output_eos_wait_begin");msg=gst_bus_timed_pop_filtered(ob,15*GST_SECOND,GST_MESSAGE_EOS|GST_MESSAGE_ERROR);checkpoint("output_eos_wait_end");
   if(!msg||GST_MESSAGE_TYPE(msg)!=GST_MESSAGE_EOS)goto done;
   stage=8;ok=TRUE;
 done:
   fprintf(stderr,"C545D_NATIVE_LIVE_EXIT,stage=%u,track=%u,reason=%u,active=%u\n",stage,track,reason,active?1u:0u);fflush(stderr);
+  for(guint k=0;k<3;k++){
+    fprintf(stderr,"C545D_NATIVE_LIVE_QUEUE,track=%u,startup=%u,cursor=%u,sent=%u,eos=%u,level=%llu,bytes=%llu,pending=%u\n",
+      k,startup[k],drain.cursor[k],sent[k],eos[k]?1u:0u,
+      (unsigned long long)(src[k]?gst_app_src_get_current_level_buffers(src[k]):0),
+      (unsigned long long)(src[k]?gst_app_src_get_current_level_bytes(src[k]):0),pending[k]?1u:0u);
+  }
+  fflush(stderr);
   checkpoint("cleanup_input_begin");if(in)gst_element_set_state(in,GST_STATE_NULL);checkpoint("cleanup_input_end");
   checkpoint("cleanup_output_begin");if(out)gst_element_set_state(out,GST_STATE_NULL);checkpoint("cleanup_output_end");
   printf("C545D_NATIVE_START_PROOF,left=%u,right=%u,trace_bad=%u,trace_overflow=%u\n",proven[0],proven[1],tr[0].bad+tr[1].bad,tr[0].overflow+tr[1].overflow);
