@@ -61,7 +61,7 @@ jobs:
             }
           }
           $manifest=Get-Content (Join-Path $unpacked 'manifest.json') -Raw|ConvertFrom-Json
-          if($manifest.schema_version -ne 1 -or $manifest.diagnostics_version -ne '0.4.0' -or
+          if($manifest.schema_version -ne 1 -or $manifest.diagnostics_version -ne '0.4.1' -or
              $manifest.actual_samples -ne 1 -or
              $manifest.recording_integrity -ne 'closed_rename_events_only_not_media_integrity' -or
              $manifest.heavy_etw -ne 'disabled' -or $manifest.automatic_upload -ne $false){

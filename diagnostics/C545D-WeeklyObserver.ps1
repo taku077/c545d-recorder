@@ -1,4 +1,4 @@
-# C545D diagnostic companion v0.4.0: Windows 10 / PowerShell 5.1.
+# C545D diagnostic companion v0.4.1: Windows 10 / PowerShell 5.1.
 # Separate, read-only and low-frequency. No recorder injection or restart.
 [CmdletBinding()]
 param(
@@ -14,7 +14,7 @@ param(
 $ErrorActionPreference='Stop'
 $culture=[Globalization.CultureInfo]::InvariantCulture
 $utf8=New-Object Text.UTF8Encoding($false)
-$version='0.4.0'
+$version='0.4.1'
 $schema='1'
 # Logical bytes of observer-owned regular files, not filesystem allocation.
 # Never auto-delete completed reports or unknown files to make room.
@@ -518,7 +518,7 @@ function Read-PackageIdentity {
           'diagnostics/C545DMetadataJournalV04.cs','diagnostics/C545DMetadataWriterV04.cs',
           'diagnostics/C545D-MetadataClassifierV04.ps1','diagnostics/C545D-MetadataIntegrationV04.ps1')
         if($m.schema_version -ne 1 -or $m.source_commit -isnot [string] -or
-           $m.source_commit -cnotmatch '\A[0-9a-f]{40}\z' -or $m.observer_version -cne '0.4.0' -or
+           $m.source_commit -cnotmatch '\A[0-9a-f]{40}\z' -or $m.observer_version -cnotin @('0.4.0','0.4.1') -or
            $m.metadata_candidate_version -cne '0.4.0' -or $m.metadata_default_enabled -ne 0 -or
            $m.host_runtime_verified -ne 0 -or @($m.files.PSObject.Properties).Count -ne $expected.Count){
             $r.status='manifest_rejected';return $r
@@ -552,7 +552,7 @@ function Read-PackageIdentity {
         if($r.matched_files -ne $expected.Count){$r.status='hash_mismatch';return $r}
         $r.status='manifest_hashes_match'
         $r.source_commit=$m.source_commit
-        $r.manifest_observer_version='0.4.0'
+        $r.manifest_observer_version=[string]$m.observer_version
     }catch{$r.status='reader_unavailable'}
     return $r
 }
@@ -654,6 +654,107 @@ function Read-GStreamerRuntimeIdentity {
     return $r
 }
 
+# Additive report-only analysis. Historical v1 daily CSVs remain untouched.
+# CPU percent is one logical processor=100%, not Task Manager host percent.
+# Only adjacent valid same-PID/start samples with gap<=90s contribute to CPU.
+function Get-ReportProcessTrends($rows,[datetime]$begin,[datetime]$end){
+ $ordered=@($rows | Sort-Object utc_time)
+ $valid=@($ordered | Where-Object status -eq 'OK')
+ $groups=@($valid | Group-Object -Property pid,start_utc)
+ $result=New-Object 'Collections.Generic.List[object]'
+ $gapCount=0;$maxGap=0.0;$duplicate=0;$transitions=0
+ $prev=$null;$prevTime=$null
+ foreach($row in $ordered){
+   $t=ToUtc ([string]$row.utc_time)
+   if($null -ne $prev){
+     $dt=($t-$prevTime).TotalSeconds
+     if($dt -le 0){$duplicate++}
+     if($dt -gt 90){$gapCount++}
+     $maxGap=[Math]::Max($maxGap,$dt)
+     if($row.status -eq 'OK' -and $prev.status -eq 'OK' -and
+        ($row.pid -ne $prev.pid -or $row.start_utc -ne $prev.start_utc)){$transitions++}
+   }
+   $prev=$row;$prevTime=$t
+ }
+ if($groups.Count -gt 512){throw 'REPORT_TOO_MANY_PROCESS_IDENTITIES'}
+ foreach($group in $groups){
+   $g=@($group.Group | Sort-Object utc_time)
+   $first=$g[0];$last=$g[-1]
+   $t0=ToUtc ([string]$first.utc_time)
+   $start=ToUtc ([string]$first.start_utc)
+   $span=((ToUtc ([string]$last.utc_time))-$t0).TotalHours
+   $warm=@($g | Where-Object { ((ToUtc ([string]$_.utc_time))-$start).TotalMinutes -ge 15 })
+   $slopes=[ordered]@{private_bytes_per_hour=$null;handles_per_hour=$null}
+   if($warm.Count -ge 3){
+     $n=0.0;$sx=0.0;$xx=0.0;$sy=0.0;$xy=0.0;$sh=0.0;$xh=0.0
+     $origin=ToUtc ([string]$warm[0].utc_time)
+     foreach($row in $warm){
+       $x=((ToUtc ([string]$row.utc_time))-$origin).TotalHours
+       $y=[double]$row.private_bytes;$hh=[double]$row.handle_count
+       $n++;$sx+=$x;$xx+=$x*$x;$sy+=$y;$xy+=$x*$y;$sh+=$hh;$xh+=$x*$hh
+     }
+     $den=$n*$xx-$sx*$sx
+     if($den -gt 0){
+       $slopes.private_bytes_per_hour=[Math]::Round(($n*$xy-$sx*$sy)/$den,3)
+       $slopes.handles_per_hour=[Math]::Round(($n*$xh-$sx*$sh)/$den,3)
+     }
+   }
+   $cpuTicks=0.0;$cpuSeconds=0.0;$cpuIntervals=0;$badCpu=0;$jumps=0
+   $phases=New-Object 'int[]' 60
+   $previous=$null
+   foreach($row in $g){
+     $t=ToUtc ([string]$row.utc_time)
+     if($null -ne $previous){
+       $dt=($t-(ToUtc ([string]$previous.utc_time))).TotalSeconds
+       $dc=[long]$row.cpu_100ns-[long]$previous.cpu_100ns
+       if($dt -gt 0 -and $dt -le 90){
+         if($dc -ge 0){$cpuTicks+=$dc;$cpuSeconds+=$dt;$cpuIntervals++}else{$badCpu++}
+         $dh=[long]$row.handle_count-[long]$previous.handle_count
+         if($dh -gt 100){
+           $jumps++
+           $phase=[int][Math]::Floor((($t-$start).TotalMinutes)%60)
+           if($phase -ge 0 -and $phase -lt 60){$phases[$phase]++}
+         }
+       }
+     }
+     $previous=$row
+   }
+   $cpuPercent=$null
+   if($cpuSeconds -gt 0){$cpuPercent=[Math]::Round($cpuTicks/10000000/$cpuSeconds*100,3)}
+   $result.Add([pscustomobject][ordered]@{
+     pid=[long]$first.pid;start_utc=[string]$first.start_utc
+     first_utc=[string]$first.utc_time;last_utc=[string]$last.utc_time
+     samples=$g.Count;span_hours=[Math]::Round($span,6);after_15min_samples=$warm.Count
+     private_first=[long]$first.private_bytes;private_last=[long]$last.private_bytes
+     private_delta=([long]$last.private_bytes-[long]$first.private_bytes)
+     private_max=[long](($g | Measure-Object -Property private_bytes -Maximum).Maximum)
+     working_set_first=[long]$first.working_set_bytes;working_set_last=[long]$last.working_set_bytes
+     handle_first=[long]$first.handle_count;handle_last=[long]$last.handle_count
+     handle_delta=([long]$last.handle_count-[long]$first.handle_count)
+     handle_max=[long](($g | Measure-Object -Property handle_count -Maximum).Maximum)
+     thread_first=[long]$first.thread_count;thread_last=[long]$last.thread_count
+     after_warmup_slopes=$slopes;cpu_one_core_percent=$cpuPercent;cpu_covered_seconds=[Math]::Round($cpuSeconds,3)
+     cpu_intervals=$cpuIntervals;negative_cpu_intervals=$badCpu
+     handle_jumps_gt100=$jumps;handle_jump_phase_minutes=$phases
+   })
+ }
+ $leading=$null;$trailing=$null
+ if($ordered.Count){
+   $leading=[Math]::Round(((ToUtc ([string]$ordered[0].utc_time))-$begin).TotalSeconds,3)
+   $trailing=[Math]::Round(($end-(ToUtc ([string]$ordered[-1].utc_time))).TotalSeconds,3)
+ }
+ return [ordered]@{
+   analysis_version=1;scope='pid_and_process_start_identity_not_ownership'
+   expected_default_seconds=60;large_gap_threshold_seconds=90
+   large_internal_gaps=$gapCount;duplicate_or_nonincreasing_times=$duplicate
+   max_internal_interval_seconds=[Math]::Round($maxGap,3)
+   leading_unobserved_seconds=$leading;trailing_unobserved_seconds=$trailing
+   adjacent_identity_changes=$transitions;process_identity_count=$groups.Count
+   cpu_unit='one_logical_processor_100_percent';logical_processors_at_export=[Environment]::ProcessorCount
+   cpu_gap_policy='exclude_over_90s_and_identity_changes';warmup_minutes=15
+   process_trends=$result.ToArray();leak_proven=$false
+ }
+}
 function New-SafeBundle([string]$root,[datetime]$begin,[datetime]$end,[string]$reason){
  # Serialize manual and scheduled exports, independently of sampling.
  $reportGate=New-Object Threading.Mutex($false,'Local\C545D_WeeklyObserver_Export')
@@ -719,7 +820,7 @@ function New-SafeBundleCore([string]$root,[datetime]$begin,[datetime]$end,[strin
      expected_sample_interval_seconds=60
      actual_samples=$samples.Count;valid_process_samples=$okay
      unavailable_process_samples=$samples.Count-$okay
-     missing_intervals='not_classified'
+     missing_intervals='not_classified';derived_trend_summary_version=1
      observer_storage_failures=(Read-ObserverFailureSummary $root)
      recording_integrity='closed_rename_events_only_not_media_integrity'
      namer_event_source_status=$media.status
@@ -739,6 +840,7 @@ function New-SafeBundleCore([string]$root,[datetime]$begin,[datetime]$end,[strin
    }
    $summary=[ordered]@{
      actual_samples=$samples.Count;valid_samples=$okay
+     process_analysis=(Get-ReportProcessTrends $samples $begin $end)
      not_running=@($samples|Where-Object status -eq 'NOT_RUNNING').Count
      ambiguous_gstreamer_process=@($samples|Where-Object status -eq 'MULTIPLE_PROCESSES').Count
      memory_leak_proven=$false
@@ -794,7 +896,7 @@ function New-SafeBundleCore([string]$root,[datetime]$begin,[datetime]$end,[strin
    [IO.File]::WriteAllText((Join-Path $work 'manifest.json'),
       (ConvertTo-Json $manifest -Depth 4 -Compress),$utf8)
    [IO.File]::WriteAllText((Join-Path $work 'summary.json'),
-      (ConvertTo-Json $summary -Depth 4 -Compress),$utf8)
+      (ConvertTo-Json $summary -Depth 8 -Compress),$utf8)
    # All source rows and fields are bounded by their existing strict schemas.
    # Verify workspace size before compression, reserve for both copies.
    $workspaceBytes=0L
@@ -918,6 +1020,23 @@ function Test-Observer {
  New-Item -ItemType Directory -Path $root|Out-Null
  try{
    $now=[datetime]::UtcNow
+   # Mixed historical schema-1 samples and a PID transition; no stored file migration.
+   $fixture=@()
+   for($i=0;$i -lt 5;$i++){
+     $t=$now.AddMinutes($i+20)
+     $id=if($i -lt 4){'7001'}else{'7002'}
+     $baseTime=if($i -lt 4){$now}else{$t}
+     $fixture+=[pscustomobject]@{utc_time=(UtcText $t);pid=$id;start_utc=(UtcText $baseTime);status='OK';
+       private_bytes=[string](1000+$i*100);working_set_bytes='1000';handle_count=[string](100+$i*200);
+       thread_count='4';cpu_100ns=[string]($i*600000000L)}
+   }
+   $a=Get-ReportProcessTrends $fixture $now $now.AddHours(1)
+   if($a.process_identity_count -ne 2 -or $a.adjacent_identity_changes -ne 1 -or
+      $a.process_trends[0].handle_jumps_gt100 -ne 3 -or
+      $a.process_trends[0].cpu_one_core_percent -ne 100 -or
+      $a.process_trends[0].after_warmup_slopes.handles_per_hour -ne 12000 -or
+      $a.process_trends[1].cpu_intervals -ne 0 -or $null -ne $a.process_trends[1].cpu_one_core_percent){throw 'SELFTEST_PROCESS_TREND'}
+   Write-Output 'C545D_OBSERVER_TREND_SELFTEST_PASS,identity=2,handle_jumps=3,cpu_gap_policy=1,warmup=1,legacy_schema=1'
    $row=Get-ObserverRow
    Assert-ObserverRow $row
    Save-ObserverRow $row $root
