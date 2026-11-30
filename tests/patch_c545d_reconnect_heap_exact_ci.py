@@ -34,6 +34,12 @@ PAIRS += [
         "  g_mutex_clear(&sr.lock);\n  if(expect_fault&&mp4_path&&armed&&active&&!draining&&failed_stage==5)\n    if(!heap256_phase(generation,\"after_unref\"))life_valid=FALSE;\n  if(lifecycle){"
     ]
 ]
+PAIRS += [
+    [
+        "  if(!choose_continuous(prev,&group,row.lo,row.hi,&selected))return RES_CONTINUITY;",
+        "  if(!choose_continuous(prev,&group,row.lo,row.hi,&selected)){\n    /* Numeric predicates only: never export absolute clocks or identifiers.\n     * Do not change the original rejection or timestamp selection policy. */\n    guint64 expected=0;\n    WireSR prior={prev->ssrc,prev->stamp,prev->ref,0};\n    gboolean predicted=prev->valid&&sr_predict(&prior,group.stamp,&expected);\n    guint64 low_error=predicted?rt_distance(row.lo,expected):0;\n    guint64 high_error=predicted?rt_distance(row.hi,expected):0;\n    printf(\"C545D_RTSP_CONTINUITY_EVIDENCE,prev_valid=%d,ssrc_match=%d,rtp_step=%u,span_ns=%llu,predicted=%d,low_error_ns=%llu,high_error_ns=%llu\\n\",\n      prev->valid,prev->ssrc==group.ssrc,group.stamp-prev->stamp,\n      (unsigned long long)(row.hi-row.lo),predicted,(unsigned long long)low_error,(unsigned long long)high_error);\n    fflush(stdout);\n    return RES_CONTINUITY;\n  }"
+    ]
+]
 source, target = map(Path, sys.argv[1:3])
 if source.resolve() == target.resolve() or target.exists():
     raise SystemExit("refuse overwrite")
@@ -43,4 +49,4 @@ for old, new in PAIRS:
         raise SystemExit("exact source anchor mismatch")
     text = text.replace(old, new, 1)
 target.write_text(text, encoding="utf-8")
-print("C545D_HEAP_EXACT_OVERLAY,anchors=7,source_unchanged=1")
+print("C545D_HEAP_EXACT_OVERLAY,anchors=8,source_unchanged=1")
