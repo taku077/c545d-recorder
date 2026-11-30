@@ -134,6 +134,13 @@ static gboolean mp4_roundtrip(const gchar *path,const Census c[3]){
   if(!a.anchor_set||a.frames<330||a.seen[0]!=330||a.seen[1]!=330||
      a.last[0]!=329||a.last[1]!=329||!a.audio_samples)goto done;
   stage=9;
+  /* Recheck all decoded rows after the common left anchor is known,
+   * including any right-only leading frames before the left anchor. */
+  for(guint i=0;i<a.frames;i++)for(guint k=0;k<2;k++)if(a.ids[i][k]>=0){
+    gint64 e=(gint64)a.video_pts[i]-(gint64)c[k].pts[a.ids[i][k]]-a.common;
+    guint64 d=(guint64)(e<0?-e:e);
+    a.video_peak[k]=MAX(a.video_peak[k],d);
+  }
   /* Audit first decoded audio position with the SAME video-derived offset.
    * 45ms is the prior synthetic AAC fixture limit, not production approval. */
   gint64 ae=(gint64)a.audio_first-(gint64)c[2].pts[0]-a.common;
