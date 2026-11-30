@@ -3,16 +3,15 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `9fa6168c1b5a65a5ce20216ec2024924c80e5de6`
-- **PR updated at (UTC):** `2026-11-30T18:14:07Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/9fa6168c1b5a65a5ce20216ec2024924c80e5de6/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `f9ade1a2228b9ace772358e3669a8be0c8f86771`
+- **PR updated at (UTC):** `2026-11-30T18:14:47Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/f9ade1a2228b9ace772358e3669a8be0c8f86771/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46482043809](https://github.com/taku077/c545d-recorder/actions/runs/46482043809) |
-| C545D native worker frozen real hour recording (CI ONLY) | in_progress | [#46482034812](https://github.com/taku077/c545d-recorder/actions/runs/46482034812) |
+| C545D active development handoff auto-refresh | in_progress | [#46482161067](https://github.com/taku077/c545d-recorder/actions/runs/46482161067) |
 
 ## Current development findings from the active PR
 
