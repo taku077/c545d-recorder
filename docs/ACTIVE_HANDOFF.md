@@ -3,19 +3,18 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `c8d53650acd83539ff9345230a8bc4a3d033ea2c`
-- **PR updated at (UTC):** `2026-11-30T14:01:25Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/c8d53650acd83539ff9345230a8bc4a3d033ea2c/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `afe9813e815c142a11b1c78f29e9c041daacc811`
+- **PR updated at (UTC):** `2026-11-30T14:02:19Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/afe9813e815c142a11b1c78f29e9c041daacc811/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46434403833](https://github.com/taku077/c545d-recorder/actions/runs/46434403833) |
-| C545D cooperative observer stop candidate (CI ONLY) | in_progress | [#46434394794](https://github.com/taku077/c545d-recorder/actions/runs/46434394794) |
-| C545D detached weekly companion Windows 10 PowerShell 5.1 | in_progress | [#46434394667](https://github.com/taku077/c545d-recorder/actions/runs/46434394667) |
-| C545D metadata ZIP integration (CI only) | in_progress | [#46434394649](https://github.com/taku077/c545d-recorder/actions/runs/46434394649) |
-| Windows native EXE controller (stage 2) | in_progress | [#46434394635](https://github.com/taku077/c545d-recorder/actions/runs/46434394635) |
+| C545D active development handoff auto-refresh | in_progress | [#46434562773](https://github.com/taku077/c545d-recorder/actions/runs/46434562773) |
+| C545D metadata ZIP integration (CI only) | in_progress | [#46434559564](https://github.com/taku077/c545d-recorder/actions/runs/46434559564) |
+| C545D detached weekly companion Windows 10 PowerShell 5.1 | in_progress | [#46434559547](https://github.com/taku077/c545d-recorder/actions/runs/46434559547) |
+| Windows native EXE controller (stage 2) | in_progress | [#46434559522](https://github.com/taku077/c545d-recorder/actions/runs/46434559522) |
 
 ## Current development findings from the active PR
 
