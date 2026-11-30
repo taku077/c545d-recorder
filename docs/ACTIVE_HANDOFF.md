@@ -11,7 +11,8 @@
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| Same-SHA CI not found | unknown | - |
+| C545D active development handoff auto-refresh | in_progress | [#46459801157](https://github.com/taku077/c545d-recorder/actions/runs/46459801157) |
+| C545D native worker actual loopback RTSP input observation (CI ONLY) | in_progress | [#46459793274](https://github.com/taku077/c545d-recorder/actions/runs/46459793274) |
 
 ## Current development findings from the active PR
 
