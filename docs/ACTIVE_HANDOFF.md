@@ -11,7 +11,7 @@
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | pending | [#46469922677](https://github.com/taku077/c545d-recorder/actions/runs/46469922677) |
+| C545D active development handoff auto-refresh | in_progress | [#46469922677](https://github.com/taku077/c545d-recorder/actions/runs/46469922677) |
 | C545D native worker evidence-qualified startup to MP4 (CI ONLY) | in_progress | [#46469914425](https://github.com/taku077/c545d-recorder/actions/runs/46469914425) |
 
 ## Current development findings from the active PR
