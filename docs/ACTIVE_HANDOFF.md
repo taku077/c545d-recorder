@@ -11,7 +11,7 @@
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | pending | [#46456342130](https://github.com/taku077/c545d-recorder/actions/runs/46456342130) |
+| C545D active development handoff auto-refresh | in_progress | [#46456342130](https://github.com/taku077/c545d-recorder/actions/runs/46456342130) |
 | C545D native worker three-track startup drain (CI ONLY) | in_progress | [#46456333741](https://github.com/taku077/c545d-recorder/actions/runs/46456333741) |
 
 ## Current development findings from the active PR
