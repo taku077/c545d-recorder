@@ -548,7 +548,8 @@ static gboolean split_files(const gchar *dir,SplitAudit *a){
   printf("C545D_SPLIT_CENSUS,complete=%d,opened=%u,closed=%u,files=%u,bad=%u\n",ok,a->opens,a->closes,count,a->bad);
   return ok;
 }
-static gboolean run(const gchar *mp4_path,gboolean split_mode){
+static gboolean run(const gchar *mp4_path,gboolean split_mode,guint64 generation,gboolean expect_fault){
+  gboolean armed=FALSE;
   gboolean ok=FALSE,active=FALSE;GError *err=NULL;
   GstElement *in=NULL,*out=NULL,*sink[3]={NULL},*src[3]={NULL},*dst[3]={NULL};
   GstBus *ib=NULL,*ob=NULL;GstMessage *msg=NULL;
@@ -684,7 +685,7 @@ static gboolean run(const gchar *mp4_path,gboolean split_mode){
       }
       if(meta.count>1){duplicate_rows[k]++;duplicate_extra[k]+=meta.count-1;}
       if(meta.count){valid[k]++;if(!first_ref[k])first_ref[k]=received[k];}
-      if(!GST_CLOCK_TIME_IS_VALID(start)){start=gst_util_get_timestamp();start_init(&gate,1,start);}
+      if(!GST_CLOCK_TIME_IS_VALID(start)){start=gst_util_get_timestamp();start_init(&gate,generation,start);}
       if(have_seg[k]&&(seg->start!=segments[k].start||seg->stop!=segments[k].stop||seg->base!=segments[k].base||
          seg->offset!=segments[k].offset||seg->time!=segments[k].time||seg->rate!=segments[k].rate||
          seg->applied_rate!=segments[k].applied_rate)){failed_stage=10;goto done;}
@@ -696,11 +697,11 @@ static gboolean run(const gchar *mp4_path,gboolean split_mode){
       rc=normalize_raw(seg,b,&normalized);
       if(rc!=RT_OK){failed_stage=22;reason=rc;goto done;}
       if(!active){
-        rc=start_add_checked(&gate,k,1,gst_util_get_timestamp(),&output_seg,normalized,TRUE);
+        rc=start_add_checked(&gate,k,generation,gst_util_get_timestamp(),&output_seg,normalized,TRUE);
         if(rc!=RT_OK){failed_stage=9;reason=rc;goto done;}
         peak[k]=MAX(peak[k],gate.n[k]);peak_bytes=MAX(peak_bytes,gate.bytes);
       }else{
-        rc=rt_buffer(&clock,k,1,&output_seg,normalized,&mapped);
+        rc=rt_buffer(&clock,k,generation,&output_seg,normalized,&mapped);
         if(rc!=RT_OK){failed_stage=11;reason=rc;goto done;}
         GstBuffer *take=mapped;mapped=NULL;
         if(!push(GST_APP_SRC(src[k]),take,&output_seg,&qa[k],output_origin)){failed_stage=12;goto done;}sent[k]++;
@@ -713,6 +714,12 @@ static gboolean run(const gchar *mp4_path,gboolean split_mode){
       RtResult rc=start_activate(&gate,gst_util_get_timestamp(),TRUE,TRUE,&clock,&batch);
       if(rc==RT_OK){
         inferred=batch.inferred;
+        if(generation>1){
+          RtClock saved=clock;guint64 stale=GST_CLOCK_TIME_NONE;
+          if(rt_map(&clock,0,generation-1,&output_seg,0,0,FALSE,&stale)!=RT_DISCONT||
+             memcmp(&saved,&clock,sizeof(clock))||stale!=GST_CLOCK_TIME_NONE){failed_stage=33;goto done;}
+          printf("C545D_RECONNECT_STALE_REJECT,generation=%llu,old_generation_rejected=1\n",(unsigned long long)generation);
+        }
         if(mp4_path){
           /* All three corrected first buffers are known before any push.
            * Rebase ONCE to the earliest actual media time; never align the
@@ -754,6 +761,11 @@ static gboolean run(const gchar *mp4_path,gboolean split_mode){
       }
       if(!pending){start_batch_clear(&batch);draining=FALSE;}
       all_eos=FALSE;
+    }
+    if(expect_fault&&!armed&&active&&!draining&&sent[0]>=12&&sent[1]>=12&&sent[2]>=12){
+      armed=TRUE;
+      printf("C545D_RECONNECT_ARMED,generation=%llu,left=%u,right=%u,audio=%u\n",
+        (unsigned long long)generation,sent[0],sent[1],sent[2]);fflush(stdout);
     }
     if(all_eos&&!progress)break;
     if(!progress)g_usleep(1000);
@@ -829,17 +841,36 @@ done:
   if(msg)gst_message_unref(msg);if(ib)gst_object_unref(ib);if(ob)gst_object_unref(ob);
   if(in)gst_object_unref(in);if(out)gst_object_unref(out);if(err)g_error_free(err);
   g_mutex_clear(&sr.lock);
+  if(expect_fault){
+    gboolean detected=armed&&!ok&&(failed_stage==5||failed_stage==18)&&
+      sent[0]>=12&&sent[1]>=12&&sent[2]>=12&&
+      received[0]<330&&received[1]<330&&received[2]<550;
+    printf("C545D_RECONNECT_FAULT_RESULT,complete=%d,stage=%u,armed=%d,left=%u,right=%u,audio=%u\n",
+      detected,failed_stage,armed,received[0],received[1],received[2]);fflush(stdout);
+    return detected;
+  }
   return ok;
 }
 int main(void){
   if(g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||g_strcmp0(g_getenv("RUNNER_OS"),"Windows")||g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted"))return 2;
   gst_init(NULL,NULL);if(!sr_selftest()||!conflict_selftest()||!conflict_integration_selftest())return 3;
-  if(g_strcmp0(g_getenv("C545D_CI_RTSP_MP4"),"1"))return run(NULL,FALSE)?0:3;
+  const gchar *reconnect=g_getenv("C545D_CI_RECONNECT_READY");
+  guint64 generation=1;
+  if(reconnect){
+    if(g_file_test(reconnect,G_FILE_TEST_EXISTS)||!run(NULL,FALSE,1,TRUE))return 3;
+    puts("C545D_RECONNECT_FIRST_CLEANUP,complete=1");fflush(stdout);
+    guint64 begin=gst_util_get_timestamp();
+    while(!g_file_test(reconnect,G_FILE_TEST_IS_REGULAR)&&gst_util_get_timestamp()-begin<90*GST_SECOND)g_usleep(100000);
+    if(!g_file_test(reconnect,G_FILE_TEST_IS_REGULAR))return 3;
+    generation=2;
+    puts("C545D_RECONNECT_SECOND_BEGIN,generation=2");fflush(stdout);
+  }
+  if(g_strcmp0(g_getenv("C545D_CI_RTSP_MP4"),"1"))return run(NULL,FALSE,generation,FALSE)?0:3;
   gboolean split_mode=!g_strcmp0(g_getenv("C545D_CI_RTSP_SPLIT"),"1");
   GError *err=NULL;gchar *dir=g_dir_make_tmp("c545d-rtsp-mp4-XXXXXX",&err);
   if(!dir){if(err)g_error_free(err);return 3;}
   gchar *path=split_mode?g_strdup(dir):g_build_filename(dir,"recording.mp4",NULL);
-  gboolean ok=run(path,split_mode);
+  gboolean ok=run(path,split_mode,generation,FALSE);
   if(split_mode){
     for(guint i=0;i<C545D_SPLIT_MAX;i++){
       gchar *name=g_strdup_printf("segment-%03u.mp4",i),*file=g_build_filename(dir,name,NULL);
