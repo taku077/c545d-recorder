@@ -11,6 +11,7 @@
 #endif
 #include "c545d_reference_normalize_ci.h"
 #include <gst/app/gstappsrc.h>
+#include <gst/gsttracerutils.h>
 #include <gst/app/gstappsink.h>
 #include <stdio.h>
 #include <gst/video/video.h>
@@ -581,6 +582,26 @@ static guint life_alive(LifeAudit *a,gboolean report,guint64 generation){
 static void life_clear(LifeAudit *a){
   for(guint i=0;i<a->n;i++)g_weak_ref_clear(&a->refs[i]);
 }
+/* Diagnostic-only snapshots. Do NOT use get-live-objects: its returned
+ * structure takes ownership of live references, unsuitable while the
+ * process must continue. log-live-objects is observational. */
+static gboolean tracer_snapshot(guint64 generation,const gchar *phase){
+  if(g_strcmp0(g_getenv("C545D_CI_RECONNECT_TRACER"),"1"))return TRUE;
+  GList *tracers=gst_tracing_get_active_tracers();
+  GstTracer *chosen=NULL;guint matches=0;
+  for(GList *l=tracers;l;l=l->next){
+    GstTracer *t=l->data;
+    if(g_signal_lookup("log-live-objects",G_OBJECT_TYPE(t))){
+      chosen=t;matches++;
+    }
+  }
+  if(matches!=1){g_list_free_full(tracers,(GDestroyNotify)gst_object_unref);return FALSE;}
+  fprintf(stderr,"C545D_TRACER_BEGIN,generation=%llu,phase=%s\n",(unsigned long long)generation,phase);fflush(stderr);
+  g_signal_emit_by_name(chosen,"log-live-objects");
+  fprintf(stderr,"C545D_TRACER_END,generation=%llu,phase=%s\n",(unsigned long long)generation,phase);fflush(stderr);
+  g_list_free_full(tracers,(GDestroyNotify)gst_object_unref);
+  return TRUE;
+}
 static gboolean resource_sample(guint64 generation,const gchar *phase){
 #ifdef _WIN32
   HANDLE proc=GetCurrentProcess();PROCESS_MEMORY_COUNTERS_EX m={0};
@@ -607,7 +628,9 @@ static gboolean run(const gchar *mp4_path,gboolean split_mode,guint64 generation
   gboolean armed=FALSE,partial_ok=FALSE;
   gboolean lifecycle=g_getenv("C545D_CI_RECONNECT_READY")!=NULL,life_valid=TRUE;
   LifeAudit life={0};
-  if(lifecycle)life_valid=resource_sample(generation,"before");
+  if(lifecycle){life_valid=resource_sample(generation,"before");
+    if(!tracer_snapshot(generation,"before"))life_valid=FALSE;
+  }
   gboolean ok=FALSE,active=FALSE;GError *err=NULL;
   GstElement *in=NULL,*out=NULL,*sink[3]={NULL},*src[3]={NULL},*dst[3]={NULL};
   GstBus *ib=NULL,*ob=NULL;GstMessage *msg=NULL;
@@ -937,6 +960,7 @@ done:
     g_usleep(1750000);
     guint remaining=life_alive(&life,TRUE,generation);
     if(!resource_sample(generation,"settle_2s"))life_valid=FALSE;
+    if(!tracer_snapshot(generation,"settle_2s"))life_valid=FALSE;
     life_valid=life_valid&&life.n==15&&remaining==0;
     printf("C545D_LIFECYCLE_RESULT,generation=%llu,complete=%d,watched=%u,immediate_alive=%u,remaining=%u,production_qualification_implied=0\n",
       (unsigned long long)generation,life_valid,life.n,immediate,remaining);
