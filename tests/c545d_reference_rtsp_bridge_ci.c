@@ -358,6 +358,96 @@ static gboolean conflict_selftest(void){
   puts("C545D_RTSP_CONFLICT_SELFTEST,lower=1,upper=1,tie=1,span=1,unexplained=1,gap=1,ssrc=1,wrap=1");return TRUE;
 }
 
+/* Common decision path for live capture and deterministic fixtures.
+ * Report the failed predicate without revealing absolute clock values. */
+typedef enum {RES_OK,RES_META,RES_GROUP,RES_SR,RES_CONTINUITY,RES_COPY} ResolveResult;
+static ResolveResult resolve_conflict(GstBuffer *b,VRefTrace *trace,SRAudit *sr,const PrevRef *prev,GstBuffer **out,guint *packets,gboolean *upper){
+  NtpAudit meta;VRefRow row={0};RefGroup group;guint64 selected=0;
+  if(!b||!out||*out||audit_ntp(b,&meta)!=RT_DOMAIN||meta.count!=2||
+     meta.invalid||meta.caps_diff||meta.duration_diff||!meta.span)return RES_META;
+  vref_read(b,&row);
+  if(!group_evidence(trace,&row,&group))return RES_GROUP;
+  if(!supported(sr,&group,row.lo,row.hi))return RES_SR;
+  if(!choose_continuous(prev,&group,row.lo,row.hi,&selected))return RES_CONTINUITY;
+  GstBuffer *copy=resolved_copy(b,selected);
+  if(!copy)return RES_COPY;
+  *out=copy;*packets=group.count;*upper=selected==row.hi;return RES_OK;
+}
+/* Exercise actual GstBuffer metadata/copy/retiming plus the same evidence
+ * functions as the live bridge. Numeric packet/SR rows are injected,
+ * not claimed to be live network observations. */
+static gboolean conflict_integration_fixture(guint arm){
+  gboolean ok=FALSE;
+  VRefRow rows[3]={{0}};VRefTrace trace={0};SRAudit sr={0};
+  g_mutex_init(&trace.lock);g_mutex_init(&sr.lock);
+  trace.rows=rows;trace.n=2;trace.capacity=3;
+  PrevRef prev={5,0xfffffff0u,10*GST_SECOND,TRUE};
+  guint32 stamp=prev.stamp+6000u;
+  guint64 expected=prev.ref+gst_util_uint64_scale(6000,GST_SECOND,90000);
+  guint64 lo=arm==1?expected-175332:expected,hi=lo+175332;
+  GstCaps *caps=gst_caps_new_empty_simple("timestamp/x-ntp");
+  GstCaps *other=gst_caps_new_simple("timestamp/x-ntp","host",G_TYPE_STRING,"fixture.invalid",NULL);
+  GstBuffer *b=gst_buffer_new_allocate(NULL,64,NULL),*resolved=NULL,*mapped=NULL;
+  guint packets=0;gboolean upper=FALSE;
+  ResolveResult want=RES_OK,got=RES_META;
+  if(!b||!caps||!other||gst_buffer_memset(b,0,0x5a,64)!=64)goto done;
+  GST_BUFFER_PTS(b)=3*GST_SECOND+gst_util_uint64_scale(1,GST_SECOND,15);
+  GST_BUFFER_DURATION(b)=gst_util_uint64_scale(1,GST_SECOND,15);
+  /* Reverse metadata insertion order in the second positive fixture. */
+  if(!gst_buffer_add_reference_timestamp_meta(b,caps,arm==1?hi:lo,GST_CLOCK_TIME_NONE)||
+     !gst_buffer_add_reference_timestamp_meta(b,arm==8?other:caps,arm==1?lo:hi,GST_CLOCK_TIME_NONE))goto done;
+  for(guint i=0;i<2;i++){
+    rows[i].pts=GST_BUFFER_PTS(b);rows[i].lo=rows[i].hi=i?hi:lo;
+    rows[i].observed=100+10*i;rows[i].ssrc=5;rows[i].stamp=stamp;
+    rows[i].count=1;rows[i].seq=(guint16)(65535u+i);rows[i].marker=i==1;
+    sr.rows[i]=(WireSR){5,stamp,i?hi:lo,90+10*i};
+  }
+  sr.n=2;
+  switch(arm){
+    case 0:case 1:break;
+    case 2:rows[1].seq=1;want=RES_GROUP;break;
+    case 3:rows[1].marker=0;want=RES_GROUP;break;
+    case 4:rows[1].ssrc=6;want=RES_GROUP;break;
+    case 5:rows[2]=rows[1];rows[2].pts+=1;trace.n=3;want=RES_GROUP;break;
+    case 6:sr.rows[1].observed=111;want=RES_SR;break;
+    case 7:sr.n=1;want=RES_SR;break;
+    case 8:want=RES_META;break;
+    case 9:prev.stamp--;want=RES_CONTINUITY;break;
+    case 10:trace.dropped=1;want=RES_GROUP;break;
+    case 11:sr.dropped=1;want=RES_SR;break;
+    default:goto done;
+  }
+  got=resolve_conflict(b,&trace,&sr,&prev,&resolved,&packets,&upper);
+  if(got!=want)goto done;
+  NtpAudit audit;
+  if(audit_ntp(b,&audit)!=RT_DOMAIN||audit.count!=2||audit.span!=175332)goto done;
+  if(want!=RES_OK){ok=!resolved&&!packets&&!upper;goto done;}
+  guint64 chosen=0;
+  if(!resolved||packets!=2||upper!=(arm==1)||start_ref(resolved,&chosen)!=RT_OK||chosen!=expected||
+     gst_buffer_peek_memory(b,0)!=gst_buffer_peek_memory(resolved,0)||
+     GST_BUFFER_PTS(resolved)!=GST_BUFFER_PTS(b)||GST_BUFFER_DURATION(resolved)!=GST_BUFFER_DURATION(b))goto done;
+  GstSegment seg;gst_segment_init(&seg,GST_FORMAT_TIME);
+  RtClock clock={0};guint64 refs[3]={prev.ref,prev.ref,prev.ref},runs[3]={3*GST_SECOND,3*GST_SECOND,3*GST_SECOND};
+  guint64 first=0;
+  if(rt_begin(&clock,1,refs,runs,TRUE)!=RT_OK||
+     rt_map(&clock,0,1,&seg,runs[0],prev.ref,FALSE,&first)!=RT_OK||
+     rt_buffer(&clock,0,1,&seg,resolved,&mapped)!=RT_OK||
+     GST_BUFFER_PTS(mapped)!=runs[0]+gst_util_uint64_scale(6000,GST_SECOND,90000)||
+     gst_buffer_peek_memory(b,0)!=gst_buffer_peek_memory(mapped,0))goto done;
+  ok=TRUE;
+done:
+  printf("C545D_RTSP_CONFLICT_FIXTURE,arm=%u,expected=%u,actual=%u,pass=%d\n",arm,(guint)want,(guint)got,ok);
+  gst_clear_buffer(&mapped);gst_clear_buffer(&resolved);gst_clear_buffer(&b);
+  if(caps)gst_caps_unref(caps);if(other)gst_caps_unref(other);
+  g_mutex_clear(&trace.lock);g_mutex_clear(&sr.lock);
+  return ok;
+}
+static gboolean conflict_integration_selftest(void){
+  gboolean ok=TRUE;for(guint i=0;i<12;i++)if(!conflict_integration_fixture(i))ok=FALSE;
+  if(ok)puts("C545D_RTSP_CONFLICT_INTEGRATION_PASS,positive=2,negative=10,shared_payload=1,source_unchanged=1");
+  return ok;
+}
+
 typedef struct {guint count,invalid;guint64 last;} Census;
 typedef struct {guint64 peak,full_polls,wait_peak_ns;guint stalls;gint flow;} QueueAudit;
 static void sink_handoff(GstElement *e,GstBuffer *b,GstPad *pad,gpointer user){
@@ -485,15 +575,13 @@ static gboolean run(void){
         printf("C545D_RTSP_BRIDGE_META_CONFLICT,track=%u,index=%u,count=%u,invalid=%u,caps_diff=%u,duration_diff=%u,span_ns=%llu\n",
           k,received[k],meta.count,meta.invalid,meta.caps_diff,meta.duration_diff,(unsigned long long)meta.span);
         if(k<2){conflict_track=k;vref_read(b,&conflict);}
-        RefGroup group;guint64 selected=0;
-        if(k>=2||!active||meta.count!=2||meta.invalid||meta.caps_diff||meta.duration_diff||
-           !group_evidence(&vt[k][0],&conflict,&group)||
-           !supported(&sr,&group,conflict.lo,conflict.hi)||
-           !choose_continuous(&prev[k],&group,conflict.lo,conflict.hi,&selected)||
-           !(resolved=resolved_copy(b,selected))){
+        guint packets=0;gboolean upper=FALSE;
+        ResolveResult decision=k<2&&active?resolve_conflict(b,&vt[k][0],&sr,&prev[k],&resolved,&packets,&upper):RES_META;
+        if(decision!=RES_OK){
+          printf("C545D_RTSP_CONFLICT_REJECT,track=%u,index=%u,predicate=%u\n",k,received[k],(guint)decision);
           failed_stage=8;reason=rc;goto done;
         }
-        printf("C545D_RTSP_CONFLICT_RESOLVED,track=%u,index=%u,packets=%u,selected_upper=%u,span_ns=%llu\n",k,received[k],group.count,(guint)(selected==conflict.hi),(unsigned long long)meta.span);
+        printf("C545D_RTSP_CONFLICT_RESOLVED,track=%u,index=%u,packets=%u,selected_upper=%u,span_ns=%llu\n",k,received[k],packets,(guint)upper,(unsigned long long)meta.span);
         resolved_count[k]++;b=resolved;
         if(audit_ntp(b,&meta)!=RT_OK){failed_stage=27;goto done;}
       }
@@ -618,5 +706,5 @@ done:
 }
 int main(void){
   if(g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||g_strcmp0(g_getenv("RUNNER_OS"),"Windows")||g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted"))return 2;
-  gst_init(NULL,NULL);if(!sr_selftest()||!conflict_selftest())return 3;return run()?0:3;
+  gst_init(NULL,NULL);if(!sr_selftest()||!conflict_selftest()||!conflict_integration_selftest())return 3;return run()?0:3;
 }
