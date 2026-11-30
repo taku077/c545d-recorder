@@ -3,16 +3,15 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `02a0751e60f8110196bb604d48e68ff7e380ba8f`
-- **PR updated at (UTC):** `2026-11-30T16:22:46Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/02a0751e60f8110196bb604d48e68ff7e380ba8f/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `754f17423afb2b455c02d9c664507d77833f9547`
+- **PR updated at (UTC):** `2026-11-30T16:23:13Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/754f17423afb2b455c02d9c664507d77833f9547/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46461202859](https://github.com/taku077/c545d-recorder/actions/runs/46461202859) |
-| C545D native worker startup PTS gap evidence (CI ONLY) | in_progress | [#46461195100](https://github.com/taku077/c545d-recorder/actions/runs/46461195100) |
+| C545D active development handoff auto-refresh | in_progress | [#46461288820](https://github.com/taku077/c545d-recorder/actions/runs/46461288820) |
 
 ## Current development findings from the active PR
 
