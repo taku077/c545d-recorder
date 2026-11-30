@@ -7,12 +7,58 @@
 #include <glib/gstdio.h>
 #define MP4_FRAME_MAX 336u
 typedef struct {
-  guint frames, seen[2], last[2], absent[2], bad, video_reject, audio_reject;
+  guint frames, seen[2], last[2], absent[2], checker_tail[2], bad, video_reject, audio_reject;
   gboolean ended[2];
   guint64 video_peak[2], pair_peak, audio_first, audio_samples, audio_gap;
   guint64 video_pts[MP4_FRAME_MAX];
   gint ids[MP4_FRAME_MAX][2];
 } Mp4Audit;
+/* Pinned compositor 1.28.8 planar I420 background: alternating 8x8
+ * luma tiles 80/160, neutral chroma. Validate 16 separated 16x16 cells
+ * (64 tile means, sampled away from edges), not just ambiguous barcode.
+ * Bounded tolerance for lossy H264, never recognize uniform gray as checker. */
+static gboolean mp4_checker(const guint8 *y,gint stride,guint k){
+  if(!y||stride<2560||k>1)return FALSE;
+  for(guint gy=0;gy<4;gy++)for(guint gx=0;gx<4;gx++){
+    guint x=k*1280+64+gx*320,yy=32+gy*192;
+    guint means[4]={0};
+    for(guint j=0;j<2;j++)for(guint i=0;i<2;i++){
+      guint sum=0;
+      for(guint dy=2;dy<6;dy++)for(guint dx=2;dx<6;dx++)
+        sum+=y[(yy+j*8+dy)*stride+x+i*8+dx];
+      guint v=(sum+8)/16,expected=((i+j)&1)?160u:80u;
+      if(v+24<expected||v>expected+24)return FALSE;
+      means[j*2+i]=v;
+    }
+    if(MIN(means[1],means[2])<MAX(means[0],means[3])+40)return FALSE;
+  }
+  return TRUE;
+}
+static gboolean mp4_tail_allowed(guint seen,guint last,guint prior,guint64 pts,guint64 raw_last){
+  const guint64 period=GST_SECOND/15+1;
+  /* A single endpoint frame only, all source IDs already seen. The
+   * output grid can end within a frame of the actual raw end. */
+  return seen==330&&last==329&&!prior&&pts>raw_last&&
+    pts-raw_last<=2*period;
+}
+static gboolean mp4_checker_selftest(void){
+  guint8 *y=g_try_malloc(2560u*720u);if(!y)return FALSE;
+  for(guint yy=0;yy<720;yy++)for(guint x=0;x<2560;x++)
+    y[yy*2560+x]=(((x/8+yy/8)&1)?160:80);
+  gboolean ok=mp4_checker(y,2560,0)&&mp4_checker(y,2560,1);
+  /* Corrupt one cell on right; left must still qualify. */
+  for(guint yy=32;yy<48;yy++)memset(y+yy*2560+1280+64,112,16);
+  ok=ok&&mp4_checker(y,2560,0)&&!mp4_checker(y,2560,1);
+  memset(y,112,2560u*720u);ok=ok&&!mp4_checker(y,2560,0);
+  memset(y,16,2560u*720u);ok=ok&&!mp4_checker(y,2560,1);
+  g_free(y);
+  ok=ok&&mp4_tail_allowed(330,329,0,22000000000ULL,21933333333ULL)&&
+    !mp4_tail_allowed(329,328,0,22000000000ULL,21933333333ULL)&&
+    !mp4_tail_allowed(330,329,1,22000000000ULL,21933333333ULL)&&
+    !mp4_tail_allowed(330,329,0,21933333333ULL,21933333333ULL)&&
+    !mp4_tail_allowed(330,329,0,22200000000ULL,21933333333ULL);
+  printf("C545D_RTSP_MP4_CHECKER_SELFTEST,pass=%d\n",ok);return ok;
+}
 static gint mp4_id(const guint8 *y,gint stride,guint k){
   guint id=0,zeros=0;
   for(guint bit=0;bit<12;bit++){
@@ -51,6 +97,13 @@ static gboolean mp4_video(GstSample *s,Mp4Audit *a,const Census c[3]){
   const guint8 *y=GST_VIDEO_FRAME_COMP_DATA(&vf,0);gint stride=GST_VIDEO_FRAME_COMP_STRIDE(&vf,0);
   gint ids[2]={-2,-2};
   if(stride>0){ids[0]=mp4_id(y,stride,0);ids[1]=mp4_id(y,stride,1);}
+  gboolean checker[2]={FALSE,FALSE};
+  if(ok&&stride>=2560)for(guint k=0;k<2;k++){
+    if(ids[k]==-2&&ids[1-k]>=0&&mp4_checker(y,stride,k)&&
+       mp4_tail_allowed(a->seen[k],a->last[k],a->checker_tail[k],pts,c[k].pts[329])){
+      checker[k]=TRUE;ids[k]=-1;
+    }
+  }
   if(!ok||ids[0]<-1||ids[1]<-1){
     a->video_reject=!ok?5:6;
     printf("C545D_RTSP_MP4_VIDEO_REJECT,index=%u,reason=%u,pts_ns=%llu,prev_ns=%llu,left_id=%d,right_id=%d,stride=%d,flags=%u\n",
@@ -66,6 +119,11 @@ static gboolean mp4_video(GstSample *s,Mp4Audit *a,const Census c[3]){
   gst_video_frame_unmap(&vf);
   for(guint k=0;k<2;k++){
     if(ids[k]<0){
+      if(checker[k]){
+        a->checker_tail[k]++;
+        printf("C545D_RTSP_MP4_CHECKER_TAIL,track=%u,index=%u,pts_ns=%llu,raw_last_ns=%llu\n",
+          k,a->frames,(unsigned long long)pts,(unsigned long long)c[k].pts[329]);
+      }
       a->absent[k]++;
       if(a->seen[k])a->ended[k]=TRUE;
       if(a->absent[k]>3){a->video_reject=7;return FALSE;}
@@ -112,6 +170,7 @@ static gboolean mp4_audio(GstSample *s,Mp4Audit *a){
 static gboolean mp4_roundtrip(const gchar *path,const Census c[3]){
   gboolean ok=FALSE;GError *err=NULL;GstElement *p=NULL,*file=NULL,*sinks[2]={NULL};
   GstBus *bus=NULL;GstMessage *msg=NULL;Mp4Audit a={0};guint stage=1;
+  if(!mp4_checker_selftest())goto done;
   GStatBuf info;gboolean exists=g_stat(path,&info)==0;
   printf("C545D_RTSP_MP4_FILE,stat_ok=%d,bytes=%llu\n",exists,(unsigned long long)(exists?info.st_size:0));
   if(!exists||info.st_size<=0)goto done;
@@ -186,6 +245,7 @@ done:
     printf("C545D_RTSP_MP4_FRAME,index=%u,pts_ns=%llu,left_id=%d,right_id=%d\n",i,(unsigned long long)a.video_pts[i],a.ids[i][0],a.ids[i][1]);
   printf("C545D_RTSP_MP4_REJECT_SUMMARY,video_reason=%u,audio_reason=%u,audio_first_ns=%llu,audio_gap_ns=%llu\n",
     a.video_reject,a.audio_reject,(unsigned long long)a.audio_first,(unsigned long long)a.audio_gap);
+  printf("C545D_RTSP_MP4_CHECKER_CENSUS,left=%u,right=%u\n",a.checker_tail[0],a.checker_tail[1]);
   printf("C545D_RTSP_MP4_RESULT,complete=%d,stage=%u,frames=%u,left_unique=%u,right_unique=%u,left_absent=%u,right_absent=%u,audio_samples=%llu,production_qualification_implied=0\n",
     ok,stage,a.frames,a.seen[0],a.seen[1],a.absent[0],a.absent[1],(unsigned long long)a.audio_samples);
   for(guint k=0;k<2;k++)if(sinks[k])gst_object_unref(sinks[k]);
