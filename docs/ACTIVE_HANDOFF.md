@@ -3,9 +3,9 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `59a5bf2ac08758005a76edc2383ba04e419bbc85`
-- **PR updated at (UTC):** `2026-11-30T16:15:10Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/59a5bf2ac08758005a76edc2383ba04e419bbc85/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `9ef873edf3b7e0a5edbddc76836ddf0544e142e9`
+- **PR updated at (UTC):** `2026-11-30T16:15:34Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/9ef873edf3b7e0a5edbddc76836ddf0544e142e9/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
