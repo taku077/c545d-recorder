@@ -87,19 +87,40 @@ static gboolean video_verify(GstSample *sample,guint k,guint count,guint *last){
 }
 
 typedef struct {guint count,invalid;guint64 last;} Census;
+typedef struct {guint64 peak,full_polls,wait_peak_ns;guint stalls;gint flow;} QueueAudit;
 static void sink_handoff(GstElement *e,GstBuffer *b,GstPad *pad,gpointer user){
   (void)e;(void)pad;Census *s=user;
   guint64 pts=GST_BUFFER_PTS(b);
   if(!GST_CLOCK_TIME_IS_VALID(pts)||(s->count&&pts<=s->last))s->invalid++;
   s->last=pts;s->count++;
 }
-static gboolean push(GstAppSrc *src,GstBuffer *b,const GstSegment *seg){
+/* Single producer. Caller checks capacity before pulling or releasing a
+ * batch row; this function rechecks it and never exceeds OUT_LIMIT. */
+static gboolean push(GstAppSrc *src,GstBuffer *b,const GstSegment *seg,QueueAudit *a){
   guint64 t=gst_segment_to_running_time(seg,GST_FORMAT_TIME,GST_BUFFER_PTS(b));
-  if(!GST_CLOCK_TIME_IS_VALID(t)||gst_app_src_get_current_level_buffers(src)>=OUT_LIMIT){gst_buffer_unref(b);return FALSE;}
+  guint64 level=gst_app_src_get_current_level_buffers(src);
+  a->peak=MAX(a->peak,level);
+  if(!GST_CLOCK_TIME_IS_VALID(t)||level>=OUT_LIMIT){gst_buffer_unref(b);a->flow=-100;return FALSE;}
   b=gst_buffer_make_writable(b);
+  if(!b){a->flow=-101;return FALSE;}
   GST_BUFFER_PTS(b)=t;
   if(GST_BUFFER_DTS_IS_VALID(b))GST_BUFFER_DTS(b)=t;
-  return gst_app_src_push_buffer(src,b)==GST_FLOW_OK;
+  a->flow=gst_app_src_push_buffer(src,b);
+  a->peak=MAX(a->peak,level+1);
+  return a->flow==GST_FLOW_OK;
+}
+static gboolean room(GstAppSrc *src,QueueAudit *a,guint64 *since,gboolean *timeout){
+  guint64 now=gst_util_get_timestamp(),level=gst_app_src_get_current_level_buffers(src);
+  a->peak=MAX(a->peak,level);*timeout=FALSE;
+  if(level<OUT_LIMIT){
+    if(*since){a->wait_peak_ns=MAX(a->wait_peak_ns,now-*since);*since=0;}
+    return TRUE;
+  }
+  a->full_polls++;
+  if(!*since)*since=now;
+  a->wait_peak_ns=MAX(a->wait_peak_ns,now-*since);
+  if(now-*since>=GST_SECOND){a->stalls++;*timeout=TRUE;}
+  return FALSE;
 }
 static gboolean run(void){
   gboolean ok=FALSE,active=FALSE;GError *err=NULL;
@@ -115,6 +136,8 @@ static gboolean run(void){
   guint received[3]={0},sent[3]={0},valid[3]={0},first_ref[3]={0},peak[3]={0};
   guint inferred=0,reason=0,failed_track=3,failed_stage=0;
   guint64 peak_bytes=0;
+  QueueAudit qa[3]={{0}};guint64 full_since[3]={0};
+  guint cursor[3]={0};gboolean draining=FALSE;
   guint duplicate_rows[3]={0},duplicate_extra[3]={0},max_meta[3]={0};
   in=gst_parse_launch(
     "rtspsrc name=w location=rtsp://127.0.0.1:554/stream1 protocols=tcp latency=750 drop-on-latency=true add-reference-timestamp-meta=true "
@@ -155,6 +178,14 @@ static gboolean run(void){
     if(msg){failed_stage=6;goto done;}
     for(guint k=0;k<3;k++){
       if(!gst_app_sink_is_eos(GST_APP_SINK(sink[k])))all_eos=FALSE;
+      if(active){
+        gboolean timeout=FALSE;
+        if(!room(GST_APP_SRC(src[k]),&qa[k],&full_since[k],&timeout)){
+          if(timeout){failed_stage=23;failed_track=k;goto done;}
+          all_eos=FALSE;continue;
+        }
+      }
+      if(draining){all_eos=FALSE;continue;}
       sample=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),0);
       if(!sample)continue;
       progress=TRUE;failed_track=k;received[k]++;
@@ -196,7 +227,7 @@ static gboolean run(void){
         rc=rt_buffer(&clock,k,1,&output_seg,normalized,&mapped);
         if(rc!=RT_OK){failed_stage=11;reason=rc;goto done;}
         GstBuffer *take=mapped;mapped=NULL;
-        if(!push(GST_APP_SRC(src[k]),take,&output_seg)){failed_stage=12;goto done;}sent[k]++;
+        if(!push(GST_APP_SRC(src[k]),take,&output_seg,&qa[k])){failed_stage=12;goto done;}sent[k]++;
       }
       gst_clear_buffer(&normalized);gst_sample_unref(sample);sample=NULL;
     }
@@ -206,13 +237,7 @@ static gboolean run(void){
       RtResult rc=start_activate(&gate,gst_util_get_timestamp(),TRUE,TRUE,&clock,&batch);
       if(rc==RT_OK){
         inferred=batch.inferred;
-        for(guint k=0;k<3;k++)for(guint j=0;j<batch.n[k];j++){
-          guint64 until=gst_util_get_timestamp()+GST_SECOND;
-          while(gst_app_src_get_current_level_buffers(GST_APP_SRC(src[k]))>=OUT_LIMIT&&gst_util_get_timestamp()<until)g_usleep(1000);
-          GstBuffer *take=batch.buf[k][j];batch.buf[k][j]=NULL;
-          if(!push(GST_APP_SRC(src[k]),take,&output_seg)){failed_stage=13;failed_track=k;goto done;}sent[k]++;
-        }
-        start_batch_clear(&batch);active=TRUE;
+        active=TRUE;draining=TRUE;
         printf("C545D_RTSP_BRIDGE_ACTIVE,inferred=%u,wait_ns=%llu,held_bytes=%llu\n",inferred,(unsigned long long)(gst_util_get_timestamp()-start),(unsigned long long)peak_bytes);
       }else if(rc!=RT_WAIT){
         for(guint k=0;k<3;k++){
@@ -224,10 +249,26 @@ static gboolean run(void){
         failed_stage=14;reason=rc;goto done;
       }
     }
+    if(draining){
+      gboolean pending=FALSE;
+      for(guint k=0;k<3;k++){
+        if(cursor[k]>=batch.n[k])continue;
+        gboolean timeout=FALSE;
+        if(room(GST_APP_SRC(src[k]),&qa[k],&full_since[k],&timeout)){
+          guint j=cursor[k]++;
+          GstBuffer *take=batch.buf[k][j];batch.buf[k][j]=NULL;
+          if(!push(GST_APP_SRC(src[k]),take,&output_seg,&qa[k])){failed_stage=13;failed_track=k;goto done;}
+          sent[k]++;progress=TRUE;
+        }else if(timeout){failed_stage=23;failed_track=k;goto done;}
+        if(cursor[k]<batch.n[k])pending=TRUE;
+      }
+      if(!pending){start_batch_clear(&batch);draining=FALSE;}
+      all_eos=FALSE;
+    }
     if(all_eos&&!progress)break;
     if(!progress)g_usleep(1000);
   }
-  if(!active){failed_stage=15;goto done;}
+  if(!active||draining){failed_stage=15;goto done;}
   for(guint k=0;k<3;k++){
     if(!gst_app_sink_is_eos(GST_APP_SINK(sink[k]))||gst_app_src_end_of_stream(GST_APP_SRC(src[k]))!=GST_FLOW_OK){failed_stage=16;failed_track=k;goto done;}
   }
@@ -249,6 +290,8 @@ done:
     printf("C545D_RTSP_BRIDGE_TRACK,track=%u,received=%u,valid=%u,first_ref=%u,sent=%u,output=%u,invalid=%u,peak_held=%u\n",k,received[k],valid[k],first_ref[k],sent[k],census[k].count,census[k].invalid,peak[k]);
     printf("C545D_RTSP_BRIDGE_META,track=%u,duplicate_rows=%u,extra_copies=%u,max_count=%u\n",k,duplicate_rows[k],duplicate_extra[k],max_meta[k]);
     printf("C545D_RTSP_BRIDGE_PTS,track=%u,interval_peak_ns=%llu,nonincreasing=%u\n",k,(unsigned long long)pts_delta[k],pts_reverse[k]);
+    printf("C545D_RTSP_BRIDGE_QUEUE,track=%u,peak_bound=%llu,full_polls=%llu,wait_peak_ns=%llu,stalls=%u,last_flow=%d\n",k,
+      (unsigned long long)qa[k].peak,(unsigned long long)qa[k].full_polls,(unsigned long long)qa[k].wait_peak_ns,qa[k].stalls,qa[k].flow);
     if(sink[k])gst_object_unref(sink[k]);if(src[k])gst_object_unref(src[k]);if(dst[k])gst_object_unref(dst[k]);
   }
   printf("C545D_RTSP_BRIDGE_RESULT,complete=%d,active=%d,stage=%u,reason=%u,track=%u,peak_held_bytes=%llu,production_qualification_implied=0\n",ok,active,failed_stage,reason,failed_track,(unsigned long long)peak_bytes);
