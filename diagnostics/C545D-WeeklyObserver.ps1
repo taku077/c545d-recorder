@@ -663,7 +663,7 @@ function Get-ReportProcessTrends($rows,[datetime]$begin,[datetime]$end){
  $groups=@($valid | Group-Object -Property pid,start_utc)
  $result=New-Object 'Collections.Generic.List[object]'
  $gapCount=0;$maxGap=0.0;$duplicate=0;$transitions=0
- $prev=$null;$prevTime=$null
+ $prev=$null;$prevTime=$null;$adjacent=@{}
  foreach($row in $ordered){
    $t=ToUtc ([string]$row.utc_time)
    if($null -ne $prev){
@@ -673,6 +673,10 @@ function Get-ReportProcessTrends($rows,[datetime]$begin,[datetime]$end){
      $maxGap=[Math]::Max($maxGap,$dt)
      if($row.status -eq 'OK' -and $prev.status -eq 'OK' -and
         ($row.pid -ne $prev.pid -or $row.start_utc -ne $prev.start_utc)){$transitions++}
+     if($dt -gt 0 -and $dt -le 90 -and $row.status -eq 'OK' -and $prev.status -eq 'OK' -and
+        $row.pid -eq $prev.pid -and $row.start_utc -eq $prev.start_utc){
+       $adjacent[[string]$row.utc_time]=[string]$prev.utc_time
+     }
    }
    $prev=$row;$prevTime=$t
  }
@@ -707,7 +711,8 @@ function Get-ReportProcessTrends($rows,[datetime]$begin,[datetime]$end){
      if($null -ne $previous){
        $dt=($t-(ToUtc ([string]$previous.utc_time))).TotalSeconds
        $dc=[long]$row.cpu_100ns-[long]$previous.cpu_100ns
-       if($dt -gt 0 -and $dt -le 90){
+       if($dt -gt 0 -and $dt -le 90 -and $adjacent.ContainsKey([string]$row.utc_time) -and
+          $adjacent[[string]$row.utc_time] -ceq [string]$previous.utc_time){
          if($dc -ge 0){$cpuTicks+=$dc;$cpuSeconds+=$dt;$cpuIntervals++}else{$badCpu++}
          $dh=[long]$row.handle_count-[long]$previous.handle_count
          if($dh -gt 100){
@@ -1036,7 +1041,10 @@ function Test-Observer {
       $a.process_trends[0].cpu_one_core_percent -ne 100 -or
       $a.process_trends[0].after_warmup_slopes.handles_per_hour -ne 12000 -or
       $a.process_trends[1].cpu_intervals -ne 0 -or $null -ne $a.process_trends[1].cpu_one_core_percent){throw 'SELFTEST_PROCESS_TREND'}
-   Write-Output 'C545D_OBSERVER_TREND_SELFTEST_PASS,identity=2,handle_jumps=3,cpu_gap_policy=1,warmup=1,legacy_schema=1'
+   $gap=[pscustomobject]@{utc_time=(UtcText $now.AddMinutes(20).AddSeconds(30));status='NOT_RUNNING';pid='';start_utc=''}
+   $b=Get-ReportProcessTrends @($fixture+$gap) $now $now.AddHours(1)
+   if($b.process_trends[0].cpu_intervals -ne 2 -or $b.process_trends[0].handle_jumps_gt100 -ne 2){throw 'SELFTEST_PROCESS_GAP_BRIDGED'}
+   Write-Output 'C545D_OBSERVER_TREND_SELFTEST_PASS,identity=2,handle_jumps=3,cpu_gap_policy=1,warmup=1,legacy_schema=1,invalid_gap_rejected=1'
    $row=Get-ObserverRow
    Assert-ObserverRow $row
    Save-ObserverRow $row $root

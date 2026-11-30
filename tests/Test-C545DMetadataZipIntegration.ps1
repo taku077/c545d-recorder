@@ -61,7 +61,7 @@ try{
     $oldManifest=Get-Content (Join-Path $old 'manifest.json') -Raw | ConvertFrom-Json
     $m=Get-Content (Join-Path $new 'manifest.json') -Raw | ConvertFrom-Json
     Assert-Eq $oldManifest.diagnostics_version '0.3.0' 'BASELINE_VERSION'
-    Assert-Eq $m.diagnostics_version '0.4.0' 'CANDIDATE_VERSION'
+    Assert-Eq $m.diagnostics_version '0.4.1' 'CANDIDATE_VERSION'
     Assert-Eq $m.schema_version $oldManifest.schema_version 'SCHEMA_COMPATIBILITY'
     Assert-Eq @(Get-ChildItem $old -File).Count 5 'OLD_FILES'
     Assert-Eq @(Get-ChildItem $new -File).Count 7 'NEW_FILES'

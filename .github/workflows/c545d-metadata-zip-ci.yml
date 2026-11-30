@@ -19,7 +19,7 @@ jobs:
     timeout-minutes: 6
     steps:
       - uses: actions/checkout@v4
-      - name: Compare v0.3 and additive v0.4 report on Windows PowerShell 5.1
+      - name: Compare v0.3 and additive v0.4.1 report on Windows PowerShell 5.1
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
