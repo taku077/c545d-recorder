@@ -60,9 +60,48 @@ def analyze(log):
         print(f"C545D_TRACER_TREND,type={typ},g2={vals[0]},g3={vals[1]},g4={vals[2]},g5={vals[3]},delta={vals[-1]-vals[0]}")
     print("C545D_TRACER_RESULT,complete=1,snapshots=12,leak_free_qualified=0")
 
+def diagnostic(log):
+    current = None
+    rows = Counter()
+    totals = []
+    malformed = 0
+    snapshots = 0
+    for line in log.splitlines():
+        m=MARK.fullmatch(line.strip())
+        if m:
+            op,g,phase=m.groups()
+            if op=="BEGIN":
+                current=(g,phase)
+                rows=Counter()
+                totals=[]
+                malformed=0
+            elif current==(g,phase):
+                snapshots+=1
+                print(f"C545D_TRACER_DIAGNOSTIC,generation={g},phase={phase},parsed={sum(rows.values())},reported={totals[0] if len(totals)==1 else -1},total_rows={len(totals)},malformed={malformed}")
+                for typ,n in sorted(rows.items())[:128]:
+                    print(f"C545D_TRACER_DIAGNOSTIC_TYPE,generation={g},phase={phase},type={typ},count={n}")
+                current=None
+            continue
+        if current is None:
+            continue
+        m=ROW.search(line)
+        if m:
+            rows[m[1]]+=1
+        elif "object-alive," in line:
+            malformed+=1
+        m=TOTAL.search(line)
+        if m:
+            totals.append(int(m[1]))
+        elif EMPTY in line:
+            totals.append(0)
+    print(f"C545D_TRACER_DIAGNOSTIC_SUMMARY,snapshots={snapshots},unfinished={int(current is not None)},bytes={len(log.encode('utf-8'))},qualification_implied=0")
+
 if __name__=="__main__":
     try:
-        analyze(Path(sys.argv[1]).read_text(encoding="utf-8-sig",errors="strict"))
+        if "--diagnostic" in sys.argv[2:]:
+            diagnostic(Path(sys.argv[1]).read_text(encoding="utf-8-sig",errors="replace"))
+        else:
+            analyze(Path(sys.argv[1]).read_text(encoding="utf-8-sig",errors="strict"))
     except (ValueError,OSError,IndexError) as e:
         print("C545D_TRACER_ERROR,"+str(e))
         sys.exit(3)

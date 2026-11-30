@@ -86,8 +86,8 @@ jobs:
               $server=Start-Process -FilePath $serverExe -ArgumentList 'server' -PassThru -RedirectStandardOutput $serverLog -RedirectStandardError "$log.err.$g"
               if(!(Await-Line $server $serverLog 'C545D_FINITE_RTSP_SERVER,ready=1,loopback_only=1' 60)){throw "Server not ready: $g"}
               if($g -eq 1){
-                $env:GST_TRACERS='leaks(stack-traces-flags=none,check-refs=false,log-leaks-on-deinit=false)'
-                $env:GST_DEBUG='GST_TRACER:7'
+                $env:GST_TRACERS='leaks(stack-traces-flags=disabled,check-refs=false,log-leaks-on-deinit=false)'
+                $env:GST_DEBUG='GST_TRACER:7,leaks:7'
                 $env:GST_DEBUG_NO_COLOR='1'
                 $env:C545D_CI_RECONNECT_TRACER='1'
                 try{
@@ -134,6 +134,11 @@ jobs:
               if($proc){if(!$proc.HasExited){$proc.Kill();[void]$proc.WaitForExit(5000)};$proc.Dispose()}
             }
             if(Test-Path -LiteralPath $receiverLog){Get-Content -LiteralPath $receiverLog -Tail 30}
+            # Always preserve numeric/type-only evidence even if media startup
+            # or strict tracer parsing failed. Never print raw stderr.
+            if(Test-Path -LiteralPath ($log+'.receiver.err')){
+              & python tests/check_c545d_reconnect_tracer_ci.py ($log+'.receiver.err') --diagnostic
+            }
             Remove-Item Env:C545D_CI_RECONNECT_READY,Env:C545D_CI_RECONNECT_PARTIAL,Env:C545D_CI_RECONNECT_REPEAT,Env:C545D_CI_TRUTH_FLUSH_PATH,Env:C545D_CI_RTSP_MP4 -ErrorAction SilentlyContinue
             foreach($suffix in @('.ready','.flush','.receiver','.receiver.err','.epoch6','.inspect','.inspect.err')){
               Remove-Item -LiteralPath ($log+$suffix) -Force -ErrorAction SilentlyContinue
