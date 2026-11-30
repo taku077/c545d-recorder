@@ -4,6 +4,14 @@ As of 2026-11-24 JST. Current active PR [#62](https://github.com/taku077/c545d-r
 
 
 
+## Diagnostic release-scope decision — 2026-11-30 JST
+
+User accepted releasing at an appropriate point rather than adding indefinite pre-release diagnostic tests. Standalone observer v0.4.2 **technical CI qualification complete for the limited existing scope**: cooperative stop, extracted ZIP start/export/stop, prior history/cadence, bounded contention, privacy/storage, metadata regressions, integrated EXE build. Existing Key detailed collection remains disabled, actual Win10 transition unverified, no new host test requested. Do not wait for Key collection or tiny receiver residual attribution.
+
+- Exact [standalone RC artifact 15387187001](https://github.com/taku077/c545d-recorder/actions/runs/46435549078/artifacts/15387187001), source c8d53650, 7 files, inner SHA256 80F4E04491E0A44E0982F90004F0A708DB4EA41CABCA5522B254BBA21F585283, outer SHA256 5d98174b140af3ecb4b56ed540fab8d395d71d4dd91382c6187ae1d4d6adf136, expires Dec7 14:08:17Z. CI-only artifact, no GitHub Release yet. Preserve exact source/inner hash, distinct observer and recorder identities. [Migration candidate](C545D_OBSERVER_ONLY_MIGRATION_CANDIDATE.md); old observer cannot accept cooperative stop, defer transition if identity/active export uncertain.
+- [Actual stop contention PASS](https://github.com/taku077/c545d-recorder/actions/runs/46437112869): timeout 30537ms, two valid scheduled reports and clean exits, prior ZIPs preserved. Controlled wait, not actual storage stall. [Integrated EXE PASS](https://github.com/taku077/c545d-recorder/actions/runs/46434559522) is not repaired recorder integration.
+- No extra diagnostic regression unless a material change/failure occurs. Direct GitHub connector has no release creation action in current tool set; do not claim publication. Actual install not authorized. Separate recorder work remains HOLD: exact same-build GIO inputs, sync and reconnect integration, media/EOS and rollback. 
+
 ## Release decision update — 2026-11-30 JST (supersedes older status; HOLD)
 
 User requests both tools advanced and asks about release today. **Do not promise publication or installation by date.** Follow agreed rolling-release policy: a tiny unclassified residual is not automatically an absolute release blocker, but core integration and safety gates remain mandatory; never weaken them to meet a calendar deadline.
