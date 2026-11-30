@@ -2,7 +2,9 @@
 No raw pointers, object descriptions or media printed in the summary.
 Counts are observations, not a claim all remaining objects are leaked.
 """
+import io
 import re
+from contextlib import redirect_stdout
 import sys
 from collections import Counter
 from pathlib import Path
@@ -21,6 +23,7 @@ def analyze(log):
     current = None
     counts = Counter()
     totals = []
+    empty_notices = 0
     for line in log.splitlines():
         m = MARK.fullmatch(line.strip())
         if m:
@@ -31,9 +34,13 @@ def analyze(log):
                 current=key
                 counts=Counter()
                 totals=[]
+                empty_notices=0
             else:
                 need(current==key, "snapshot end mismatch")
+                # In 1.28.8, process_leaks emits BOTH the empty notice
+                # and the numeric total when no objects remain.
                 need(len(totals)==1 and totals[0]==sum(counts.values()), "tracer reported count mismatch")
+                need(empty_notices==int(totals[0]==0), "empty notice mismatch")
                 snapshots[key]=counts
                 current=None
             continue
@@ -48,7 +55,7 @@ def analyze(log):
         if m:
             totals.append(int(m[1]))
         elif EMPTY in line:
-            totals.append(0)
+            empty_notices+=1
     need(current is None and set(snapshots)=={(g,p) for g in range(1,7) for p in ("before","settle_2s")}, "snapshot coverage")
     for (g,p),c in sorted(snapshots.items()):
         print(f"C545D_TRACER_CENSUS,generation={g},phase={p},total={sum(c.values())},types={len(c)}")
@@ -65,6 +72,7 @@ def diagnostic(log):
     rows = Counter()
     totals = []
     malformed = 0
+    empty_notices = 0
     snapshots = 0
     for line in log.splitlines():
         m=MARK.fullmatch(line.strip())
@@ -75,9 +83,10 @@ def diagnostic(log):
                 rows=Counter()
                 totals=[]
                 malformed=0
+                empty_notices=0
             elif current==(g,phase):
                 snapshots+=1
-                print(f"C545D_TRACER_DIAGNOSTIC,generation={g},phase={phase},parsed={sum(rows.values())},reported={totals[0] if len(totals)==1 else -1},total_rows={len(totals)},malformed={malformed}")
+                print(f"C545D_TRACER_DIAGNOSTIC,generation={g},phase={phase},parsed={sum(rows.values())},reported={totals[0] if len(totals)==1 else -1},total_rows={len(totals)},empty_notices={empty_notices},malformed={malformed}")
                 for typ,n in sorted(rows.items())[:128]:
                     print(f"C545D_TRACER_DIAGNOSTIC_TYPE,generation={g},phase={phase},type={typ},count={n}")
                 current=None
@@ -93,15 +102,48 @@ def diagnostic(log):
         if m:
             totals.append(int(m[1]))
         elif EMPTY in line:
-            totals.append(0)
+            empty_notices+=1
     print(f"C545D_TRACER_DIAGNOSTIC_SUMMARY,snapshots={snapshots},unfinished={int(current is not None)},bytes={len(log.encode('utf-8'))},qualification_implied=0")
+
+def selftest():
+    # Source-derived synthetic records: zero snapshot includes BOTH lines.
+    chunks=[]
+    for g in range(1,7):
+        for phase in ("before","settle_2s"):
+            body=(EMPTY+"\nlisted 0 alive objects") if phase=="before" else (
+                "object-alive, type-name=(string)GstBuffer, ref-count=(uint)1;\nlisted 1 alive objects")
+            chunks.append(f"C545D_TRACER_BEGIN,generation={g},phase={phase}\n{body}\nC545D_TRACER_END,generation={g},phase={phase}")
+    good="\n".join(chunks)
+    with redirect_stdout(io.StringIO()):
+        analyze(good)
+        diagnostic(good)
+    bad=[
+        good.replace("listed 0 alive objects\n","",1),
+        good.replace("listed 0 alive objects","listed 0 alive objects\nlisted 0 alive objects",1),
+        good.replace(EMPTY,EMPTY+"\n"+EMPTY,1),
+        good.replace(EMPTY,"",1),
+        good.replace("listed 1 alive objects","listed 2 alive objects",1),
+        good.replace("type-name=(string)GstBuffer","type-name=(string)bad type",1),
+        good.replace("listed 1 alive objects",EMPTY+"\nlisted 1 alive objects",1),
+        "\n".join(chunks[:-1]),
+    ]
+    for i,fixture in enumerate(bad):
+        with redirect_stdout(io.StringIO()):
+            try:
+                analyze(fixture)
+            except ValueError:
+                continue
+        raise ValueError("negative tracer fixture accepted "+str(i))
+    print(f"C545D_TRACER_SELFTEST,complete=1,positive=1,rejected={len(bad)}")
 
 if __name__=="__main__":
     try:
         if "--diagnostic" in sys.argv[2:]:
             diagnostic(Path(sys.argv[1]).read_text(encoding="utf-8-sig",errors="replace"))
         else:
-            analyze(Path(sys.argv[1]).read_text(encoding="utf-8-sig",errors="strict"))
+            selftest()
+            if "--selftest" not in sys.argv[1:]:
+                analyze(Path(sys.argv[1]).read_text(encoding="utf-8-sig",errors="strict"))
     except (ValueError,OSError,IndexError) as e:
         print("C545D_TRACER_ERROR,"+str(e))
         sys.exit(3)
