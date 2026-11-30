@@ -34,6 +34,53 @@ function ToUtc([string]$t){
  [datetime]::ParseExact($t,'o',$culture,
    [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()
 }
+# Prospective sparse Key census contract. Deliberately not wired to the
+# live collector until the native helper and its packaging are qualified.
+# Use elapsed monotonic milliseconds; no burst catch-up after suspension.
+function New-KeyCensusSchedule {
+ [pscustomobject]@{next_ms=0L;last_ms=-1L;interval_ms=300000L}
+}
+function Test-KeyCensusDue($schedule,[long]$elapsedMs,$row,[bool]$enabled){
+ if(-not $enabled){return $false}
+ if($elapsedMs -lt 0 -or $elapsedMs -lt $schedule.last_ms -or
+    $elapsedMs -gt ([long]::MaxValue-$schedule.interval_ms)){throw 'KEY_CENSUS_CLOCK_INVALID'}
+ $schedule.last_ms=$elapsedMs
+ if($elapsedMs -lt $schedule.next_ms){return $false}
+ # Consume the opportunity even if recorder is absent/ambiguous: no retries
+ # on every one-minute sample and no catch-up of missed opportunities.
+ $schedule.next_ms=$elapsedMs+$schedule.interval_ms
+ return ($null -ne $row -and $row.status -ceq 'OK')
+}
+function Convert-KeyCensusWire([byte[]]$bytes,[int]$exitCode,$row){
+ # Only numeric, fixed-width little-endian v1 result; do not export raw bytes.
+ $invalid=[pscustomobject]@{status='invalid_result';total=$null;keys=$null;attempts=$null;elapsed_us=$null}
+ if($null -eq $row -or $row.status -cne 'OK' -or $null -eq $bytes -or $bytes.Length -ne 40){return $invalid}
+ try{
+   $pidExpected=[uint32]$row.pid
+   $start=[uint64](ToUtc ([string]$row.start_utc)).ToFileTimeUtc()
+   $wireStart=[BitConverter]::ToUInt64($bytes,8)
+   $status=[BitConverter]::ToUInt32($bytes,16)
+   $total=[BitConverter]::ToUInt32($bytes,20)
+   $keys=[BitConverter]::ToUInt32($bytes,24)
+   $attempts=[BitConverter]::ToUInt32($bytes,28)
+   $us=[BitConverter]::ToUInt64($bytes,32)
+   if([BitConverter]::ToUInt32($bytes,0) -ne 1 -or
+      [BitConverter]::ToUInt32($bytes,4) -ne $pidExpected -or $wireStart -ne $start -or
+      $attempts -lt 1 -or $attempts -gt 4){return $invalid}
+   if($status -eq 1 -and $exitCode -eq 0 -and $total -gt 0 -and $keys -le $total){
+     return [pscustomobject]@{status='ok';total=$total;keys=$keys;attempts=$attempts;elapsed_us=$us}
+   }
+   if($status -eq 0 -and $exitCode -eq 4 -and $total -eq 0 -and $keys -eq 0){
+     return [pscustomobject]@{status='unavailable';total=$null;keys=$null;attempts=$attempts;elapsed_us=$us}
+   }
+ }catch{}
+ return $invalid
+}
+function Get-DisabledKeyCensusSummary {
+ [ordered]@{status='not_collected';scheduled_opportunities=$null;successful=$null;
+   unavailable=$null;coverage_percent=$null;candidate_interval_seconds=300;
+   live_helper_integrated=$false;zero_keys_inferred=$false}
+}
 function Get-ObserverRow {
  $now=[datetime]::UtcNow
  $p=$null;$status='NOT_RUNNING'
@@ -875,6 +922,7 @@ function New-SafeBundleCore([string]$root,[datetime]$begin,[datetime]$end,[strin
      precise_recorder_event_timestamps='not_collected'
      rtsp_reconnects='not_collected'
      gstreamer_heap_attribution='not_collected'
+     key_handle_census=(Get-DisabledKeyCensusSummary)
      heavy_etw='disabled';automatic_upload=$false
    }
    $summary=[ordered]@{
@@ -883,6 +931,7 @@ function New-SafeBundleCore([string]$root,[datetime]$begin,[datetime]$end,[strin
      not_running=@($samples|Where-Object status -eq 'NOT_RUNNING').Count
      ambiguous_gstreamer_process=@($samples|Where-Object status -eq 'MULTIPLE_PROCESSES').Count
      memory_leak_proven=$false
+     key_handle_census=(Get-DisabledKeyCensusSummary)
      closed_mp4_rename_events=$media.renamed
      rename_deferred_events=$media.deferred
      watcher_lost_event_count=$media.watcher_losses
@@ -1069,6 +1118,39 @@ function Test-Observer {
        private_bytes=[string](1000+$i*100);working_set_bytes='1000';handle_count=[string](100+$i*200);
        thread_count='4';cpu_100ns=[string]($i*600000000L)}
    }
+   # Test the prospective schedule independently of real processes.
+   $plan=New-KeyCensusSchedule
+   $active=$fixture[0];$inactive=[pscustomobject]@{status='NOT_RUNNING'}
+   if((Test-KeyCensusDue $plan 0 $active $false) -or $plan.next_ms -ne 0){throw 'KEY_DISABLED_SIDE_EFFECT'}
+   if(-not (Test-KeyCensusDue $plan 0 $active $true)){throw 'KEY_INITIAL_DUE'}
+   if((Test-KeyCensusDue $plan 299999 $active $true)){throw 'KEY_TOO_EARLY'}
+   if((Test-KeyCensusDue $plan 300000 $inactive $true)){throw 'KEY_ABSENT'}
+   if((Test-KeyCensusDue $plan 300001 $active $true)){throw 'KEY_ABSENT_RETRY'}
+   if(-not (Test-KeyCensusDue $plan 3600000 $active $true) -or
+      (Test-KeyCensusDue $plan 3600000 $active $true) -or $plan.next_ms -ne 3900000){throw 'KEY_NO_CATCHUP'}
+   $denied=$false
+   try{[void](Test-KeyCensusDue $plan 1 $active $true)}catch{$denied=$_.Exception.Message -eq 'KEY_CENSUS_CLOCK_INVALID'}
+   if(-not $denied){throw 'KEY_REVERSED_CLOCK'}
+   $wire=New-Object 'byte[]' 40
+   $ft=[uint64](ToUtc ([string]$active.start_utc)).ToFileTimeUtc()
+   [Array]::Copy([BitConverter]::GetBytes([uint32]1),0,$wire,0,4)
+   [Array]::Copy([BitConverter]::GetBytes([uint32]$active.pid),0,$wire,4,4)
+   [Array]::Copy([BitConverter]::GetBytes($ft),0,$wire,8,8)
+   [Array]::Copy([BitConverter]::GetBytes([uint32]1),0,$wire,16,4)
+   [Array]::Copy([BitConverter]::GetBytes([uint32]65613),0,$wire,20,4)
+   [Array]::Copy([BitConverter]::GetBytes([uint32]65538),0,$wire,24,4)
+   [Array]::Copy([BitConverter]::GetBytes([uint32]2),0,$wire,28,4)
+   [Array]::Copy([BitConverter]::GetBytes([uint64]5000),0,$wire,32,8)
+   $result=Convert-KeyCensusWire $wire 0 $active
+   if($result.status -ne 'ok' -or $result.keys -ne 65538){throw 'KEY_WIRE_POSITIVE'}
+   if((Convert-KeyCensusWire $wire 4 $active).status -ne 'invalid_result' -or
+      (Convert-KeyCensusWire $wire 0 $fixture[4]).status -ne 'invalid_result' -or
+      (Convert-KeyCensusWire ([byte[]]$wire[0..38]) 0 $active).status -ne 'invalid_result'){throw 'KEY_WIRE_NEGATIVE'}
+   [Array]::Clear($wire,16,12)
+   $result=Convert-KeyCensusWire $wire 4 $active
+   if($result.status -ne 'unavailable' -or $null -ne $result.total -or $null -ne $result.keys){throw 'KEY_WIRE_MISSING_NOT_ZERO'}
+   if((Get-DisabledKeyCensusSummary).status -ne 'not_collected'){throw 'KEY_DEFAULT_OFF'}
+   Write-Output 'C545D_KEY_OBSERVER_CONTRACT_PASS,sparse=1,no_catchup=1,identity=1,missing_not_zero=1,live_helper_integrated=0'
    $a=Get-ReportProcessTrends $fixture $now $now.AddHours(1)
    if($a.process_identity_count -ne 2 -or $a.adjacent_identity_changes -ne 1 -or
       $a.process_trends[0].handle_jumps_gt100 -ne 3 -or
