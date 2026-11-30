@@ -549,7 +549,7 @@ static gboolean split_files(const gchar *dir,SplitAudit *a){
   return ok;
 }
 static gboolean run(const gchar *mp4_path,gboolean split_mode,guint64 generation,gboolean expect_fault){
-  gboolean armed=FALSE;
+  gboolean armed=FALSE,partial_ok=FALSE;
   gboolean ok=FALSE,active=FALSE;GError *err=NULL;
   GstElement *in=NULL,*out=NULL,*sink[3]={NULL},*src[3]={NULL},*dst[3]={NULL};
   GstBus *ib=NULL,*ob=NULL;GstMessage *msg=NULL;
@@ -806,11 +806,30 @@ static gboolean run(const gchar *mp4_path,gboolean split_mode,guint64 generation
     /* EOS above is mandatory before closing and decoding the completed file. */
     gst_element_set_state(out,GST_STATE_NULL);
     if(split_mode&&!split_files(mp4_path,&split_audit)){failed_stage=31;goto done;}
-    if(!mp4_roundtrip(mp4_path,census,split_mode)){failed_stage=28;goto done;}
+    if(!mp4_roundtrip(mp4_path,census,split_mode,FALSE)){failed_stage=28;goto done;}
     if(split_mode&&!mp4_standalone(mp4_path,census,split_audit.opens,split_audit.opened,split_audit.closed)){failed_stage=32;goto done;}
   }
   ok=TRUE;
 done:
+  /* On an armed input error, stop accepting input, but do not set the
+   * independent output pipeline NULL before its queued buffers and mux EOS.
+   * Only already submitted data is promised; no concealment of network loss. */
+  if(expect_fault&&mp4_path&&armed&&active&&!draining&&failed_stage==5){
+    gboolean valid=TRUE,eos=FALSE;
+    if(gst_element_set_state(in,GST_STATE_NULL)==GST_STATE_CHANGE_FAILURE)valid=FALSE;
+    if(msg){gst_message_unref(msg);msg=NULL;}
+    for(guint k=0;k<3;k++){
+      if(sent[k]!=received[k]||sent[k]<12||gst_app_src_end_of_stream(GST_APP_SRC(src[k]))!=GST_FLOW_OK)valid=FALSE;
+    }
+    msg=gst_bus_timed_pop_filtered(ob,10*GST_SECOND,GST_MESSAGE_EOS|GST_MESSAGE_ERROR);
+    eos=msg&&GST_MESSAGE_TYPE(msg)==GST_MESSAGE_EOS;
+    if(!eos)valid=FALSE;
+    for(guint k=0;k<3;k++)if(census[k].count!=sent[k]||census[k].invalid)valid=FALSE;
+    printf("C545D_RECONNECT_PARTIAL_EOS,complete=%d,eos=%d,left_sent=%u,right_sent=%u,audio_sent=%u,left_mux_input=%u,right_mux_input=%u,audio_mux_input=%u\n",
+      valid,eos,sent[0],sent[1],sent[2],census[0].count,census[1].count,census[2].count);
+    if(gst_element_set_state(out,GST_STATE_NULL)==GST_STATE_CHANGE_FAILURE)valid=FALSE;
+    if(valid)partial_ok=mp4_roundtrip(mp4_path,census,FALSE,TRUE);
+  }
   if(sample)gst_sample_unref(sample);gst_clear_buffer(&mapped);gst_clear_buffer(&normalized);gst_clear_buffer(&resolved);start_batch_clear(&batch);start_clear(&gate);
   if(in)gst_element_set_state(in,GST_STATE_NULL);
   if(out)gst_element_set_state(out,GST_STATE_NULL);
@@ -844,7 +863,7 @@ done:
   if(expect_fault){
     gboolean detected=armed&&!ok&&(failed_stage==5||failed_stage==18)&&
       sent[0]>=12&&sent[1]>=12&&sent[2]>=12&&
-      received[0]<330&&received[1]<330&&received[2]<550;
+      received[0]<330&&received[1]<330&&received[2]<550&&(!mp4_path||partial_ok);
     printf("C545D_RECONNECT_FAULT_RESULT,complete=%d,stage=%u,armed=%d,left=%u,right=%u,audio=%u\n",
       detected,failed_stage,armed,received[0],received[1],received[2]);fflush(stdout);
     return detected;
@@ -857,7 +876,18 @@ int main(void){
   const gchar *reconnect=g_getenv("C545D_CI_RECONNECT_READY");
   guint64 generation=1;
   if(reconnect){
-    if(g_file_test(reconnect,G_FILE_TEST_EXISTS)||!run(NULL,FALSE,1,TRUE))return 3;
+    if(g_file_test(reconnect,G_FILE_TEST_EXISTS))return 3;
+    gboolean first_ok=FALSE;
+    if(!g_strcmp0(g_getenv("C545D_CI_RECONNECT_PARTIAL"),"1")){
+      GError *first_err=NULL;gchar *first_dir=g_dir_make_tmp("c545d-rtsp-interrupted-XXXXXX",&first_err);
+      if(!first_dir){if(first_err)g_error_free(first_err);return 3;}
+      gchar *first_path=g_build_filename(first_dir,"interrupted.mp4",NULL);
+      first_ok=run(first_path,FALSE,1,TRUE);
+      if(g_file_test(first_path,G_FILE_TEST_EXISTS)&&g_remove(first_path)!=0)first_ok=FALSE;
+      if(g_rmdir(first_dir)!=0)first_ok=FALSE;
+      g_free(first_path);g_free(first_dir);
+    }else first_ok=run(NULL,FALSE,1,TRUE);
+    if(!first_ok)return 3;
     puts("C545D_RECONNECT_FIRST_CLEANUP,complete=1");fflush(stdout);
     guint64 begin=gst_util_get_timestamp();
     while(!g_file_test(reconnect,G_FILE_TEST_IS_REGULAR)&&gst_util_get_timestamp()-begin<90*GST_SECOND)g_usleep(100000);

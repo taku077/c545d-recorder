@@ -65,6 +65,7 @@ jobs:
           $receiverLog=$log+'.receiver'
           $secondLog=$log+'.second'
           $env:C545D_CI_RECONNECT_READY=$ready
+          $env:C545D_CI_RECONNECT_PARTIAL='1'
           $env:C545D_CI_TRUTH_FLUSH_PATH=$flush
           $env:C545D_CI_RTSP_MP4='1'
           function Await-Line($proc,[string]$path,[string]$needle,[int]$seconds){
@@ -103,6 +104,8 @@ jobs:
             $boundary='C545D_RECONNECT_SECOND_BEGIN,generation=2'
             $parts=$all.Split([string[]]@($boundary),[StringSplitOptions]::None)
             if($parts.Count -ne 2 -or !$parts[0].Contains('C545D_RECONNECT_FAULT_RESULT,complete=1') -or
+               !$parts[0].Contains('C545D_RECONNECT_PARTIAL_EOS,complete=1,eos=1') -or
+               !$parts[0].Contains('C545D_RECONNECT_PARTIAL_DECODE,complete=1') -or
                !$parts[1].Contains('C545D_RECONNECT_STALE_REJECT,generation=2,old_generation_rejected=1')){throw 'Epoch evidence incomplete'}
             $epochLog=$log+'.epoch2'
             [IO.File]::WriteAllText($epochLog,$parts[1])
@@ -112,13 +115,13 @@ jobs:
             if($LASTEXITCODE -ne 0){throw 'Second epoch source truth failed'}
             & python tests/check_c545d_mp4_content_ci.py $secondLog $epochLog
             if($LASTEXITCODE -ne 0){throw 'Second epoch content truth failed'}
-            Write-Output 'C545D_RECONNECT_RESULT,complete=1,abrupt_tcp=1,same_receiver=1,new_epoch=2,stale_rejected=1,production_qualification_implied=0'
+            Write-Output 'C545D_RECONNECT_RESULT,complete=1,abrupt_tcp=1,same_receiver=1,new_epoch=2,stale_rejected=1,partial_mp4=1,production_qualification_implied=0'
           }finally{
             foreach($proc in @($receiver,$server,$inspect)){
               if($proc){if(!$proc.HasExited){$proc.Kill();[void]$proc.WaitForExit(5000)};$proc.Dispose()}
             }
             if(Test-Path -LiteralPath $receiverLog){Get-Content -LiteralPath $receiverLog -Tail 20}
-            Remove-Item Env:C545D_CI_RECONNECT_READY,Env:C545D_CI_TRUTH_FLUSH_PATH,Env:C545D_CI_RTSP_MP4 -ErrorAction SilentlyContinue
+            Remove-Item Env:C545D_CI_RECONNECT_READY,Env:C545D_CI_RECONNECT_PARTIAL,Env:C545D_CI_TRUTH_FLUSH_PATH,Env:C545D_CI_RTSP_MP4 -ErrorAction SilentlyContinue
             foreach($suffix in @('.ready','.flush','.receiver','.receiver.err','.firstserver','.firsterr','.second','.seconderr','.epoch2','.inspect','.inspect.err')){
               Remove-Item -LiteralPath ($log+$suffix) -Force -ErrorAction SilentlyContinue
             }

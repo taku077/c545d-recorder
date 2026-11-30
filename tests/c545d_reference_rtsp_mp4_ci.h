@@ -110,8 +110,11 @@ static gboolean mp4_video(GstSample *s,Mp4Audit *a,const Census c[3],guint64 ori
   if(stride>0){ids[0]=mp4_id(y,stride,0);ids[1]=mp4_id(y,stride,1);}
   gboolean checker[2]={FALSE,FALSE};
   if(ok&&stride>=2560)for(guint k=0;k<2;k++){
-    if(ids[k]==-2&&ids[1-k]>=0&&mp4_checker(y,stride,k)&&
-       mp4_tail_allowed(a->seen[k],a->last[k],a->checker_tail[k],pts,c[k].pts[329])){
+    guint n=c[k].count;
+    gboolean tail=n==330?mp4_tail_allowed(a->seen[k],a->last[k],a->checker_tail[k],pts,c[k].pts[329]):
+      n>0&&n<330&&a->seen[k]==n&&a->last[k]==n-1&&!a->checker_tail[k]&&
+      pts>c[k].pts[n-1]&&pts-c[k].pts[n-1]<=2*(GST_SECOND/15+1);
+    if(ids[k]==-2&&ids[1-k]>=0&&mp4_checker(y,stride,k)&&tail){
       checker[k]=TRUE;ids[k]=-1;
     }
   }
@@ -148,7 +151,7 @@ static gboolean mp4_video(GstSample *s,Mp4Audit *a,const Census c[3],guint64 ori
       if(checker[k]){
         a->checker_tail[k]++;
         printf("C545D_RTSP_MP4_CHECKER_TAIL,track=%u,index=%u,pts_ns=%llu,raw_last_ns=%llu\n",
-          k,a->frames,(unsigned long long)pts,(unsigned long long)c[k].pts[329]);
+          k,a->frames,(unsigned long long)pts,(unsigned long long)c[k].pts[c[k].count-1]);
       }
       a->absent[k]++;
       if(a->seen[k])a->ended[k]=TRUE;
@@ -156,7 +159,7 @@ static gboolean mp4_video(GstSample *s,Mp4Audit *a,const Census c[3],guint64 ori
       continue;
     }
     guint id=(guint)ids[k];
-    if(a->ended[k]||(!a->seen[k]&&id!=0)||(a->seen[k]&&(id<a->last[k]||id>a->last[k]+1))){
+    if(id>=c[k].count||a->ended[k]||(!a->seen[k]&&id!=0)||(a->seen[k]&&(id<a->last[k]||id>a->last[k]+1))){
       a->video_reject=8;
       printf("C545D_RTSP_MP4_ID_REJECT,track=%u,index=%u,id=%u,last=%u,seen=%u,ended=%d\n",k,a->frames,id,a->last[k],a->seen[k],a->ended[k]);return FALSE;
     }
@@ -299,7 +302,7 @@ static void mp4_aac_report(const gchar *mode,guint index,const Mp4AacTrace *t,co
     (unsigned long long)a->audio_last_samples,(unsigned long long)a->audio_last_duration,
     (unsigned long long)a->audio_last_seg_start,(unsigned long long)a->audio_last_seg_stop);
 }
-static gboolean mp4_roundtrip(const gchar *path,const Census c[3],gboolean split_mode){
+static gboolean mp4_roundtrip(const gchar *path,const Census c[3],gboolean split_mode,gboolean partial){
   gboolean ok=FALSE;GError *err=NULL;GstElement *p=NULL,*file=NULL,*sinks[2]={NULL};
   GstBus *bus=NULL;GstMessage *msg=NULL;Mp4Audit a={0};guint stage=1;
   Mp4AacTrace trace={0};trace.sum=g_checksum_new(G_CHECKSUM_SHA256);
@@ -369,8 +372,10 @@ static gboolean mp4_roundtrip(const gchar *path,const Census c[3],gboolean split
   printf("C545D_RTSP_MP4_DECODE_DRAIN,video_rows=%u,audio_rows=%u,video_discarded=%u,audio_discarded=%u,eos=1,video_reject=%u,audio_reject=%u\n",
     decode_rows[0],decode_rows[1],discarded[0],discarded[1],a.video_reject,a.audio_reject);
   stage=8;
-  if(a.frames<330||a.seen[0]!=330||a.seen[1]!=330||
-     a.last[0]!=329||a.last[1]!=329||!a.audio_samples)goto done;
+  if(!c[0].count||!c[1].count||!c[2].count)goto done;
+  if(!partial&&(c[0].count!=330||c[1].count!=330||c[2].count!=550))goto done;
+  if(a.frames<MAX(c[0].count,c[1].count)||a.seen[0]!=c[0].count||a.seen[1]!=c[1].count||
+     a.last[0]!=c[0].count-1||a.last[1]!=c[1].count-1||!a.audio_samples)goto done;
   stage=9;
   /* The raw pad census is already in the one common zero-based output
    * timeline. Do not fit an offset to any decoded video or audio row.
@@ -380,11 +385,12 @@ static gboolean mp4_roundtrip(const gchar *path,const Census c[3],gboolean split
     (unsigned long long)a.video_peak[0],(unsigned long long)a.video_peak[1],(unsigned long long)a.pair_peak,
     (unsigned long long)audio_error,(unsigned long long)a.audio_gap);
   if(first_reject){stage=first_reject;goto done;}
+  guint64 expected_audio=(guint64)c[2].count*1920; /* 40ms raw PCMA buffers at 48kHz */
   if(a.video_peak[0]>GST_SECOND/15+1||a.video_peak[1]>GST_SECOND/15+1||
      a.pair_peak>GST_SECOND/15+1||audio_error>45*GST_MSECOND||a.audio_gap>GST_SECOND/48000+1||
-     a.audio_samples<1056000-2048||a.audio_samples>1056000+2048)goto done;
+     rt_distance(a.audio_samples,expected_audio)>2048)goto done;
   stage=11;
-  for(guint k=0;k<3;k++)if(a.content_n[k]!=MP4_MARKERS||a.content_on[k])goto done;
+  if(!partial)for(guint k=0;k<3;k++)if(a.content_n[k]!=MP4_MARKERS||a.content_on[k])goto done;
   stage=0;ok=TRUE;
 done:
   if(p)gst_element_set_state(p,GST_STATE_NULL);
@@ -403,6 +409,8 @@ done:
   printf("C545D_RTSP_MP4_REJECT_SUMMARY,video_reason=%u,audio_reason=%u,audio_first_ns=%llu,audio_gap_ns=%llu\n",
     a.video_reject,a.audio_reject,(unsigned long long)a.audio_first,(unsigned long long)a.audio_gap);
   printf("C545D_RTSP_MP4_CHECKER_CENSUS,left=%u,right=%u\n",a.checker_tail[0],a.checker_tail[1]);
+  if(partial)printf("C545D_RECONNECT_PARTIAL_DECODE,complete=%d,stage=%u,left_expected=%u,right_expected=%u,audio_expected=%llu,left_unique=%u,right_unique=%u,audio_samples=%llu,production_qualification_implied=0\n",
+    ok,stage,c[0].count,c[1].count,(unsigned long long)c[2].count*1920,a.seen[0],a.seen[1],(unsigned long long)a.audio_samples);
   printf("C545D_RTSP_MP4_RESULT,complete=%d,stage=%u,frames=%u,left_unique=%u,right_unique=%u,left_absent=%u,right_absent=%u,audio_samples=%llu,production_qualification_implied=0\n",
     ok,stage,a.frames,a.seen[0],a.seen[1],a.absent[0],a.absent[1],(unsigned long long)a.audio_samples);
   for(guint k=0;k<2;k++)if(sinks[k])gst_object_unref(sinks[k]);
