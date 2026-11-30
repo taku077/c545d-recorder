@@ -795,6 +795,7 @@ static gboolean run(const gchar *mp4_path,gboolean split_mode){
     gst_element_set_state(out,GST_STATE_NULL);
     if(split_mode&&!split_files(mp4_path,&split_audit)){failed_stage=31;goto done;}
     if(!mp4_roundtrip(mp4_path,census,split_mode)){failed_stage=28;goto done;}
+    if(split_mode&&!mp4_standalone(mp4_path,census,split_audit.opens,split_audit.opened,split_audit.closed)){failed_stage=32;goto done;}
   }
   ok=TRUE;
 done:

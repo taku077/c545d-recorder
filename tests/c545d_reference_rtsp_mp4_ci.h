@@ -87,7 +87,7 @@ static gint mp4_id(const guint8 *y,gint stride,guint k){
   (void)zeros;
   return id>=k*512&&id<k*512+330?(gint)(id-k*512):-2;
 }
-static gboolean mp4_video(GstSample *s,Mp4Audit *a,const Census c[3]){
+static gboolean mp4_video(GstSample *s,Mp4Audit *a,const Census c[3],guint64 origin){
   GstBuffer *b=gst_sample_get_buffer(s);GstVideoInfo vi;GstVideoFrame vf={0};
   if(!b||a->frames>=MP4_FRAME_MAX){a->video_reject=1;return FALSE;}
   if(!gst_video_info_from_caps(&vi,gst_sample_get_caps(s))){a->video_reject=2;return FALSE;}
@@ -100,7 +100,9 @@ static gboolean mp4_video(GstSample *s,Mp4Audit *a,const Census c[3]){
   }
   if(!gst_video_frame_map(&vf,&vi,b,GST_MAP_READ)){a->video_reject=4;return FALSE;}
   guint64 pts=gst_segment_to_running_time(gst_sample_get_segment(s),GST_FORMAT_TIME,GST_BUFFER_PTS(b));
-  gboolean ok=GST_CLOCK_TIME_IS_VALID(pts)&&(!a->frames||pts>a->video_pts[a->frames-1]);
+  gboolean valid=GST_CLOCK_TIME_IS_VALID(pts)&&pts<GST_CLOCK_TIME_NONE-origin;
+  if(valid)pts+=origin;
+  gboolean ok=valid&&(!a->frames||pts>a->video_pts[a->frames-1]);
   const guint8 *y=GST_VIDEO_FRAME_COMP_DATA(&vf,0);gint stride=GST_VIDEO_FRAME_COMP_STRIDE(&vf,0);
   gint ids[2]={-2,-2};
   if(stride>0){ids[0]=mp4_id(y,stride,0);ids[1]=mp4_id(y,stride,1);}
@@ -279,7 +281,7 @@ static gboolean mp4_roundtrip(const gchar *path,const Census c[3],gboolean split
       if(++decode_rows[k]>(k?1100u:350u)){gst_sample_unref(sample);stage=10;goto done;}
       gboolean rejected=k?a.audio_reject!=0:a.video_reject!=0;
       gboolean good=FALSE;
-      if(!rejected)good=k?mp4_audio(sample,&a):mp4_video(sample,&a,c);
+      if(!rejected)good=k?mp4_audio(sample,&a):mp4_video(sample,&a,c,0);
       gst_sample_unref(sample);
       if(!good){discarded[k]++;if(!first_reject)first_reject=5+k;}
     }
@@ -333,5 +335,107 @@ done:
   for(guint k=0;k<2;k++)if(sinks[k])gst_object_unref(sinks[k]);
   if(file)gst_object_unref(file);if(msg)gst_message_unref(msg);if(bus)gst_object_unref(bus);
   if(p)gst_object_unref(p);if(err)g_error_free(err);
+  return ok;
+}
+
+/* Independent fragment playback. Fresh qtdemux + decoders for every file,
+ * not splitmuxsrc. Only recorded splitmuxsink boundary supplies the offset.
+ * No fitted per-file or per-track offsets. Existing continuous gate remains
+ * mandatory. Audio boundary delta is measured separately from continuity
+ * within a fragment, since AAC access units are 1024 samples. */
+static gboolean mp4_standalone(const gchar *dir,const Census c[3],guint count,const guint64 *opened,const guint64 *closed){
+  Mp4Audit video={0};
+  guint64 total_audio=0,prior_audio_end=0,peak_audio_boundary=0,peak_video_step=0;
+  guint audio_markers=0,decoded=0;
+  gboolean ok=FALSE;
+  for(guint f=0;f<count;f++){
+    gboolean good=FALSE,eos=FALSE;
+    guint stage=1,rows[2]={0};
+    guint before=video.frames;
+    Mp4Audit audio={0};
+    GstElement *p=NULL,*file=NULL,*sinks[2]={NULL};
+    GstBus *bus=NULL;GstMessage *msg=NULL;GError *err=NULL;
+    gchar *name=g_strdup_printf("segment-%03u.mp4",f),*path=g_build_filename(dir,name,NULL);
+    p=gst_parse_launch(
+      "filesrc name=input ! qtdemux name=d "
+      "d.video_0 ! queue max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! h264parse ! video/x-h264,profile=high ! avdec_h264 ! videoconvert ! video/x-raw,format=I420 ! appsink name=vs sync=false async=false max-buffers=8 drop=false "
+      "d.audio_0 ! queue max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! aacparse ! avdec_aac ! audioconvert ! audio/x-raw,format=S16LE,rate=48000,channels=1 ! appsink name=as sync=false async=false max-buffers=16 drop=false",&err);
+    if(!p||err)goto fragment_done;
+    stage=2;
+    file=gst_bin_get_by_name(GST_BIN(p),"input");
+    sinks[0]=gst_bin_get_by_name(GST_BIN(p),"vs");sinks[1]=gst_bin_get_by_name(GST_BIN(p),"as");
+    bus=gst_element_get_bus(p);
+    if(!file||!sinks[0]||!sinks[1]||!bus)goto fragment_done;
+    g_object_set(file,"location",path,NULL);
+    if(gst_element_set_state(p,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto fragment_done;
+    stage=3;
+    guint64 wall=gst_util_get_timestamp();
+    while(gst_util_get_timestamp()-wall<30*GST_SECOND){
+      gboolean progress=FALSE,all_eos=TRUE;
+      msg=gst_bus_pop_filtered(bus,GST_MESSAGE_ERROR|GST_MESSAGE_EOS);
+      if(msg){
+        if(GST_MESSAGE_TYPE(msg)==GST_MESSAGE_ERROR)goto fragment_done;
+        eos=TRUE;gst_message_unref(msg);msg=NULL;
+      }
+      for(guint k=0;k<2;k++){
+        GstAppSink *s=GST_APP_SINK(sinks[k]);
+        if(!gst_app_sink_is_eos(s))all_eos=FALSE;
+        GstSample *sample=gst_app_sink_try_pull_sample(s,0);
+        if(!sample)continue;
+        progress=TRUE;
+        gboolean accepted=++rows[k] <= (k?1100u:MP4_FRAME_MAX);
+        if(accepted)accepted=k?mp4_audio(sample,&audio):mp4_video(sample,&video,c,opened[f]);
+        gst_sample_unref(sample);
+        if(!accepted){stage=4+k;goto fragment_done;}
+      }
+      if(all_eos&&!progress)break;
+      if(!progress)g_usleep(1000);
+    }
+    stage=6;
+    if(!gst_app_sink_is_eos(GST_APP_SINK(sinks[0]))||!gst_app_sink_is_eos(GST_APP_SINK(sinks[1])))goto fragment_done;
+    if(!eos){
+      msg=gst_bus_timed_pop_filtered(bus,5*GST_SECOND,GST_MESSAGE_EOS|GST_MESSAGE_ERROR);
+      if(!msg||GST_MESSAGE_TYPE(msg)!=GST_MESSAGE_EOS)goto fragment_done;
+      eos=TRUE;
+    }
+    stage=7;
+    if(video.frames<=before||!audio.audio_samples||audio.audio_gap>GST_SECOND/48000+1)goto fragment_done;
+    guint64 first=video.video_pts[before],last=video.video_pts[video.frames-1];
+    guint64 af=opened[f]+audio.audio_first;
+    guint64 ae=af+gst_util_uint64_scale_int_round(audio.audio_samples,GST_SECOND,48000);
+    guint64 boundary=f?rt_distance(af,prior_audio_end):rt_distance(af,c[2].pts[0]);
+    peak_audio_boundary=MAX(peak_audio_boundary,boundary);
+    for(guint i=MAX(before,1u);i<video.frames;i++)
+      peak_video_step=MAX(peak_video_step,rt_distance(video.video_pts[i]-video.video_pts[i-1],GST_SECOND/15));
+    printf("C545D_SPLIT_STANDALONE_TIMING,index=%u,video_first_ns=%llu,video_last_ns=%llu,audio_first_ns=%llu,audio_end_ns=%llu,audio_boundary_error_ns=%llu,audio_gap_ns=%llu\n",
+      f,(unsigned long long)first,(unsigned long long)last,(unsigned long long)af,(unsigned long long)ae,
+      (unsigned long long)boundary,(unsigned long long)audio.audio_gap);
+    for(guint i=0;i<audio.content_n[2];i++)
+      printf("C545D_SPLIT_STANDALONE_AUDIO_MARKER,fragment=%u,index=%u,pts_ns=%llu\n",
+        f,audio_markers+i,(unsigned long long)(opened[f]+audio.content_pts[2][i]));
+    stage=8;
+    if(rt_distance(first,opened[f])>1||last>closed[f]+GST_SECOND/15+1||
+       (f&&boundary>gst_util_uint64_scale_int_round(1024,GST_SECOND,48000)+1)||
+       (!f&&boundary>45*GST_MSECOND)||
+       peak_video_step>1)goto fragment_done;
+    prior_audio_end=ae;total_audio+=audio.audio_samples;audio_markers+=audio.content_n[2];
+    decoded++;stage=0;good=TRUE;
+fragment_done:
+    if(p)gst_element_set_state(p,GST_STATE_NULL);
+    printf("C545D_SPLIT_STANDALONE_FILE,index=%u,complete=%d,stage=%u,eos=%d,video_rows=%u,audio_rows=%u,audio_samples=%llu,video_reason=%u,audio_reason=%u\n",
+      f,good,stage,eos,rows[0],rows[1],(unsigned long long)audio.audio_samples,video.video_reject,audio.audio_reject);
+    for(guint k=0;k<2;k++)if(sinks[k])gst_object_unref(sinks[k]);
+    if(file)gst_object_unref(file);if(msg)gst_message_unref(msg);if(bus)gst_object_unref(bus);
+    if(p)gst_object_unref(p);if(err)g_error_free(err);g_free(path);g_free(name);
+    if(!good)goto done;
+  }
+  ok=decoded==count&&video.seen[0]==330&&video.seen[1]==330&&video.last[0]==329&&video.last[1]==329&&
+    video.content_n[0]==3&&video.content_n[1]==3&&audio_markers==3&&
+    video.video_peak[0]<=GST_SECOND/15+1&&video.video_peak[1]<=GST_SECOND/15+1&&
+    video.pair_peak<=GST_SECOND/15+1&&total_audio>=1056000-2048&&total_audio<=1056000+2048;
+done:
+  printf("C545D_SPLIT_STANDALONE_RESULT,complete=%d,decoded=%u,expected=%u,left_unique=%u,right_unique=%u,audio_samples=%llu,audio_markers=%u,video_step_error_ns=%llu,audio_boundary_error_ns=%llu,production_qualification_implied=0\n",
+    ok,decoded,count,video.seen[0],video.seen[1],(unsigned long long)total_audio,audio_markers,
+    (unsigned long long)peak_video_step,(unsigned long long)peak_audio_boundary);
   return ok;
 }
