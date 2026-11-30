@@ -87,6 +87,11 @@ internal static class GenericEtwFixtureReader
             if(ticks[i]<=ticks[i-1])throw new ArgumentException("qpc_fixture_scope_invalid");
         int qAlloc=0,qRealloc=0;
         bool InFence(long q,int lo,int hi)=>q>ticks[lo]&&q<ticks[hi];
+        // Deliberate exception to TraceEvent's relative-ms recommendation:
+        // calibration compares native raw QPC ticks, not relative time.
+#pragma warning disable CS0618
+        static long RawQpc(TraceEvent evt)=>evt.TimeStampQPC;
+#pragma warning restore CS0618
         var model=new GenericHeapLifetime();
         lastModel=model;countsDiagnostic=new int[3];lastPidEvents=0;lastEarlyMarker=0;
         var counts=new Dictionary<long,int>{{192,0},{448,0},{832,0}};
@@ -121,7 +126,7 @@ internal static class GenericEtwFixtureReader
                 counts[size]++;
                 countsDiagnostic[size==192?0:size==448?1:2]=counts[size];
                 if(counts[size]>8)throw new ArgumentException("nonunique_fixture_size_source");
-                if(!InFence(evt.TimeStampQPC,1,2))
+                if(!InFence(RawQpc(evt),1,2))
                     throw new ArgumentException("qpc_fixture_event_outside_fence");
                 qAlloc++;
                 model.Alloc(evt.HeapHandle,evt.AllocAddress,size,
@@ -143,7 +148,7 @@ internal static class GenericEtwFixtureReader
                 if(!ReallocSizes.TryGetValue(evt.OldAllocSize,out long expected) ||
                    evt.NewAllocSize!=expected)
                     throw new ArgumentException("mixed_realloc_source_size_wrong");
-                if(!InFence(evt.TimeStampQPC,2,3))
+                if(!InFence(RawQpc(evt),2,3))
                     throw new ArgumentException("qpc_fixture_event_outside_fence");
                 qRealloc++;
                 model.Realloc(evt.HeapHandle,evt.OldAllocAddress,
