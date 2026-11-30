@@ -1,0 +1,93 @@
+name: C545D standalone observer RC package (CI ONLY)
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-observer-standalone-rc-ci.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  standalone-observer:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 09362d619672a3e1719bde620506fc4563dde108
+          persist-credentials: false
+      - name: Package pinned observer only and validate extracted source and safe export
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $ProgressPreference='SilentlyContinue'
+          $pin='09362d619672a3e1719bde620506fc4563dde108'
+          if((git rev-parse HEAD) -cne $pin){throw 'SOURCE_IDENTITY'}
+          $root=Join-Path $env:RUNNER_TEMP ('standalone-observer-'+[guid]::NewGuid().ToString('N'))
+          $stage=Join-Path $root 'stage'
+          $expanded=Join-Path $root 'expanded'
+          $output=Join-Path $env:GITHUB_WORKSPACE 'c545d-observer-standalone-rc-output'
+          if(Test-Path -LiteralPath $output){throw 'OUTPUT_EXISTS'}
+          New-Item -ItemType Directory -Path (Join-Path $stage 'diagnostics') -Force|Out-Null
+          try{
+            $files=@('START_WEEKLY_OBSERVER.cmd','EXPORT_WEEKLY_REPORT.cmd',
+              'diagnostics/C545D-WeeklyObserver.ps1','diagnostics/C545DMetadataJournalV04.cs',
+              'diagnostics/C545DMetadataWriterV04.cs')
+            $hashes=[ordered]@{}
+            foreach($name in $files){
+              $from=Join-Path $env:GITHUB_WORKSPACE $name
+              $to=Join-Path $stage $name
+              Copy-Item -LiteralPath $from -Destination $to
+              $hashes[$name]=(Get-FileHash -LiteralPath $from -Algorithm SHA256).Hash
+              if((Get-FileHash -LiteralPath $to -Algorithm SHA256).Hash -cne $hashes[$name]){throw 'SOURCE_COPY_HASH'}
+            }
+            $identity=[ordered]@{schema_version=1;scope='standalone_observer_only';
+              observer_version='0.4.1';source_commit=$pin;files=$hashes;
+              recorder_identity='not_proven';live_key_enabled=$false;release_hold=$true}
+            $identityPath=Join-Path $stage 'OBSERVER_BUILD_IDENTITY.json'
+            $identity|ConvertTo-Json -Depth 5|Set-Content -LiteralPath $identityPath -Encoding UTF8
+            $identityHash=(Get-FileHash -LiteralPath $identityPath -Algorithm SHA256).Hash
+            $zip=Join-Path $root 'C545D_Observer_0.4.1_CI_ONLY.zip'
+            Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip
+            $zipHash=(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+            Expand-Archive -LiteralPath $zip -DestinationPath $expanded
+            $actual=@(Get-ChildItem -LiteralPath $expanded -Recurse -File|ForEach-Object {
+              $_.FullName.Substring($expanded.Length+1).Replace('\','/')
+            }|Sort-Object)
+            $expected=@(($files+@('OBSERVER_BUILD_IDENTITY.json'))|Sort-Object)
+            if($actual.Count -ne 6 -or ($actual -join '|') -cne ($expected -join '|')){throw 'ZIP_INVENTORY'}
+            foreach($name in $files){
+              if((Get-FileHash -LiteralPath (Join-Path $expanded $name) -Algorithm SHA256).Hash -cne $hashes[$name]){throw 'EXTRACTED_HASH'}
+            }
+            if((Get-FileHash -LiteralPath (Join-Path $expanded 'OBSERVER_BUILD_IDENTITY.json') -Algorithm SHA256).Hash -cne $identityHash){throw 'IDENTITY_HASH'}
+            $observer=Join-Path $expanded 'diagnostics/C545D-WeeklyObserver.ps1'
+            $history=Join-Path $root 'history'
+            $common=@('-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',$observer,
+              '-RootDirectory',$history,'-RecorderLogDirectory',(Join-Path $root 'absent-logs'),
+              '-MetadataJournalRoot',(Join-Path $root 'absent-journal'),'-WriterReceiptRoot',(Join-Path $root 'absent-receipts'))
+            & powershell.exe @common -Once
+            if($LASTEXITCODE -ne 0){throw 'EXTRACTED_ONCE'}
+            & powershell.exe @common -ExportNow
+            if($LASTEXITCODE -ne 0){throw 'EXTRACTED_EXPORT'}
+            $reports=@(Get-ChildItem -LiteralPath (Join-Path $history 'reports') -Filter 'C545D_SAFE_WEEKLY_*.zip' -File)
+            if($reports.Count -ne 1){throw 'REPORT_COUNT'}
+            $report=Join-Path $root 'report'
+            Expand-Archive -LiteralPath $reports[0].FullName -DestinationPath $report
+            $m=Get-Content -LiteralPath (Join-Path $report 'manifest.json') -Raw|ConvertFrom-Json
+            if($m.schema_version -ne 1 -or $m.diagnostics_version -cne '0.4.1' -or $m.actual_samples -ne 1 -or
+              $m.automatic_upload -ne $false -or $m.heavy_etw -ne 'disabled' -or
+              $m.package_identity.status -ne 'not_found' -or $m.package_identity.report_window_attribution -ne 'not_proven'){throw 'REPORT_CONTRACT'}
+            New-Item -ItemType Directory -Path $output|Out-Null
+            Copy-Item -LiteralPath $zip -Destination $output
+            if((Get-FileHash -LiteralPath (Join-Path $output ([IO.Path]::GetFileName($zip))) -Algorithm SHA256).Hash -cne $zipHash){throw 'OUTPUT_HASH'}
+            "$zipHash  C545D_Observer_0.4.1_CI_ONLY.zip"|Set-Content -LiteralPath (Join-Path $output 'SHA256.txt') -Encoding ASCII
+            Write-Host "C545D_STANDALONE_OBSERVER_RC_PASS,files=6,source_hashes=5,manifest_hash=1,report=1,recorder_identity_unknown=1,key_disabled=1,inner_zip_sha256=$zipHash,release_HOLD=1"
+          }finally{
+            Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: C545D-standalone-observer-0.4.1-CI-ONLY
+          path: c545d-observer-standalone-rc-output
+          if-no-files-found: error
+          retention-days: 7
