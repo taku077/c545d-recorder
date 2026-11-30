@@ -40,6 +40,40 @@ PAIRS += [
         "  if(!choose_continuous(prev,&group,row.lo,row.hi,&selected)){\n    /* Numeric predicates only: never export absolute clocks or identifiers.\n     * Do not change the original rejection or timestamp selection policy. */\n    guint64 expected=0;\n    WireSR prior={prev->ssrc,prev->stamp,prev->ref,0};\n    gboolean predicted=prev->valid&&sr_predict(&prior,group.stamp,&expected);\n    guint64 low_error=predicted?rt_distance(row.lo,expected):0;\n    guint64 high_error=predicted?rt_distance(row.hi,expected):0;\n    printf(\"C545D_RTSP_CONTINUITY_EVIDENCE,prev_valid=%d,ssrc_match=%d,rtp_step=%u,span_ns=%llu,predicted=%d,low_error_ns=%llu,high_error_ns=%llu\\n\",\n      prev->valid,prev->ssrc==group.ssrc,group.stamp-prev->stamp,\n      (unsigned long long)(row.hi-row.lo),predicted,(unsigned long long)low_error,(unsigned long long)high_error);\n    fflush(stdout);\n    return RES_CONTINUITY;\n  }"
     ]
 ]
+PAIRS += [
+    [
+        "  guint64 exact[192]={0};",
+        "  guint64 exact[192]={0};\n  LARGE_INTEGER q0,q1,qfreq;\n  if(!QueryPerformanceFrequency(&qfreq)||qfreq.QuadPart<=0||!QueryPerformanceCounter(&q0))return FALSE;"
+    ],
+    [
+        "  printf(\"C545D_HEAP_SNAPSHOT,",
+        "  if(!QueryPerformanceCounter(&q1)||q1.QuadPart<q0.QuadPart)return FALSE;\n  printf(\"C545D_HEAP_QPC,generation=%llu,phase=%s,begin=%llu,end=%llu,freq=%llu\\n\",\n    (unsigned long long)generation,phase,(unsigned long long)q0.QuadPart,(unsigned long long)q1.QuadPart,(unsigned long long)qfreq.QuadPart);\n  printf(\"C545D_HEAP_SNAPSHOT,"
+    ],
+    [
+        "  guint64 entries=0,primary=0,other=0;",
+        "  guint64 entries=0,primary=0,other=0;\n  LARGE_INTEGER q0,q1,qfreq;\n  if(!QueryPerformanceFrequency(&qfreq)||qfreq.QuadPart<=0||!QueryPerformanceCounter(&q0))return FALSE;"
+    ],
+    [
+        "  printf(\"C545D_HEAP256_PHASE,",
+        "  if(!QueryPerformanceCounter(&q1)||q1.QuadPart<q0.QuadPart)return FALSE;\n  printf(\"C545D_HEAP_QPC,generation=%llu,phase=%s,begin=%llu,end=%llu,freq=%llu\\n\",\n    (unsigned long long)generation,phase,(unsigned long long)q0.QuadPart,(unsigned long long)q1.QuadPart,(unsigned long long)qfreq.QuadPart);\n  printf(\"C545D_HEAP256_PHASE,"
+    ],
+    [
+        "static ResolveResult resolve_conflict(",
+        "static gboolean continuity_live_scope=FALSE;\nstatic ResolveResult resolve_conflict("
+    ],
+    [
+        "C545D_RTSP_CONTINUITY_EVIDENCE,prev_valid=%d",
+        "C545D_RTSP_CONTINUITY_EVIDENCE,live=%d,prev_valid=%d"
+    ],
+    [
+        "      prev->valid,prev->ssrc==group.ssrc,group.stamp-prev->stamp,",
+        "      continuity_live_scope,prev->valid,prev->ssrc==group.ssrc,group.stamp-prev->stamp,"
+    ],
+    [
+        "  if(!tracer_positive_control())return 3;",
+        "  if(!tracer_positive_control())return 3;\n  continuity_live_scope=TRUE;"
+    ]
+]
 source, target = map(Path, sys.argv[1:3])
 if source.resolve() == target.resolve() or target.exists():
     raise SystemExit("refuse overwrite")
@@ -49,4 +83,4 @@ for old, new in PAIRS:
         raise SystemExit("exact source anchor mismatch")
     text = text.replace(old, new, 1)
 target.write_text(text, encoding="utf-8")
-print("C545D_HEAP_EXACT_OVERLAY,anchors=8,source_unchanged=1")
+print("C545D_HEAP_EXACT_OVERLAY,anchors=16,source_unchanged=1")

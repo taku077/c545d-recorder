@@ -58,9 +58,41 @@ def phase_selftest():
         raise ValueError("negative phase fixture accepted")
     print("C545D_HEAP256_PHASE_SELFTEST,positive=1,negative=3")
 
+def fence_order():
+    return [(g,p) for g in range(1,7) for p in (("before",)+PHASES+("settle_2s",) if g<6 else ("before","settle_2s"))]
+
+def fence_qualify(log):
+    q=rows(log,"C545D_HEAP_QPC")
+    order=fence_order()
+    need(set(q)==set(order),"qpc coverage")
+    last=0
+    freq=None
+    for key in order:
+        x=q[key]
+        need(set(x)=={"begin","end","freq"},"qpc fields")
+        need(x["freq"]>0 and x["begin"]>=last and x["end"]>=x["begin"],"qpc ordering")
+        if freq is None:
+            freq=x["freq"]
+        need(x["freq"]==freq,"qpc frequency")
+        last=x["end"]
+    return q
+
+def fence_selftest():
+    lines=[f"C545D_HEAP_QPC,generation={g},phase={p},begin={i*10+1},end={i*10+5},freq=10000000" for i,(g,p) in enumerate(fence_order())]
+    fence_qualify("\n".join(lines))
+    for bad in (lines[:-1],lines+[lines[0]],[lines[0],lines[1].replace("begin=11","begin=0")]+lines[2:],lines[:-1]+[lines[-1].replace("freq=10000000","freq=10000001")]):
+        try:
+            fence_qualify("\n".join(bad))
+        except ValueError:
+            continue
+        raise ValueError("negative fence fixture accepted")
+    print("C545D_HEAP_QPC_SELFTEST,positive=1,negative=4")
+
 def analyze(log):
     e=qualify(log)
     d=phase_qualify(log)
+    q=fence_qualify(log)
+    print(f"C545D_HEAP_QPC_RESULT,complete=1,rows={len(q)},same_frequency=1,nonoverlapping=1,etw_alignment_proven=0")
     for g in range(1,6):
         before=e[g,"before",256]["blocks"]
         settled=e[g,"settle_2s",256]["blocks"]
@@ -86,6 +118,7 @@ if __name__=="__main__":
         if sys.argv[1]=="--selftest":
             selftest()
             phase_selftest()
+            fence_selftest()
         else:
             analyze(Path(sys.argv[1]).read_text(encoding="utf-8-sig"))
     except (ValueError,KeyError,IndexError,OSError) as e:
