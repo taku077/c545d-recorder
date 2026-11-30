@@ -129,6 +129,17 @@ jobs:
             & python tests/check_c545d_reconnect_tracer_ci.py ($log+'.receiver.err')
             if($LASTEXITCODE -ne 0){throw 'Live-object tracer evidence incomplete'}
             Write-Output 'C545D_REPEAT_RESULT,complete=1,fault_epochs=5,full_epochs=1,same_receiver=1,production_qualification_implied=0'
+          }catch{
+            # Preserve only bounded numeric failure markers before cleanup.
+            $markers='^C545D_(RECONNECT_(PARTIAL_EOS|PARTIAL_DECODE|FAULT_RESULT|EPOCH_CLEANUP|EPOCH_BEGIN|ARMED)|RTSP_MP4_(FILE|VIDEO_CAPS_REJECT|VIDEO_REJECT|VIDEO_REJECT_PIXEL|ID_REJECT|AUDIO_REJECT|DRAIN_TIMEOUT|DECODE_DRAIN|TIMING|REJECT_SUMMARY|CHECKER_CENSUS|RESULT)|RTSP_BRIDGE_(TRACK|RESULT)|LIFECYCLE_RESULT),[a-z0-9_]+=-?[0-9]+(?:,[a-z0-9_]+=-?[0-9]+)*$'
+            if(Test-Path -LiteralPath $receiverLog){
+              Get-Content -LiteralPath $receiverLog -ErrorAction SilentlyContinue |
+                Where-Object { $_ -cmatch $markers } | Select-Object -Last 160 |
+                ForEach-Object {Write-Output ('C545D_FAILURE_EVIDENCE '+$_)}
+            }
+            if($receiver -and $receiver.HasExited){Write-Output "C545D_FAILURE_RECEIVER,exited=1,exit_code=$($receiver.ExitCode)"}
+            elseif($receiver){Write-Output 'C545D_FAILURE_RECEIVER,exited=0'}
+            throw
           }finally{
             foreach($proc in @($receiver,$server,$inspect)){
               if($proc){if(!$proc.HasExited){$proc.Kill();[void]$proc.WaitForExit(5000)};$proc.Dispose()}
