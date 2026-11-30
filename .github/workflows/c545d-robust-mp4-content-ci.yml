@@ -108,31 +108,18 @@ jobs:
           $emitAnchor="  "+'$idRows|Where-Object {'
           if([regex]::Matches($py,[regex]::Escape($pyAnchor)).Count -ne 1 -or [regex]::Matches($ps,[regex]::Escape($psAnchor)).Count -ne 1 -or [regex]::Matches($ps,[regex]::Escape($emitAnchor)).Count -ne 1){throw 'DIAGNOSTIC_ANCHOR'}
           $diagnostic=@'
-        try:
-            short = identify(gst,scratch,"sample.mp4",min_seconds=1,max_seconds=30)
-            print(f"C545D_SHORT_CONTENT_DIAGNOSTIC,left={short[0]},right={short[1]},audio={short[2]},qualification_not_implied=1",flush=True)
-        except Exception:
-            print("C545D_SHORT_CONTENT_DIAGNOSTIC_UNAVAILABLE,qualification_not_implied=1",flush=True)
-'@
-          # Diagnostic is separate; original five-second gate runs unchanged.
+                  try:
+                      short = identify(gst,scratch,"sample.mp4",min_seconds=1,max_seconds=30)
+                      print(f"C545D_SHORT_CONTENT_DIAGNOSTIC,left={short[0]},right={short[1]},audio={short[2]},qualification_not_implied=1",flush=True)
+                  except Exception:
+                      print("C545D_SHORT_CONTENT_DIAGNOSTIC_UNAVAILABLE,qualification_not_implied=1",flush=True)
+          '@
           $py=$py.Replace($pyAnchor,($diagnostic+"`n"+$pyAnchor))
           $delay=[int]'${{ matrix.fault_delay_ms }}'
           if($delay -notin @(6000,12000)){throw 'INVALID_DELAY'}
           $ps=$ps.Replace($psAnchor,('$faultAt=$timer.ElapsedMilliseconds+'+$delay))
-          $ps=$ps.Replace($emitAnchor,('  $idRows|Where-Object {$_ -cmatch ''^C545D_SHORT_CONTENT_DIAGNOSTIC(,left=[01],right=[01],audio=[01],qualification_not_implied=1|_UNAVAILABLE,qualification_not_implied=1)
-            Write-Host 'C545D_ROBUST_MUX_CANDIDATE,period_ns=1000000000,split_ns=3600000000000,async_finalize=0,source_overlay_only=1'
-            & tests/Assert-C545DDemandDualReconnectTCP_CI.ps1 @testArgs
-            foreach($entry in $m.files.PSObject.Properties){
-              if((Get-FileHash (Join-Path $dir $entry.Name)).Hash -cne $entry.Value){throw 'FROZEN_DLL_CHANGED'}
-            }
-            if(@(Get-ChildItem -LiteralPath $env:RUNNER_TEMP -Directory -Filter 'c545d-ci-production-mirror-*').Count -ne 0 -or @(Get-NetTCPConnection -LocalPort 554 -State Listen -ErrorAction SilentlyContinue).Count -ne 0){throw 'PRIOR_CLEANUP'}
-            Write-Host 'C545D_ROBUST_MUX_TCP_CANDIDATE_PASS,strict_media_gate=1,actual_hour_not_tested=1,lossless_not_proven=1,host_approved=0,release_HOLD=1'
-          }finally{
-            [IO.File]::WriteAllBytes($source,$original)
-            [IO.File]::WriteAllBytes($checker,$checkerBytes)
-            [IO.File]::WriteAllBytes($controller,$controllerBytes)
-          }
-'}|Write-Output'+"`n"+$emitAnchor))
+          $emitLine='  $idRows|Where-Object {$_ -cmatch ''^C545D_SHORT_CONTENT_DIAGNOSTIC(,left=[01],right=[01],audio=[01],qualification_not_implied=1|_UNAVAILABLE,qualification_not_implied=1)$''}|Write-Output'
+          $ps=$ps.Replace($emitAnchor,($emitLine+"`n"+$emitAnchor))
           try{
             [IO.File]::WriteAllText($checker,$py,[Text.UTF8Encoding]::new($false))
             [IO.File]::WriteAllText($controller,$ps,[Text.UTF8Encoding]::new($false))
@@ -147,4 +134,6 @@ jobs:
             Write-Host 'C545D_ROBUST_MUX_TCP_CANDIDATE_PASS,strict_media_gate=1,actual_hour_not_tested=1,lossless_not_proven=1,host_approved=0,release_HOLD=1'
           }finally{
             [IO.File]::WriteAllBytes($source,$original)
+            [IO.File]::WriteAllBytes($checker,$checkerBytes)
+            [IO.File]::WriteAllBytes($controller,$controllerBytes)
           }
