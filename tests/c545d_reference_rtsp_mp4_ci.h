@@ -108,11 +108,15 @@ static gboolean mp4_roundtrip(const gchar *path,const Census c[3]){
   g_object_set(file,"location",path,NULL);
   stage=3;
   if(gst_element_set_state(p,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;
+  gboolean eos_seen=FALSE;
   guint64 start=gst_util_get_timestamp();
   while(gst_util_get_timestamp()-start<90*GST_SECOND){
     gboolean progress=FALSE,all_eos=TRUE;
-    msg=gst_bus_pop_filtered(bus,GST_MESSAGE_ERROR);
-    if(msg){stage=4;goto done;}
+    msg=gst_bus_pop_filtered(bus,GST_MESSAGE_ERROR|GST_MESSAGE_EOS);
+    if(msg){
+      if(GST_MESSAGE_TYPE(msg)==GST_MESSAGE_ERROR){stage=4;goto done;}
+      eos_seen=TRUE;gst_message_unref(msg);msg=NULL;
+    }
     for(guint k=0;k<2;k++){
       GstAppSink *s=GST_APP_SINK(sinks[k]);
       if(!gst_app_sink_is_eos(s))all_eos=FALSE;
@@ -128,8 +132,10 @@ static gboolean mp4_roundtrip(const gchar *path,const Census c[3]){
   }
   stage=7;
   if(!gst_app_sink_is_eos(GST_APP_SINK(sinks[0]))||!gst_app_sink_is_eos(GST_APP_SINK(sinks[1])))goto done;
-  msg=gst_bus_timed_pop_filtered(bus,5*GST_SECOND,GST_MESSAGE_EOS|GST_MESSAGE_ERROR);
-  if(!msg||GST_MESSAGE_TYPE(msg)!=GST_MESSAGE_EOS)goto done;
+  if(!eos_seen){
+    msg=gst_bus_timed_pop_filtered(bus,5*GST_SECOND,GST_MESSAGE_EOS|GST_MESSAGE_ERROR);
+    if(!msg||GST_MESSAGE_TYPE(msg)!=GST_MESSAGE_EOS)goto done;
+  }
   stage=8;
   if(!a.anchor_set||a.frames<330||a.seen[0]!=330||a.seen[1]!=330||
      a.last[0]!=329||a.last[1]!=329||!a.audio_samples)goto done;
