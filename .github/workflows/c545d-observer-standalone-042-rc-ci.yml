@@ -95,6 +95,8 @@ jobs:
               $p=Wait-OwnedSample $i
               $proc=Get-Process -Id $p.ProcessId -ErrorAction Stop
               try{
+                # Retain the process handle before exit; Get-Process may otherwise lose the exit code.
+                if($proc.Handle -eq [IntPtr]::Zero){throw 'EXTRACTED_PROCESS_HANDLE'}
                 if($i -eq 1){$state0=Get-Content -LiteralPath (Join-Path $history 'observer_state.json') -Raw|ConvertFrom-Json}
                 Invoke-ExtractedCmd 'EXPORT_WEEKLY_REPORT.cmd'
                 $live=@(Find-OwnedObserver)
@@ -119,7 +121,10 @@ jobs:
                 for($j=0;$j -lt $prior.Count;$j++){if($prior[$j] -cne $serialized[$j]){throw 'PRIOR_ROW_CHANGED'}}
                 $prior=$serialized
                 Invoke-ExtractedCmd 'STOP_WEEKLY_OBSERVER.cmd'
-                if(-not $proc.WaitForExit(10000) -or $proc.ExitCode -ne 0){throw 'EXTRACTED_STOP_EXIT'}
+                if(-not $proc.WaitForExit(10000)){throw 'EXTRACTED_STOP_TIMEOUT'}
+                $exitCode=$proc.ExitCode
+                if($null -eq $exitCode){throw 'EXTRACTED_STOP_EXIT_UNAVAILABLE'}
+                if($exitCode -ne 0){throw ('EXTRACTED_STOP_EXIT_CODE_'+$exitCode)}
                 if(@(Find-OwnedObserver).Count -ne 0){throw 'EXTRACTED_STILL_RUNNING'}
               }finally{$proc.Dispose()}
             }
