@@ -70,6 +70,47 @@ static gboolean run(void){
   }
   CHECK(start_activate(&g,0,TRUE,TRUE,&clock,&out)==RT_WAIT&&clock.generation==1&&!out.n[0]&&!out.n[1]&&!out.n[2]&&!g.closed);
   start_clear(&g);
+  /* Exercise the new explicit continuity-evidence branch, not just the
+   * original startup API. The fixture supplies known consecutive content. */
+  guint64 input_pts[3]={3*GST_SECOND,3*GST_SECOND-20*GST_MSECOND,3*GST_SECOND+200*GST_MSECOND};
+  start_init(&g,2,0);
+  for(guint k=0;k<3;k++)for(guint i=0;i<3;i++){
+    guint64 ref=BASE+i*40*GST_MSECOND;
+    b=make(input_pts[i],40*GST_MSECOND,i==0?GST_CLOCK_TIME_NONE:ref,i==0);
+    if(i>0)CHECK(start_add(&g,k,2,0,&seg,b)==RT_GAP&&g.n[k]==i);
+    CHECK(start_add_checked(&g,k,2,0,&seg,b,TRUE)==RT_OK);
+    gst_clear_buffer(&b);
+  }
+  CHECK(start_activate(&g,0,TRUE,TRUE,&clock,&out)==RT_OK&&out.inferred==3&&clock.generation==2);
+  for(guint k=0;k<3;k++){
+    CHECK(out.n[k]==3);
+    for(guint i=0;i<3;i++)
+      CHECK(GST_BUFFER_PTS(out.buf[k][i])==input_pts[1]-40*GST_MSECOND+i*40*GST_MSECOND);
+  }
+  start_batch_clear(&out);
+  RtClock saved=clock;
+  /* Verified identity cannot override a discontinuity, timeout, segment
+   * change, ambiguous reference, or inconsistent reference cadence. */
+  start_init(&g,3,0);
+  for(guint k=0;k<3;k++)for(guint i=0;i<2;i++){
+    guint64 ref=BASE+i*40*GST_MSECOND+(k==1&&i==1?20*GST_MSECOND:0);
+    b=make(3*GST_SECOND+i*40*GST_MSECOND,40*GST_MSECOND,ref,i==0);
+    CHECK(start_add_checked(&g,k,3,0,&seg,b,TRUE)==RT_OK);
+    gst_clear_buffer(&b);
+  }
+  CHECK(start_activate(&g,0,TRUE,TRUE,&clock,&out)==RT_GAP&&!memcmp(&clock,&saved,sizeof(clock))&&!out.n[0]&&!out.n[1]&&!out.n[2]);
+  b=make(3*GST_SECOND+80*GST_MSECOND,40*GST_MSECOND,BASE+80*GST_MSECOND,TRUE);
+  CHECK(start_add_checked(&g,0,3,0,&seg,b,TRUE)==RT_DISCONT);
+  CHECK(start_add_checked(&g,0,3,START_TIME+1,&seg,b,TRUE)==RT_GAP);
+  GST_BUFFER_FLAG_UNSET(b,GST_BUFFER_FLAG_DISCONT);
+  GstSegment altered=seg;altered.base=GST_MSECOND;
+  CHECK(start_add_checked(&g,0,3,0,&altered,b,TRUE)==RT_SEGMENT);
+  GstCaps *extra=gst_caps_new_empty_simple("timestamp/x-ntp");
+  CHECK(gst_buffer_add_reference_timestamp_meta(b,extra,BASE+81*GST_MSECOND,40*GST_MSECOND));
+  gst_caps_unref(extra);
+  CHECK(start_add_checked(&g,0,3,0,&seg,b,TRUE)==RT_DOMAIN&&g.n[0]==2);
+  gst_clear_buffer(&b);start_clear(&g);
+  puts("C545D_START_IDENTITY_PASS,tracks=3,buffers=9,inferred=3,default_rejections=6,reference_rollback=1,discont=1,timeout=1,segment=1,ambiguous=1,production_qualification_implied=0");
   puts("C545D_START_PASS,buffers=18,inferred=6,rollback=1,timeout=1,byte_bound=1,discont=1,generation=1,production_qualification_implied=0");
   ok=TRUE;
 done:
