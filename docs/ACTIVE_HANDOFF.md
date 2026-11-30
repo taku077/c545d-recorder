@@ -3,16 +3,15 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `c6a7e8d9d271adf5a091e0446f0ebcf611c098ba`
-- **PR updated at (UTC):** `2026-11-30T18:09:26Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/c6a7e8d9d271adf5a091e0446f0ebcf611c098ba/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `7f0655f7da23e85d697060f941a5f0b2f450db3b`
+- **PR updated at (UTC):** `2026-11-30T18:10:04Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/7f0655f7da23e85d697060f941a5f0b2f450db3b/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46481194820](https://github.com/taku077/c545d-recorder/actions/runs/46481194820) |
-| C545D native worker frozen GLib GIO recovery (CI ONLY) | in_progress | [#46481193459](https://github.com/taku077/c545d-recorder/actions/runs/46481193459) |
+| C545D active development handoff auto-refresh | in_progress | [#46481312255](https://github.com/taku077/c545d-recorder/actions/runs/46481312255) |
 
 ## Current development findings from the active PR
 
