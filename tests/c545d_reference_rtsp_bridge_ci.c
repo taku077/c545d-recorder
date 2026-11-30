@@ -11,7 +11,7 @@
 #endif
 #include "c545d_reference_normalize_ci.h"
 #include <gst/app/gstappsrc.h>
-#include <gst/gsttracerutils.h>
+#include <gst/gsttracer.h> /* installed public tracer API */
 #include <gst/app/gstappsink.h>
 #include <stdio.h>
 #include <gst/video/video.h>
