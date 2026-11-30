@@ -3,15 +3,19 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `b2138212ce518b4ffe437f1a387968b2d119ac01`
-- **PR updated at (UTC):** `2026-11-30T10:32:40Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/b2138212ce518b4ffe437f1a387968b2d119ac01/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `ec1034a24ca24d07367709cc3b8868aa3ba001c3`
+- **PR updated at (UTC):** `2026-11-30T10:35:39Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/ec1034a24ca24d07367709cc3b8868aa3ba001c3/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46400995441](https://github.com/taku077/c545d-recorder/actions/runs/46400995441) |
+| C545D active development handoff auto-refresh | in_progress | [#46401466881](https://github.com/taku077/c545d-recorder/actions/runs/46401466881) |
+| C545D corrected loopback RTSP split MP4 roundtrip | in_progress | [#46401460055](https://github.com/taku077/c545d-recorder/actions/runs/46401460055) |
+| C545D corrected loopback RTSP to MP4 roundtrip | in_progress | [#46401460048](https://github.com/taku077/c545d-recorder/actions/runs/46401460048) |
+| C545D bounded loopback RTSP reference bridge | in_progress | [#46401459955](https://github.com/taku077/c545d-recorder/actions/runs/46401459955) |
+| C545D corrected RTSP abrupt disconnect and new epoch MP4 | in_progress | [#46401459804](https://github.com/taku077/c545d-recorder/actions/runs/46401459804) |
 
 ## Current development findings from the active PR
 
