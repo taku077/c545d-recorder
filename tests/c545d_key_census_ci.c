@@ -59,6 +59,12 @@ static int hosted(void){
 static int child(wchar_t **argv){
   HANDLE ev[6];HKEY keys[NKEYS]={0};int ok=0;
   for(int i=0;i<6;i++)ev[i]=(HANDLE)(uintptr_t)_wcstoui64(argv[i+2],NULL,10);
+  /* First HKCU access may initialize an additional process-local cached
+   * root handle. Perform the exact same read-only open/close before taking
+   * the baseline; retain strict +64 and return-to-baseline checks. */
+  HKEY warm=NULL;
+  if(RegOpenKeyExW(HKEY_CURRENT_USER,L"Software",0,KEY_READ,&warm)!=ERROR_SUCCESS)goto done;
+  if(RegCloseKey(warm)!=ERROR_SUCCESS)goto done;
   if(!SetEvent(ev[0])||WaitForSingleObject(ev[1],10000)!=WAIT_OBJECT_0)goto done;
   for(int i=0;i<NKEYS;i++)if(RegOpenKeyExW(HKEY_CURRENT_USER,L"Software",0,KEY_READ,&keys[i])!=ERROR_SUCCESS)goto done;
   if(!SetEvent(ev[2])||WaitForSingleObject(ev[3],10000)!=WAIT_OBJECT_0)goto done;
