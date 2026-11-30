@@ -5,6 +5,8 @@ on:
     paths:
       - '.github/workflows/c545d-reference-rtsp-heap-ci.yml'
       - 'tests/check_c545d_reconnect_heap_ci.py'
+      - 'tests/check_c545d_reconnect_heap_exact_ci.py'
+      - 'tests/patch_c545d_reconnect_heap_exact_ci.py'
       - 'tests/check_c545d_reconnect_resources_ci.py'
       - 'tests/c545d_reference_rtsp_mp4_ci.h'
       - 'tests/c545d_reference_rtsp_bridge_ci.c'
@@ -55,7 +57,12 @@ jobs:
           $env:GST_PLUGIN_SYSTEM_PATH_1_0=Join-Path $sdk 'lib/gstreamer-1.0'
           $root=(Resolve-Path $env:RUNNER_TEMP).Path
           $exe=Join-Path $root ('jitter-calibration-'+[guid]::NewGuid().ToString('N')+'.exe')
-          & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_reference_rtsp_bridge_ci.c "/Fe:$exe" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstvideo-1.0.lib gstaudio-1.0.lib gstrtp-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+          & python tests/check_c545d_reconnect_heap_exact_ci.py --selftest
+          if($LASTEXITCODE -ne 0){throw 'Exact heap fixture failed'}
+          $exactSource='tests/c545d_reference_rtsp_heap_exact_generated.c'
+          & python tests/patch_c545d_reconnect_heap_exact_ci.py tests/c545d_reference_rtsp_bridge_ci.c $exactSource
+          if($LASTEXITCODE -ne 0){throw 'Exact heap overlay failed'}
+          & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" $exactSource "/Fe:$exe" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstvideo-1.0.lib gstaudio-1.0.lib gstrtp-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
           if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $exe)){throw 'Calibration build'}
           $serverExe=Join-Path $root ('reference-bridge-server-'+[guid]::NewGuid().ToString('N')+'.exe')
           & cl.exe /nologo /W4 /MD /O2 /TC /DC545D_CI_RTSP_SYNC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_ci_rtp_truth_server.c "/Fe:$serverExe" /link "/LIBPATH:$sdk/lib" gstrtspserver-1.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
@@ -121,6 +128,8 @@ jobs:
             if($LASTEXITCODE -ne 0){throw 'Repeated lifecycle evidence incomplete'}
             & python tests/check_c545d_reconnect_heap_ci.py $receiverLog
             if($LASTEXITCODE -ne 0){throw 'Heap snapshot coverage incomplete'}
+            & python tests/check_c545d_reconnect_heap_exact_ci.py $receiverLog
+            if($LASTEXITCODE -ne 0){throw 'Exact heap histogram coverage incomplete'}
             Write-Output 'C545D_REPEAT_RESULT,complete=1,fault_epochs=5,full_epochs=1,same_receiver=1,production_qualification_implied=0'
           }catch{
             # Preserve only bounded numeric failure markers before cleanup.
