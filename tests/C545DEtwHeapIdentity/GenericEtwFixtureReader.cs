@@ -29,7 +29,7 @@ internal static class GenericEtwFixtureReader
         "realloc_old_size_does_not_match","realloc_new_address_collision",
         "invalid_free_identity","duplicate_provisional_free",
         "orphan_free_or_stale_realloc_address","trace_scope_or_loss_unverified",
-        "expected_model_event_types_missing"
+        "expected_model_event_types_missing", "qpc_fixture_scope_invalid", "qpc_fixture_event_outside_fence"
     };
     private static string Diagnostic()
     {
@@ -69,6 +69,24 @@ internal static class GenericEtwFixtureReader
         if(!int.TryParse(args[3],out int pid) || pid<=0)
             throw new ArgumentException("invalid_owned_native_fixture_pid");
 
+        // Controller already requires loss-free preworkload trace and the live
+        // owned fixture. Compare raw ETW ticks to native QPC, never wall time.
+        string fence=Path.Combine(Path.GetDirectoryName(path)!,"qpc.signal");
+        var fenceInfo=new FileInfo(fence);
+        if(!fenceInfo.Exists||fenceInfo.Length<16||fenceInfo.Length>512)
+            throw new ArgumentException("qpc_fixture_scope_invalid");
+        string[] words=File.ReadAllText(fence).Trim().Split(',');
+        var ticks=new long[7];
+        if(words.Length!=ticks.Length)throw new ArgumentException("qpc_fixture_scope_invalid");
+        for(int i=0;i<ticks.Length;i++)
+            if(!long.TryParse(words[i],out ticks[i])||ticks[i]<=0)
+                throw new ArgumentException("qpc_fixture_scope_invalid");
+        if(ticks[0]!=System.Diagnostics.Stopwatch.Frequency)
+            throw new ArgumentException("qpc_fixture_scope_invalid");
+        for(int i=2;i<ticks.Length;i++)
+            if(ticks[i]<=ticks[i-1])throw new ArgumentException("qpc_fixture_scope_invalid");
+        int qAlloc=0,qRealloc=0;
+        bool InFence(long q,int lo,int hi)=>q>ticks[lo]&&q<ticks[hi];
         var model=new GenericHeapLifetime();
         lastModel=model;countsDiagnostic=new int[3];lastPidEvents=0;lastEarlyMarker=0;
         var counts=new Dictionary<long,int>{{192,0},{448,0},{832,0}};
@@ -103,6 +121,9 @@ internal static class GenericEtwFixtureReader
                 counts[size]++;
                 countsDiagnostic[size==192?0:size==448?1:2]=counts[size];
                 if(counts[size]>8)throw new ArgumentException("nonunique_fixture_size_source");
+                if(!InFence(evt.TimeStampQPC,1,2))
+                    throw new ArgumentException("qpc_fixture_event_outside_fence");
+                qAlloc++;
                 model.Alloc(evt.HeapHandle,evt.AllocAddress,size,
                             GenericHeapLifetime.OriginProof.Unresolved);
                 original++;
@@ -122,6 +143,9 @@ internal static class GenericEtwFixtureReader
                 if(!ReallocSizes.TryGetValue(evt.OldAllocSize,out long expected) ||
                    evt.NewAllocSize!=expected)
                     throw new ArgumentException("mixed_realloc_source_size_wrong");
+                if(!InFence(evt.TimeStampQPC,2,3))
+                    throw new ArgumentException("qpc_fixture_event_outside_fence");
+                qRealloc++;
                 model.Realloc(evt.HeapHandle,evt.OldAllocAddress,
                               evt.NewAllocAddress,evt.OldAllocSize,evt.NewAllocSize);
                 matched++;
@@ -154,6 +178,7 @@ internal static class GenericEtwFixtureReader
         if(snapshot.Count!=0 || snapshot.Bytes!=0 || model.FreeCount!=24 ||
            model.ReallocCount!=6 || model.ReallocOldFreeMatched!=6)
             throw new ArgumentException("mixed_fixture_not_fully_freed_or_unpaired");
+        if(qAlloc!=24||qRealloc!=6)throw new ArgumentException("qpc_fixture_scope_invalid");
         string summary=model.Summary(true,true,true);
         Console.WriteLine(summary+
             $",fixture_observed_alloc192={counts[192]},"+
@@ -164,6 +189,8 @@ internal static class GenericEtwFixtureReader
             $"unrelated_alloc={unrelatedAlloc},"+
             $"unrelated_realloc={unrelatedRealloc},"+
             $"unrelated_free={unrelatedFree},"+
+            $"qpc_alloc_inside={qAlloc},qpc_realloc_inside={qRealloc},qpc_same_runner_frequency=1,"+
+            "qpc_fixture_only=1,recorder_qpc_proven=0,"+
             "new_mixed_size_real_ETW_reader_pass=1,"+
             "owner_stack_source_classification_proven=0,"+
             "preworkload_losszero_controller_gated=1,"+

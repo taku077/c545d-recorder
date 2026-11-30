@@ -10,6 +10,19 @@
 #define TOTAL 24
 static void *b[TOTAL];
 static wchar_t root[MAX_PATH];
+static LARGE_INTEGER q[6],freq;
+static int save_qpc(void){
+    wchar_t path[MAX_PATH];
+    char data[512]; DWORD written=0;
+    if(_snwprintf_s(path,MAX_PATH,_TRUNCATE,L"%ls\\qpc.signal",root)<=0)return 0;
+    int n=sprintf_s(data,sizeof(data),"%lld,%lld,%lld,%lld,%lld,%lld,%lld\n",
+        freq.QuadPart,q[0].QuadPart,q[1].QuadPart,q[2].QuadPart,q[3].QuadPart,q[4].QuadPart,q[5].QuadPart);
+    if(n<=0)return 0;
+    HANDLE h=CreateFileW(path,GENERIC_WRITE,0,NULL,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,NULL);
+    if(h==INVALID_HANDLE_VALUE)return 0;
+    BOOL ok=WriteFile(h,data,(DWORD)n,&written,NULL);
+    return CloseHandle(h)&&ok&&written==(DWORD)n;
+}
 
 __declspec(noinline) static void *mixed_alloc(HANDLE h, size_t n) {
     return HeapAlloc(h, 0, n);
@@ -45,12 +58,14 @@ int wmain(void) {
     DWORD n=GetEnvironmentVariableW(L"C545D_REALLOC_CAL_ROOT",root,MAX_PATH);
     if(!heap || !n || n>=MAX_PATH)return 10;
     if(!signal_file(L"ready.signal")||!await_file(L"go.signal"))return 11;
+    if(!QueryPerformanceFrequency(&freq)||!QueryPerformanceCounter(&q[0]))return 18;
     for(i=0;i<TOTAL;i++) {
         size_t size=(i<8)?192:(i<16)?448:832;
         b[i]=mixed_alloc(heap,size);
         if(!b[i])return 12;
         *((volatile unsigned char*)b[i])=(unsigned char)i;
     }
+    if(!QueryPerformanceCounter(&q[1]))return 18;
     for(i=0;i<TOTAL;i++) {
         if(retained(i)) {
             size_t size=(i<8)?544:(i<16)?1216:1800;
@@ -59,19 +74,23 @@ int wmain(void) {
             b[i]=r;
         }
     }
+    if(!QueryPerformanceCounter(&q[2]))return 18;
     for(i=0;i<TOTAL;i++) {
         if(!retained(i)) {
             if(!HeapFree(heap,0,b[i]))return 14;
             b[i]=NULL;
         }
     }
+    if(!QueryPerformanceCounter(&q[3]))return 18;
     if(!signal_file(L"finished.signal")||!await_file(L"exit.signal"))return 15;
+    if(!QueryPerformanceCounter(&q[4]))return 18;
     for(i=0;i<TOTAL;i++) {
         if(retained(i)) {
             if(!HeapFree(heap,0,b[i]))return 16;
             b[i]=NULL;
         }
     }
+    if(!QueryPerformanceCounter(&q[5])||!save_qpc())return 18;
     /* Keep the process ALIVE after its six explicit final HeapFree calls.
      * The controller acknowledges freed.signal, stops/reads ETW while the
      * fixture is still running, then sends terminate.signal. This avoids
