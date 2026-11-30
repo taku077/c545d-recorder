@@ -2,7 +2,7 @@
  * appsinks to appsrc. No production changes, no physical-clock claims.
  * This first bridge deliberately fails closed on startup/retiming rejects. */
 #include <string.h>
-#include "c545d_reference_startup_ci.h"
+#include "c545d_reference_normalize_ci.h"
 #include <gst/app/gstappsrc.h>
 #include <gst/app/gstappsink.h>
 #include <stdio.h>
@@ -105,7 +105,8 @@ static gboolean run(void){
   gboolean ok=FALSE,active=FALSE;GError *err=NULL;
   GstElement *in=NULL,*out=NULL,*sink[3]={NULL},*src[3]={NULL},*dst[3]={NULL};
   GstBus *ib=NULL,*ob=NULL;GstMessage *msg=NULL;
-  GstSample *sample=NULL;GstBuffer *mapped=NULL;
+  GstSample *sample=NULL;GstBuffer *mapped=NULL,*normalized=NULL;
+  GstSegment output_seg;gst_segment_init(&output_seg,GST_FORMAT_TIME);
   GstElement *depay=NULL;GstPad *apad=NULL;gulong token=0;
   AudioEvidence audio={0};g_mutex_init(&audio.lock);
   guint video_last[2]={0};guint64 pts_delta[3]={0},last_pts[3]={0};guint pts_reverse[3]={0};
@@ -170,21 +171,27 @@ static gboolean run(void){
       if(rc!=RT_OK){failed_stage=8;reason=rc;goto done;}
       if(GST_CLOCK_TIME_IS_VALID(ref)){valid[k]++;if(!first_ref[k])first_ref[k]=received[k];}
       if(!GST_CLOCK_TIME_IS_VALID(start)){start=gst_util_get_timestamp();start_init(&gate,1,start);}
-      if(!active){
-        rc=start_add_checked(&gate,k,1,gst_util_get_timestamp(),seg,b,TRUE);
-        if(rc!=RT_OK){failed_stage=9;reason=rc;goto done;}
+      if(have_seg[k]&&(seg->start!=segments[k].start||seg->stop!=segments[k].stop||seg->base!=segments[k].base||
+         seg->offset!=segments[k].offset||seg->time!=segments[k].time||seg->rate!=segments[k].rate||
+         seg->applied_rate!=segments[k].applied_rate)){failed_stage=10;goto done;}
+      if(!have_seg[k]){
         segments[k]=*seg;have_seg[k]=TRUE;
+        printf("C545D_RTSP_BRIDGE_SEGMENT,track=%u,start=%llu,base=%llu,offset=%llu,stop=%llu\n",k,
+          (unsigned long long)seg->start,(unsigned long long)seg->base,(unsigned long long)seg->offset,(unsigned long long)seg->stop);
+      }
+      rc=normalize_raw(seg,b,&normalized);
+      if(rc!=RT_OK){failed_stage=22;reason=rc;goto done;}
+      if(!active){
+        rc=start_add_checked(&gate,k,1,gst_util_get_timestamp(),&output_seg,normalized,TRUE);
+        if(rc!=RT_OK){failed_stage=9;reason=rc;goto done;}
         peak[k]=MAX(peak[k],gate.n[k]);peak_bytes=MAX(peak_bytes,gate.bytes);
       }else{
-        if(!have_seg[k]||seg->start!=segments[k].start||seg->stop!=segments[k].stop||seg->base!=segments[k].base||
-           seg->offset!=segments[k].offset||seg->time!=segments[k].time||seg->rate!=segments[k].rate||
-           seg->applied_rate!=segments[k].applied_rate){failed_stage=10;goto done;}
-        rc=rt_buffer(&clock,k,1,seg,b,&mapped);
+        rc=rt_buffer(&clock,k,1,&output_seg,normalized,&mapped);
         if(rc!=RT_OK){failed_stage=11;reason=rc;goto done;}
         GstBuffer *take=mapped;mapped=NULL;
-        if(!push(GST_APP_SRC(src[k]),take,seg)){failed_stage=12;goto done;}sent[k]++;
+        if(!push(GST_APP_SRC(src[k]),take,&output_seg)){failed_stage=12;goto done;}sent[k]++;
       }
-      gst_sample_unref(sample);sample=NULL;
+      gst_clear_buffer(&normalized);gst_sample_unref(sample);sample=NULL;
     }
     if(!active&&GST_CLOCK_TIME_IS_VALID(start)){
       /* Only the known shared synthetic server is trusted. Continuity
@@ -196,11 +203,19 @@ static gboolean run(void){
           guint64 until=gst_util_get_timestamp()+GST_SECOND;
           while(gst_app_src_get_current_level_buffers(GST_APP_SRC(src[k]))>=OUT_LIMIT&&gst_util_get_timestamp()<until)g_usleep(1000);
           GstBuffer *take=batch.buf[k][j];batch.buf[k][j]=NULL;
-          if(!push(GST_APP_SRC(src[k]),take,&segments[k])){failed_stage=13;failed_track=k;goto done;}sent[k]++;
+          if(!push(GST_APP_SRC(src[k]),take,&output_seg)){failed_stage=13;failed_track=k;goto done;}sent[k]++;
         }
         start_batch_clear(&batch);active=TRUE;
         printf("C545D_RTSP_BRIDGE_ACTIVE,inferred=%u,wait_ns=%llu,held_bytes=%llu\n",inferred,(unsigned long long)(gst_util_get_timestamp()-start),(unsigned long long)peak_bytes);
-      }else if(rc!=RT_WAIT){failed_stage=14;reason=rc;goto done;}
+      }else if(rc!=RT_WAIT){
+        for(guint k=0;k<3;k++){
+          guint i=0;while(i<gate.n[k]&&!GST_CLOCK_TIME_IS_VALID(gate.rows[k][i].ref))i++;
+          printf("C545D_RTSP_BRIDGE_ANCHOR,track=%u,rows=%u,first_ref_index=%u,first_run=%llu,anchor_run=%llu\n",k,gate.n[k],i,
+            (unsigned long long)(gate.n[k]?gate.rows[k][0].run:GST_CLOCK_TIME_NONE),
+            (unsigned long long)(i<gate.n[k]?gate.rows[k][i].run:GST_CLOCK_TIME_NONE));
+        }
+        failed_stage=14;reason=rc;goto done;
+      }
     }
     if(all_eos&&!progress)break;
     if(!progress)g_usleep(1000);
@@ -216,7 +231,7 @@ static gboolean run(void){
   if(!audio_complete){failed_stage=21;goto done;}
   ok=TRUE;
 done:
-  if(sample)gst_sample_unref(sample);gst_clear_buffer(&mapped);start_batch_clear(&batch);start_clear(&gate);
+  if(sample)gst_sample_unref(sample);gst_clear_buffer(&mapped);gst_clear_buffer(&normalized);start_batch_clear(&batch);start_clear(&gate);
   if(in)gst_element_set_state(in,GST_STATE_NULL);
   if(out)gst_element_set_state(out,GST_STATE_NULL);
   if(token)gst_pad_remove_probe(apad,token);

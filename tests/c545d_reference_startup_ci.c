@@ -1,5 +1,5 @@
 #include <string.h>
-#include "c545d_reference_startup_ci.h"
+#include "c545d_reference_normalize_ci.h"
 #include <stdio.h>
 #define BASE (G_GUINT64_CONSTANT(3900000000)*GST_SECOND)
 #define CHECK(x) do{if(!(x)){printf("C545D_START_FAIL,line=%d\n",__LINE__);goto done;}}while(0)
@@ -111,6 +111,23 @@ static gboolean run(void){
   CHECK(start_add_checked(&g,0,3,0,&seg,b,TRUE)==RT_DOMAIN&&g.n[0]==2);
   gst_clear_buffer(&b);start_clear(&g);
   puts("C545D_START_IDENTITY_PASS,tracks=3,buffers=9,inferred=3,default_rejections=6,reference_rollback=1,discont=1,timeout=1,segment=1,ambiguous=1,production_qualification_implied=0");
+  /* Incoming segment starts at 5s, base 200ms. Corrected running time
+   * may be before its start, but is valid in the separate output segment. */
+  GstSegment incoming,output_seg;
+  gst_segment_init(&incoming,GST_FORMAT_TIME);
+  gst_segment_init(&output_seg,GST_FORMAT_TIME);
+  incoming.start=5*GST_SECOND;incoming.base=200*GST_MSECOND;
+  b=make(5*GST_SECOND+40*GST_MSECOND,40*GST_MSECOND,BASE,FALSE);
+  GstBuffer *norm=NULL;
+  CHECK(normalize_raw(&incoming,b,&norm)==RT_OK&&norm&&GST_BUFFER_PTS(norm)==240*GST_MSECOND);
+  CHECK(GST_BUFFER_PTS(b)==5*GST_SECOND+40*GST_MSECOND&&gst_buffer_peek_memory(b,0)==gst_buffer_peek_memory(norm,0));
+  guint64 nref;CHECK(start_ref(norm,&nref)==RT_OK&&nref==BASE);
+  RtClock local={0};guint64 rr[3]={BASE,BASE,BASE},runs[3]={100*GST_MSECOND,100*GST_MSECOND,100*GST_MSECOND},mapped_pts=0;
+  CHECK(rt_begin(&local,1,rr,runs,TRUE)==RT_OK);
+  CHECK(rt_map(&local,0,1,&incoming,GST_BUFFER_PTS(b),BASE,FALSE,&mapped_pts)==RT_SEGMENT);
+  CHECK(rt_map(&local,0,1,&output_seg,GST_BUFFER_PTS(norm),BASE,FALSE,&mapped_pts)==RT_OK&&mapped_pts==100*GST_MSECOND);
+  gst_buffer_unref(norm);gst_clear_buffer(&b);
+  puts("C545D_START_NORMALIZE_PASS,source_segment_reject=1,output_segment_accept=1,shared_payload=1");
   puts("C545D_START_PASS,buffers=18,inferred=6,rollback=1,timeout=1,byte_bound=1,discont=1,generation=1,production_qualification_implied=0");
   ok=TRUE;
 done:

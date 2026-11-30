@@ -9,6 +9,7 @@ on:
       - 'tests/c545d_sync_rtp_source_ci.h'
       - 'tests/c545d_reference_retime_model_ci.h'
       - 'tests/c545d_reference_startup_ci.h'
+      - 'tests/c545d_reference_normalize_ci.h'
   workflow_dispatch:
 permissions:
   contents: read
