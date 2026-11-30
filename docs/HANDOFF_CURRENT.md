@@ -1,3 +1,8 @@
+### UPDATE 2026-11-30 JST — **provenance CI blocked before capture by fixture readiness; cold registry preparation added**
+
+- Later check of [#46369255797 job141682030228 FAILURE](https://github.com/taku077/c545d-recorder/actions/runs/46369255797/job/141682030228) exact042eb3f2: both native builds completed, controller threw Loopback fixture not ready after original 10s polling budget. No bridge process execution or provenance observations. Orphan gst-plugin-scanner at cleanup suggests cold registry scan, not proven. No change to prior actual conflict evidence.
+- [bc2c29ac](https://github.com/taku077/c545d-recorder/commit/bc2c29ac9a9b2e1cc65f2aab54b7cf593da5da6f) workflow-only: prepare isolated registry using pinned gst-inspect rtph264depay, bounded90s process wait and exit/registry existence/elapsed diagnostic, extend fixture ready-marker wait to bounded600 polls (nominal60s), report alive/exit/elapsed/log sizes without raw logs, retain loopback ownership and cleanup. No media, queue or reference gate changed. [CI #46369934261](https://github.com/taku077/c545d-recorder/actions/runs/46369934261) in_progress at check. Independent aggregation CI #46369746172 still in_progress at last check. Inspect both before reference selection. No host action.
+
 ### UPDATE 2026-11-30 JST — **pinned depay metadata aggregation mechanism identified; controlled reproduction launched**
 
 - Resumed PR62/main exact0c4dc5a3. [RTSP provenance #46369255797 job141682030228](https://github.com/taku077/c545d-recorder/actions/runs/46369255797/job/141682030228) exact042eb3f2 still in_progress; MSVC preparation succeeded, no actual provenance output/result yet. Do not duplicate dispatch. Last qualified partial bridge remains1186/1210 buffers, actual NTP conflict230221ns.
