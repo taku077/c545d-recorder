@@ -3,15 +3,20 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `ac4e72fcc15e37e6261822a5e32e7750965c1405`
-- **PR updated at (UTC):** `2026-11-30T10:36:14Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/ac4e72fcc15e37e6261822a5e32e7750965c1405/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `6a56bac9b918072ab7374e02abf681ce78ef9f75`
+- **PR updated at (UTC):** `2026-11-30T10:40:43Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/6a56bac9b918072ab7374e02abf681ce78ef9f75/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46401560940](https://github.com/taku077/c545d-recorder/actions/runs/46401560940) |
+| C545D active development handoff auto-refresh | in_progress | [#46402252148](https://github.com/taku077/c545d-recorder/actions/runs/46402252148) |
+| C545D corrected loopback RTSP to MP4 roundtrip | in_progress | [#46402246551](https://github.com/taku077/c545d-recorder/actions/runs/46402246551) |
+| C545D repeated corrected RTSP reconnect resource census | in_progress | [#46402246523](https://github.com/taku077/c545d-recorder/actions/runs/46402246523) |
+| C545D bounded loopback RTSP reference bridge | in_progress | [#46402246375](https://github.com/taku077/c545d-recorder/actions/runs/46402246375) |
+| C545D corrected RTSP abrupt disconnect and new epoch MP4 | in_progress | [#46402246331](https://github.com/taku077/c545d-recorder/actions/runs/46402246331) |
+| C545D corrected loopback RTSP split MP4 roundtrip | in_progress | [#46402246311](https://github.com/taku077/c545d-recorder/actions/runs/46402246311) |
 
 ## Current development findings from the active PR
 
