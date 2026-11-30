@@ -11,7 +11,8 @@
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| Same-SHA CI not found | unknown | - |
+| C545D active development handoff auto-refresh | in_progress | [#46484123611](https://github.com/taku077/c545d-recorder/actions/runs/46484123611) |
+| C545D native worker NTP packet attribution (CI ONLY) | in_progress | [#46484116234](https://github.com/taku077/c545d-recorder/actions/runs/46484116234) |
 
 ## Current development findings from the active PR
 
