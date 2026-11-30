@@ -3,16 +3,15 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `61290dab877e1982c9fac4d11a4222722940f50c`
-- **PR updated at (UTC):** `2026-11-30T12:33:05Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/61290dab877e1982c9fac4d11a4222722940f50c/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `7b8fd9e68036d092eaaf7013a88484d1c7be374c`
+- **PR updated at (UTC):** `2026-11-30T12:34:12Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/7b8fd9e68036d092eaaf7013a88484d1c7be374c/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46419729223](https://github.com/taku077/c545d-recorder/actions/runs/46419729223) |
-| C545D mixed-size real ETW heap lifetime calibration | in_progress | [#46419725471](https://github.com/taku077/c545d-recorder/actions/runs/46419725471) |
+| C545D active development handoff auto-refresh | in_progress | [#46419904434](https://github.com/taku077/c545d-recorder/actions/runs/46419904434) |
 
 ## Current development findings from the active PR
 
