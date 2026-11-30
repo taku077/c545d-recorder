@@ -5,6 +5,7 @@
  * (possibly repeated) video frame. No fitted offset or per-track re-anchoring.
  * Content onset audit: independent source oracle, fixed four markers. */
 #include <glib/gstdio.h>
+#include <gst/audio/gstaudiometa.h>
 #define MP4_FRAME_MAX 336u
 #define MP4_MARKERS 4u
 #define MP4_AUDIO_WINDOW 240u /* 5 ms at 48 kHz */
@@ -19,6 +20,7 @@ typedef struct {
   guint64 content_pts[3][MP4_MARKERS];
   guint win_n,high_run,low_run;
   guint64 win_energy,high_start;
+  guint64 audio_last_pts,audio_last_samples,audio_last_seg_start,audio_last_seg_stop,audio_last_duration;
 } Mp4Audit;
 /* Pinned compositor 1.28.8 planar I420 background: alternating 8x8
  * luma tiles 80/160, neutral chroma. Validate 16 separated 16x16 cells
@@ -213,6 +215,10 @@ static gboolean mp4_audio(GstSample *s,Mp4Audit *a){
     guint64 expect=a->audio_first+gst_util_uint64_scale_int_round(a->audio_samples,GST_SECOND,48000);
     a->audio_gap=MAX(a->audio_gap,rt_distance(pts,expect));
     ok=mp4_audio_content(a,m.data,(guint)(m.size/2));
+    a->audio_last_pts=pts;a->audio_last_samples=m.size/2;
+    const GstSegment *seg=gst_sample_get_segment(s);
+    a->audio_last_seg_start=seg->start;a->audio_last_seg_stop=seg->stop;
+    a->audio_last_duration=GST_BUFFER_DURATION(b);
     a->audio_samples+=m.size/2;
     ok=ok&&a->audio_samples<=1056000+4096;
   }
@@ -233,9 +239,70 @@ static void mp4_pad_added(GstElement *element,GstPad *pad,gpointer unused){
   printf("C545D_RTSP_MP4_SOURCE_PAD,name=%s,type=%s\n",GST_PAD_NAME(pad),type);
   if(caps)gst_caps_unref(caps);
 }
+/* CI-only finite diagnostic of the exact AAC access units entering the
+ * decoder. Hash framed encoded bytes, not timestamps, with one cumulative
+ * digest across the independent fragments. No media payload is exported.
+ * Capture clipping metadata and segment limits, including final AU. */
+typedef struct {
+  GChecksum *sum;
+  guint count,bad,segments,clip_rows,clip_default,clip_other;
+  guint64 bytes,clip_start,clip_stop,last_pts,last_duration,last_size;
+  guint64 seg_start,seg_stop,seg_time,seg_base,last_clip_start,last_clip_stop;
+} Mp4AacTrace;
+static GstPadProbeReturn mp4_aac_probe(GstPad *pad,GstPadProbeInfo *info,gpointer data){
+  (void)pad;Mp4AacTrace *t=data;
+  if(GST_PAD_PROBE_INFO_TYPE(info)&GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM){
+    GstEvent *event=GST_PAD_PROBE_INFO_EVENT(info);
+    if(GST_EVENT_TYPE(event)==GST_EVENT_SEGMENT){
+      const GstSegment *s=NULL;gst_event_parse_segment(event,&s);
+      if(s&&s->format==GST_FORMAT_TIME){
+        t->segments++;t->seg_start=s->start;t->seg_stop=s->stop;t->seg_time=s->time;t->seg_base=s->base;
+      }else t->bad++;
+    }
+  }else if(GST_PAD_PROBE_INFO_TYPE(info)&GST_PAD_PROBE_TYPE_BUFFER){
+    GstBuffer *b=GST_PAD_PROBE_INFO_BUFFER(info);GstMapInfo m;
+    if(++t->count>1200||!b||!gst_buffer_map(b,&m,GST_MAP_READ)){t->bad++;return GST_PAD_PROBE_OK;}
+    if(m.size>65536||t->bytes+m.size>16*1024*1024){t->bad++;gst_buffer_unmap(b,&m);return GST_PAD_PROBE_OK;}
+    guint64 n=GUINT64_TO_LE((guint64)m.size);
+    g_checksum_update(t->sum,(const guchar *)&n,sizeof(n));
+    g_checksum_update(t->sum,m.data,(gssize)m.size);
+    t->bytes+=m.size;t->last_size=m.size;
+    gst_buffer_unmap(b,&m);
+    t->last_pts=GST_BUFFER_PTS(b);t->last_duration=GST_BUFFER_DURATION(b);
+    t->last_clip_start=t->last_clip_stop=0;
+    GstAudioClippingMeta *clip=gst_buffer_get_audio_clipping_meta(b);
+    if(clip){
+      t->clip_rows++;t->last_clip_start=clip->start;t->last_clip_stop=clip->end;
+      if(clip->format==GST_FORMAT_DEFAULT){t->clip_default++;t->clip_start+=clip->start;t->clip_stop+=clip->end;}
+      else t->clip_other++;
+    }
+  }
+  return GST_PAD_PROBE_OK;
+}
+static gboolean mp4_aac_attach(GstElement *p,Mp4AacTrace *t){
+  GstElement *decoder=gst_bin_get_by_name(GST_BIN(p),"aac_decoder");
+  GstPad *pad=decoder?gst_element_get_static_pad(decoder,"sink"):NULL;
+  if(decoder)gst_object_unref(decoder);
+  if(!pad||!t->sum){if(pad)gst_object_unref(pad);return FALSE;}
+  gulong token=gst_pad_add_probe(pad,GST_PAD_PROBE_TYPE_BUFFER|GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,mp4_aac_probe,t,NULL);
+  gst_object_unref(pad);return token!=0;
+}
+static void mp4_aac_report(const gchar *mode,guint index,const Mp4AacTrace *t,const Mp4Audit *a){
+  printf("C545D_AAC_INPUT,mode=%s,index=%u,count=%u,bytes=%llu,bad=%u,segments=%u,clip_rows=%u,clip_default=%u,clip_other=%u,clip_start=%llu,clip_end=%llu,last_pts_ns=%llu,last_duration_ns=%llu,last_size=%llu,last_clip_start=%llu,last_clip_end=%llu,segment_start_ns=%llu,segment_stop_ns=%llu,segment_time_ns=%llu,segment_base_ns=%llu\n",
+    mode,index,t->count,(unsigned long long)t->bytes,t->bad,t->segments,t->clip_rows,t->clip_default,t->clip_other,
+    (unsigned long long)t->clip_start,(unsigned long long)t->clip_stop,(unsigned long long)t->last_pts,
+    (unsigned long long)t->last_duration,(unsigned long long)t->last_size,(unsigned long long)t->last_clip_start,
+    (unsigned long long)t->last_clip_stop,(unsigned long long)t->seg_start,(unsigned long long)t->seg_stop,
+    (unsigned long long)t->seg_time,(unsigned long long)t->seg_base);
+  printf("C545D_AAC_OUTPUT,mode=%s,index=%u,samples=%llu,last_pts_ns=%llu,last_samples=%llu,last_duration_ns=%llu,segment_start_ns=%llu,segment_stop_ns=%llu\n",
+    mode,index,(unsigned long long)a->audio_samples,(unsigned long long)a->audio_last_pts,
+    (unsigned long long)a->audio_last_samples,(unsigned long long)a->audio_last_duration,
+    (unsigned long long)a->audio_last_seg_start,(unsigned long long)a->audio_last_seg_stop);
+}
 static gboolean mp4_roundtrip(const gchar *path,const Census c[3],gboolean split_mode){
   gboolean ok=FALSE;GError *err=NULL;GstElement *p=NULL,*file=NULL,*sinks[2]={NULL};
   GstBus *bus=NULL;GstMessage *msg=NULL;Mp4Audit a={0};guint stage=1;
+  Mp4AacTrace trace={0};trace.sum=g_checksum_new(G_CHECKSUM_SHA256);
   if(!mp4_checker_selftest())goto done;
   if(!split_mode){
     GStatBuf info;gboolean exists=g_stat(path,&info)==0;
@@ -244,13 +311,13 @@ static gboolean mp4_roundtrip(const gchar *path,const Census c[3],gboolean split
   }
   stage=2;
   gchar *pipeline=g_strdup_printf("%s d.video_0 ! queue max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! h264parse ! video/x-h264,profile=high ! avdec_h264 ! videoconvert ! video/x-raw,format=I420 ! appsink name=vs sync=false async=false max-buffers=8 drop=false "
-    "d.audio_0 ! queue max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! aacparse ! avdec_aac ! audioconvert ! audio/x-raw,format=S16LE,rate=48000,channels=1 ! appsink name=as sync=false async=false max-buffers=16 drop=false",
+    "d.audio_0 ! queue max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! aacparse ! avdec_aac name=aac_decoder ! audioconvert ! audio/x-raw,format=S16LE,rate=48000,channels=1 ! appsink name=as sync=false async=false max-buffers=16 drop=false",
     split_mode?"splitmuxsrc name=d num-open-fragments=2 num-lookahead=1":"filesrc name=input ! qtdemux name=d");
   p=gst_parse_launch(pipeline,&err);g_free(pipeline);
   if(!p||err)goto done;
   file=gst_bin_get_by_name(GST_BIN(p),split_mode?"d":"input");sinks[0]=gst_bin_get_by_name(GST_BIN(p),"vs");sinks[1]=gst_bin_get_by_name(GST_BIN(p),"as");
   bus=gst_element_get_bus(p);
-  if(!file||!sinks[0]||!sinks[1]||!bus)goto done;
+  if(!file||!sinks[0]||!sinks[1]||!bus||!mp4_aac_attach(p,&trace))goto done;
   GstElement *demux=gst_bin_get_by_name(GST_BIN(p),"d");
   if(!demux)goto done;
   g_signal_connect(demux,"pad-added",G_CALLBACK(mp4_pad_added),NULL);
@@ -321,6 +388,12 @@ static gboolean mp4_roundtrip(const gchar *path,const Census c[3],gboolean split
   stage=0;ok=TRUE;
 done:
   if(p)gst_element_set_state(p,GST_STATE_NULL);
+  mp4_aac_report(split_mode?"continuous":"single",0,&trace,&a);
+  if(trace.sum){
+    printf("C545D_AAC_DIGEST,mode=%s,count=%u,bytes=%llu,bad=%u,sha256=%s\n",
+      split_mode?"continuous":"single",trace.count,(unsigned long long)trace.bytes,trace.bad,g_checksum_get_string(trace.sum));
+    g_checksum_free(trace.sum);
+  }
   for(guint i=0;i<a.frames;i++)
     printf("C545D_RTSP_MP4_FRAME,index=%u,pts_ns=%llu,left_id=%d,right_id=%d\n",i,(unsigned long long)a.video_pts[i],a.ids[i][0],a.ids[i][1]);
   for(guint k=0;k<3;k++)for(guint i=0;i<a.content_n[k];i++)
@@ -346,26 +419,28 @@ done:
 static gboolean mp4_standalone(const gchar *dir,const Census c[3],guint count,const guint64 *opened,const guint64 *closed){
   Mp4Audit video={0};
   guint64 total_audio=0,prior_audio_end=0,peak_audio_boundary=0,peak_video_step=0;
-  guint audio_markers=0,decoded=0;
+  guint audio_markers=0,decoded=0,total_au=0,total_bad=0;
+  guint64 total_encoded_bytes=0;
+  GChecksum *sum=g_checksum_new(G_CHECKSUM_SHA256);
   gboolean ok=FALSE;
   for(guint f=0;f<count;f++){
     gboolean good=FALSE,eos=FALSE;
     guint stage=1,rows[2]={0};
     guint before=video.frames;
-    Mp4Audit audio={0};
+    Mp4Audit audio={0};Mp4AacTrace trace={0};trace.sum=sum;
     GstElement *p=NULL,*file=NULL,*sinks[2]={NULL};
     GstBus *bus=NULL;GstMessage *msg=NULL;GError *err=NULL;
     gchar *name=g_strdup_printf("segment-%03u.mp4",f),*path=g_build_filename(dir,name,NULL);
     p=gst_parse_launch(
       "filesrc name=input ! qtdemux name=d "
       "d.video_0 ! queue max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! h264parse ! video/x-h264,profile=high ! avdec_h264 ! videoconvert ! video/x-raw,format=I420 ! appsink name=vs sync=false async=false max-buffers=8 drop=false "
-      "d.audio_0 ! queue max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! aacparse ! avdec_aac ! audioconvert ! audio/x-raw,format=S16LE,rate=48000,channels=1 ! appsink name=as sync=false async=false max-buffers=16 drop=false",&err);
+      "d.audio_0 ! queue max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! aacparse ! avdec_aac name=aac_decoder ! audioconvert ! audio/x-raw,format=S16LE,rate=48000,channels=1 ! appsink name=as sync=false async=false max-buffers=16 drop=false",&err);
     if(!p||err)goto fragment_done;
     stage=2;
     file=gst_bin_get_by_name(GST_BIN(p),"input");
     sinks[0]=gst_bin_get_by_name(GST_BIN(p),"vs");sinks[1]=gst_bin_get_by_name(GST_BIN(p),"as");
     bus=gst_element_get_bus(p);
-    if(!file||!sinks[0]||!sinks[1]||!bus)goto fragment_done;
+    if(!file||!sinks[0]||!sinks[1]||!bus||!mp4_aac_attach(p,&trace))goto fragment_done;
     g_object_set(file,"location",path,NULL);
     if(gst_element_set_state(p,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto fragment_done;
     stage=3;
@@ -428,6 +503,8 @@ static gboolean mp4_standalone(const gchar *dir,const Census c[3],guint count,co
     decoded++;stage=0;good=TRUE;
 fragment_done:
     if(p)gst_element_set_state(p,GST_STATE_NULL);
+    mp4_aac_report("standalone",f,&trace,&audio);
+    total_au+=trace.count;total_bad+=trace.bad;total_encoded_bytes+=trace.bytes;
     printf("C545D_SPLIT_STANDALONE_FILE,index=%u,complete=%d,stage=%u,eos=%d,video_rows=%u,audio_rows=%u,audio_samples=%llu,video_reason=%u,audio_reason=%u\n",
       f,good,stage,eos,rows[0],rows[1],(unsigned long long)audio.audio_samples,video.video_reject,audio.audio_reject);
     for(guint k=0;k<2;k++)if(sinks[k])gst_object_unref(sinks[k]);
@@ -440,6 +517,11 @@ fragment_done:
     video.video_peak[0]<=GST_SECOND/15+1&&video.video_peak[1]<=GST_SECOND/15+1&&
     video.pair_peak<=GST_SECOND/15+1&&total_audio>=1056000-2048&&total_audio<=1056000+2048;
 done:
+  if(sum){
+    printf("C545D_AAC_DIGEST,mode=standalone,count=%u,bytes=%llu,bad=%u,sha256=%s\n",
+      total_au,(unsigned long long)total_encoded_bytes,total_bad,g_checksum_get_string(sum));
+    g_checksum_free(sum);
+  }
   printf("C545D_SPLIT_STANDALONE_RESULT,complete=%d,decoded=%u,expected=%u,left_unique=%u,right_unique=%u,audio_samples=%llu,audio_markers=%u,video_step_error_ns=%llu,audio_boundary_error_ns=%llu,production_qualification_implied=0\n",
     ok,decoded,count,video.seen[0],video.seen[1],(unsigned long long)total_audio,audio_markers,
     (unsigned long long)peak_video_step,(unsigned long long)peak_audio_boundary);
