@@ -22,11 +22,14 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           $exe=Join-Path $env:RUNNER_TEMP 'c545d-key-census-ci.exe'
+          $worker=Join-Path $env:RUNNER_TEMP 'c545d-key-worker-ci.exe'
           try{
             & cl.exe /nologo /W4 /O2 /TC tests/c545d_key_census_ci.c "/Fe:$exe" /link advapi32.lib
             if($LASTEXITCODE -ne 0){throw 'Key census build failed'}
-            & $exe
+            & cl.exe /nologo /W4 /O2 /TC /DC545D_KEY_WORKER_ONLY tests/c545d_key_census_ci.c "/Fe:$worker" /link advapi32.lib
+            if($LASTEXITCODE -ne 0){throw 'Separate worker build failed'}
+            & $exe $worker
             if($LASTEXITCODE -ne 0){throw 'Key census native capability incomplete'}
           }finally{
-            Remove-Item -LiteralPath $exe -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $exe,$worker -ErrorAction SilentlyContinue
           }
