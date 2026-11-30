@@ -1,14 +1,14 @@
 /* Disposable CI-only MP4 roundtrip of the actual corrected RTSP bridge.
  * Raw bridge counts and source oracle remain mandatory. Decode all media,
- * associate both video halves by synthetic barcode, and use ONE shared
- * output-to-raw offset. No per-track re-anchoring. Not physical camera truth.
+ * associate both video halves by synthetic barcode, and compare against
+ * the explicitly rebased common zero media origin, not the first displayed
+ * (possibly repeated) video frame. No fitted offset or per-track re-anchoring.
  * AAC continuity/count and start-time audit are not audio content alignment. */
 #include <glib/gstdio.h>
 #define MP4_FRAME_MAX 336u
 typedef struct {
   guint frames, seen[2], last[2], absent[2], bad, video_reject, audio_reject;
-  gboolean ended[2], anchor_set;
-  gint64 common;
+  gboolean ended[2];
   guint64 video_peak[2], pair_peak, audio_first, audio_samples, audio_gap;
   guint64 video_pts[MP4_FRAME_MAX];
   gint ids[MP4_FRAME_MAX][2];
@@ -64,7 +64,6 @@ static gboolean mp4_video(GstSample *s,Mp4Audit *a,const Census c[3]){
     gst_video_frame_unmap(&vf);return FALSE;
   }
   gst_video_frame_unmap(&vf);
-  if(!a->anchor_set&&ids[0]>=0){a->common=(gint64)pts-(gint64)c[0].pts[ids[0]];a->anchor_set=TRUE;}
   for(guint k=0;k<2;k++){
     if(ids[k]<0){
       a->absent[k]++;
@@ -79,11 +78,7 @@ static gboolean mp4_video(GstSample *s,Mp4Audit *a,const Census c[3]){
     }
     if(!a->seen[k]||id!=a->last[k])a->seen[k]++;
     a->last[k]=id;
-    if(a->anchor_set){
-      gint64 e=(gint64)pts-(gint64)c[k].pts[id]-a->common;
-      guint64 d=(guint64)(e<0?-e:e);
-      a->video_peak[k]=MAX(a->video_peak[k],d);
-    }
+    a->video_peak[k]=MAX(a->video_peak[k],rt_distance(pts,c[k].pts[id]));
   }
   if(ids[0]>=0&&ids[1]>=0){
     guint64 delta=rt_distance(c[0].pts[ids[0]],c[1].pts[ids[1]]);
@@ -170,20 +165,13 @@ static gboolean mp4_roundtrip(const gchar *path,const Census c[3]){
   printf("C545D_RTSP_MP4_DECODE_DRAIN,video_rows=%u,audio_rows=%u,video_discarded=%u,audio_discarded=%u,eos=1,video_reject=%u,audio_reject=%u\n",
     decode_rows[0],decode_rows[1],discarded[0],discarded[1],a.video_reject,a.audio_reject);
   stage=8;
-  if(!a.anchor_set||a.frames<330||a.seen[0]!=330||a.seen[1]!=330||
+  if(a.frames<330||a.seen[0]!=330||a.seen[1]!=330||
      a.last[0]!=329||a.last[1]!=329||!a.audio_samples)goto done;
   stage=9;
-  /* Recheck all decoded rows after the common left anchor is known,
-   * including any right-only leading frames before the left anchor. */
-  for(guint i=0;i<a.frames;i++)for(guint k=0;k<2;k++)if(a.ids[i][k]>=0){
-    gint64 e=(gint64)a.video_pts[i]-(gint64)c[k].pts[a.ids[i][k]]-a.common;
-    guint64 d=(guint64)(e<0?-e:e);
-    a.video_peak[k]=MAX(a.video_peak[k],d);
-  }
-  /* Audit first decoded audio position with the SAME video-derived offset.
+  /* The raw pad census is already in the one common zero-based output
+   * timeline. Do not fit an offset to any decoded video or audio row.
    * 45ms is the prior synthetic AAC fixture limit, not production approval. */
-  gint64 ae=(gint64)a.audio_first-(gint64)c[2].pts[0]-a.common;
-  guint64 audio_error=(guint64)(ae<0?-ae:ae);
+  guint64 audio_error=rt_distance(a.audio_first,c[2].pts[0]);
   printf("C545D_RTSP_MP4_TIMING,left_peak_ns=%llu,right_peak_ns=%llu,pair_peak_ns=%llu,audio_start_error_ns=%llu,audio_gap_ns=%llu\n",
     (unsigned long long)a.video_peak[0],(unsigned long long)a.video_peak[1],(unsigned long long)a.pair_peak,
     (unsigned long long)audio_error,(unsigned long long)a.audio_gap);

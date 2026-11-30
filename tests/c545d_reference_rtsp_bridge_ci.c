@@ -465,15 +465,15 @@ static GstPadProbeReturn mp4_handoff(GstPad *pad,GstPadProbeInfo *info,gpointer 
 }
 /* Single producer. Caller checks capacity before pulling or releasing a
  * batch row; this function rechecks it and never exceeds OUT_LIMIT. */
-static gboolean push(GstAppSrc *src,GstBuffer *b,const GstSegment *seg,QueueAudit *a){
+static gboolean push(GstAppSrc *src,GstBuffer *b,const GstSegment *seg,QueueAudit *a,guint64 origin){
   guint64 t=gst_segment_to_running_time(seg,GST_FORMAT_TIME,GST_BUFFER_PTS(b));
   guint64 level=gst_app_src_get_current_level_buffers(src);
   a->peak=MAX(a->peak,level);
-  if(!GST_CLOCK_TIME_IS_VALID(t)||level>=OUT_LIMIT){gst_buffer_unref(b);a->flow=-100;return FALSE;}
+  if(!GST_CLOCK_TIME_IS_VALID(t)||t<origin||level>=OUT_LIMIT){gst_buffer_unref(b);a->flow=-100;return FALSE;}
   b=gst_buffer_make_writable(b);
   if(!b){a->flow=-101;return FALSE;}
-  GST_BUFFER_PTS(b)=t;
-  if(GST_BUFFER_DTS_IS_VALID(b))GST_BUFFER_DTS(b)=t;
+  GST_BUFFER_PTS(b)=t-origin;
+  if(GST_BUFFER_DTS_IS_VALID(b))GST_BUFFER_DTS(b)=t-origin;
   a->flow=gst_app_src_push_buffer(src,b);
   a->peak=MAX(a->peak,level+1);
   return a->flow==GST_FLOW_OK;
@@ -504,7 +504,7 @@ static gboolean run(const gchar *mp4_path){
   StartGate gate={0};StartBatch batch={0};RtClock clock={0};Census census[3]={{0}};
   guint received[3]={0},sent[3]={0},valid[3]={0},first_ref[3]={0},peak[3]={0};
   guint inferred=0,reason=0,failed_track=3,failed_stage=0;
-  guint64 peak_bytes=0;
+  guint64 peak_bytes=0,output_origin=0;
   QueueAudit qa[3]={{0}};guint64 full_since[3]={0};
   guint cursor[3]={0};gboolean draining=FALSE;
   guint duplicate_rows[3]={0},duplicate_extra[3]={0},max_meta[3]={0};
@@ -638,7 +638,7 @@ static gboolean run(const gchar *mp4_path){
         rc=rt_buffer(&clock,k,1,&output_seg,normalized,&mapped);
         if(rc!=RT_OK){failed_stage=11;reason=rc;goto done;}
         GstBuffer *take=mapped;mapped=NULL;
-        if(!push(GST_APP_SRC(src[k]),take,&output_seg,&qa[k])){failed_stage=12;goto done;}sent[k]++;
+        if(!push(GST_APP_SRC(src[k]),take,&output_seg,&qa[k],output_origin)){failed_stage=12;goto done;}sent[k]++;
       }
       gst_clear_buffer(&normalized);gst_clear_buffer(&resolved);gst_sample_unref(sample);sample=NULL;
     }
@@ -648,6 +648,20 @@ static gboolean run(const gchar *mp4_path){
       RtResult rc=start_activate(&gate,gst_util_get_timestamp(),TRUE,TRUE,&clock,&batch);
       if(rc==RT_OK){
         inferred=batch.inferred;
+        if(mp4_path){
+          /* All three corrected first buffers are known before any push.
+           * Rebase ONCE to the earliest actual media time; never align the
+           * three starts separately. No inserted startup silence or frames. */
+          guint64 first[3];
+          for(guint k=0;k<3;k++){
+            if(!batch.n[k]||!batch.buf[k][0]){failed_stage=30;failed_track=k;goto done;}
+            first[k]=gst_segment_to_running_time(&output_seg,GST_FORMAT_TIME,GST_BUFFER_PTS(batch.buf[k][0]));
+            if(!GST_CLOCK_TIME_IS_VALID(first[k])){failed_stage=30;failed_track=k;goto done;}
+          }
+          output_origin=MIN(first[0],MIN(first[1],first[2]));
+          printf("C545D_RTSP_MP4_ORIGIN,origin_ns=%llu,left_ns=%llu,right_ns=%llu,audio_ns=%llu\n",
+            (unsigned long long)output_origin,(unsigned long long)first[0],(unsigned long long)first[1],(unsigned long long)first[2]);
+        }
         active=TRUE;draining=TRUE;
         printf("C545D_RTSP_BRIDGE_ACTIVE,inferred=%u,wait_ns=%llu,held_bytes=%llu\n",inferred,(unsigned long long)(gst_util_get_timestamp()-start),(unsigned long long)peak_bytes);
       }else if(rc!=RT_WAIT){
@@ -668,7 +682,7 @@ static gboolean run(const gchar *mp4_path){
         if(room(GST_APP_SRC(src[k]),&qa[k],&full_since[k],&timeout)){
           guint j=cursor[k]++;
           GstBuffer *take=batch.buf[k][j];batch.buf[k][j]=NULL;
-          if(!push(GST_APP_SRC(src[k]),take,&output_seg,&qa[k])){failed_stage=13;failed_track=k;goto done;}
+          if(!push(GST_APP_SRC(src[k]),take,&output_seg,&qa[k],output_origin)){failed_stage=13;failed_track=k;goto done;}
           sent[k]++;progress=TRUE;
         }else if(timeout){failed_stage=23;failed_track=k;goto done;}
         if(cursor[k]<batch.n[k])pending=TRUE;
@@ -699,6 +713,7 @@ static gboolean run(const gchar *mp4_path){
   g_mutex_unlock(&sr.lock);
   if(!sr_complete){failed_stage=26;goto done;}
   if(mp4_path){
+    if(MIN(census[0].pts[0],MIN(census[1].pts[0],census[2].pts[0]))!=0){failed_stage=30;goto done;}
     /* Capture counters before NULL resets them. Never infer duplicated
      * content from the counter alone: the decoder barcode is independent. */
     const gchar *rate_names[]={"rate0","rate1"};
