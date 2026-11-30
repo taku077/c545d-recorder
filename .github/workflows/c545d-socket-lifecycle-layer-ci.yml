@@ -1,0 +1,119 @@
+name: C545D socket lifecycle layer comparison (CI ONLY)
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-socket-lifecycle-layer-ci.yml'
+      - 'tests/c545d_socket_lifecycle_layer_ci.c'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  controls:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Verify original run and frozen artifact before extracting
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'
+          $pin='4c44612b35080740d0da9aec9beecca19cb139bd'
+          $repo='taku077/c545d-recorder'
+          $run=gh api "repos/$repo/actions/runs/46438996542"|ConvertFrom-Json
+          if($LASTEXITCODE -ne 0 -or $run.id -ne 46438996542 -or $run.head_sha -cne '66331fc166748db5771fb9fab1003676266aa0e4' -or $run.conclusion -cne 'success'){throw 'RUN_IDENTITY'}
+          $artifact=gh api "repos/$repo/actions/artifacts/15388568651"|ConvertFrom-Json
+          $digest='d867d4dc74cd7d07d8ec2e0e1eceb944e408dd8771536a81afac48d7f38ce5bb'
+          if($LASTEXITCODE -ne 0 -or $artifact.id -ne 15388568651 -or $artifact.workflow_run.id -ne $run.id -or $artifact.expired -or $artifact.digest -cne ('sha256:'+$digest)){throw 'ARTIFACT_IDENTITY'}
+          $zip=Join-Path $env:RUNNER_TEMP 'frozen-dual-input.zip'
+          & cmd.exe /d /c ('gh api repos/'+$repo+'/actions/artifacts/15388568651/zip > "'+$zip+'"')
+          if($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $zip).Hash -cne $digest.ToUpperInvariant()){throw 'ARCHIVE_DIGEST'}
+          $expected=@('INTEGRATION_INPUT_IDENTITY.json','gio-2.0-0.dll','glib-2.0-0.dll','c545d_dedicated_watch.dll')
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $z=[IO.Compression.ZipFile]::OpenRead($zip)
+          try{
+            $names=@($z.Entries|ForEach-Object {$_.FullName})
+            if($names.Count -ne 4 -or @($expected|Where-Object {$_ -cnotin $names}).Count -ne 0){throw 'ARCHIVE_INVENTORY'}
+            if(($z.Entries|Measure-Object -Property Length -Sum).Sum -gt 30MB){throw 'ARCHIVE_SIZE'}
+          }finally{$z.Dispose()}
+          $dir=Join-Path $env:RUNNER_TEMP 'frozen-dual-input'
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir
+          $m=Get-Content (Join-Path $dir 'INTEGRATION_INPUT_IDENTITY.json') -Raw|ConvertFrom-Json
+          if($m.schema_version -ne 1 -or $m.scope -cne 'integration_input_ci_only' -or $m.source_commit -cne $pin -or $m.workflow_sha -cne $run.head_sha -or [string]$m.run_id -ne '46438996542' -or $m.glib_upstream -cne 'ca20e4ac71864f08e980dc044ac96c06d5482b37' -or $m.sdk_version -cne '1.28.8' -or $m.export_names.glib -ne 1899 -or $m.export_names.gio -ne 2047 -or $m.pdb_matches -ne 2 -or $m.local_rtsp_recording_pass -ne $true -or $m.host_approved -ne $false -or $m.release_hold -ne $true){throw 'MANIFEST_IDENTITY'}
+          if(@($m.files.PSObject.Properties).Count -ne 3){throw 'DLL_COUNT'}
+          foreach($name in @($expected|Where-Object {$_ -clike '*.dll'})){
+            $hash=$m.files.PSObject.Properties[$name].Value
+            if($hash -cnotmatch '^[A-F0-9]{64}$' -or (Get-FileHash (Join-Path $dir $name)).Hash -cne $hash){throw 'DLL_DIGEST'}
+          }
+          "C545D_FROZEN_DIR=$dir"|Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host 'C545D_FROZEN_INPUT_REUSE_PASS,run_identity=1,outer_digest=1,manifest=1,dll_hashes=3,rebuild=0,release_HOLD=1'
+      - name: Install exact reference SDK on disposable runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'
+          $sdk=Join-Path $env:RUNNER_TEMP 'gst-1.28.8'
+          $installer=Join-Path $env:RUNNER_TEMP 'sdk.exe'
+          Invoke-WebRequest 'https://gstreamer.freedesktop.org/data/pkg/windows/1.28.8/msvc/gstreamer-1.0-msvc-x86_64-1.28.8.exe' -OutFile $installer -TimeoutSec 180
+          if((Get-Item $installer).Length -lt 15000000){throw 'SDK_DOWNLOAD'}
+          $p=Start-Process $installer -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/TYPE=devel',"/DIR=$sdk") -PassThru -Wait
+          if($p.ExitCode -ne 0){throw 'SDK_INSTALL'}
+          $ref=Get-Content docs/CORE_GIO_SDK_1288_REFERENCE.json -Raw|ConvertFrom-Json
+          $m=Get-Content (Join-Path $env:C545D_FROZEN_DIR 'INTEGRATION_INPUT_IDENTITY.json') -Raw|ConvertFrom-Json
+          if(@($ref.dll_sha256.PSObject.Properties).Count -ne 6 -or @($m.sdk_reference_hashes.PSObject.Properties).Count -ne 6){throw 'SDK_REFERENCE_COUNT'}
+          foreach($entry in $ref.dll_sha256.PSObject.Properties){
+            if($m.sdk_reference_hashes.PSObject.Properties[$entry.Name].Value -cne $entry.Value -or (Get-FileHash (Join-Path "$sdk/bin" $entry.Name)).Hash -cne $entry.Value){throw 'SDK_REFERENCE_HASH'}
+          }
+          "C545D_SDK_ROOT=$sdk"|Out-File $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Compare raw Winsock, GSocket and GSocketConnection on stock and frozen pair
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $sdk=$env:C545D_SDK_ROOT
+          $root=Join-Path $env:RUNNER_TEMP ('socket-layer-'+[guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $root|Out-Null
+          try{
+            $stock=Join-Path $root 'stock';$patched=Join-Path $root 'patched'
+            New-Item -ItemType Directory -Path $stock,$patched|Out-Null
+            $exe=Join-Path $stock 'socket-layer.exe'
+            & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_socket_lifecycle_layer_ci.c "/Fe:$exe" /link "/LIBPATH:$sdk/lib" gio-2.0.lib gobject-2.0.lib glib-2.0.lib ws2_32.lib psapi.lib
+            if($LASTEXITCODE -ne 0){throw 'NATIVE_BUILD'}
+            Copy-Item -LiteralPath $exe -Destination $patched
+            $m=Get-Content (Join-Path $env:C545D_FROZEN_DIR 'INTEGRATION_INPUT_IDENTITY.json') -Raw|ConvertFrom-Json
+            foreach($entry in $m.files.PSObject.Properties){
+              Copy-Item -LiteralPath (Join-Path $env:C545D_FROZEN_DIR $entry.Name) -Destination $patched
+              if((Get-FileHash (Join-Path $patched $entry.Name)).Hash -cne $entry.Value){throw 'PATCH_COPY'}
+            }
+            $env:PATH="$sdk/bin;$env:PATH"
+            $env:C545D_CI_DEFER_APPINFO='1'
+            $env:C545D_DIAG_UWP_CACHE_DISPLAYNAME='1'
+            $env:C545D_DIAG_UWP_CACHE_EVENT_BRIDGE='1'
+            $env:C545D_DIAG_UWP_NATIVE_PATH='1'
+            $env:C545D_DIAG_UWP_C_BRIDGE_DLL=Join-Path $patched 'c545d_dedicated_watch.dll'
+            foreach($variant in @('stock','patched')){
+              $dir=Join-Path $root $variant
+              foreach($arm in 0..4){
+                $rows=@(& (Join-Path $dir 'socket-layer.exe') "$arm")
+                if($LASTEXITCODE -ne 0){$rows|Write-Host;throw 'SOCKET_ARM'}
+                $snaps=@($rows|Where-Object {$_ -cmatch '^C545D_SOCKET_SNAPSHOT,'})
+                if($snaps.Count -ne 5){throw 'SNAPSHOT_COVERAGE'}
+                $counts=@()
+                for($b=0;$b -lt 5;$b++){
+                  if($snaps[$b] -cnotmatch "^C545D_SOCKET_SNAPSHOT,arm=$arm,batch=$b,default256=(\d+),busy=(\d+),handles=(\d+),private=(\d+)$"){throw 'SNAPSHOT_FORMAT'}
+                  $counts+=[int]$Matches[1]
+                  Write-Host ($snaps[$b]+",variant=$variant")
+                }
+                $expectedWeak=if($arm -lt 2){0}elseif($arm -eq 4){160}else{80}
+                if(@($rows|Where-Object {$_ -ceq "C545D_SOCKET_LAYER_PASS,arm=$arm,cycles=80,weak_released=$expectedWeak,loopback=1,leak_proven=0"}).Count -ne 1){throw 'LIFECYCLE_COVERAGE'}
+                Write-Host "C545D_SOCKET_LAYER_TREND,variant=$variant,arm=$arm,postwarmup_delta=$($counts[4]-$counts[1]),cycles=48,owner_proven=0"
+              }
+            }
+            Write-Host 'C545D_SOCKET_LAYER_COMPARE_PASS,variants=2,arms=5,cycles=800,real_camera=0,leak_proven=0,release_HOLD=1'
+          }finally{Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue}
