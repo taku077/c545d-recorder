@@ -38,7 +38,9 @@ static gboolean check_caps(GstCaps *caps,guint k){
     !g_strcmp0(gst_structure_get_string(s,"layout"),"interleaved")&&
     gst_structure_get_int(s,"rate",&x)&&gst_structure_get_int(s,"channels",&y)&&x==8000&&y==1;
 }
+static void checkpoint(const gchar *phase){fprintf(stderr,"C545D_NATIVE_LIVE_CHECKPOINT,%s\n",phase);fflush(stderr);}
 static gboolean run(const gchar *path){
+  checkpoint("construct_begin");
   GstElement *in=build_input(),*out=build_output(),*w=NULL,*t=NULL,*mux=NULL,*sink[3]={0},*elem[3]={0};
   GstAppSrc *src[3]={0};GstBus *ib=NULL,*ob=NULL;GstMessage *msg=NULL;
   GstSample *sample=NULL;GstBuffer *normalized=NULL;
@@ -53,7 +55,7 @@ static gboolean run(const gchar *path){
   Trace *tr=g_new0(Trace,2);Decoded prev[2]={{0}};guint proven[2]={0};
   for(guint k=0;k<2;k++)g_mutex_init(&tr[k].lock);
   gst_segment_init(&zero,GST_FORMAT_TIME);
-  if(!in||!out)goto done;
+  checkpoint("construct_end");if(!in||!out)goto done;
   w=gst_bin_get_by_name(GST_BIN(in),"w");t=gst_bin_get_by_name(GST_BIN(in),"t");mux=gst_bin_get_by_name(GST_BIN(out),"mux");
   if(!w||!t||!mux)goto done;
   g_object_set(w,"location","rtsp://127.0.0.1:554/stream1",NULL);
@@ -65,7 +67,7 @@ static gboolean run(const gchar *path){
   }
   if(!attach(&tr[0],in,"vd0")||!attach(&tr[1],in,"vd1"))goto done;
   ib=gst_element_get_bus(in);ob=gst_element_get_bus(out);
-  stage=2;if(!ib||!ob||gst_element_set_state(in,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;
+  stage=2;checkpoint("input_play_begin");if(!ib||!ob||gst_element_set_state(in,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;checkpoint("input_play_end");
   while(gst_util_get_timestamp()-wall<30*GST_SECOND){
     guint64 now=gst_util_get_timestamp();gboolean progress=FALSE;
     msg=gst_bus_pop_filtered(ib,GST_MESSAGE_ERROR);if(msg)goto done;
@@ -74,7 +76,7 @@ static gboolean run(const gchar *path){
       stage=5;C545dDrainResult dr=c545d_drain_step(&drain,&batch,src,limits,bytes);
       if(dr==C545D_DRAIN_ERROR)goto done;
       if(dr==C545D_DRAIN_WAIT){g_usleep(1000);continue;}
-      for(guint k=0;k<3;k++)sent[k]=startup[k];
+      for(guint k=0;k<3;k++)sent[k]=startup[k];checkpoint("startup_drained");
     }
     for(guint k=0;k<3;k++){
       track=k;
@@ -131,7 +133,7 @@ static gboolean run(const gchar *path){
         for(guint k=0;k<3;k++)startup[k]=batch.n[k];
         if(!c545d_drain_init(&drain,&batch))goto done;
         gst_app_src_set_caps(src[2],caps[2]);
-        if(gst_element_set_state(out,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;
+        checkpoint("output_play_begin");if(gst_element_set_state(out,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;checkpoint("output_play_end");
         active=TRUE;started_output=TRUE;
       }else if(reason!=RT_WAIT)goto done;
     }
@@ -140,14 +142,15 @@ static gboolean run(const gchar *path){
   }
   stage=7;track=3;
   if(!active||drain.bytes||sent[0]<startup[0]+30||sent[1]<startup[1]+30||sent[2]<startup[2]+30)goto done;
-  if(gst_element_set_state(in,GST_STATE_NULL)==GST_STATE_CHANGE_FAILURE)goto done;
+  checkpoint("input_stop_begin");if(gst_element_set_state(in,GST_STATE_NULL)==GST_STATE_CHANGE_FAILURE)goto done;checkpoint("input_stop_end");
   for(guint k=0;k<3;k++)if(gst_app_src_end_of_stream(src[k])!=GST_FLOW_OK){track=k;goto done;}
-  msg=gst_bus_timed_pop_filtered(ob,15*GST_SECOND,GST_MESSAGE_EOS|GST_MESSAGE_ERROR);
+  checkpoint("output_eos_wait_begin");msg=gst_bus_timed_pop_filtered(ob,15*GST_SECOND,GST_MESSAGE_EOS|GST_MESSAGE_ERROR);checkpoint("output_eos_wait_end");
   if(!msg||GST_MESSAGE_TYPE(msg)!=GST_MESSAGE_EOS)goto done;
   stage=8;ok=TRUE;
 done:
-  if(in)gst_element_set_state(in,GST_STATE_NULL);
-  if(out)gst_element_set_state(out,GST_STATE_NULL);
+  fprintf(stderr,"C545D_NATIVE_LIVE_EXIT,stage=%u,track=%u,reason=%u,active=%u\n",stage,track,reason,active?1u:0u);fflush(stderr);
+  checkpoint("cleanup_input_begin");if(in)gst_element_set_state(in,GST_STATE_NULL);checkpoint("cleanup_input_end");
+  checkpoint("cleanup_output_begin");if(out)gst_element_set_state(out,GST_STATE_NULL);checkpoint("cleanup_output_end");
   printf("C545D_NATIVE_START_PROOF,left=%u,right=%u,trace_bad=%u,trace_overflow=%u\n",proven[0],proven[1],tr[0].bad+tr[1].bad,tr[0].overflow+tr[1].overflow);
   for(guint k=0;k<2;k++){if(tr[k].token)gst_pad_remove_probe(tr[k].pad,tr[k].token);if(tr[k].pad)gst_object_unref(tr[k].pad);g_mutex_clear(&tr[k].lock);}g_free(tr);
   for(guint k=0;k<3;k++){
@@ -168,8 +171,8 @@ done:
 int main(int argc,char **argv){
   if(argc!=2||g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||g_strcmp0(g_getenv("RUNNER_OS"),"Windows")||
      g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted"))return 2;
-  gst_init(NULL,NULL);if(!proof_selftest()){gst_deinit();return 4;}
-  puts("C545D_NATIVE_START_PROOF_SELFTEST_PASS,negative=9,wrap=1");gboolean ok=run(argv[1]);gst_deinit();if(!ok)return 3;
+  setvbuf(stdout,NULL,_IONBF,0);checkpoint("gst_init_begin");gst_init(NULL,NULL);checkpoint("gst_init_end");if(!proof_selftest()){gst_deinit();return 4;}
+  puts("C545D_NATIVE_START_PROOF_SELFTEST_PASS,negative=9,wrap=1");gboolean ok=run(argv[1]);checkpoint("gst_deinit_begin");gst_deinit();checkpoint("gst_deinit_end");if(!ok)return 3;
   puts("C545D_NATIVE_LIVE_PROOF_MP4_CANDIDATE_PASS,tracks=3,rtsp=1,eos=1,real_camera=0,production_integrated=0");
   return 0;
 }
