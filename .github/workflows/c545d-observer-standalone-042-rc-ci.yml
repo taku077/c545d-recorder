@@ -1,0 +1,157 @@
+name: C545D standalone observer 0.4.2 RC package (CI ONLY)
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-observer-standalone-042-rc-ci.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  standalone-observer:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: c8d53650acd83539ff9345230a8bc4a3d033ea2c
+          persist-credentials: false
+      - name: Package pinned observer only and validate extracted source and safe export
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $ProgressPreference='SilentlyContinue'
+          $pin='c8d53650acd83539ff9345230a8bc4a3d033ea2c'
+          if((git rev-parse HEAD) -cne $pin){throw 'SOURCE_IDENTITY'}
+          $root=Join-Path $env:RUNNER_TEMP ('standalone observer '+[guid]::NewGuid().ToString('N'))
+          $stage=Join-Path $root 'stage'
+          $expanded=Join-Path $root 'expanded'
+          $output=Join-Path $env:GITHUB_WORKSPACE 'c545d-observer-standalone-rc-output'
+          if(Test-Path -LiteralPath $output){throw 'OUTPUT_EXISTS'}
+          New-Item -ItemType Directory -Path (Join-Path $stage 'diagnostics') -Force|Out-Null
+          try{
+            $files=@('START_WEEKLY_OBSERVER.cmd','EXPORT_WEEKLY_REPORT.cmd','STOP_WEEKLY_OBSERVER.cmd',
+              'diagnostics/C545D-WeeklyObserver.ps1','diagnostics/C545DMetadataJournalV04.cs',
+              'diagnostics/C545DMetadataWriterV04.cs')
+            $hashes=[ordered]@{}
+            foreach($name in $files){
+              $from=Join-Path $env:GITHUB_WORKSPACE $name
+              $to=Join-Path $stage $name
+              Copy-Item -LiteralPath $from -Destination $to
+              $hashes[$name]=(Get-FileHash -LiteralPath $from -Algorithm SHA256).Hash
+              if((Get-FileHash -LiteralPath $to -Algorithm SHA256).Hash -cne $hashes[$name]){throw 'SOURCE_COPY_HASH'}
+            }
+            $identity=[ordered]@{schema_version=1;scope='standalone_observer_only';
+              observer_version='0.4.2';source_commit=$pin;files=$hashes;
+              recorder_identity='not_proven';live_key_enabled=$false;release_hold=$true}
+            $identityPath=Join-Path $stage 'OBSERVER_BUILD_IDENTITY.json'
+            $identity|ConvertTo-Json -Depth 5|Set-Content -LiteralPath $identityPath -Encoding UTF8
+            $identityHash=(Get-FileHash -LiteralPath $identityPath -Algorithm SHA256).Hash
+            $zip=Join-Path $root 'C545D_Observer_0.4.2_CI_ONLY.zip'
+            Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip
+            $zipHash=(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+            Expand-Archive -LiteralPath $zip -DestinationPath $expanded
+            $actual=@(Get-ChildItem -LiteralPath $expanded -Recurse -File|ForEach-Object {
+              $_.FullName.Substring($expanded.Length+1).Replace('\','/')
+            }|Sort-Object)
+            $expected=@(($files+@('OBSERVER_BUILD_IDENTITY.json'))|Sort-Object)
+            if($actual.Count -ne 7 -or ($actual -join '|') -cne ($expected -join '|')){throw 'ZIP_INVENTORY'}
+            foreach($name in $files){
+              if((Get-FileHash -LiteralPath (Join-Path $expanded $name) -Algorithm SHA256).Hash -cne $hashes[$name]){throw 'EXTRACTED_HASH'}
+            }
+            if((Get-FileHash -LiteralPath (Join-Path $expanded 'OBSERVER_BUILD_IDENTITY.json') -Algorithm SHA256).Hash -cne $identityHash){throw 'IDENTITY_HASH'}
+            $observer=Join-Path $expanded 'diagnostics\C545D-WeeklyObserver.ps1'
+            $oldLocal=$env:LOCALAPPDATA
+            $env:LOCALAPPDATA=Join-Path $root 'localappdata'
+            New-Item -ItemType Directory -Path $env:LOCALAPPDATA|Out-Null
+            $history=Join-Path $env:LOCALAPPDATA 'C545D_GStreamer\WeeklyObserver'
+            function Invoke-ExtractedCmd([string]$name){
+              & $env:ComSpec /d /c ('call "'+(Join-Path $expanded $name)+'" <nul')
+              if($LASTEXITCODE -ne 0){throw ('EXTRACTED_CMD_'+$name)}
+            }
+            function Find-OwnedObserver {
+              @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'"|Where-Object {
+                $_.CommandLine -and $_.CommandLine.IndexOf($observer,[StringComparison]::OrdinalIgnoreCase) -ge 0 -and
+                $_.CommandLine -notmatch '(?i)\s-(ExportNow|StopObserver|Once)(?:\s|$)'
+              })
+            }
+            function Wait-OwnedSample([int]$count){
+              $deadline=[datetime]::UtcNow.AddSeconds(20)
+              do {
+                $live=@(Find-OwnedObserver)
+                $rows=@(Get-ChildItem -LiteralPath (Join-Path $history 'metrics') -Filter '*.csv' -File -ErrorAction SilentlyContinue|
+                  ForEach-Object {Import-Csv -LiteralPath $_.FullName})
+                if($live.Count -eq 1 -and $rows.Count -eq $count){return $live[0]}
+                if($live.Count -gt 1 -or $rows.Count -gt $count){throw 'UNEXPECTED_SAMPLE_OR_PROCESS'}
+                Start-Sleep -Milliseconds 250
+              }while([datetime]::UtcNow -lt $deadline)
+              throw 'EXTRACTED_SAMPLE_TIMEOUT'
+            }
+            $prior=@()
+            $zipHashes=@{}
+            $state0=$null
+            for($i=1;$i -le 2;$i++){
+              Invoke-ExtractedCmd 'START_WEEKLY_OBSERVER.cmd'
+              $p=Wait-OwnedSample $i
+              $proc=Get-Process -Id $p.ProcessId -ErrorAction Stop
+              try{
+                if($i -eq 1){$state0=Get-Content -LiteralPath (Join-Path $history 'observer_state.json') -Raw|ConvertFrom-Json}
+                Invoke-ExtractedCmd 'EXPORT_WEEKLY_REPORT.cmd'
+                $live=@(Find-OwnedObserver)
+                if($live.Count -ne 1 -or $live[0].ProcessId -ne $p.ProcessId -or $live[0].CreationDate -ne $p.CreationDate){throw 'EXPORT_STOPPED_OBSERVER'}
+                $reports=@(Get-ChildItem -LiteralPath (Join-Path $history 'reports') -Filter 'C545D_SAFE_WEEKLY_*.zip' -File)
+                if($reports.Count -ne $i){throw 'REPORT_COUNT'}
+                $fresh=@($reports|Where-Object {-not $zipHashes.ContainsKey($_.Name)})
+                if($fresh.Count -ne 1){throw 'REPORT_REPLACED'}
+                foreach($old in $reports){
+                  if($zipHashes.ContainsKey($old.Name) -and (Get-FileHash -LiteralPath $old.FullName).Hash -cne $zipHashes[$old.Name]){throw 'REPORT_CHANGED'}
+                }
+                $zipHashes[$fresh[0].Name]=(Get-FileHash -LiteralPath $fresh[0].FullName).Hash
+                $report=Join-Path $root ('report'+$i)
+                Expand-Archive -LiteralPath $fresh[0].FullName -DestinationPath $report
+                $m=Get-Content -LiteralPath (Join-Path $report 'manifest.json') -Raw|ConvertFrom-Json
+                if($m.schema_version -ne 1 -or $m.diagnostics_version -cne '0.4.2' -or $m.actual_samples -ne $i -or
+                  $m.automatic_upload -ne $false -or $m.heavy_etw -ne 'disabled' -or
+                  $m.package_identity.status -ne 'not_found' -or $m.package_identity.report_window_attribution -ne 'not_proven'){throw 'REPORT_CONTRACT'}
+                $rows=@(Import-Csv -LiteralPath (Join-Path $report 'process_metrics.csv'))
+                if($rows.Count -ne $i){throw 'REPORT_ROWS'}
+                $serialized=@($rows|ForEach-Object {ConvertTo-Json -InputObject $_ -Compress})
+                for($j=0;$j -lt $prior.Count;$j++){if($prior[$j] -cne $serialized[$j]){throw 'PRIOR_ROW_CHANGED'}}
+                $prior=$serialized
+                Invoke-ExtractedCmd 'STOP_WEEKLY_OBSERVER.cmd'
+                if(-not $proc.WaitForExit(10000) -or $proc.ExitCode -ne 0){throw 'EXTRACTED_STOP_EXIT'}
+                if(@(Find-OwnedObserver).Count -ne 0){throw 'EXTRACTED_STILL_RUNNING'}
+              }finally{$proc.Dispose()}
+            }
+            $state=Get-Content -LiteralPath (Join-Path $history 'observer_state.json') -Raw|ConvertFrom-Json
+            foreach($key in @('schema_version','started_utc','window_from_utc','next_cut_utc','report_count','sample_save_failures','scheduled_export_failures')){
+              if([string]$state.$key -cne [string]$state0.$key){throw 'STATE_CHANGED'}
+            }
+            if($state.sample_save_failures -ne 0 -or $state.scheduled_export_failures -ne 0 -or $state.report_count -ne 0){throw 'STATE_FAILURE'}
+            if(([datetimeoffset]::Parse($state.next_cut_utc)-[datetimeoffset]::Parse($state.started_utc)).TotalHours -ne 72){throw 'CADENCE_CHANGED'}
+            $env:LOCALAPPDATA=$oldLocal
+            New-Item -ItemType Directory -Path $output|Out-Null
+            Copy-Item -LiteralPath $zip -Destination $output
+            if((Get-FileHash -LiteralPath (Join-Path $output ([IO.Path]::GetFileName($zip))) -Algorithm SHA256).Hash -cne $zipHash){throw 'OUTPUT_HASH'}
+            "$zipHash  C545D_Observer_0.4.2_CI_ONLY.zip"|Set-Content -LiteralPath (Join-Path $output 'SHA256.txt') -Encoding ASCII
+            Write-Host "C545D_STANDALONE_OBSERVER_RC_PASS,files=7,source_hashes=6,manifest_hash=1,reports=2,cmd_starts=2,cmd_stops=2,clean_exit=2,history_preserved=1,cadence_preserved=1,recorder_identity_unknown=1,key_disabled=1,inner_zip_sha256=$zipHash,release_HOLD=1"
+          }finally{
+            # On test failure, dispose only a process from the unique extracted CI path.
+            if(Get-Command Find-OwnedObserver -ErrorAction SilentlyContinue){
+              foreach($p in @(Find-OwnedObserver)){
+                $again=@(Find-OwnedObserver|Where-Object {$_.ProcessId -eq $p.ProcessId -and $_.CreationDate -eq $p.CreationDate})
+                if($again.Count -eq 1){
+                  $proc=Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue
+                  if($proc){try{$proc.Kill();[void]$proc.WaitForExit(10000)}finally{$proc.Dispose()}}
+                }
+              }
+            }
+            if($oldLocal){$env:LOCALAPPDATA=$oldLocal}
+            Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: C545D-standalone-observer-0.4.2-CI-ONLY
+          path: c545d-observer-standalone-rc-output
+          if-no-files-found: error
+          retention-days: 7
