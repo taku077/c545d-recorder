@@ -1,0 +1,77 @@
+name: C545D native worker actual loopback RTSP input observation (CI ONLY)
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - 'tests/c545d_native_rtsp_observation_ci.c'
+      - 'tests/c545d_native_graph_v2_ci.h'
+      - 'tests/c545d_reference_normalize_ci.h'
+      - 'tests/c545d_reference_startup_ci.h'
+      - 'tests/c545d_reference_retime_model_ci.h'
+      - 'tests/c545d_ci_rtp_truth_server.c'
+      - '.github/workflows/c545d-native-rtsp-observation-ci.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  graph:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Observe actual RTSP input and bind native audio caps
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'
+          $sdk=Join-Path $env:RUNNER_TEMP 'gst-1.28.8'
+          $installer=Join-Path $env:RUNNER_TEMP 'sdk.exe'
+          Invoke-WebRequest 'https://gstreamer.freedesktop.org/data/pkg/windows/1.28.8/msvc/gstreamer-1.0-msvc-x86_64-1.28.8.exe' -OutFile $installer -TimeoutSec 180
+          if((Get-Item $installer).Length -lt 15000000){throw 'SDK_DOWNLOAD'}
+          $p=Start-Process $installer -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/TYPE=devel',"/DIR=$sdk") -PassThru -Wait
+          if($p.ExitCode -ne 0){throw 'SDK_INSTALL'}
+          $ref=Get-Content docs/CORE_GIO_SDK_1288_REFERENCE.json -Raw|ConvertFrom-Json
+          if(@($ref.dll_sha256.PSObject.Properties).Count -ne 6){throw 'SDK_REFERENCE_COUNT'}
+          foreach($entry in $ref.dll_sha256.PSObject.Properties){
+            if((Get-FileHash (Join-Path "$sdk/bin" $entry.Name)).Hash -cne $entry.Value){throw 'SDK_REFERENCE_HASH'}
+          }
+          $env:PATH="$sdk/bin;$env:PATH"
+          foreach($key in @('GST_TRACERS','GST_DEBUG','GST_PLUGIN_PATH','GST_PLUGIN_PATH_1_0','GST_PLUGIN_SYSTEM_PATH')){Remove-Item "Env:$key" -ErrorAction SilentlyContinue}
+          $env:GST_REGISTRY=Join-Path $env:RUNNER_TEMP 'native-rtsp-observation-registry.bin'
+          $env:GST_PLUGIN_SCANNER=Join-Path $sdk 'libexec/gstreamer-1.0/gst-plugin-scanner.exe'
+          $env:GST_PLUGIN_SYSTEM_PATH_1_0=Join-Path $sdk 'lib/gstreamer-1.0'
+          $exe=Join-Path $env:RUNNER_TEMP 'native-rtsp-observation.exe'
+          & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_rtsp_observation_ci.c "/Fe:$exe" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+          if($LASTEXITCODE -ne 0){throw 'COMPILE'}
+          $serverExe=Join-Path $env:RUNNER_TEMP 'native-rtsp-server.exe'
+          & cl.exe /nologo /W4 /MD /O2 /TC /DC545D_CI_RTSP_SYNC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_ci_rtp_truth_server.c "/Fe:$serverExe" /link "/LIBPATH:$sdk/lib" gstrtspserver-1.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+          if($LASTEXITCODE -ne 0){throw 'SERVER_COMPILE'}
+          $server=$null
+          $log=Join-Path $env:RUNNER_TEMP 'native-rtsp-server.log'
+          try{
+            $server=Start-Process -FilePath $serverExe -ArgumentList 'server' -PassThru -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+            $deadline=[DateTime]::UtcNow.AddSeconds(60)
+            $ready=$false
+            while([DateTime]::UtcNow -lt $deadline){
+              if($server.HasExited){throw 'SERVER_EXIT'}
+              if((Test-Path $log) -and (Select-String -LiteralPath $log -SimpleMatch 'C545D_FINITE_RTSP_SERVER,ready=1,loopback_only=1' -Quiet)){$ready=$true;break}
+              Start-Sleep -Milliseconds 100
+            }
+            if(!$ready){throw 'SERVER_READY'}
+            $rows=@(& $exe)
+            $rc=$LASTEXITCODE
+            $rows
+            if($rc -ne 0){throw 'RTSP_MEDIA_GATE'}
+            if($rows.Count -ne 4 -or $rows[-1] -cne 'C545D_NATIVE_RTSP_OBSERVATION_PASS,tracks=3,actual_rtsp=1,audio_native_rate=8000,output_caps_bound=1,output_played=0,real_camera=0,sync_qualified=0'){throw 'RTSP_MARKER'}
+            foreach($k in @(0,1,2)){
+              $prefix="C545D_NATIVE_RTSP_TRACK,track=$k,"
+              if(@($rows|Where-Object {$_.StartsWith($prefix)}).Count -ne 1){throw 'RTSP_TRACK_COVERAGE'}
+            }
+          }finally{
+            if($server){if(!$server.HasExited){$server.Kill();if(!$server.WaitForExit(5000)){throw 'SERVER_CLEANUP'}};$server.Dispose()}
+            Remove-Item -LiteralPath $log,"$log.err" -Force -ErrorAction SilentlyContinue
+          }
