@@ -1,0 +1,127 @@
+name: C545D cooperative observer stop candidate (CI ONLY)
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-observer-cooperative-stop-ci.yml'
+      - 'diagnostics/C545D-WeeklyObserver.ps1'
+      - 'STOP_WEEKLY_OBSERVER.cmd'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  cooperative-stop:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 09362d619672a3e1719bde620506fc4563dde108
+          path: legacy
+          persist-credentials: false
+      - name: Cooperative stop, wrong root, legacy refusal and shared history
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=Join-Path $env:RUNNER_TEMP ('observer stop '+[guid]::NewGuid().ToString('N'))
+          $oldLocal=$env:LOCALAPPDATA
+          $owned=$null
+          New-Item -ItemType Directory -Path $root|Out-Null
+          try{
+            $env:LOCALAPPDATA=Join-Path $root 'localappdata'
+            New-Item -ItemType Directory -Path $env:LOCALAPPDATA|Out-Null
+            $history=Join-Path $env:LOCALAPPDATA 'C545D_GStreamer\WeeklyObserver'
+            $candidate=Join-Path $env:GITHUB_WORKSPACE 'diagnostics\C545D-WeeklyObserver.ps1'
+            $legacy=Join-Path $env:GITHUB_WORKSPACE 'legacy\diagnostics\C545D-WeeklyObserver.ps1'
+            if((git -C (Join-Path $env:GITHUB_WORKSPACE 'legacy') rev-parse HEAD) -cne '09362d619672a3e1719bde620506fc4563dde108'){throw 'LEGACY_PIN'}
+            function Invoke-Stop([string]$rootPath,[bool]$success){
+              $old=$ErrorActionPreference
+              try{
+                $ErrorActionPreference='Continue'
+                $out=@(& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $candidate -RootDirectory $rootPath -StopObserver 2>&1)
+                $rc=$LASTEXITCODE
+              }finally{$ErrorActionPreference=$old}
+              if($success){
+                if($rc -ne 0 -or ($out -join ' ') -notmatch 'C545D_OBSERVER_STOP_ACK'){throw 'STOP_ACK'}
+              }else{
+                if($rc -eq 0 -or ($out -join ' ') -notmatch 'OBSERVER_STOP_UNAVAILABLE'){throw 'STOP_REFUSAL'}
+              }
+            }
+            function Start-Owned([string]$file){
+              Start-Process -FilePath powershell.exe -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"'+$file+'"')) -PassThru
+            }
+            function Wait-Rows([int]$count){
+              $deadline=[datetime]::UtcNow.AddSeconds(20)
+              do{
+                $rows=@(Get-ChildItem -LiteralPath (Join-Path $history 'metrics') -Filter '*.csv' -File -ErrorAction SilentlyContinue|ForEach-Object {Import-Csv -LiteralPath $_.FullName})
+                if($rows.Count -eq $count){return}
+                if($rows.Count -gt $count){throw 'UNEXPECTED_SAMPLE'}
+                Start-Sleep -Milliseconds 250
+              }while([datetime]::UtcNow -lt $deadline)
+              throw 'SAMPLE_TIMEOUT'
+            }
+            function Wait-Exit($p){
+              if(-not $p.WaitForExit(10000)){throw 'OBSERVER_EXIT_TIMEOUT'}
+              if($p.ExitCode -ne 0){throw 'OBSERVER_EXIT_CODE'}
+            }
+            Invoke-Stop $history $false
+            if(Test-Path -LiteralPath $history){throw 'STOP_CREATED_HISTORY'}
+            $owned=Start-Owned $legacy
+            Wait-Rows 1
+            Invoke-Stop $history $false
+            $owned.Refresh()
+            if($owned.HasExited){throw 'LEGACY_STOPPED'}
+            & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $legacy -ExportNow
+            if($LASTEXITCODE -ne 0){throw 'LEGACY_EXPORT'}
+            $prior=@(Get-ChildItem -LiteralPath (Join-Path $history 'reports') -Filter '*.zip' -File)
+            if($prior.Count -ne 1){throw 'LEGACY_REPORT'}
+            $priorHash=(Get-FileHash -LiteralPath $prior[0].FullName).Hash
+            $state0=Get-Content -LiteralPath (Join-Path $history 'observer_state.json') -Raw|ConvertFrom-Json
+            # The legacy version has no cooperative endpoint. Dispose ONLY the owned CI child.
+            $owned.Kill()
+            if(-not $owned.WaitForExit(10000)){throw 'LEGACY_CI_EXIT'}
+            $owned.Dispose();$owned=$null
+            $owned=Start-Owned $candidate
+            Wait-Rows 2
+            $wrong=Join-Path $root 'wrong-history'
+            Invoke-Stop $wrong $false
+            if(Test-Path -LiteralPath $wrong){throw 'WRONG_ROOT_CREATED'}
+            $owned.Refresh()
+            if($owned.HasExited){throw 'WRONG_ROOT_STOPPED'}
+            $wrapper=Join-Path $env:GITHUB_WORKSPACE 'STOP_WEEKLY_OBSERVER.cmd'
+            & $env:ComSpec /d /c ('call "'+$wrapper+'"')
+            if($LASTEXITCODE -ne 0){throw 'STOP_CMD'}
+            Wait-Exit $owned
+            $owned.Dispose();$owned=$null
+            Invoke-Stop $history $false
+            $owned=Start-Owned $candidate
+            Wait-Rows 3
+            Invoke-Stop $history $true
+            Wait-Exit $owned
+            $owned.Dispose();$owned=$null
+            & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $candidate -ExportNow
+            if($LASTEXITCODE -ne 0){throw 'CANDIDATE_EXPORT'}
+            if((Get-FileHash -LiteralPath $prior[0].FullName).Hash -cne $priorHash){throw 'PRIOR_ZIP_CHANGED'}
+            $reports=@(Get-ChildItem -LiteralPath (Join-Path $history 'reports') -Filter '*.zip' -File)
+            $fresh=@($reports|Where-Object {$_.Name -ne $prior[0].Name})
+            if($reports.Count -ne 2 -or $fresh.Count -ne 1){throw 'REPORT_COUNT'}
+            $expanded=Join-Path $root 'expanded'
+            Expand-Archive -LiteralPath $fresh[0].FullName -DestinationPath $expanded
+            $m=Get-Content -LiteralPath (Join-Path $expanded 'manifest.json') -Raw|ConvertFrom-Json
+            if($m.diagnostics_version -cne '0.4.2' -or $m.actual_samples -ne 3 -or $m.automatic_upload -ne $false -or $m.heavy_etw -ne 'disabled'){throw 'REPORT_CONTRACT'}
+            $state=Get-Content -LiteralPath (Join-Path $history 'observer_state.json') -Raw|ConvertFrom-Json
+            foreach($key in @('schema_version','started_utc','window_from_utc','next_cut_utc','report_count','sample_save_failures','scheduled_export_failures')){
+              if([string]$state.$key -cne [string]$state0.$key){throw 'STATE_CHANGED'}
+            }
+            Write-Host 'C545D_OBSERVER_COOPERATIVE_STOP_PASS,legacy_refused=1,wrong_root_refused=1,inactive_refused=2,cmd_stop=1,direct_stop=1,clean_exit=2,samples=3,prior_zip_preserved=1,cadence_preserved=1,real_recorder=0,release_HOLD=1'
+          }finally{
+            if($owned){
+              if(-not $owned.HasExited){$owned.Kill();[void]$owned.WaitForExit(10000)}
+              $owned.Dispose()
+            }
+            $env:LOCALAPPDATA=$oldLocal
+            Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+          }

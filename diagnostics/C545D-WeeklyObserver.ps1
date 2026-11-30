@@ -1,4 +1,4 @@
-# C545D diagnostic companion v0.4.1: Windows 10 / PowerShell 5.1.
+# C545D diagnostic companion v0.4.2: Windows 10 / PowerShell 5.1.
 # Separate, read-only and low-frequency. No recorder injection or restart.
 [CmdletBinding()]
 param(
@@ -9,12 +9,13 @@ param(
   [string]$WriterReceiptRoot=(Join-Path $env:LOCALAPPDATA 'C545D_GStreamer\MetadataV04\receipts'),
   [switch]$SelfTest,
   [switch]$Once,
-  [switch]$ExportNow
+  [switch]$ExportNow,
+  [switch]$StopObserver
 )
 $ErrorActionPreference='Stop'
 $culture=[Globalization.CultureInfo]::InvariantCulture
 $utf8=New-Object Text.UTF8Encoding($false)
-$version='0.4.1'
+$version='0.4.2'
 $schema='1'
 # Logical bytes of observer-owned regular files, not filesystem allocation.
 # Never auto-delete completed reports or unknown files to make room.
@@ -565,7 +566,7 @@ function Read-PackageIdentity {
           'diagnostics/C545DMetadataJournalV04.cs','diagnostics/C545DMetadataWriterV04.cs',
           'diagnostics/C545D-MetadataClassifierV04.ps1','diagnostics/C545D-MetadataIntegrationV04.ps1')
         if($m.schema_version -ne 1 -or $m.source_commit -isnot [string] -or
-           $m.source_commit -cnotmatch '\A[0-9a-f]{40}\z' -or $m.observer_version -cnotin @('0.4.0','0.4.1') -or
+           $m.source_commit -cnotmatch '\A[0-9a-f]{40}\z' -or $m.observer_version -cnotin @('0.4.0','0.4.1','0.4.2') -or
            $m.metadata_candidate_version -cne '0.4.0' -or $m.metadata_default_enabled -ne 0 -or
            $m.host_runtime_verified -ne 0 -or @($m.files.PSObject.Properties).Count -ne $expected.Count){
             $r.status='manifest_rejected';return $r
@@ -1341,6 +1342,36 @@ function Test-Observer {
    Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
  }
 }
+# Stop is cooperative and scoped to the current Windows user/session and normalized history path.
+# Never enumerate or terminate a recorder or an arbitrary PowerShell process.
+function Get-ObserverStopEventName([string]$root){
+ $normalized=[IO.Path]::GetFullPath($root).TrimEnd('\','/').ToUpperInvariant()
+ $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+ $sha=[Security.Cryptography.SHA256]::Create()
+ try{$hash=[BitConverter]::ToString($sha.ComputeHash($utf8.GetBytes($sid+'|'+$normalized))).Replace('-','')}
+ finally{$sha.Dispose()}
+ return ('Local\C545D_WeeklyObserver_Stop_'+$hash)
+}
+if($StopObserver){
+ if($Once -or $SelfTest -or $ExportNow){throw 'OBSERVER_STOP_MODE_CONFLICT'}
+ $event=$null;$gate=$null;$locked=$false
+ try{
+   try{$event=[Threading.EventWaitHandle]::OpenExisting((Get-ObserverStopEventName $RootDirectory))}
+   catch [Threading.WaitHandleCannotBeOpenedException]{throw 'OBSERVER_STOP_UNAVAILABLE'}
+   try{$gate=[Threading.Mutex]::OpenExisting('Local\C545D_WeeklyObserver')}
+   catch [Threading.WaitHandleCannotBeOpenedException]{throw 'OBSERVER_STOP_OWNER_UNAVAILABLE'}
+   if(-not $event.Set()){throw 'OBSERVER_STOP_SIGNAL_FAILED'}
+   try{$locked=$gate.WaitOne(30000)}
+   catch [Threading.AbandonedMutexException]{$locked=$true;throw 'OBSERVER_STOP_ABANDONED'}
+   if(-not $locked){throw 'OBSERVER_STOP_TIMEOUT'}
+   Write-Output 'C545D_OBSERVER_STOP_ACK'
+ }finally{
+   if($locked){$gate.ReleaseMutex()}
+   if($gate){$gate.Dispose()}
+   if($event){$event.Dispose()}
+ }
+ exit 0
+}
 if($SelfTest){
  try{Test-Observer}
  catch{
@@ -1363,7 +1394,13 @@ if($ExportNow){
 }
 $mutex=New-Object System.Threading.Mutex($false,'Local\C545D_WeeklyObserver')
 if(-not $mutex.WaitOne(0)){$mutex.Dispose();throw 'OBSERVER_ALREADY_RUNNING'}
+$stopEvent=$null
 try{
+ if(-not $Once){
+   $created=$false
+   $stopEvent=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,(Get-ObserverStopEventName $RootDirectory),[ref]$created)
+   if(-not $created){throw 'OBSERVER_STOP_EVENT_ALREADY_EXISTS'}
+ }
  $state=Load-ObserverState $RootDirectory ([datetime]::UtcNow)
  Save-ObserverState $state $RootDirectory
  do{
@@ -1389,9 +1426,10 @@ try{
        Add-ObserverFailure $state $RootDirectory 'scheduled_export_failures'
        Write-Warning 'OBSERVER_EXPORT_FAILED'
      }
-     if(-not $Once){Start-Sleep -Seconds $IntervalSeconds}
+     if(-not $Once -and $stopEvent.WaitOne($IntervalSeconds*1000)){break}
    }while(-not $Once)
 }finally{
+ if($stopEvent){$stopEvent.Dispose()}
  $mutex.ReleaseMutex()
  $mutex.Dispose()
 }
