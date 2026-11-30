@@ -81,7 +81,7 @@ jobs:
             }
             $files=@(Get-ChildItem -LiteralPath $dir -Filter '*.mp4' -File)
             if($files.Count -ne 1 -or $files[0].Length -lt 1024){throw 'MP4_FILE_GATE'}
-            & "$sdk/bin/gst-launch-1.0.exe" -q filesrc "location=$($files[0].FullName)" '!' qtdemux name=d d.video_0 '!' queue '!' h264parse '!' avdec_h264 '!' 'video/x-raw,width=2560,height=720,framerate=15/1' '!' fakesink sync=false d.audio_0 '!' queue '!' aacparse '!' avdec_aac '!' 'audio/x-raw,rate=48000,channels=1' '!' fakesink sync=false
+            & "$sdk/bin/gst-launch-1.0.exe" -q filesrc "location=$($files[0].FullName.Replace('\','/'))" '!' qtdemux name=d d.video_0 '!' queue '!' h264parse '!' avdec_h264 '!' 'video/x-raw,width=2560,height=720,framerate=15/1' '!' fakesink sync=false d.audio_0 '!' queue '!' aacparse '!' avdec_aac '!' 'audio/x-raw,rate=48000,channels=1' '!' fakesink sync=false
             if($LASTEXITCODE -ne 0){throw 'MP4_DECODE_GATE'}
             Write-Output 'C545D_NATIVE_LIVE_MP4_DECODE_PASS,files=1,video_caps=1,audio_caps=1,content_qualified=0,real_camera=0'
           }finally{
