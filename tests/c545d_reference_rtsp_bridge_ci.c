@@ -2,6 +2,13 @@
  * appsinks to appsrc. No production changes, no physical-clock claims.
  * This first bridge deliberately fails closed on startup/retiming rejects. */
 #include <string.h>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <psapi.h>
+#endif
 #include "c545d_reference_normalize_ci.h"
 #include <gst/app/gstappsrc.h>
 #include <gst/app/gstappsink.h>
@@ -548,8 +555,59 @@ static gboolean split_files(const gchar *dir,SplitAudit *a){
   printf("C545D_SPLIT_CENSUS,complete=%d,opened=%u,closed=%u,files=%u,bad=%u\n",ok,a->opens,a->closes,count,a->bad);
   return ok;
 }
+/* Hosted-only lifecycle census. GWeakRef does not keep objects alive.
+ * Fixed set of explicitly owned pipeline/bus/element/pad objects; not an
+ * exhaustive leak census. Resource measurements are observations, not a
+ * slope qualification. The same receiver process supplies both epochs. */
+#define LIFE_MAX 16u
+typedef struct { GWeakRef refs[LIFE_MAX]; const gchar *labels[LIFE_MAX]; guint n; } LifeAudit;
+static void life_watch(LifeAudit *a,GObject *obj,const gchar *label){
+  if(!obj||a->n>=LIFE_MAX)return;
+  guint i=a->n++;
+  a->labels[i]=label;g_weak_ref_init(&a->refs[i],obj);
+}
+static guint life_alive(LifeAudit *a,gboolean report,guint64 generation){
+  guint n=0;
+  for(guint i=0;i<a->n;i++){
+    GObject *obj=g_weak_ref_get(&a->refs[i]);
+    if(obj){
+      n++;
+      if(report)printf("C545D_LIFECYCLE_RESIDUAL,generation=%llu,object=%s\n",(unsigned long long)generation,a->labels[i]);
+      g_object_unref(obj);
+    }
+  }
+  return n;
+}
+static void life_clear(LifeAudit *a){
+  for(guint i=0;i<a->n;i++)g_weak_ref_clear(&a->refs[i]);
+}
+static gboolean resource_sample(guint64 generation,const gchar *phase){
+#ifdef _WIN32
+  HANDLE proc=GetCurrentProcess();PROCESS_MEMORY_COUNTERS_EX m={0};
+  DWORD handles=0;FILETIME create,exit,kernel,user;
+  m.cb=sizeof(m);
+  BOOL valid=K32GetProcessMemoryInfo(proc,(PROCESS_MEMORY_COUNTERS *)&m,sizeof(m))&&
+    GetProcessHandleCount(proc,&handles)&&GetProcessTimes(proc,&create,&exit,&kernel,&user);
+  if(!valid){
+    printf("C545D_LIFECYCLE_RESOURCE,generation=%llu,phase=%s,valid=0,error=%lu\n",
+      (unsigned long long)generation,phase,(unsigned long)GetLastError());return FALSE;
+  }
+  ULARGE_INTEGER k,u;k.LowPart=kernel.dwLowDateTime;k.HighPart=kernel.dwHighDateTime;
+  u.LowPart=user.dwLowDateTime;u.HighPart=user.dwHighDateTime;
+  printf("C545D_LIFECYCLE_RESOURCE,generation=%llu,phase=%s,valid=1,private_bytes=%llu,working_set_bytes=%llu,handles=%lu,cpu_100ns=%llu,wall_ns=%llu\n",
+    (unsigned long long)generation,phase,(unsigned long long)m.PrivateUsage,
+    (unsigned long long)m.WorkingSetSize,(unsigned long)handles,
+    (unsigned long long)(k.QuadPart+u.QuadPart),(unsigned long long)gst_util_get_timestamp());
+  return TRUE;
+#else
+  (void)generation;(void)phase;return FALSE;
+#endif
+}
 static gboolean run(const gchar *mp4_path,gboolean split_mode,guint64 generation,gboolean expect_fault){
   gboolean armed=FALSE,partial_ok=FALSE;
+  gboolean lifecycle=g_getenv("C545D_CI_RECONNECT_READY")!=NULL,life_valid=TRUE;
+  LifeAudit life={0};
+  if(lifecycle)life_valid=resource_sample(generation,"before");
   gboolean ok=FALSE,active=FALSE;GError *err=NULL;
   GstElement *in=NULL,*out=NULL,*sink[3]={NULL},*src[3]={NULL},*dst[3]={NULL};
   GstBus *ib=NULL,*ob=NULL;GstMessage *msg=NULL;
@@ -627,6 +685,16 @@ static gboolean run(const gchar *mp4_path,gboolean split_mode,guint64 generation
   g_signal_connect(in,"deep-element-added",G_CALLBACK(sr_element),&sr);
   ib=gst_element_get_bus(in);ob=gst_element_get_bus(out);
   if(split_mode&&ob)gst_bus_set_sync_handler(ob,split_observe,&split_audit,NULL);
+  if(lifecycle){
+    life_watch(&life,G_OBJECT(in),"input_pipeline");life_watch(&life,G_OBJECT(out),"output_pipeline");
+    life_watch(&life,G_OBJECT(ib),"input_bus");life_watch(&life,G_OBJECT(ob),"output_bus");
+    life_watch(&life,G_OBJECT(depay),"audio_depay");life_watch(&life,G_OBJECT(apad),"audio_depay_pad");
+    for(guint k=0;k<3;k++){
+      life_watch(&life,G_OBJECT(sink[k]),names[k]);
+      life_watch(&life,G_OBJECT(src[k]),onames[k]);
+      life_watch(&life,G_OBJECT(dst[k]),dnames[k]);
+    }
+  }
   if(!ib||!ob||gst_element_set_state(out,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE||
      gst_element_set_state(in,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE){failed_stage=4;goto done;}
   guint64 wall=gst_util_get_timestamp(),start=GST_CLOCK_TIME_NONE;
@@ -735,6 +803,7 @@ static gboolean run(const gchar *mp4_path,gboolean split_mode,guint64 generation
             (unsigned long long)output_origin,(unsigned long long)first[0],(unsigned long long)first[1],(unsigned long long)first[2]);
         }
         active=TRUE;draining=TRUE;
+        if(lifecycle&&!resource_sample(generation,"active"))life_valid=FALSE;
         printf("C545D_RTSP_BRIDGE_ACTIVE,inferred=%u,wait_ns=%llu,held_bytes=%llu\n",inferred,(unsigned long long)(gst_util_get_timestamp()-start),(unsigned long long)peak_bytes);
       }else if(rc!=RT_WAIT){
         for(guint k=0;k<3;k++){
@@ -860,15 +929,28 @@ done:
   if(msg)gst_message_unref(msg);if(ib)gst_object_unref(ib);if(ob)gst_object_unref(ob);
   if(in)gst_object_unref(in);if(out)gst_object_unref(out);if(err)g_error_free(err);
   g_mutex_clear(&sr.lock);
+  if(lifecycle){
+    guint immediate=life_alive(&life,FALSE,generation);
+    if(!resource_sample(generation,"after_unref"))life_valid=FALSE;
+    g_usleep(250000);
+    if(!resource_sample(generation,"settle_250ms"))life_valid=FALSE;
+    g_usleep(1750000);
+    guint remaining=life_alive(&life,TRUE,generation);
+    if(!resource_sample(generation,"settle_2s"))life_valid=FALSE;
+    life_valid=life_valid&&life.n==15&&remaining==0;
+    printf("C545D_LIFECYCLE_RESULT,generation=%llu,complete=%d,watched=%u,immediate_alive=%u,remaining=%u,production_qualification_implied=0\n",
+      (unsigned long long)generation,life_valid,life.n,immediate,remaining);
+    life_clear(&life);fflush(stdout);
+  }
   if(expect_fault){
     gboolean detected=armed&&!ok&&(failed_stage==5||failed_stage==18)&&
       sent[0]>=12&&sent[1]>=12&&sent[2]>=12&&
-      received[0]<330&&received[1]<330&&received[2]<550&&(!mp4_path||partial_ok);
+      received[0]<330&&received[1]<330&&received[2]<550&&(!mp4_path||partial_ok)&&life_valid;
     printf("C545D_RECONNECT_FAULT_RESULT,complete=%d,stage=%u,armed=%d,left=%u,right=%u,audio=%u\n",
       detected,failed_stage,armed,received[0],received[1],received[2]);fflush(stdout);
     return detected;
   }
-  return ok;
+  return ok&&life_valid;
 }
 int main(void){
   if(g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||g_strcmp0(g_getenv("RUNNER_OS"),"Windows")||g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted"))return 2;
