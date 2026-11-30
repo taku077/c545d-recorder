@@ -1,0 +1,158 @@
+/* CI-only actual loopback RTSP startup -> mapped MP4 candidate.
+ * Trust flag applies ONLY to the owned synthetic shared-clock truth server.
+ * Strict decoded continuity gate: no synthetic identity bypass, no fabricated
+ * references, no relaxation on missing reference after the initial anchor.
+ * One serialized producer. Short output; actual hour rollover not qualified. */
+#include "c545d_native_graph_v2_ci.h"
+#include "c545d_native_start_drain_ci.h"
+#include "c545d_native_retime_admission_ci.h"
+#include <gst/app/gstappsink.h>
+#include <stdio.h>
+typedef struct {
+  guint seen,prefix,post,conflict,duplicate,missing,first_ref;
+  guint64 max_gap,last,duration,first_wait;
+  gboolean anchored;
+} Audit;
+static void observe(Audit *a,GstBuffer *b,guint64 elapsed){
+  NtpAudit n;RtResult rc=audit_ntp(b,&n);
+  guint64 pts=GST_BUFFER_PTS(b);
+  if(a->seen&&pts>a->last)a->max_gap=MAX(a->max_gap,rt_distance(pts-a->last,a->duration));
+  a->last=pts;a->duration=GST_BUFFER_DURATION(b);a->seen++;
+  if(n.count>1)a->duplicate++;
+  if(rc!=RT_OK)a->conflict++;
+  if(!n.count){a->missing++;if(a->anchored)a->post++;else a->prefix++;}
+  if(rc==RT_OK&&n.count&&!a->anchored){a->anchored=TRUE;a->first_ref=a->seen;a->first_wait=elapsed;}
+}
+static gboolean same_segment(const GstSegment *a,const GstSegment *b){
+  return a->format==b->format&&a->rate==b->rate&&a->applied_rate==b->applied_rate&&
+    a->start==b->start&&a->stop==b->stop&&a->base==b->base&&a->offset==b->offset&&a->time==b->time;
+}
+static gboolean check_caps(GstCaps *caps,guint k){
+  if(!caps||!gst_caps_is_fixed(caps)||gst_caps_get_size(caps)!=1)return FALSE;
+  const GstStructure *s=gst_caps_get_structure(caps,0);gint x=0,y=0;
+  if(k<2)return gst_structure_has_name(s,"video/x-raw")&&
+    !g_strcmp0(gst_structure_get_string(s,"format"),"I420")&&
+    gst_structure_get_int(s,"width",&x)&&gst_structure_get_int(s,"height",&y)&&x==1280&&y==720;
+  return gst_structure_has_name(s,"audio/x-raw")&&!g_strcmp0(gst_structure_get_string(s,"format"),"S16LE")&&
+    !g_strcmp0(gst_structure_get_string(s,"layout"),"interleaved")&&
+    gst_structure_get_int(s,"rate",&x)&&gst_structure_get_int(s,"channels",&y)&&x==8000&&y==1;
+}
+static gboolean run(const gchar *path){
+  GstElement *in=build_input(),*out=build_output(),*w=NULL,*t=NULL,*mux=NULL,*sink[3]={0},*elem[3]={0};
+  GstAppSrc *src[3]={0};GstBus *ib=NULL,*ob=NULL;GstMessage *msg=NULL;
+  GstSample *sample=NULL;GstBuffer *normalized=NULL;
+  GstCaps *caps[3]={0};GstSegment segs[3],zero;gboolean have[3]={0};
+  StartGate gate={0};StartBatch batch={0};RtClock clock={0};C545dDrain drain={0};Audit a[3]={{0}};
+  const gchar *names[3]={"v0","v1","a"},*outputs[3]={"o0","o1","o2"};
+  const guint64 limits[3]={8,8,8},bytes[3]={16*1024*1024,16*1024*1024,256*1024};
+  guint stage=1,track=3,reason=RT_OK,sent[3]={0},startup[3]={0},inferred=0;
+  gboolean ok=FALSE,active=FALSE,gate_started=FALSE,started_output=FALSE;
+  guint64 first=0,wall=gst_util_get_timestamp(),full_since[3]={0};
+  GstSample *pending[3]={0};
+  gst_segment_init(&zero,GST_FORMAT_TIME);
+  if(!in||!out)goto done;
+  w=gst_bin_get_by_name(GST_BIN(in),"w");t=gst_bin_get_by_name(GST_BIN(in),"t");mux=gst_bin_get_by_name(GST_BIN(out),"mux");
+  if(!w||!t||!mux)goto done;
+  g_object_set(w,"location","rtsp://127.0.0.1:554/stream1",NULL);
+  g_object_set(t,"location","rtsp://127.0.0.1:554/stream6",NULL);
+  g_object_set(mux,"location",path,NULL);
+  for(guint k=0;k<3;k++){
+    sink[k]=gst_bin_get_by_name(GST_BIN(in),names[k]);elem[k]=gst_bin_get_by_name(GST_BIN(out),outputs[k]);
+    if(!sink[k]||!elem[k])goto done;src[k]=GST_APP_SRC(elem[k]);
+  }
+  ib=gst_element_get_bus(in);ob=gst_element_get_bus(out);
+  stage=2;if(!ib||!ob||gst_element_set_state(in,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;
+  while(gst_util_get_timestamp()-wall<30*GST_SECOND){
+    guint64 now=gst_util_get_timestamp();gboolean progress=FALSE;
+    msg=gst_bus_pop_filtered(ib,GST_MESSAGE_ERROR);if(msg)goto done;
+    msg=gst_bus_pop_filtered(ob,GST_MESSAGE_ERROR);if(msg)goto done;
+    if(active&&started_output&&drain.bytes){
+      stage=5;C545dDrainResult dr=c545d_drain_step(&drain,&batch,src,limits,bytes);
+      if(dr==C545D_DRAIN_ERROR)goto done;
+      if(dr==C545D_DRAIN_WAIT){g_usleep(1000);continue;}
+      for(guint k=0;k<3;k++)sent[k]=startup[k];
+    }
+    for(guint k=0;k<3;k++){
+      track=k;
+      if(active&&sent[k]>=startup[k]+30)continue;
+      if(!pending[k]){
+        sample=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),5*GST_MSECOND);
+        if(!sample)continue;
+        GstBuffer *b=gst_sample_get_buffer(sample);GstCaps *cap=gst_sample_get_caps(sample);
+        const GstSegment *seg=gst_sample_get_segment(sample);
+        if(!b||!seg||!check_caps(cap,k)||(caps[k]&&!gst_caps_is_equal(caps[k],cap))||
+           (have[k]&&!same_segment(&segs[k],seg))){stage=3;reason=RT_SEGMENT;goto done;}
+        if(!caps[k])caps[k]=gst_caps_ref(cap);
+        if(!have[k]){segs[k]=*seg;have[k]=TRUE;}
+        if(!gate_started){first=gst_util_get_timestamp();start_init(&gate,1,first);gate_started=TRUE;}
+        observe(&a[k],b,gst_util_get_timestamp()-first);
+        pending[k]=sample;sample=NULL;
+      }
+      GstBuffer *b=gst_sample_get_buffer(pending[k]);
+      if(!active){
+        stage=3;reason=normalize_raw(&segs[k],b,&normalized);
+        if(reason!=RT_OK)goto done;
+        reason=start_add(&gate,k,1,gst_util_get_timestamp(),&zero,normalized);
+        gst_clear_buffer(&normalized);
+        if(reason!=RT_OK)goto done;
+      }else{
+        stage=6;RtResult why;GstFlowReturn flow;
+        C545dRtAdmission ar=c545d_retime_admit(&clock,k,1,&segs[k],b,drain.origin,src[k],limits[k],bytes[k],&why,&flow);
+        reason=why;
+        if(ar==C545D_RT_FULL){
+          if(!full_since[k])full_since[k]=now;
+          if(now-full_since[k]>3*GST_SECOND)goto done;
+          continue;
+        }
+        if(ar!=C545D_RT_PUSHED)goto done;
+        full_since[k]=0;sent[k]++;
+      }
+      gst_sample_unref(pending[k]);pending[k]=NULL;progress=TRUE;
+    }
+    if(!active&&gate_started){
+      stage=4;track=3;
+      reason=start_activate(&gate,gst_util_get_timestamp(),TRUE,TRUE,&clock,&batch);
+      if(reason==RT_OK){
+        inferred=batch.inferred;
+        for(guint k=0;k<3;k++)startup[k]=batch.n[k];
+        if(!c545d_drain_init(&drain,&batch))goto done;
+        gst_app_src_set_caps(src[2],caps[2]);
+        if(gst_element_set_state(out,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;
+        active=TRUE;started_output=TRUE;
+      }else if(reason!=RT_WAIT)goto done;
+    }
+    if(active&&!drain.bytes&&sent[0]>=startup[0]+30&&sent[1]>=startup[1]+30&&sent[2]>=startup[2]+30)break;
+    if(!progress)g_usleep(1000);
+  }
+  stage=7;track=3;
+  if(!active||drain.bytes||sent[0]<startup[0]+30||sent[1]<startup[1]+30||sent[2]<startup[2]+30)goto done;
+  if(gst_element_set_state(in,GST_STATE_NULL)==GST_STATE_CHANGE_FAILURE)goto done;
+  for(guint k=0;k<3;k++)if(gst_app_src_end_of_stream(src[k])!=GST_FLOW_OK){track=k;goto done;}
+  msg=gst_bus_timed_pop_filtered(ob,15*GST_SECOND,GST_MESSAGE_EOS|GST_MESSAGE_ERROR);
+  if(!msg||GST_MESSAGE_TYPE(msg)!=GST_MESSAGE_EOS)goto done;
+  stage=8;ok=TRUE;
+done:
+  if(in)gst_element_set_state(in,GST_STATE_NULL);
+  if(out)gst_element_set_state(out,GST_STATE_NULL);
+  for(guint k=0;k<3;k++){
+    printf("C545D_NATIVE_LIVE_TRACK,track=%u,seen=%u,prefix_missing=%u,post_missing=%u,conflict=%u,duplicate=%u,first_ref=%u,wait_ns=%llu,max_gap_ns=%llu,startup=%u,sent=%u\n",
+      k,a[k].seen,a[k].prefix,a[k].post,a[k].conflict,a[k].duplicate,a[k].first_ref,
+      (unsigned long long)a[k].first_wait,(unsigned long long)a[k].max_gap,startup[k],sent[k]);
+    if(pending[k])gst_sample_unref(pending[k]);if(caps[k])gst_caps_unref(caps[k]);
+    if(sink[k])gst_object_unref(sink[k]);if(elem[k])gst_object_unref(elem[k]);
+  }
+  if(sample)gst_sample_unref(sample);gst_clear_buffer(&normalized);start_batch_clear(&batch);start_clear(&gate);
+  if(msg)gst_message_unref(msg);if(ib)gst_object_unref(ib);if(ob)gst_object_unref(ob);
+  if(w)gst_object_unref(w);if(t)gst_object_unref(t);if(mux)gst_object_unref(mux);
+  if(in)gst_object_unref(in);if(out)gst_object_unref(out);
+  printf("C545D_NATIVE_LIVE_RESULT,stage=%u,track=%u,reason=%u,activated=%u,inferred=%u,eos=%u,pass=%u\n",
+    stage,track,reason,active?1u:0u,inferred,ok?1u:0u,ok?1u:0u);
+  return ok;
+}
+int main(int argc,char **argv){
+  if(argc!=2||g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||g_strcmp0(g_getenv("RUNNER_OS"),"Windows")||
+     g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted"))return 2;
+  gst_init(NULL,NULL);gboolean ok=run(argv[1]);gst_deinit();if(!ok)return 3;
+  puts("C545D_NATIVE_LIVE_MP4_CANDIDATE_PASS,tracks=3,rtsp=1,eos=1,real_camera=0,production_integrated=0");
+  return 0;
+}
