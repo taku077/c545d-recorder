@@ -3,16 +3,15 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `d7fc93e90b84c8e6c70f286fd9b0cd55588a889d`
-- **PR updated at (UTC):** `2026-11-30T15:16:58Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/d7fc93e90b84c8e6c70f286fd9b0cd55588a889d/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `d3565898574ae105d461c59084aca6ce4ca8dc85`
+- **PR updated at (UTC):** `2026-11-30T15:17:34Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/d3565898574ae105d461c59084aca6ce4ca8dc85/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46448505910](https://github.com/taku077/c545d-recorder/actions/runs/46448505910) |
-| C545D frozen GIO and corrected reference receiver integration (CI ONLY) | in_progress | [#46448500526](https://github.com/taku077/c545d-recorder/actions/runs/46448500526) |
+| C545D active development handoff auto-refresh | in_progress | [#46448626110](https://github.com/taku077/c545d-recorder/actions/runs/46448626110) |
 
 ## Current development findings from the active PR
 
