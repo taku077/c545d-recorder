@@ -3,16 +3,15 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `8d0f58b89952e583e39e9bc24fcdfd1d01c049c7`
-- **PR updated at (UTC):** `2026-11-30T06:54:39Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/8d0f58b89952e583e39e9bc24fcdfd1d01c049c7/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `5ceddc17efe2602450021744652986bc4e17134f`
+- **PR updated at (UTC):** `2026-11-30T06:55:23Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/5ceddc17efe2602450021744652986bc4e17134f/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46369749695](https://github.com/taku077/c545d-recorder/actions/runs/46369749695) |
-| C545D H264 RTP reference aggregation mechanism | in_progress | [#46369746172](https://github.com/taku077/c545d-recorder/actions/runs/46369746172) |
+| C545D active development handoff auto-refresh | in_progress | [#46369837733](https://github.com/taku077/c545d-recorder/actions/runs/46369837733) |
 
 ## Current development findings from the active PR
 
