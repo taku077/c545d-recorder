@@ -193,8 +193,13 @@ static int helper(wchar_t **argv){
      !parse_number(argv[6],UINTPTR_MAX,&out64)||!out64)return 3;
   DWORD pid=(DWORD)pid64;
   FILETIME expected={(DWORD)lo,(DWORD)hi};
+#ifdef C545D_KEY_CANDIDATE_ONLY
+  /* Candidate accepts no injected delay or synthetic child mode. */
+  if(wcscmp(argv[5],L"normal"))return 3;
+#else
   int hang=!wcscmp(argv[5],L"hang");
   if(!hang&&wcscmp(argv[5],L"normal"))return 3;
+#endif
   HANDLE output=(HANDLE)(uintptr_t)out64;
   if(GetFileType(output)!=FILE_TYPE_PIPE)return 3;
   query=(QUERY)GetProcAddress(GetModuleHandleW(L"ntdll.dll"),"NtQueryInformationProcess");
@@ -217,7 +222,9 @@ static int helper(wchar_t **argv){
   DWORD written=0;
   if(!WriteFile(output,&r,sizeof(r),&written,NULL)||written!=sizeof(r))return 3;
   CloseHandle(output);
-  if(hang)Sleep(10000); /* even a valid early result MUST be ignored on timeout */
+#ifndef C545D_KEY_CANDIDATE_ONLY
+  if(hang)Sleep(10000); /* injected hosted control only */
+#endif
   return good?0:4;
 }
 static int helper_case(const wchar_t *exe,const wchar_t *expected_image,DWORD pid,FILETIME created,Census known,
@@ -238,12 +245,14 @@ static int helper_case(const wchar_t *exe,const wchar_t *expected_image,DWORD pi
   if(!UpdateProcThreadAttribute(si.lpAttributeList,0,PROC_THREAD_ATTRIBUTE_HANDLE_LIST,&output,sizeof(output),NULL,NULL))goto finish;
   if(swprintf_s(cmd,32768,L"\"%s\" --helper %lu %lu %lu %s %llu \"%s\"",exe,
       (unsigned long)pid,(unsigned long)created.dwLowDateTime,(unsigned long)created.dwHighDateTime,
-      mode==2?L"hang":L"normal",
+      (mode==2||mode==4)?L"hang":L"normal",
       (unsigned long long)(uintptr_t)output,mode==3?L"C:\\C545D_invalid_target.exe":expected_image)<0)goto finish;
   if(!CreateProcessW(exe,cmd,NULL,NULL,TRUE,CREATE_NO_WINDOW|EXTENDED_STARTUPINFO_PRESENT,NULL,NULL,&si.StartupInfo,&p))goto finish;
   CloseHandle(output);output=NULL;
   DWORD wait=WaitForSingleObject(p.hProcess,mode==2?250:5000);
-  if(wait==WAIT_OBJECT_0&&mode==3){
+  if(wait==WAIT_OBJECT_0&&mode==4){
+    ok=GetExitCodeProcess(p.hProcess,&code)&&code==3;
+  }else if(wait==WAIT_OBJECT_0&&mode==3){
     ok=GetExitCodeProcess(p.hProcess,&code)&&code==5;
   }else if(wait==WAIT_OBJECT_0&&mode!=2){
     HelperResult r={0};DWORD available=0,read=0;
@@ -270,7 +279,12 @@ finish:
   return ok;
 }
 int wmain(int argc,wchar_t **argv){
+#if defined(C545D_KEY_CANDIDATE_ONLY) && !defined(C545D_KEY_WORKER_ONLY)
+#error Candidate must be worker only
+#endif
+#ifndef C545D_KEY_CANDIDATE_ONLY
   if(!hosted())return 2;
+#endif
 #ifndef C545D_KEY_WORKER_ONLY
   if(argc==10&&!wcscmp(argv[1],L"--child"))return child(argv);
 #endif
@@ -278,8 +292,8 @@ int wmain(int argc,wchar_t **argv){
 #ifdef C545D_KEY_WORKER_ONLY
   return 2;
 #else
-  if(argc!=2)return 2;
-  const wchar_t *worker_exe=argv[1];
+  if(argc!=3)return 2;
+  const wchar_t *worker_exe=argv[1],*hosted_worker_exe=argv[2];
   unsigned long long number=0;
   if(!parse_number(L"4294967295",UINT32_MAX,&number)||number!=UINT32_MAX||
      parse_number(L"4294967296",UINT32_MAX,&number)||parse_number(L"-1",UINT32_MAX,&number)||
@@ -306,7 +320,7 @@ int wmain(int argc,wchar_t **argv){
   unsigned long long elapsed_sum=0,elapsed_max=0,cpu_delta=0;
   FILETIME self_c,self_e,self_k0,self_u0,self_k1,self_u1;
   DWORD self_handles0=0,self_handles1=0;
-  unsigned long long helper_ms[4]={0};int helper_ok=0,helper_stale=0,helper_timeout=0,helper_wrong_image=0,target_unchanged=0;
+  unsigned long long helper_ms[5]={0};int helper_ok=0,helper_stale=0,helper_timeout=0,helper_wrong_image=0,target_unchanged=0,candidate_delay_rejected=0;
   RetryInfo stale_info={0},dead_info={0};
   LARGE_INTEGER freq={0},t0={0},t1={0};unsigned long long held_us=0;
   DWORD len=GetModuleFileNameW(NULL,exe,32768);
@@ -339,12 +353,13 @@ int wmain(int argc,wchar_t **argv){
   stage=8;
   helper_ok=helper_case(worker_exe,exe,pi.dwProcessId,created,held,0,&helper_ms[0]);
   helper_stale=helper_case(worker_exe,exe,pi.dwProcessId,created,held,1,&helper_ms[1]);
-  helper_timeout=helper_case(worker_exe,exe,pi.dwProcessId,created,held,2,&helper_ms[2]);
+  helper_timeout=helper_case(hosted_worker_exe,exe,pi.dwProcessId,created,held,2,&helper_ms[2]);
+  candidate_delay_rejected=helper_case(worker_exe,exe,pi.dwProcessId,created,held,4,&helper_ms[4]);
   helper_wrong_image=helper_case(worker_exe,exe,pi.dwProcessId,created,held,3,&helper_ms[3]);
   Census post_helper={0};
   target_unchanged=capture_identity(read_query,pi.dwProcessId,created,cal.type,&post_helper)&&
     post_helper.total==held.total&&post_helper.keys==held.keys;
-  if(!helper_ok||!helper_stale||!helper_timeout||!helper_wrong_image||!target_unchanged)goto done;
+  if(!helper_ok||!helper_stale||!helper_timeout||!helper_wrong_image||!candidate_delay_rejected||!target_unchanged)goto done;
   stage=4;
   if(!SetEvent(ev[3])||WaitForSingleObject(ev[4],WAIT_MS)!=WAIT_OBJECT_0||!capture_identity(read_query,pi.dwProcessId,created,cal.type,&released))goto done;
   stage=5;
@@ -399,6 +414,7 @@ done:
   }
   if(pi.hThread)CloseHandle(pi.hThread);
   for(int i=0;i<8;i++)if(ev[i])CloseHandle(ev[i]);
+  printf("C545D_KEY_CANDIDATE_MODE,delay_rejected=%d,timeout_control_separate=1,production_install_approved=0\n",candidate_delay_rejected);
   printf("C545D_KEY_SEPARATE_WORKER,external_binary=1,wrong_image_rejected=%d,host_qualified=0\n",helper_wrong_image);
   printf("C545D_KEY_HELPER_ISOLATION,normal=%d,stale_rejected=%d,timeout_reaped=%d,target_unchanged=%d,normal_ms=%llu,stale_ms=%llu,timeout_total_ms=%llu,wait_budget_ms=250,host_qualified=0\n",
     helper_ok,helper_stale,helper_timeout,target_unchanged,helper_ms[0],helper_ms[1],helper_ms[2]);
