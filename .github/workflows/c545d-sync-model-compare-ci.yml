@@ -1,0 +1,32 @@
+name: C545D independent synchronization model comparison (CI ONLY)
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - 'tests/c545d_sync_model_compare_ci.js'
+      - '.github/workflows/c545d-sync-model-compare-ci.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compare models on identical known synthetic media time
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if((git rev-parse HEAD) -cne $env:GITHUB_SHA){throw 'SOURCE_PIN'}
+          $rows=@(& node tests/c545d_sync_model_compare_ci.js)
+          $rc=$LASTEXITCODE
+          $rows|Write-Output
+          if($rc -ne 0 -or @($rows|Where-Object {$_ -ceq 'C545D_SYNC_MODEL_SELFTEST_PASS,positive=1,rejected=11,actual_recorder_comparison=0,publication=0'}).Count -ne 1){throw 'MODEL_COMPARE'}
+          foreach($seconds in 30,600){
+            $n=$seconds*55
+            $pat='^C545D_SYNC_MODEL_COMPARE,seconds='+$seconds+',model=rtcp_bracket,rows='+$n+',missing=0,backward=0,outside=0,max_ns=[0-9]+,synthetic=1,publication=0$'
+            if(@($rows|Where-Object {$_ -cmatch $pat}).Count -ne 1){throw 'MODEL_COVERAGE'}
+          }
