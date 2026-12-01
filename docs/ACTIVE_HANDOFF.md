@@ -3,9 +3,9 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `facad3207916a35a61b1c4d6d667312836161b26`
-- **PR updated at (UTC):** `2026-12-01T15:07:50Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/facad3207916a35a61b1c4d6d667312836161b26/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `8a74b7857dd046a4587f34d859d6f397b446ab90`
+- **PR updated at (UTC):** `2026-12-01T15:14:10Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/8a74b7857dd046a4587f34d859d6f397b446ab90/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
@@ -13,9 +13,18 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 | Workflow | Event | Outcome | Evidence |
 |---|---|---|---|
-| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46675411894](https://github.com/taku077/c545d-recorder/actions/runs/46675411894) (attempt 1) |
+| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46676652433](https://github.com/taku077/c545d-recorder/actions/runs/46676652433) (attempt 1) |
+| C545D sender latency residual correlation (CI ONLY) | push | in_progress | [#46676644700](https://github.com/taku077/c545d-recorder/actions/runs/46676644700) (attempt 1) |
+| C545D Windows RTSP compressed hold (CI ONLY) | push | in_progress | [#46676644624](https://github.com/taku077/c545d-recorder/actions/runs/46676644624) (attempt 1) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-12-02 JST — natural late 291/291 clock comparison PASS; conservative CI oracle candidate
+
+- Resumed PR62 facad320 main ACTIVE_HANDOFF exact matched. [sender run46675271450](https://github.com/taku077/c545d-recorder/actions/runs/46675271450) job142741261567 SUCCESS actual logs: all12 exact paired identities; max per-case L9400/10700/13300/17000ns R8800/10700/13100/16800ns A9500/10800/13200/16800ns. Audio probe fix verified. No real camera.
+- [RTSP run46675271420](https://github.com/taku077/c545d-recorder/actions/runs/46675271420) both FAIL. None142741263257: natural late L88/R87/A116 all291 paired and PASS, max5900/20900/10300ns, all72 non-startup missing oracle identities L17/R17/A38 match passing natural comparisons. Original oracle L/R103/120 audio161/200 (payload200) outside0, repair17 recovery25, capture/shadow retire440/194915B slots0. This verifies clock projection for actual late media ticks, not original capture timestamps or independently qualified receiver sync for those72. Auto142741262787 row48 EDGE_PACKET_PTS reason10, raw3480696766 candidate3354104711 correction126592055ns, prior tick1593280787 seq22738 current tick1593286787 seq22743, offending packet252 seq22739 PTS3554673377 vs marker3480696766, valid1; same failure class as earlier row47. No natural rejects. Keep packet admission unchanged.
+- CI-only candidate opt-in C545D_CI_NATURAL_LATE_ADMIT in compressed hold fault workflow: natural comparison returns conservative union of early and late clock brackets (including original100ns allowance); both worst pairwise and union width <=500us. Only common0/precise16/legacy16 pure late, no original precise/legacy row emitted, matching previous anchor conditions and valid actual latency event; emit ordinary precise interval plus actual latency join, explicit NATURAL_LATE_ADMITTED provenance. No legacy clock row invented. Existing receiver oracle must accept whole interval, no 500us or 500ms threshold change, original one-second pathway unchanged for ordinary data, late evidence max3s. Observation instrumentation may affect scheduling. No production change; new build/runtime and rejection regression pending. Do not claim sync solved from clock projection alone. Next verify candidate identities, actual receiver oracle and negative cases; address mixed packet PTS independently.
+- Recording run46673505158 300s repeat PASS, 600s moving still in progress at latest lookup. Frozen recorder2dc42121/GIO HOLD, physical sync and prior long-run failure unresolved. No host action/release.
 
 ### UPDATE 2026-12-02 JST — second five-minute identity PASS, steady interval measured
 
@@ -71,12 +80,6 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 - Final [run46670558136](https://github.com/taku077/c545d-recorder/actions/runs/46670558136) all3 SUCCESS. Paced120 job142724288308 actual logs: wall120020184us, max scheduler lateness42948us, 1800 exact video grid, audio5761024 samples, grid/gap1ns, 12/12 splits, 3 queues final0/0, peak video1382400/1382400 audio21120 bytes. Private row225/450/900/1350/1800/EOS=503300096/503476224/503324672/503300096/497991680/497991680, handles751/751/719/717/716/716. Postwarm delta -5308416B span5484544B handle delta -35, avg CPU0.0777 core. Synthetic low-complexity content, not production performance. Prior workflow marker accelerated1 wrong for paced; explicit pace log proves elapsed; corrected in6fd88c49. All previous strict recording gates green. No physical sync/long-duration qualification.
 - 6fd88c49 matrix adds 300s paced unique video source identity, still awaiting result. This additional commit creates independent Windows Python ctypes QPC/precise FILETIME experiment with paired brackets before and after 1.2/1.5/1.9/2.5s waits, worst pairwise error <=500us, rejects invalid/bracket/lag/1ms injected UTC-offset cases offline (no clock modification). Not GstClock itself, no external UTC certification, no media or RTP identity, no admission change. A necessary exploratory comparison only, not justification alone to extend sender late observation window. Actual CI unverified. Official Microsoft https://learn.microsoft.com/en-us/windows/win32/sysinfo/acquiring-high-resolution-time-stamps . Next if qualified, consider equivalent GStreamer shared clock comparison in actual fixture and independent evidence before changing source gate. Existing sync gate and physical/long-run release HOLD.
 - No host action, no release.
-
-### UPDATE 2026-12-01 JST — strict finite recording green, five-minute paced content identity candidate
-
-- Resumed PR62 adc418a5, main ACTIVE_HANDOFF exact matched. [run46670558136](https://github.com/taku077/c545d-recorder/actions/runs/46670558136) actual logs: 30s accelerated job142724288823 SUCCESS, 450 input/output/readback, both finite segment seen1 bad0 stop30s, 15/15 parts, 3 queues final0/0, audio1441792 samples/end30037333332ns, grid/gap1ns, private delta -5496832B postwarm sample span5677056B handles unchanged, avg CPU2.9881 cores. 120s accelerated142724289118 SUCCESS, 1800 input/output/readback, both finite segment stop120s, 12/12 splits, 3 queues final0/0, recording wall18254966us. Private row225609406976, row1350609943552, row1800604516352, EOS604471296; handles753 to752. Finite stop removes extra terminal frame without explicit dropping. 120s paced142724288308 still running at lookup; no result assumed.
-- New CI-only 300s paced matrix leg, 30s split (10 files), all4500 frames per video track with 13-bit absolute identity + track/sentinels burned into synthetic source before first H264 encoder, independently decoded in output after second encode. Both centers still checked; strict count/order/grid/audio/queue gates retained. Distinguishes same-count frame replacement or cross-track errors. New load not directly comparable to plain black/white resource run. Existing 30/120s unchanged; corrected marker accelerated field to reflect actual pace. No production graph change. Build/runtime unverified. 5 min is not long-duration qualification.
-- Next inspect old paced and new matrix; use actual per-frame proof and CPU/PrivateUsage trend; retain physical-sync and long-duration release HOLD. Sender lateness and saved within-AU PTS evidence independent. No host action.
 
 Older UPDATE sections remain at the exact-commit source link above; do not treat their omission here as forgotten validation.
 
