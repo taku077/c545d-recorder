@@ -1,0 +1,264 @@
+name: C545D live SR latch full decoded content (CI ONLY)
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - 'tests/c545d_native_full_content_ci.c'
+      - 'tests/c545d_native_sr_observe_ci.h'
+      - '.github/workflows/c545d-native-sr-latch-full-content-ci.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  graph:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Verify original run and frozen artifact before extracting
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'
+          $pin='4c44612b35080740d0da9aec9beecca19cb139bd'
+          if((git rev-parse HEAD) -cne $env:GITHUB_SHA){throw 'SOURCE_PIN'}
+          $repo='taku077/c545d-recorder'
+          $run=gh api "repos/$repo/actions/runs/46438996542"|ConvertFrom-Json
+          if($LASTEXITCODE -ne 0 -or $run.id -ne 46438996542 -or $run.head_sha -cne '66331fc166748db5771fb9fab1003676266aa0e4' -or $run.conclusion -cne 'success'){throw 'RUN_IDENTITY'}
+          $artifact=gh api "repos/$repo/actions/artifacts/15388568651"|ConvertFrom-Json
+          $digest='d867d4dc74cd7d07d8ec2e0e1eceb944e408dd8771536a81afac48d7f38ce5bb'
+          if($LASTEXITCODE -ne 0 -or $artifact.id -ne 15388568651 -or $artifact.workflow_run.id -ne $run.id -or $artifact.expired -or $artifact.digest -cne ('sha256:'+$digest)){throw 'ARTIFACT_IDENTITY'}
+          $zip=Join-Path $env:RUNNER_TEMP 'frozen-dual-input.zip'
+          & cmd.exe /d /c ('gh api repos/'+$repo+'/actions/artifacts/15388568651/zip > "'+$zip+'"')
+          if($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $zip).Hash -cne $digest.ToUpperInvariant()){throw 'ARCHIVE_DIGEST'}
+          $expected=@('INTEGRATION_INPUT_IDENTITY.json','gio-2.0-0.dll','glib-2.0-0.dll','c545d_dedicated_watch.dll')
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $z=[IO.Compression.ZipFile]::OpenRead($zip)
+          try{
+            $names=@($z.Entries|ForEach-Object {$_.FullName})
+            if($names.Count -ne 4 -or @($expected|Where-Object {$_ -cnotin $names}).Count -ne 0){throw 'ARCHIVE_INVENTORY'}
+            if(($z.Entries|Measure-Object -Property Length -Sum).Sum -gt 30MB){throw 'ARCHIVE_SIZE'}
+          }finally{$z.Dispose()}
+          $dir=Join-Path $env:RUNNER_TEMP 'frozen-dual-input'
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir
+          $m=Get-Content (Join-Path $dir 'INTEGRATION_INPUT_IDENTITY.json') -Raw|ConvertFrom-Json
+          if($m.schema_version -ne 1 -or $m.scope -cne 'integration_input_ci_only' -or $m.source_commit -cne $pin -or $m.workflow_sha -cne $run.head_sha -or [string]$m.run_id -ne '46438996542' -or $m.glib_upstream -cne 'ca20e4ac71864f08e980dc044ac96c06d5482b37' -or $m.sdk_version -cne '1.28.8' -or $m.export_names.glib -ne 1899 -or $m.export_names.gio -ne 2047 -or $m.pdb_matches -ne 2 -or $m.local_rtsp_recording_pass -ne $true -or $m.host_approved -ne $false -or $m.release_hold -ne $true){throw 'MANIFEST_IDENTITY'}
+          if(@($m.files.PSObject.Properties).Count -ne 3){throw 'DLL_COUNT'}
+          foreach($name in @($expected|Where-Object {$_ -clike '*.dll'})){
+            $hash=$m.files.PSObject.Properties[$name].Value
+            if($hash -cnotmatch '^[A-F0-9]{64}$' -or (Get-FileHash (Join-Path $dir $name)).Hash -cne $hash){throw 'DLL_DIGEST'}
+          }
+          "C545D_FROZEN_DIR=$dir"|Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host 'C545D_FROZEN_INPUT_REUSE_PASS,run_identity=1,outer_digest=1,manifest=1,dll_hashes=3,rebuild=0,release_HOLD=1'
+      - name: Validate live parser AU repair against actual sender reports
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'
+          $sdk=Join-Path $env:RUNNER_TEMP 'gst-1.28.8'
+          $installer=Join-Path $env:RUNNER_TEMP 'sdk.exe'
+          Invoke-WebRequest 'https://gstreamer.freedesktop.org/data/pkg/windows/1.28.8/msvc/gstreamer-1.0-msvc-x86_64-1.28.8.exe' -OutFile $installer -TimeoutSec 180
+          if((Get-Item $installer).Length -lt 15000000){throw 'SDK_DOWNLOAD'}
+          $p=Start-Process $installer -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/TYPE=devel',"/DIR=$sdk") -PassThru -Wait
+          if($p.ExitCode -ne 0){throw 'SDK_INSTALL'}
+          $ref=Get-Content docs/CORE_GIO_SDK_1288_REFERENCE.json -Raw|ConvertFrom-Json
+          $frozenIdentity=Get-Content (Join-Path $env:C545D_FROZEN_DIR 'INTEGRATION_INPUT_IDENTITY.json') -Raw|ConvertFrom-Json
+          if(@($ref.dll_sha256.PSObject.Properties).Count -ne 6 -or @($frozenIdentity.sdk_reference_hashes.PSObject.Properties).Count -ne 6){throw 'SDK_REFERENCE_COUNT'}
+          foreach($entry in $ref.dll_sha256.PSObject.Properties){
+            if($frozenIdentity.sdk_reference_hashes.PSObject.Properties[$entry.Name].Value -cne $entry.Value -or (Get-FileHash (Join-Path "$sdk/bin" $entry.Name)).Hash -cne $entry.Value){throw 'SDK_REFERENCE_HASH'}
+          }
+          $env:PATH="$sdk/bin;$env:PATH"
+          foreach($key in @('GST_TRACERS','GST_DEBUG','GST_PLUGIN_PATH','GST_PLUGIN_PATH_1_0','GST_PLUGIN_SYSTEM_PATH')){Remove-Item "Env:$key" -ErrorAction SilentlyContinue}
+          $env:GST_REGISTRY=Join-Path $env:RUNNER_TEMP 'native-packet-attr-registry.bin'
+          $env:GST_PLUGIN_SCANNER=Join-Path $sdk 'libexec/gstreamer-1.0/gst-plugin-scanner.exe'
+          $env:GST_PLUGIN_SYSTEM_PATH_1_0=Join-Path $sdk 'lib/gstreamer-1.0'
+          $workerDir=Join-Path $env:RUNNER_TEMP ('frozen-native-'+[guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $workerDir|Out-Null
+          foreach($entry in $frozenIdentity.files.PSObject.Properties){
+            Copy-Item -LiteralPath (Join-Path $env:C545D_FROZEN_DIR $entry.Name) -Destination $workerDir
+            if((Get-FileHash -LiteralPath (Join-Path $workerDir $entry.Name)).Hash -cne $entry.Value){throw 'STAGED_DLL_HASH'}
+          }
+          $exe=Join-Path $workerDir 'native-packet-attr.exe'
+          function Start-FrozenWorker([string]$arg,[string]$outLog,[string]$errLog){
+            $settings=@{
+              C545D_CI_DEFER_APPINFO='1'
+              C545D_DIAG_UWP_CACHE_DISPLAYNAME='1'
+              C545D_DIAG_UWP_CACHE_EVENT_BRIDGE='1'
+              C545D_DIAG_UWP_NATIVE_PATH='1'
+              C545D_DIAG_UWP_C_BRIDGE_DLL=(Join-Path $workerDir 'c545d_dedicated_watch.dll')
+              C545D_NATIVE_FROZEN_WORKER_DIR=$workerDir
+            }
+            $saved=@{}
+            foreach($key in $settings.Keys){$saved[$key]=[Environment]::GetEnvironmentVariable($key,'Process')}
+            try{
+              foreach($key in $settings.Keys){[Environment]::SetEnvironmentVariable($key,$settings[$key],'Process')}
+              Start-Process -FilePath $exe -ArgumentList $arg -PassThru -RedirectStandardOutput $outLog -RedirectStandardError $errLog
+            }finally{
+              foreach($key in $settings.Keys){[Environment]::SetEnvironmentVariable($key,$saved[$key],'Process')}
+            }
+          }
+          & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_sr_latch_ci.c "/Fe:$exe" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib gio-2.0.lib psapi.lib
+          if($LASTEXITCODE -ne 0){throw 'COMPILE'}
+          $serverExe=Join-Path $env:RUNNER_TEMP 'native-rtsp-server.exe'
+          & cl.exe /nologo /W4 /MD /O2 /TC /DC545D_CI_RTSP_SYNC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_hour_server_ci.c "/Fe:$serverExe" /link "/LIBPATH:$sdk/lib" gstrtspserver-1.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+          if($LASTEXITCODE -ne 0){throw 'SERVER_COMPILE'}
+          $decoder=Join-Path $env:RUNNER_TEMP 'native-full-content.exe'
+          & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_full_content_ci.c "/Fe:$decoder" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+          if($LASTEXITCODE -ne 0){throw 'FULL_CONTENT_COMPILE'}
+          $root=Join-Path $env:RUNNER_TEMP ('native-hour-'+[guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $root|Out-Null
+          $stdout=Join-Path $root 'worker.stdout'
+          $stderr=Join-Path $root 'worker.stderr'
+          $serverLog=Join-Path $root 'server.stdout'
+          $worker=$null;$server=$null
+          try{
+            $server=Start-Process -FilePath $serverExe -ArgumentList 'server' -PassThru -RedirectStandardOutput $serverLog -RedirectStandardError "$serverLog.err"
+            $deadline=[DateTime]::UtcNow.AddSeconds(60)
+            $ready=$false
+            while([DateTime]::UtcNow -lt $deadline){
+              if($server.HasExited){throw 'SERVER_EXIT'}
+              if((Test-Path -LiteralPath $serverLog) -and (Select-String -LiteralPath $serverLog -SimpleMatch 'C545D_FINITE_RTSP_SERVER,ready=1,loopback_only=1,port=554,streams=2,video_frames_per_stream=60000,pcma_buffers_per_stream=100000' -Quiet)){$ready=$true;break}
+              Start-Sleep -Milliseconds 100
+            }
+            if(!$ready){throw 'HOUR_SERVER_READY'}
+            $worker=Start-FrozenWorker ('"'+(Join-Path $root 'segment-%03d.mp4')+'"') $stdout $stderr
+            $end=[DateTime]::UtcNow.AddSeconds(220)
+            $shown=0
+            while(!$worker.WaitForExit(10000)){
+              if($server.HasExited){throw 'HOUR_SERVER_EXIT'}
+              if([DateTime]::UtcNow -ge $end){throw 'HOUR_WORKER_DEADLINE'}
+              $progress=@(Get-Content -LiteralPath $stderr)
+              $progress|Select-Object -Skip $shown
+              $shown=$progress.Count
+            }
+            $rc=$worker.ExitCode
+            $rows=@(Get-Content -LiteralPath $stdout);$diag=@(Get-Content -LiteralPath $stderr)
+            $diag|Select-Object -Skip $shown
+            $rows
+            if($rc -ne 0){throw 'HOUR_WORKER_FAILED'}
+            if(@($rows|Where-Object {$_ -ceq 'C545D_NATIVE_SR_LATCH_WORKER_PASS,tracks=3,rtsp=1,eos=1,real_camera=0,production_integrated=0'}).Count -ne 1){throw 'HOUR_MARKER'}
+            foreach($n in @(0,1)){
+              if(@($diag|Where-Object {$_ -ceq "C545D_NATIVE_FROZEN_MODULES,epoch=$n,loaded_paths=2"}).Count -ne 1){throw 'HOUR_MODULE_PATH'}
+            }
+            if(@($diag|Where-Object {$_ -ceq 'C545D_NATIVE_LIVE_CHECKPOINT,startup_probes_removed'}).Count -ne 1){throw 'HOUR_TRACE_LIFECYCLE'}
+            $resource=@($diag|Where-Object {$_.StartsWith('C545D_NATIVE_HOUR_RESOURCE,')})
+            if($resource.Count -lt 2){throw 'HOUR_RESOURCE_COVERAGE'}
+            $result=@($diag|Where-Object {$_.StartsWith('C545D_NATIVE_HOUR_RESULT,') -and $_.EndsWith(',pass=1')})
+            if($result.Count -ne 1){throw 'HOUR_RESULT'}
+            $domain=@($diag|Where-Object {$_.StartsWith('C545D_NATIVE_DOMAIN_RESULT,')})
+            if($domain.Count -ne 1 -or $domain[0] -cnotmatch '^C545D_NATIVE_DOMAIN_RESULT,observed=([01]),track=([0-3]),discarded=([0-3]),eos=1,pass=1$'){throw 'DOMAIN_RESULT'}
+            $observed=[int]$Matches[1];$track=[int]$Matches[2];$discarded=[int]$Matches[3]
+            if($observed -eq 1){
+              if($track -gt 2 -or $discarded -lt 1){throw 'DOMAIN_STOP'}
+              if(@($diag|Where-Object {$_.StartsWith("C545D_NATIVE_META_CONFLICT,track=$track,stage=4,")}).Count -ne 1){throw 'DOMAIN_CONFLICT_EVIDENCE'}
+            }elseif($track -ne 3 -or $discarded -ne 0){throw 'DOMAIN_NORMAL'}
+            if($observed -ne 0){throw 'LATCH_DOMAIN_STOP'}
+            $fixed=0;$attempted=0
+            foreach($k in @(0,1)){
+              $census=@($diag|Where-Object {$_ -cmatch "^C545D_NATIVE_SR_LATCH_CENSUS,track=$k,attempted=([0-9]+),fixed=([0-9]+),rejected=0$"})
+              if($census.Count -ne 1 -or $census[0] -cnotmatch ',attempted=([0-9]+),fixed=([0-9]+),rejected=0$'){throw 'LATCH_CENSUS'}
+              if([int]$Matches[1] -ne [int]$Matches[2]){throw 'LATCH_UNREPAIRED'}
+              $attempted += [int]$Matches[1];$fixed += [int]$Matches[2]
+              if(@($diag|Where-Object {$_ -cmatch "^C545D_NATIVE_META_STAGE,track=$k,stage=3,seen=[1-9][0-9]*,missing=[0-9]+,duplicate=[0-9]+,conflict=0$"}).Count -ne 1){throw 'LATCH_DECODER_CONFLICT'}
+            }
+            if($fixed -lt 1){throw 'LATCH_NOT_EXERCISED'}
+            if(@($diag|Where-Object {$_ -cmatch '^C545D_NATIVE_HOUR_RESULT,elapsed_ns=[0-9]+,samples=[0-9]+,opened=1,closed=1,first_close_ns=([0-9]+),last_close_ns=([0-9]+),pass=1$'}).Count -ne 1){throw 'LATCH_DURATION_SHAPE'}
+            if($result[0] -cnotmatch ',last_close_ns=([0-9]+),pass=1$' -or [uint64]$Matches[1] -lt 89000000000){throw 'LATCH_DURATION'}
+            Write-Output "C545D_NATIVE_SR_LATCH_SUMMARY,attempted=$attempted,fixed=$fixed,rejected=0,domain_stop=0"
+            $attr=@($diag|Where-Object {$_.StartsWith('C545D_NATIVE_PACKET_ATTR,')})
+            $depayConflicts=@($diag|Where-Object {$_ -cmatch '^C545D_NATIVE_META_CONFLICT,track=[01],stage=1,'})
+            if($attr.Count -ne $depayConflicts.Count){throw 'ATTR_COVERAGE'}
+            foreach($row in $attr){
+              if($row -cnotmatch '^C545D_NATIVE_PACKET_ATTR,track=[01],pts_ns=[0-9]+,rows=[0-9]+,valid=[0-9]+,markers=[0-9]+,breaks=[0-9]+,other_group=[0-9]+,boundary=[01],refs=[0-9]+,matched=[0-9]+,input_span_ns=[0-9]+,attributed=[01]$'){throw 'ATTR_ROW'}
+            }
+            $attributed=@($attr|Where-Object {$_.EndsWith(',attributed=1')}).Count
+            Write-Output "C545D_NATIVE_PACKET_ATTR_SUMMARY,conflicts=$($attr.Count),attributed=$attributed,observation_only=1"
+            foreach($k in @(0,1)){
+              $sr=@($diag|Where-Object {$_ -cmatch "^C545D_NATIVE_SR_CENSUS,track=$k,pads=[1-8],sr=[1-9][0-9]*,invalid=[0-9]+,failed=0$"})
+              if($sr.Count -ne 1){throw 'SR_CENSUS'}
+            }
+            $matchesSR=@($diag|Where-Object {$_.StartsWith('C545D_NATIVE_SR_MATCH,')})
+            if($matchesSR.Count -ne $attr.Count){throw 'SR_CONFLICT_COVERAGE'}
+            $projectionCount=0
+            foreach($row in $matchesSR){
+              if($row -cnotmatch '^C545D_NATIVE_SR_MATCH,track=[01],attributed=[01],matching=[0-9]+,ambiguous_session=[01],projections=([0-2])$'){throw 'SR_MATCH_SHAPE'}
+              $projectionCount += [int]$Matches[1]
+            }
+            $projections=@($diag|Where-Object {$_.StartsWith('C545D_NATIVE_SR_COMPARE,')})
+            if($projections.Count -ne $projectionCount){throw 'SR_PROJECTION_COVERAGE'}
+            foreach($row in $projections){
+              if($row -cnotmatch '^C545D_NATIVE_SR_COMPARE,track=[01],rank=[01],age_ns=[0-9]+,refs=[1-9][0-9]*,min_abs_ns=[0-9]+,max_abs_ns=[0-9]+,min_signed_ns=-?[0-9]+,max_signed_ns=-?[0-9]+,exact=[0-9]+$'){throw 'SR_COMPARE_SHAPE'}
+            }
+            Write-Output "C545D_NATIVE_SR_OBSERVATION_SUMMARY,conflicts=$($attr.Count),projections=$projectionCount,clock_truth=0,mutation=0"
+            foreach($k in @(0,1)){
+              foreach($s in @(0,1,2,3)){
+                if(@($diag|Where-Object {$_.StartsWith("C545D_NATIVE_META_STAGE,track=$k,stage=$s,") -and $_ -cmatch ',seen=[1-9][0-9]*,'}).Count -ne 1){throw 'DOMAIN_STAGE_COVERAGE'}
+              }
+            }
+            foreach($k in @(0,1,2)){
+              if(@($diag|Where-Object {$_.StartsWith("C545D_NATIVE_LIVE_QUEUE,track=$k,") -and $_.EndsWith(',eos=1,level=0,bytes=0,pending=0')}).Count -ne 1){throw 'HOUR_EOS_QUEUE'}
+            }
+            if(!$server.HasExited){$server.Kill();if(!$server.WaitForExit(5000)){throw 'SERVER_CLEANUP'}}
+            if(Select-String -LiteralPath $serverLog -Pattern 'C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)' -Quiet){throw 'HOUR_SOURCE_ERROR'}
+            $files=@(Get-ChildItem -LiteralPath $root -Filter '*.mp4' -File|Sort-Object Name)
+            if($files.Count -ne 1){throw 'HOUR_FILE_COUNT'}
+            foreach($f in $files){
+              if($f.Length -lt 1024){throw 'HOUR_FILE_SIZE'}
+              $content=@(& $decoder $f.FullName)
+              $rc=$LASTEXITCODE
+              $content | Where-Object {!$_.StartsWith('C545D_FULL_VIDEO,')}
+              if($rc -ne 0){throw 'FULL_CONTENT_DECODE'}
+              $frames=@($content|Where-Object {$_.StartsWith('C545D_FULL_VIDEO,')})
+              if($frames.Count -lt 1335 -or $frames.Count -gt 1800){throw 'FULL_VIDEO_COVERAGE'}
+              foreach($k in @(0,1,2)){
+                $summary=@($content|Where-Object {$_ -cmatch "^C545D_FULL_CONTENT,track=$k,buffers=[1-9][0-9]*,valid=[1-9][0-9]*,invalid=[0-9]+,duplicates=[0-9]+,skips=[0-9]+,reverse=[0-9]+,wraps=[0-9]+,edges=4,end_ns=[1-9][0-9]*$"})
+                if($summary.Count -ne 1){throw 'FULL_CONTENT_CENSUS'}
+                if($k -lt 2){
+                  if($summary[0] -cnotmatch ',buffers=([0-9]+),valid=([0-9]+),invalid=([0-9]+),' -or [int]$Matches[1] -ne $frames.Count -or [int]$Matches[1] -ne ([int]$Matches[2]+[int]$Matches[3])){throw 'FULL_VIDEO_CENSUS'}
+                }
+              }
+              $source=@(Get-Content -LiteralPath $serverLog)
+              $residuals=@()
+              for($i=0;$i -lt 4;$i++){
+                $srcTime=@();$outTime=@()
+                foreach($k in @(0,1,2)){
+                  $s=@($source|Where-Object {$_ -cmatch "^C545D_SYNC_SOURCE_MARKER,track=$k,index=$i,offset_ns=[0-9]+$"})
+                  $o=@($content|Where-Object {$_ -cmatch "^C545D_FULL_MARK,track=$k,index=$i,pts_ns=[0-9]+$"})
+                  if($s.Count -ne 1 -or $o.Count -ne 1){throw 'FULL_MARKER_COVERAGE'}
+                  if($s[0] -cnotmatch 'offset_ns=([0-9]+)$'){throw 'SOURCE_MARKER_PARSE'}
+                  $srcTime+= [long]$Matches[1]
+                  if($o[0] -cnotmatch 'pts_ns=([0-9]+)$'){throw 'OUTPUT_MARKER_PARSE'}
+                  $outTime+= [long]$Matches[1]
+                }
+                foreach($pair in @('0,1','0,2','1,2')){
+                  $k,$j=$pair.Split(',')|ForEach-Object {[int]$_}
+                  $r=($outTime[$k]-$outTime[$j])-($srcTime[$k]-$srcTime[$j])
+                  $residuals+=[math]::Abs($r)
+                  Write-Output "C545D_FULL_SYNC_RESIDUAL,index=$i,pair=$pair,ns=$r"
+                }
+              }
+              $max=($residuals|Measure-Object -Maximum).Maximum
+              if($residuals.Count -ne 12 -or $max -gt 66666667){throw 'FULL_MARKER_SYNC'}
+              Write-Output "C545D_FULL_SYNC_PASS,markers=4,pairs=12,max_abs_ns=$max,video_frames=$($frames.Count),source_clock_fixture=1"
+              Write-Output "C545D_NATIVE_HOUR_DECODE,bytes=$($f.Length),caps=1"
+            }
+            foreach($entry in $frozenIdentity.files.PSObject.Properties){
+              if((Get-FileHash -LiteralPath (Join-Path $workerDir $entry.Name)).Hash -cne $entry.Value){throw 'STAGED_DLL_CHANGED'}
+            }
+            foreach($entry in $ref.dll_sha256.PSObject.Properties){
+              if((Get-FileHash -LiteralPath (Join-Path "$sdk/bin" $entry.Name)).Hash -cne $entry.Value){throw 'STOCK_SDK_CHANGED'}
+            }
+            Write-Output "C545D_NATIVE_SR_LATCH_FULL_CONTENT_CI_PASS,observed=$observed,files=1,decode=1,strict_gate=1,real_camera=0,release_HOLD=1"
+          }finally{
+            if($worker){if(!$worker.HasExited){$worker.Kill();$null=$worker.WaitForExit(5000)};$worker.Dispose()}
+            if($server){if(!$server.HasExited){$server.Kill();$null=$server.WaitForExit(5000)};$server.Dispose()}
+            if(Test-Path -LiteralPath $stdout){Get-Content -LiteralPath $stdout}
+            if(Test-Path -LiteralPath $stderr){Get-Content -LiteralPath $stderr}
+            if(Test-Path -LiteralPath $root){Remove-Item -LiteralPath $root -Recurse -Force}
+          }
