@@ -171,6 +171,7 @@ jobs:
             if(@(Get-Content $out|Where-Object {$_ -cmatch '^C545D_HOLD_FAULT_PRIVATE_RESUME,large=[0-9]+,held_rows=275,private_suffix_pushed=275,decoder_restarts=0,eos=1,publication=0$'}).Count -ne 1){throw 'FAULT_PRIVATE_RESUME_MARKER'}
             if(@(Get-Content $out|Where-Object {$_ -cmatch '^C545D_PRIVATE_RESUME_META,track=[012],rows=[0-9]+,present=[0-9]+,exact=[0-9]+,missing=[0-9]+,ambiguous=[0-9]+,input_missing=[0-9]+,physical_sync_proof=0$'}).Count -ne 3){throw 'PRIVATE_RESUME_META_CENSUS'}
             if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_PRIVATE_RETIME_PASS,rows=275,common_anchor=1,physical_sync_proof=0,publication=0'}).Count -ne 1){throw 'PRIVATE_RETIME_MARKER'}
+            if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_COMPRESSED_START_FIXED,rows=168,anchor_unchanged=1,publication=0'}).Count -ne 1){throw 'COMPRESSED_START_FIXED_MARKER'}
             if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_FULL_EPOCH_PASS,rows=440,common_anchor=1,gate_ns=500000,physical_sync_proof=0,publication=0'}).Count -ne 1){throw 'FULL_EPOCH_MARKER'}
             if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_SHADOW_DECODE_PASS,hash_match=440,pts_match=440,duration_match=440,publication=0'}).Count -ne 1){throw 'SHADOW_DECODE_MARKER'}
             if(!$server.HasExited){$server.Kill();if(!$server.WaitForExit(5000)){throw 'FAULT_SERVER_CLEANUP'}}

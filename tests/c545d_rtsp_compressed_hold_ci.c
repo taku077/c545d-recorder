@@ -47,7 +47,70 @@ static GstPadProbeReturn audio_probe(GstPad *pad,GstPadProbeInfo *info,gpointer 
   }
   return GST_PAD_PROBE_OK;
 }
-static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault,Input shadow[TRACKS]){
+/* CI-only compressed startup plan, fixed BEFORE the complete capture.
+ * No output is released yet. Exact startup row/reference identity must
+ * subsequently survive the decoders and agree with the full epoch audit.
+ * No raw frame retention; only bounded numeric schedules. */
+typedef struct {
+  RtClock clock;
+  guint64 ref[TRACKS][N];
+  gboolean inferred[TRACKS][N];
+  guint n[TRACKS];
+  gboolean ready;
+} CompressedStart;
+static gboolean compressed_start_plan(Input x[TRACKS],Attr attr[2],const guint64 raw[2][N],CompressedStart *out){
+  CompressedStart next={0};
+  guint64 anchors[TRACKS],runs[TRACKS],shift=0;
+  for(guint k=0;k<TRACKS;k++){
+    guint n=prefix(k)+1,first=0;
+    if(x[k].n<n)return FALSE;
+    next.n[k]=n;
+    gboolean edge=FALSE;
+    if(k<2){
+      g_mutex_lock(&attr[k].lock);
+      edge=start_edge_ok(&attr[k].startup,raw[k][0],raw[k][1]);
+      g_mutex_unlock(&attr[k].lock);
+      edge=edge&&!GST_BUFFER_FLAG_IS_SET(x[k].b[0],GST_BUFFER_FLAG_DELTA_UNIT);
+    }
+    gboolean observed=FALSE;
+    for(guint i=0;i<n;i++){
+      GstBuffer *b=x[k].b[i];NtpAudit a;
+      if(audit_ntp(b,&a)!=RT_OK||a.count>1)return FALSE;
+      if(!a.count){
+        if(observed)return FALSE;
+        first++;next.inferred[k][i]=TRUE;
+      }else{
+        guint64 lo,hi;guint nr;
+        if(!refs(b,&lo,&hi,&nr)||nr!=1||lo!=hi)return FALSE;
+        observed=TRUE;next.ref[k][i]=lo;
+      }
+    }
+    if(!observed||first>=n)return FALSE;
+    for(guint i=first;i>0;i--){
+      guint j=i-1;
+      guint64 d=GST_BUFFER_DURATION(x[k].b[j]),p=GST_BUFFER_PTS(x[k].b[j]),q=GST_BUFFER_PTS(x[k].b[i]);
+      if(!GST_CLOCK_TIME_IS_VALID(d)||!d||d>=next.ref[k][i]||q<=p||
+         (!(edge&&j==0)&&rt_distance(q-p,d)>5*GST_MSECOND))return FALSE;
+      next.ref[k][j]=next.ref[k][i]-d;
+    }
+    for(guint i=1;i<n;i++){
+      guint64 a=next.ref[k][i-1],b=next.ref[k][i],d=GST_BUFFER_DURATION(x[k].b[i-1]);
+      if(!GST_CLOCK_TIME_IS_VALID(d)||!d||b<=a||rt_distance(b-a,d)>500000u)return FALSE;
+    }
+    anchors[k]=next.ref[k][n-1];runs[k]=GST_BUFFER_PTS(x[k].b[n-1]);
+  }
+  for(guint k=0;k<TRACKS;k++)
+    if(next.ref[k][0]<anchors[0]&&anchors[0]-next.ref[k][0]>runs[0])
+      shift=MAX(shift,anchors[0]-next.ref[k][0]-runs[0]);
+  for(guint k=0;k<TRACKS;k++){
+    if(shift>=GST_CLOCK_TIME_NONE-runs[k])return FALSE;
+    runs[k]+=shift;
+  }
+  if(rt_begin(&next.clock,1,anchors,runs,TRUE)!=RT_OK)return FALSE;
+  next.ready=TRUE;*out=next;return TRUE;
+}
+
+static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault,Input shadow[TRACKS],CompressedStart *startup){
   const gchar *desc=
     "rtspsrc location=rtsp://127.0.0.1:554/stream1 protocols=tcp latency=200 add-reference-timestamp-meta=true name=wide "
     "wide. ! application/x-rtp,media=video,encoding-name=H264 ! rtph264depay name=vd0 ! h264parse ! video/x-h264,stream-format=byte-stream,alignment=au ! appsink name=l sync=false max-buffers=8 max-bytes=2097152 drop=false "
@@ -184,8 +247,16 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault,Inp
         last_hold=now;held+=bytes;held_rows++;x[k].charge+=bytes;
       }
     }
+    if(fault&&!startup->ready&&x[0].n>prefix(0)&&x[1].n>prefix(1)&&x[2].n>prefix(2)){
+      if(!compressed_start_plan(x,attr,raw_video,startup)){
+        g_printerr("COMPRESSED_START_PLAN_REJECT rows=%u/%u/%u\n",x[0].n,x[1].n,x[2].n);goto done;
+      }
+      g_print("C545D_COMPRESSED_START_READY,rows=%u,planned=168,total_charge=%" G_GUINT64_FORMAT ",elapsed_us=%" G_GINT64_FORMAT ",ref_ns=%" G_GUINT64_FORMAT ",run_ns=%" G_GUINT64_FORMAT ",publication=0\n",
+        rows,total,g_get_monotonic_time()-start,startup->clock.ref_anchor,startup->clock.run_anchor);
+    }
     if(!progress)g_usleep(1000);
   }
+  if(fault&&!startup->ready)goto done;
   if(held_rows!=275||last_hold-first_hold<4700000||
      g_get_monotonic_time()-first_hold>=6*G_TIME_SPAN_SECOND||total>LIMIT)goto done;
   /* All three held suffixes must exist before any suffix push. Fault
@@ -488,12 +559,35 @@ static void private_mp4_close(PrivateMp4 *m,PrivateRetime *rt){
   if(m->p)gst_object_unref(m->p);
 }
 
-static gboolean full_epoch_replay(Input shadow[TRACKS],Output original[TRACKS],Output replay[TRACKS]){
+static gboolean full_epoch_replay(Input shadow[TRACKS],Output original[TRACKS],Output replay[TRACKS],const CompressedStart *startup){
   PrivateRetime *rt=g_new0(PrivateRetime,1);g_mutex_init(&rt->lock);
   gboolean ok=FALSE;
   PrivateMp4 mp4={0};
   const gchar *path=g_getenv("C545D_CI_PRIVATE_MP4_PATH");
   if(!full_epoch_plan(original,rt)){g_printerr("FULL_EPOCH_PLAN_UNQUALIFIED\n");goto done;}
+  if(!startup->ready||startup->clock.ref_anchor!=rt->clock.ref_anchor||
+     startup->clock.run_anchor!=rt->clock.run_anchor){
+    g_printerr("COMPRESSED_START_ANCHOR_CHANGED\n");goto done;
+  }
+  for(guint k=0;k<TRACKS;k++){
+    guint64 max_delta=0;
+    for(guint i=0;i<startup->n[k];i++){
+      guint64 delta=rt_distance(startup->ref[k][i],rt->ref[k][i]);
+      if(startup->inferred[k][i]!=rt->inferred[k][i]||delta>500000u||
+         (!startup->inferred[k][i]&&delta)){
+        g_printerr("COMPRESSED_START_DECODE_MISMATCH track=%u row=%u delta_ns=%" G_GUINT64_FORMAT "\n",k,i,delta);goto done;
+      }
+      max_delta=MAX(max_delta,delta);
+    }
+    g_print("C545D_COMPRESSED_START_DECODE_MATCH,track=%u,rows=%u,max_delta_ns=%" G_GUINT64_FORMAT "\n",k,startup->n[k],max_delta);
+  }
+  /* Actually use the earlier fixed clock for the output trial. The
+   * decoded schedule must agree; inferred rows retain the early plan.
+   * No re-anchoring after learning the suffix. */
+  rt->clock=startup->clock;
+  for(guint k=0;k<TRACKS;k++)for(guint i=0;i<startup->n[k];i++)
+    rt->ref[k][i]=startup->ref[k][i];
+  g_print("C545D_COMPRESSED_START_FIXED,rows=168,anchor_unchanged=1,publication=0\n");
   if(path&&(!g_path_is_absolute(path)||g_file_test(path,G_FILE_TEST_EXISTS)||!private_mp4_open(&mp4,rt,path)))goto done;
   for(guint k=0;k<TRACKS;k++){
     replay[k].n=0;replay[k].bad=FALSE;replay[k].mapped_count=0;replay[k].retime=rt;
@@ -543,7 +637,8 @@ int main(int argc,char **argv){
     g_mutex_init(&live[k].lock);g_cond_init(&live[k].cond);
     g_mutex_init(&base[k].lock);g_cond_init(&base[k].cond);
   }
-  if(!live_capture(x,live,fault,shadow))goto done;
+  CompressedStart startup={0};
+  if(!live_capture(x,live,fault,shadow,&startup))goto done;
   if(!decode_all(x,base,FALSE))goto done;
   for(guint k=0;k<TRACKS;k++)for(guint i=0;i<count(k);i++){
     if(live[k].pts[i]!=base[k].pts[i]||live[k].duration[i]!=base[k].duration[i]||
@@ -553,7 +648,7 @@ int main(int argc,char **argv){
   }
   if(fault){
     g_print("C545D_SHADOW_DECODE_PASS,hash_match=440,pts_match=440,duration_match=440,publication=0\n");
-    if(!full_epoch_replay(shadow,live,base))goto done;
+    if(!full_epoch_replay(shadow,live,base,&startup))goto done;
   }
   else g_print("C545D_RTSP_HOLD_PASS,tracks=3,video_frames=240,audio_buffers=200,hash_match=440,pts_match=440,duration_match=440,live_rtsp=1,sr_repair=0\n");
   ok=TRUE;
