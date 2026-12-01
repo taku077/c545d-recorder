@@ -3,9 +3,9 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `564c1daa1108830b28f05233ee68608b6c639532`
-- **PR updated at (UTC):** `2026-12-01T09:44:12Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/564c1daa1108830b28f05233ee68608b6c639532/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `b2d56aa9323920b0382f87534917d6dde7739ba7`
+- **PR updated at (UTC):** `2026-12-01T09:44:51Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/b2d56aa9323920b0382f87534917d6dde7739ba7/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
@@ -13,10 +13,15 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 | Workflow | Event | Outcome | Evidence |
 |---|---|---|---|
-| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46619482790](https://github.com/taku077/c545d-recorder/actions/runs/46619482790) (attempt 1) |
-| C545D Windows RTSP compressed hold (CI ONLY) | push | in_progress | [#46619477866](https://github.com/taku077/c545d-recorder/actions/runs/46619477866) (attempt 1) |
+| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46619590331](https://github.com/taku077/c545d-recorder/actions/runs/46619590331) (attempt 1) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-12-01 JST — actual held native buffer shadow repair integrated, no publication
+
+- Resumed PR62 2e403bdf; main ACTIVE_HANDOFF exact matched. Prior exact f5801163 [#46618930671 job142543227520](https://github.com/taku077/c545d-recorder/actions/runs/46618930671/job/142543227520) SUCCESS, replay 2 tests, 150 video rows, 23 affected right rows97..119, recovery_observed0/publication0.
+- [564c1daa](https://github.com/taku077/c545d-recorder/commit/564c1daa1108830b28f05233ee68608b6c639532) extends same Windows loopback RTSP hold CI: retain bounded 256 video marker rows per track, exact raw parser PTS identity for right, copy SR/marker snapshots under locks, derive right old-generation candidate from three preceding uniquely matched marker history and exact SR projections with unchanged 500us continuity window. For each suspect row make private GstBuffer header copy, update only NTP reference meta and canonicalize two exact old/new references if present; reject unknown per-meta info, ambiguity, missing or invalid metadata, subsequent generation, nonmonotonic report/marker cadence or >10s nominal projection. Verify original ref unchanged, copied PTS/DTS/duration/offsets/flags and shared GstMemory pointers unchanged. Keep original data; normal live branch unchanged. In fault branch all held suffix remains withheld from original live decoders, then privately decode original and shadow copies in separate new decoder graphs, compare all440 content hashes/PTS/durations. Python checks every logged changed row against same source precise interval inside500us and injected SR interval outside500us; one mixed/boundary wire qualification also required. Neither isolated replay nor NTP metadata correction proves actual LR/AV synchronization; PTS not retimed, original live graph not resumed, no recovery SR required for shadow experiment, no publication. Only affected right video gets independent interval checks; left/audio physical common-clock evidence still missing. Full AU interior proof not implemented for all rows. Header copies share payload, overhead not included in old 32MiB accounting. Random fault timing or later generation may make trial unqualified; report exact failure rather than relax. Sources https://gstreamer.freedesktop.org/documentation/gstreamer/gstbuffer.html and https://gstreamer.freedesktop.org/documentation/plugin-development/advanced/allocation.html .
+- Exact HEAD [#46619477866](https://github.com/taku077/c545d-recorder/actions/runs/46619477866) in_progress/unknown; No build/runtime PASS established. Next verify targeted short CI; if PASS, qualify common-clock retiming and actual cross-track buffered release/recovery with independent LR/AV content oracle and bounded deadline. If FAIL, diagnose concrete code/coverage predicate and use retained evidence. No new hour run, no production or user action; previous 65min FAIL57m31s and startup RT_GAP unresolved. Recorder frozen2dc42121/GIO HOLD, 500us unchanged.
 
 ### UPDATE 2026-12-01 JST — RTSP boundary evidence PASS; full held video generation replay
 
