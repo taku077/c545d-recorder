@@ -3,9 +3,9 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `39a716a8da54bc7ecaa61e7af369ebe8958f5f5f`
-- **PR updated at (UTC):** `2026-12-01T18:55:46Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/39a716a8da54bc7ecaa61e7af369ebe8958f5f5f/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `c8c7e4c7bd4c3ee960829900541a0b217ce9766b`
+- **PR updated at (UTC):** `2026-12-01T19:19:28Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/c8c7e4c7bd4c3ee960829900541a0b217ce9766b/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
@@ -13,10 +13,14 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 | Workflow | Event | Outcome | Evidence |
 |---|---|---|---|
-| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46720444221](https://github.com/taku077/c545d-recorder/actions/runs/46720444221) (attempt 1) |
-| C545D private timed packet capture (CI ONLY) | push | in_progress | [#46720436690](https://github.com/taku077/c545d-recorder/actions/runs/46720436690) (attempt 1) |
+| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46725003165](https://github.com/taku077/c545d-recorder/actions/runs/46725003165) (attempt 1) |
+| C545D private timed packet capture (CI ONLY) | push | in_progress | [#46724995741](https://github.com/taku077/c545d-recorder/actions/runs/46724995741) (attempt 1) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-12-02 JST — same-RTP native decode PASS; same-packet MP4 comparison implemented
+- PR62 39a716a8 ACTIVE_HANDOFF exact match. [run46720436690 job142904049897](https://github.com/taku077/c545d-recorder/actions/runs/46720436690/job/142904049897) SUCCESS. Captured4126 rows695939B fault1, hash175daa1467ac470880533b7678fdfc48070c28add3d32989d967dbc951797318. 10s wait/5s horizon L277/299 R290/299 audio456/498 (1023/1096 mapped; missing73), all oracle joined inside500us, maxima143341/173789/155255ns; bridge49 right units. Peak275812B/1813 packets final0. Not same capture as previous980. Native 6 arms decode success, 1551/1551/498 input packets, L/R299 frames each, PCM159360 samples, exact input and decoded content hashes, PTS propagation0ns, EOS all. Offline fallback22/9/42 units, unqualified timing; not physical or live sync.
+- Added same-capture, same SDK native diagnostic MP4 comparison with 3 bounded concurrent appsrc feeders, avdec_h264, videorate, compositor 2560x720 15fps, x264 medium qual24, mono48k AAC192k target, mp4mux single file, independent existing full content reader, packet SHA256 and EOS census. Both schedules identical RTP bytes; nominal per-track zero origin is a control, NOT stock receiver; candidate uses offline fallback. Report actual barcode sync, repeats/skips/invalid and audio continuity (no forced pass for precision). No split/hourly qualification, no actual arrival pacing/RTCP receiver or live admission, no production changes. Compile/runtime pending. All media runner-temp only, deleted finally, no upload. HOLD; next inspect readback and choose whether current experimental graph is preferable.
 
 ### UPDATE 2026-12-02 JST — bounded boundary candidate PASS; native same-RTP decode comparison added
 - PR62 bdbf43a3 exact ACTIVE_HANDOFF matched. [run46719212740 job142899694646](https://github.com/taku077/c545d-recorder/actions/runs/46719212740/job/142899694646) SUCCESS, eight atomic selftests, fault1, capture4125 rows696660B, hash fff4153fab9799649aec4ae8e459528fae6ea09b5a7745f024001f52816f7aee. All 1096 video-marker/audio units accounted, no incomplete/capacity/nonmonotonic, all mapped oracle joined inside500us. Same capture mapped 767/821 without extrapolation at5/10s, 884/959 with3s horizon at5/10s, 980 with10s wait/5s horizon. Last L285/299 R227/299 audio468/498, max190768/192708/338157ns. 159 extra recovered, max124515ns. Missing116 (L14,R72,audio30), no bridge in this capture; not same capture as earlier 926. Peak276982B/1815 packets, final0. No proof of production continuity.
@@ -54,12 +58,6 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 - Resumed exact PR62 9f263825, ACTIVE_HANDOFF matched. Windows model [run46684913088](https://github.com/taku077/c545d-recorder/actions/runs/46684913088) SUCCESS actual job142776117437 logs: 600s/33000 rows PTS proxy outside23688 max79995333ns, meta proxy outside93 max4779000ns, SR bracket outside0 max121235ns, backward0; 11 negative tests. Synthetic model only. Latest RTSP Auto SUCCESS / None FAILURE capture397/440 held232, no epoch; diagnostic exit0 but coverage0. Recording matrix 600 SUCCESS, 1800 still running at lookup.
 - New CI-only shared fault fixture option in exact stock Record.ps1 mirror harness, same server compile defines, second-right SR fault and recovery-window configuration as compressed hold. Same full decoded content reader and pre-encode source-ID pair report for current and stock over 2..5s source window. Explicit distinct identity coverage, unknown pairs, actual per-output-frame source skew, fault row count, audio continuity census; no audio sync qualification. Existing stock default and current strict gates preserved. Fresh independent sessions/runners, not same packets; official SDK vs frozen patched DLL also confounds the architecture-only comparison; current arm may reject before MP4. Not actual streaming SR candidate yet. New CI build/runtime pending; no production/host change, no release. Next inspect both arm results, coverage and fault occurrence; add exact packet replay and common DLL control before causal conclusion.
-
-### UPDATE 2026-12-02 JST — user approved architecture comparison, stop reactive sync patches
-
-- PR62 965f0f8a, main ACTIVE_HANDOFF exact matched. Record.ps1 at main/frozen2dc42121/PR62 identical as returned, stock NTP/TCP timestamp sync. Existing common-epoch rt_map consumes possibly unstable reference metadata; compressed-hold fixture adds right-only provisional PTS and strict cadence. User approved comparison of stock/current/candidate, not blanket production redesign.
-- Latest [RTSP run46682131166](https://github.com/taku077/c545d-recorder/actions/runs/46682131166) Auto PASS L/R120 max95900/71956ns, audio199/200 max219767ns, late coverage0; None FAIL capture397/440 held232, no full epoch, raw audio diagnostic coverage0. Stop incidental patching until comparative evidence. [recording run46679209263](https://github.com/taku077/c545d-recorder/actions/runs/46679209263) 600s repeat PASS identity9000/side, steady private +4771840B span4771840, handles -11, CPU quarters0.4195/0.4405/0.4195/0.4147; not proof of convergence. 1800s ongoing.
-- New CI-only JS numerical comparison executed successfully before commit, 30/600s synthetic 1650/33000 observations, independent known truth, raw PTS/reference proxies vs trusted synthetic SR interpolation. Exact wrap, generation, rate, bounded span and no extrapolation, 11 negative cases. Actual output in docs/SYNC_ARCHITECTURE_COMPARISON.md. Not actual stock/current recorder runs; future SR lookahead and actual clock domain unresolved. Windows CI pending. Next prioritize same-input end-to-end comparison reusing stock marker harness; no more isolated numerical cases without value. Latest release API 404, deployed release identity not certified. No production/host change, release HOLD.
 
 Older UPDATE sections remain at the exact-commit source link above; do not treat their omission here as forgotten validation.
 
