@@ -3,9 +3,9 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `c916c451981a4719e585d75e5653927869b5b308`
-- **PR updated at (UTC):** `2026-12-01T12:29:22Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/c916c451981a4719e585d75e5653927869b5b308/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `ceed80e4bc21c5de8b740677f6e655b11e6e1ea9`
+- **PR updated at (UTC):** `2026-12-01T12:30:24Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/ceed80e4bc21c5de8b740677f6e655b11e6e1ea9/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
@@ -13,10 +13,15 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 | Workflow | Event | Outcome | Evidence |
 |---|---|---|---|
-| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46646629302](https://github.com/taku077/c545d-recorder/actions/runs/46646629302) (attempt 1) |
-| C545D Windows RTSP compressed hold (CI ONLY) | push | in_progress | [#46646624097](https://github.com/taku077/c545d-recorder/actions/runs/46646624097) (attempt 1) |
+| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46646807670](https://github.com/taku077/c545d-recorder/actions/runs/46646807670) (attempt 1) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-12-01 JST — fix saved startup regression fixture writability
+
+- Resumed PR62 b58e1986, main ACTIVE_HANDOFF exact matched. Exact 33dd073d [run46646332139 job142638452790](https://github.com/taku077/c545d-recorder/actions/runs/46646332139/job/142638452790) completed FAILURE; actual log shows gst_buffer_add_meta assertion gst_buffer_is_writable failed and START_SMALL_SELFTEST_FAIL case=0. Test setup defect: view took second buffer reference before metadata assignment, not a failure of timestamp selection. [c916c451](https://github.com/taku077/c545d-recorder/commit/c916c451981a4719e585d75e5653927869b5b308) changes only tests/c545d_rtsp_hold_shadow_ci.h fixture setup to populate timing/meta before taking view ref; original cleanup retains ownership. Official https://gstreamer.freedesktop.org/documentation/gstreamer/gstbuffer.html (refcount exactly1 for writability). No gate/production changes.
+- Recomputed exact saved SR projections with integer arithmetic: earlier SR at prior tick1446451209 =>4005116679389028776 (matches prior marker); later=>4005116679389091888 (does not match). Current tick1446457209 =>4005116679455695443 /4005116679455758555, exact observed pair. Unique prior-consistent low candidate; not native runtime PASS.
+- Exact fixed code [run46646624097 job142639492818](https://github.com/taku077/c545d-recorder/actions/runs/46646624097/job/142639492818) in_progress, setup/checkout/MSVC/frozen input verify success. Earlier 4fa5c98d [run46646168687 job142637879082](https://github.com/taku077/c545d-recorder/actions/runs/46646168687/job/142637879082) still in_progress. Inspect both completed logs next; confirm START_SMALL_SELFTEST_PASS6/6, async starter elapsed, capture poll gap, early drain and same graph continuation440, independent source/audio/split checks. Do not initiate rolling suffix change before understanding failures; prior >500ms raw PTS issue and earlier timeout remain unresolved. Current finite capture retains history; no long-run memory proof. Recorder frozen2dc42121/GIO HOLD, first audio absolute timing and physical camera sync unresolved, prior65min FAIL57m31s/startup RT_GAP. No host action or release.
 
 ### UPDATE 2026-12-01 JST — async startup trial blocked by normal mixed startup AU; strict private prefix normalization added
 
@@ -47,11 +52,6 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 - Resumed Tapo録画40 at PR62 9d40d020, main ACTIVE_HANDOFF matched live HEAD. Prior code b766f0b0 run46638920385 job142612640288 completed SUCCESS; previous run46638283073 job142610458306 failed at mixed recovery row88. Read actual failed log. [3e4b26ce](https://github.com/taku077/c545d-recorder/commit/3e4b26ce517bc8c383712af14cb66513e128a0b9) adds saved numerical replay to tests/c545d_rtsp_recovery_saved_ci.h: 5 exact SRs, 97 receiver markers, 75 held rows45..119, 23 previous repair candidate expected values, exact two-ref row88 and attributed proof, 31 later single-ref rows. Existing native shadow_plan_mode called; original metadata, PTS, memory identity and unchanged buffer identity checked. 8 expected cases (1 accept, 7 reject missing/duplicate proof, wrong sequence/range, proof overflow, missing successor, disabled recovery). Existing single recovery test retained; worker failure if any new case fails. Dummy buffers and saved proof record, NOT captured packet replay. No threshold or production change. Build/runtime not yet verified; workflow is push-only, connector PR-filtered run lookup empty and combined status empty, not evidence of CI absence or rate limits.
 - Independently recalculated saved source precise bracket + qualified latency for rows88..119 and exact unique SR projection: 32/32 within500us. Row88 residual -113855..-113155ns, row119 -113334..-112534ns. This is numerical recovery evidence, not a successful native rerun, not full offline oracle qualification. Prior mixed native path not live-exercised. Official https://gstreamer.freedesktop.org/documentation/rtpmanager/rtpjitterbuffer.html .
 - Next check exact code HEAD CI via accessible run metadata/log, then prioritize bounded rolling drain while capture continues; current full finite replay is not continuous publication. Keep strict500us, first audio absolute evidence missing, prior65min FAIL57m31s/startup RT_GAP unresolved; recorder frozen2dc42121/GIO HOLD. No new hour run, host/user action, merge or release authorization.
-
-### UPDATE 2026-12-01 JST — early compressed clock decoded agreement PASS; mixed recovery coverage still open
-
-- Resumed PR62 808a4eb8; main ACTIVE_HANDOFF exact matched. Code b766f0b0 [#46638920385 job142612640288](https://github.com/taku077/c545d-recorder/actions/runs/46638920385/job/142612640288) SUCCESS from actual completed job/log. Compressed start ready rows169/planned168, 91887B, 3160314us. Decoded prefix exact L46/R46/A76, max delta0ns each, fixed anchor unchanged; full epoch440/440, independent video L/R120/120 max77738/97490ns, audio200/200 payload and timing199/200 missing1 max186167ns. Private split4/4 EOS, 122/122 composite rows, 385024 PCM samples and hash equal, offset/cadence0ns, max marker error1ns. Injected right repair15/15, recovery41/41 inside500us, fault qualified mixed=0: prior mixed recovery AU was NOT reproduced, new branch compile success not runtime coverage. No physical sync proof, publication=0.
-- User asked whether ongoing sync defects predate new method: existing released recorder long-run L/R drift reported in Tapo録画29; deliberate RTCP fault injection, new correction/recovery and stringent timing verification are distinct from existing host defect. Do not infer actual Tapo RTCP fault from synthetic test or assert root cause. Next prioritize dedicated saved mixed-recovery regression and bounded rolling drain while capture continues (finite full epoch replay still not live publication). Keep strict500us, first audio absolute evidence missing, prior65min FAIL57m31s/startup RT_GAP unresolved; recorder frozen2dc42121/GIO HOLD. No host action, new hour run, production change or release authorization.
 
 Older UPDATE sections remain at the exact-commit source link above; do not treat their omission here as forgotten validation.
 
