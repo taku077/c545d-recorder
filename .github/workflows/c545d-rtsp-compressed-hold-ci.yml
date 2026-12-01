@@ -14,6 +14,7 @@ on:
       - 'tests/c545d_reference_retime_model_ci.h'
       - 'tests/c545d_rtsp_hold_fault_observe_ci.h'
       - 'tests/c545d_rtsp_hold_shadow_ci.h'
+      - 'tests/c545d_rtsp_recovery_saved_ci.h'
       - 'tests/c545d_rtsp_hold_fault_verify_ci.py'
       - 'tests/c545d_bounded_appsrc_ci.h'
       - '.github/workflows/c545d-rtsp-compressed-hold-ci.yml'
@@ -126,6 +127,7 @@ jobs:
             Get-Content $out
             Get-Content $err
             if($worker.ExitCode -ne 0){throw 'HOLD_WORKER_FAIL'}
+            if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_SAVED_RECOVERY_SELFTEST_PASS,cases=7,accepted=1,rejected=6,repaired=15,recovered=34,wire_live=0'}).Count -ne 1){throw 'SAVED_RECOVERY_SELFTEST_MARKER'}
             if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_RECOVERY_PTS_SELFTEST_PASS,cases=7,accepted=1,rejected=6,wire_live=0'}).Count -ne 1){throw 'RECOVERY_PTS_SELFTEST_MARKER'}
             if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_LEFT_SMALL_SELFTEST_PASS,cases=7,accepted=1,rejected=6,saved_span_ns=144223,wire_live=0'}).Count -ne 1){throw 'LEFT_SMALL_SELFTEST_MARKER'}
             if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_RTSP_HOLD_PASS,tracks=3,video_frames=240,audio_buffers=200,hash_match=440,pts_match=440,duration_match=440,live_rtsp=1,sr_repair=0'}).Count -ne 1){throw 'HOLD_MARKER'}

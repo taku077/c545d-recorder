@@ -5,6 +5,7 @@
 #include "c545d_rtsp_hold_decode_ci.h"
 #include "c545d_rtsp_hold_fault_observe_ci.h"
 #include "c545d_rtsp_hold_shadow_ci.h"
+#include "c545d_rtsp_recovery_saved_ci.h"
 
 static gboolean charge_buffer(GstBuffer *b,guint64 remaining,guint64 *out){
   guint64 total=0;
@@ -534,7 +535,7 @@ int main(int argc,char **argv){
   gboolean fault=argc==2&&!strcmp(argv[1],"fault");
   if(argc!=1&&!fault)return 3;
   gst_init(&argc,&argv);
-  if(!fault&&(!start_edge_selftest()||!shadow_left_selftest()||!recovery_pts_selftest())){gst_deinit();return 4;}
+  if(!fault&&(!start_edge_selftest()||!shadow_left_selftest()||!recovery_pts_selftest()||!saved_recovery_selftest())){gst_deinit();return 4;}
   Input x[TRACKS]={0},shadow[TRACKS]={0};Output *live=g_new0(Output,TRACKS),*base=g_new0(Output,TRACKS);
   gboolean ok=FALSE;
   for(guint k=0;k<TRACKS;k++){

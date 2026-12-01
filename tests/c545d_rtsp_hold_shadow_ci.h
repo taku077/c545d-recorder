@@ -46,7 +46,7 @@ static GstBuffer *shadow_ref(GstBuffer *in,guint64 chosen){
 fail:
   gst_buffer_unref(b);return NULL;
 }
-static gboolean shadow_plan(Input x[TRACKS],Input shadow[TRACKS],Attr *a,SrState *state,const guint64 raw[N]){
+static gboolean shadow_plan_mode(Input x[TRACKS],Input shadow[TRACKS],Attr *a,SrState *state,const guint64 raw[N],gboolean recovery_trial,gboolean emit){
   SrRow sr[SR_CAP];guint n=0;
   AttrRow markers[256];guint nm=0;
   g_mutex_lock(&state->lock);
@@ -70,7 +70,6 @@ static gboolean shadow_plan(Input x[TRACKS],Input shadow[TRACKS],Attr *a,SrState
     for(guint i=0;i<x[k].n;i++)shadow[k].b[shadow[k].n++]=gst_buffer_ref(x[k].b[i]);
   }
   guint active=G_MAXUINT,suspect=G_MAXUINT,changed=0,prev=G_MAXUINT,recovered=0,recovery_gen=G_MAXUINT;
-  gboolean recovery_trial=!g_strcmp0(g_getenv("C545D_CI_SR_RECOVERY"),"window-60-90");
   for(guint i=prefix(1);i<count(1);i++){
     guint idx=G_MAXUINT,hits=0;guint64 lo,hi;guint nr;
     if(!refs(x[1].b[i],&lo,&hi,&nr))return FALSE;
@@ -104,7 +103,7 @@ static gboolean shadow_plan(Input x[TRACKS],Input shadow[TRACKS],Attr *a,SrState
          !projections[recovery_gen]||
          rt_distance(m->ref,projections[recovery_gen])>500000u)return FALSE;
       recovery_gen=target;recovered++;
-      g_print("C545D_SHADOW_RECOVERY_ROW,track=1,row=%u,ssrc=%u,tick=%u,seq=%u,pts_ns=%" G_GUINT64_FORMAT ",ref_ns=%" G_GUINT64_FORMAT ",sr_tick=%u,sr_ntp=%" G_GUINT64_FORMAT "\n",i,m->ssrc,m->tick,m->seq,raw[i],m->ref,sr[target].tick,sr[target].ntp);
+      if(emit)g_print("C545D_SHADOW_RECOVERY_ROW,track=1,row=%u,ssrc=%u,tick=%u,seq=%u,pts_ns=%" G_GUINT64_FORMAT ",ref_ns=%" G_GUINT64_FORMAT ",sr_tick=%u,sr_ntp=%" G_GUINT64_FORMAT "\n",i,m->ssrc,m->tick,m->seq,raw[i],m->ref,sr[target].tick,sr[target].ntp);
       continue;
     }
     if(suspect!=G_MAXUINT&&recovery_trial&&target==suspect+1){
@@ -112,7 +111,7 @@ static gboolean shadow_plan(Input x[TRACKS],Input shadow[TRACKS],Attr *a,SrState
          rt_distance(m->ref,projections[active])>500000u||
          rt_distance(m->ref,projections[suspect])<=500000u)return FALSE;
       recovery_gen=target;recovered++;
-      g_print("C545D_SHADOW_RECOVERY_ROW,track=1,row=%u,ssrc=%u,tick=%u,seq=%u,pts_ns=%" G_GUINT64_FORMAT ",ref_ns=%" G_GUINT64_FORMAT ",sr_tick=%u,sr_ntp=%" G_GUINT64_FORMAT "\n",i,m->ssrc,m->tick,m->seq,raw[i],m->ref,sr[target].tick,sr[target].ntp);
+      if(emit)g_print("C545D_SHADOW_RECOVERY_ROW,track=1,row=%u,ssrc=%u,tick=%u,seq=%u,pts_ns=%" G_GUINT64_FORMAT ",ref_ns=%" G_GUINT64_FORMAT ",sr_tick=%u,sr_ntp=%" G_GUINT64_FORMAT "\n",i,m->ssrc,m->tick,m->seq,raw[i],m->ref,sr[target].tick,sr[target].ntp);
       continue;
     }
     if(suspect==G_MAXUINT&&target!=active){
@@ -140,17 +139,22 @@ static gboolean shadow_plan(Input x[TRACKS],Input shadow[TRACKS],Attr *a,SrState
     GstBuffer *copy=shadow_ref(x[1].b[i],projections[active]);
     if(!copy)return FALSE;
     gst_buffer_unref(shadow[1].b[i]);shadow[1].b[i]=copy;changed++;
-    g_print("C545D_SHADOW_ROW,track=1,row=%u,ssrc=%u,tick=%u,seq=%u,pts_ns=%" G_GUINT64_FORMAT ",old_ns=%" G_GUINT64_FORMAT ",suspect_ns=%" G_GUINT64_FORMAT ",chosen_ns=%" G_GUINT64_FORMAT "\n",
+    if(emit)g_print("C545D_SHADOW_ROW,track=1,row=%u,ssrc=%u,tick=%u,seq=%u,pts_ns=%" G_GUINT64_FORMAT ",old_ns=%" G_GUINT64_FORMAT ",suspect_ns=%" G_GUINT64_FORMAT ",chosen_ns=%" G_GUINT64_FORMAT "\n",
       i,m->ssrc,m->tick,m->seq,raw[i],m->ref,projections[suspect],projections[active]);
   }
   if(!changed){
     if(n!=1||active!=0||suspect!=G_MAXUINT){g_printerr("SHADOW_NO_CANDIDATE video_reports=%u\n",n);return FALSE;}
-    g_print("C545D_SHADOW_NO_FAULT_COVERAGE,video_reports=1,qualified_held_rows=75,changed=0,publication=0\n");
+    if(emit)g_print("C545D_SHADOW_NO_FAULT_COVERAGE,video_reports=1,qualified_held_rows=75,changed=0,publication=0\n");
     return TRUE;
   }
-  g_print("C545D_SHADOW_RECOVERY_CENSUS,required=%u,recovered=%u,publication=0\n",recovery_trial?1u:0u,recovered);
-  g_print("C545D_SHADOW_PLAN,changed=%u,rows=440,publication=0\n",changed);
+  if(emit)g_print("C545D_SHADOW_RECOVERY_CENSUS,required=%u,recovered=%u,publication=0\n",recovery_trial?1u:0u,recovered);
+  if(emit)g_print("C545D_SHADOW_PLAN,changed=%u,rows=440,publication=0\n",changed);
   return TRUE;
+}
+
+static gboolean shadow_plan(Input x[TRACKS],Input shadow[TRACKS],Attr *a,SrState *state,const guint64 raw[N]){
+  return shadow_plan_mode(x,shadow,a,state,raw,
+    !g_strcmp0(g_getenv("C545D_CI_SR_RECOVERY"),"window-60-90"),TRUE);
 }
 
 /* Narrow left small-span normalization. Exact complete RTP-group proof
