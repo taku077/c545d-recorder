@@ -3,9 +3,9 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `20d1e79df8887d80c24667ffe421240822ed978b`
-- **PR updated at (UTC):** `2026-12-01T14:50:25Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/20d1e79df8887d80c24667ffe421240822ed978b/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `99f47cc66dba24901dceb5c2d2b8485fa28c44f4`
+- **PR updated at (UTC):** `2026-12-01T14:54:57Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/99f47cc66dba24901dceb5c2d2b8485fa28c44f4/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
@@ -13,10 +13,17 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 | Workflow | Event | Outcome | Evidence |
 |---|---|---|---|
-| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46672028671](https://github.com/taku077/c545d-recorder/actions/runs/46672028671) (attempt 1) |
-| C545D GStreamer shared clock projection (CI ONLY) | push | in_progress | [#46672017469](https://github.com/taku077/c545d-recorder/actions/runs/46672017469) (attempt 1) |
+| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46672891621](https://github.com/taku077/c545d-recorder/actions/runs/46672891621) (attempt 1) |
+| C545D GStreamer shared clock projection (CI ONLY) | push | in_progress | [#46672885097](https://github.com/taku077/c545d-recorder/actions/runs/46672885097) (attempt 1) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-12-01 JST — shared clock PASS; loaded RTP identity projection candidate
+
+- Resumed PR62 20d1e79d, main ACTIVE_HANDOFF exact matched. [run46672017469](https://github.com/taku077/c545d-recorder/actions/runs/46672017469) job142729518936 SUCCESS: all8 paired GstSystemClock observations, worst ns17400/20200/22500/24200 and12000/13400/30100/37800; calibration unchanged each pair. No external UTC proof or loaded media yet.
+- [run46671265414](https://github.com/taku077/c545d-recorder/actions/runs/46671265414) prior30/120 accelerated and120 paced PASS, 300 paced still running at lookup. Do not infer identity outcome.
+- New CI-only loaded projection in same pinned SDK job: live two1280x720 H264 RTP branches (150 marker AUs each) and PCMA audio250 packets, shared clock and per-sample segment/base identity. Appsink sync=true, bounded8 buffers, select four scalar RTP identities per track with early projection <=1s, compare after1.2/1.5/1.9/2.5s while pipeline runs, <=3s lag and <=500us worst pairwise, unchanged calibration/clock/base, full census and EOS mandatory. No sleeping on streaming threads, no retained buffers. No network, RTCP, true RTSP server or receiver; synchronized sink observation is NOT original sender payloader probe. Positive result is only necessary exploratory evidence, not sufficient to extend original source observation gate. Build/runtime pending. Existing independent idle tests retained. No production changes/host action/release.
+- Next inspect five-minute result and exact new clock run, then loaded comparison in actual RTSP sender before considering any change to 1s observation window. Keep 500us and 500ms gates. Frozen recorder2dc42121/GIO HOLD, physical sync and long-duration qualification unresolved.
 
 ### UPDATE 2026-12-01 JST — Windows clock projection PASS, shared GstClock comparison
 
@@ -65,12 +72,6 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 - Source bug: feed loop gst_bus_pop_filtered(ob,GST_MESSAGE_ERROR) discards nonmatching output bus messages; GStreamer official gst_bus_pop_filtered documentation explicitly confirms https://gstreamer.freedesktop.org/documentation/gstreamer/gstbus.html#gst_bus_pop_filtered . Explains missing early fragment notifications; actual full fragment count still needs verification.
 - Replaced output bus handling in both feeding and EOS drain with same audit function and mask ERROR|ELEMENT|EOS. Added deterministic synthetic GstBus regression demonstrating old loss and preservation of open/close/EOS; must pass before recording. Exact15 final gate and continuous readback unchanged. No production, codec, or sync policy change. Compile/runtime pending.
 - Next verify exact new CI, all split notices, readback and queue census. If successful, scale controlled recording and memory/handle trends. Prior RTSP direct causes and physical sync remain separate; previous 65min FAIL, release HOLD, no user action.
-
-### UPDATE 2026-12-01 JST — initial codec lane resources plateau; split gate failed; preserve readback evidence
-
-- [run46664675196](https://github.com/taku077/c545d-recorder/actions/runs/46664675196) job142703239558 completed FAILURE after previous commit ff01c281 (which added independent reader). Actual logs: all input rows reached450/450/750; exact resource samples row0 private31080448 handles180,75 566116352/527,150 607285248/821,225 609730560/753,300 609906688/753,375 609906688/753,450 607854592/753. Short accelerated media run; plateau promising but no long-term inference. DETERMINISTIC_FAIL line96 = eos&&opened==15&&closed==15. Actual split counts/EOS not printed, no bus error found; cause not yet proven. No per-part decode or queue census reached.
-- This commit reports each split boundary and final counts/EOS. Worker still requires successful EOS, matching nonzero opened/closed counts and all queue checks; CI checks files correspond to actual count and contiguous names, runs per-part and continuous readback before exact15-part gate. Original final acceptance unchanged, but count mismatch alone no longer prevents independent evidence. If EOS fails no claim of readable output. No production or synchronization threshold changes. Build/runtime pending. GStreamer split is keyframe-driven (https://gstreamer.freedesktop.org/documentation/multifile/splitmuxsink.html).
-- Next inspect ff01c281 and latest exact CI, do not repeat without new evidence; use split census/readback to distinguish count assumption vs actual recording continuity. No user action or release; all earlier unresolved gates remain.
 
 Older UPDATE sections remain at the exact-commit source link above; do not treat their omission here as forgotten validation.
 
