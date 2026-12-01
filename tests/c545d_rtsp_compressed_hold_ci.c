@@ -82,6 +82,14 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault){
       }
       if(fault&&k<2){
         NtpAudit a;RtResult rc=audit_ntp(b,&a);
+        if(x[k].n>=prefix(k)&&a.count&&!a.invalid&&!a.caps_diff&&!a.duration_diff){
+          guint64 lo=GST_CLOCK_TIME_NONE,hi=0;gpointer it=NULL;GstMeta *m;
+          while((m=gst_buffer_iterate_meta_filtered(b,&it,GST_REFERENCE_TIMESTAMP_META_API_TYPE))){
+            GstReferenceTimestampMeta *v=(GstReferenceTimestampMeta*)m;
+            if(is_ntp_meta(v)){lo=MIN(lo,v->timestamp);hi=MAX(hi,v->timestamp);}
+          }
+          g_print("C545D_HOLD_REFERENCE,track=%u,row=%u,pts_ns=%" G_GUINT64_FORMAT ",count=%u,low_ns=%" G_GUINT64_FORMAT ",high_ns=%" G_GUINT64_FORMAT "\n",k,x[k].n,GST_BUFFER_PTS(b),a.count,lo,hi);
+        }
         if(rc!=RT_OK&&a.span>500000u){
           if(x[k].n<prefix(k)||a.count<2||a.invalid||a.caps_diff||a.duration_diff){
             gst_sample_unref(sample);goto done;
@@ -123,7 +131,8 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault){
    * a common barrier, not atomic downstream publication on push failure. */
   /* Fault mode deliberately never publishes the held suffix. Numeric
    * qualification is offline and cannot authorize a live repair. */
-  if(fault&&!large_held)goto done;
+  /* A wire SR update can take effect between AUs rather than inside one.
+   * Always withhold fault suffix. Offline evidence gate distinguishes cases. */
   guint cursor[TRACKS];for(guint k=0;k<TRACKS;k++)cursor[k]=prefix(k);
   gint64 drain_deadline=g_get_monotonic_time()+5*G_TIME_SPAN_SECOND;
   for(guint i=0;!fault&&i<held_rows;i++){

@@ -135,11 +135,15 @@ jobs:
             if(!$worker.WaitForExit(90000)){throw 'FAULT_WORKER_DEADLINE'}
             Get-Content $out
             Get-Content $err
+            if(Test-Path $source){Get-Content $source|Where-Object {$_ -match '^C545D_(SOURCE_SR,|SOURCE_SR_TAP,|SOURCE_LATENCY_EVENT,|SOURCE_CLOCK_SETTINGS,|SR_FAULT)' }}
             if($worker.ExitCode -ne 0){throw 'FAULT_WORKER_FAIL'}
-            if(@(Get-Content $out|Where-Object {$_ -cmatch '^C545D_HOLD_FAULT_WITHHELD,large=[1-9][0-9]*,held_rows=275,suffix_pushed=0,eos=1$'}).Count -ne 1){throw 'FAULT_HOLD_MARKER'}
+            if(@(Get-Content $out|Where-Object {$_ -cmatch '^C545D_HOLD_FAULT_WITHHELD,large=[0-9]+,held_rows=275,suffix_pushed=0,eos=1$'}).Count -ne 1){throw 'FAULT_HOLD_MARKER'}
             if(!$server.HasExited){$server.Kill();if(!$server.WaitForExit(5000)){throw 'FAULT_SERVER_CLEANUP'}}
             & python tests/c545d_rtsp_hold_fault_verify_ci.py $source $err $out
-            if($LASTEXITCODE -ne 0){throw 'FAULT_EVIDENCE'}
+            if($LASTEXITCODE -ne 0){
+              Get-Content $source|Where-Object {$_ -match '^C545D_SOURCE_(PRECISE_ROW|CLOCK_ROW|CLOCK_LATENCY_JOIN),' }
+              throw 'FAULT_EVIDENCE'
+            }
           }finally{
             foreach($p in @($worker,$server)){if($null -ne $p -and !$p.HasExited){$p.Kill();$p.WaitForExit(5000)|Out-Null}}
           }

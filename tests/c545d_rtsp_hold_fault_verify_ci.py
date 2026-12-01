@@ -1,7 +1,7 @@
 """Offline verification of same held mixed AU, exact wire and paired source.
 No release authority. Reuses existing source correlation functions."""
 import sys
-from c545d_source_latency_correlation_ci import rows, correlate, report_sr, conflict_evidence, project_sr
+from c545d_source_latency_correlation_ci import rows, correlate, report_sr, conflict_evidence, project_sr, unique, KEY, interval_status
 
 def verify(source, receiver, output):
     detail={}
@@ -9,15 +9,15 @@ def verify(source, receiver, output):
     wire=report_sr(source,receiver)
     faults=list(rows(source,"C545D_SR_FAULT",("track","ssrc","tick","original_ntp","shifted_ntp","delta_fixed")))
     if len(faults)!=1 or any(x.strip().startswith("C545D_SR_FAULT_ERROR,") for x in source):
-        return 0
+        return (0,0)
     k,ssrc,srtick,old,new,delta=faults[0]
     if k!=1 or new-old!=delta or delta!=5969532 or (k,ssrc,srtick,new) not in wire:
-        return 0
+        return (0,0)
     received=set(r[:4] for r in rows(receiver,"C545D_RECEIVER_SR",("track","ssrc","tick","ntp","session")) if r[4]==0)
     if (k,ssrc,srtick,new) not in received:
-        return 0
+        return (0,0)
     held={(t,pts,span) for t,row,pts,span in rows(output,"C545D_HOLD_LARGE",("track","row","pts_ns","span_ns")) if (t==1 and 45<=row<120)}
-    matched=0
+    matched=set()
     attrs=list(rows(receiver,"C545D_HOLD_ATTRIBUTED",("track","pts_ns","ssrc","tick","seq","low_ref_ns","high_ref_ns")))
     for key,result in conflict_evidence(source,receiver,detail,wire):
         if result is None or key[:2]!=(k,ssrc):
@@ -30,10 +30,62 @@ def verify(source, receiver, output):
             # Same marker, exact injected candidate, other uniquely matching
             # wire candidate, independent precise intervals inside/outside.
             if projected==hi and high[2]==-1 and low[2]==1 and high[3]==low[3]==1:
-                matched+=1
+                matched.add(key)
             elif projected==lo and low[2]==-1 and high[2]==1 and high[3]==low[3]==1:
-                matched+=1
-    return matched
+                matched.add(key)
+    # A separate class: reference transition at the AU boundary.
+    # Require adjacent marker, exact old/new wire projections, exact held
+    # parser PTS+reference, and independent precise interval on same row.
+    # Neither class authorizes publication.
+    parsed=unique([(t,pts,(row,n,lo,hi))
+                   for t,row,pts,n,lo,hi in rows(output,"C545D_HOLD_REFERENCE",
+                       ("track","row","pts_ns","count","low_ns","high_ns"))
+                   if t==1 and 45<=row<120])
+    precise=unique([(*r[:4],r[4:]) for r in rows(source,"C545D_SOURCE_PRECISE_ROW",
+                    KEY+("low_ns","high_ns","bracket_ns"))])
+    events={(t,i):(v,n) for t,i,v,n in rows(source,"C545D_SOURCE_LATENCY_EVENT",
+                    ("track","index","valid","ns"))}
+    sr_order=[r[:4] for r in rows(receiver,"C545D_RECEIVER_SR",
+                    ("track","ssrc","tick","ntp","session")) if r[4]==0 and r[:2]==(k,ssrc)]
+    injected=(k,ssrc,srtick,new)
+    boundary=set()
+    if len(sr_order)==len(set(sr_order)) and injected in sr_order and sr_order.index(injected)>0:
+        earlier=sr_order[sr_order.index(injected)-1]
+        markers=sorted(((key,v) for key,v in detail.items() if key[:2]==(k,ssrc)),key=lambda item:item[1][0][0])
+        for (pk,pv),(key,v) in zip(markers,markers[1:]):
+            entry,_,_,ref,_,_=v
+            prev_entry,_,_,prev_ref,_,_=pv
+            pts=entry[0]
+            if ((key[2]-pk[2])&0xffffffff)!=6000 or not 1<=((key[3]-pk[3])&65535)<=128:
+                continue
+            if abs(ref-prev_ref-6000*10**9//90000)<=500000:
+                continue
+            if parsed.get((k,pts),(0,0,0,0))[1:]!=(1,ref,ref):
+                continue
+            if project_sr(new,key[2],srtick)!=ref or project_sr(earlier[3],pk[2],earlier[2])!=prev_ref:
+                continue
+            old_ref=project_sr(earlier[3],key[2],earlier[2])
+            if old_ref is None or key not in precise:
+                continue
+            # Both exact source snapshots must match the marker correction.
+            def qualified(sr):
+                snap=wire.get(sr)
+                return snap is not None and snap[1]==1 and 0<=snap[2]<=10**9 and snap[2]==entry[3] and events.get((k,snap[0]))==(1,snap[2])
+            if not qualified(earlier) or not qualified(injected):
+                continue
+            if sum(project_sr(sr[3],key[2],sr[2])==ref for sr in sr_order)!=1:
+                continue
+            if sum(project_sr(sr[3],key[2],sr[2])==old_ref for sr in sr_order)!=1:
+                continue
+            p,q,b=precise[key]
+            if not (0<p<=q<2**63 and q-p==b and 0<=b<=1000000):
+                continue
+            new_lo,new_hi=ref-q-entry[3],ref-p-entry[3]
+            old_lo,old_hi=old_ref-q-entry[3],old_ref-p-entry[3]
+            if interval_status(new_lo,new_hi)==-1 and interval_status(old_lo,old_hi)==1:
+                boundary.add(key)
+                print(f"C545D_HOLD_BOUNDARY,track={k},ssrc={ssrc},tick={key[2]},seq={key[3]},old_low_ns={old_lo},old_high_ns={old_hi},new_low_ns={new_lo},new_high_ns={new_hi},admission=0")
+    return len(matched),len(boundary)
 
 if __name__=="__main__":
     data=[]
@@ -42,7 +94,7 @@ if __name__=="__main__":
             data.append(f.readlines())
     if len(data)!=3:
         raise SystemExit("expected source receiver output")
-    n=verify(*data)
-    print(f"C545D_HOLD_FAULT_QUALIFIED,matched={n},admission=0")
-    if not n:
+    mixed,boundary=verify(*data)
+    print(f"C545D_HOLD_FAULT_QUALIFIED,mixed={mixed},boundary={boundary},admission=0")
+    if not (mixed or boundary):
         raise SystemExit("HOLD_FAULT_UNQUALIFIED")
