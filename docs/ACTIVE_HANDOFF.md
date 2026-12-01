@@ -3,17 +3,23 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `5dbf0c4bba188def91a7b03ad097c25ba650510f`
-- **PR updated at (UTC):** `2026-12-01T07:38:07Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/5dbf0c4bba188def91a7b03ad097c25ba650510f/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `2453bcfd09f2ad6853dc4c731d2719846bbd2ef9`
+- **PR updated at (UTC):** `2026-12-01T07:45:59Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/2453bcfd09f2ad6853dc4c731d2719846bbd2ef9/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | success | [#46599975136](https://github.com/taku077/c545d-recorder/actions/runs/46599975136) |
+| C545D active development handoff auto-refresh | in_progress | [#46601074394](https://github.com/taku077/c545d-recorder/actions/runs/46601074394) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-12-01 JST — handoff reliability infrastructure PR63, regression PASS
+
+- Recorder PR62 remains active, exact previous checkpoint [5dbf0c4b](https://github.com/taku077/c545d-recorder/blob/5dbf0c4bba188def91a7b03ad097c25ba650510f/docs/HANDOFF_CURRENT.md). Auto-refresh [#46599975136](https://github.com/taku077/c545d-recorder/actions/runs/46599975136) confirmed completed SUCCESS by all-event REST lookup. Previous two push CI results and recorder findings below unchanged.
+- Separate draft [PR63](https://github.com/taku077/c545d-recorder/pull/63), commit [c38bc6d7](https://github.com/taku077/c545d-recorder/commit/c38bc6d7c4fe08fb52b7ed4de1a6d545a835eec0): raw exact-SHA UTF-8 source (8MiB ceiling), CI event/attempt and incomplete-list warning, [recovery protocol](https://github.com/taku077/c545d-recorder/blob/c38bc6d7c4fe08fb52b7ed4de1a6d545a835eec0/docs/HANDOFF_RELIABILITY.md). Linux push [#46600916273](https://github.com/taku077/c545d-recorder/actions/runs/46600916273) SUCCESS; PR [#46600943232 job142481699340](https://github.com/taku077/c545d-recorder/actions/runs/46600943232/job/142481699340) SUCCESS, py_compile and 10/10 unittest PASS, including mocked >1MiB raw source, size ceiling and invalid UTF-8. No live large-file API integration test. PR63 unmerged; existing generic Windows PowerShell source-validation and auto-refresh runs were in progress at last check. Do not mistake PR63 for active recorder PR or launch duplicate tests. Next verify remaining checks and qualify infrastructure-only merge separately; no production merge or deployment.
+- Resume protocol: all-event GET actions/runs?head_sha=..., exact run/attempt and relevant logs, preserve marker/boundary/evidence and immutable archive links; distinguish unavailable from no run/rate limit; minimize polling and duplicate CI; verify remote handoff after writes. Recorder next remains residual outliers/exact SR-generation latency association, controlled larger transition before hour run, 500us unchanged. No host action.
 
 ### UPDATE 2026-12-01 JST — **both missing push CI runs PASS; auto-handoff failure identified and format restored**
 
@@ -56,18 +62,9 @@ Read the active PR, exact HEAD and actual CI logs before resuming. This is a com
 
 ### Historical protected evidence (verbatim, not a new result)
 
-### UPDATE 2026-11-20 JST — exact core-only MSVC 64-cycle A/B measured, saved-data analyzer PASS (newest verified)
+Older UPDATE sections remain at the exact-commit source link above; do not treat their omission here as forgotten validation.
 
-- **Source binary reused**: official SDK 1.28.8 MSVC core-only `gio-2.0-0.dll` candidate from [#44757713497 SUCCESS](https://github.com/taku077/c545d-recorder/actions/runs/44757713497) artifact14640171070 SHA256 `67b9f7246e4744fef7ee1ead3bed4ce2179c6f0465ec68a92d01dd12b4a3ccad`, NOT installed on user's Win10 PC.
-- **[Exact Windows Server 2022 MSVC A/B #44759302126 FAILED as a job](https://github.com/taku077/c545d-recorder/actions/runs/44759302126)** at source `90709f7484efa0d84b2b710318ce2162c472272e`, artifact **14639679223** downloaded and all four raw sanitized logs independently analyzed: four **complete 64-cycle** public GAppInfo processes (official/nochange, official/HKCU registry churn, core candidate/nochange, core candidate/registry churn), full `GIO_PROBE_DONE`; Sysinternals Handle64 independently counts Key handles, PrivateUsage from GetProcessMemoryInfo. Runtime tests themselves all completed without failure. Numeric boundaries after quiescence:
-  * Official nochange: **handles−29, Key−3, PrivateUsage−319488 B**; official registry: **handles+20931, Key+20929, PrivateUsage+91213824 B**.
-  * Candidate nochange: **handles−29, Key−3, PrivateUsage−212992 B**; candidate registry: **handles+1, Key−1, PrivateUsage+1396736 B**.
-  * Control-subtracted **Key effect official+20932 vs candidate+2**. Control-subtracted **PrivateUsage official+91533312 B vs candidate+1609728 B**, **98.2414% reduction**; never confuse with zero memory growth. Control-subtracted *total handles* official+20960 vs candidate+30, but this +30 is a **model of differing natural teardown** (nochange −29) and NOT +30 retained handles: actual candidate registry ends **+1 handle**.
-  * The original CI job failed ONLY at overstrict/wrong `candidate total handles control-subtracted <=6` gate, despite candidate actual +1. It is an analyzer assertion failure, **not** a Windows process failure or Key leakage. Do not ask user to rerun 64 cycles.
-- **[Saved artifact reanalysis #44760918648 SUCCESS](https://github.com/taku077/c545d-recorder/actions/runs/44760918648)**, at analyzer source `ec98f26254a6e3d054eb4992e63459b2e91b4971`, exact artifact **14639744496** (downloaded, JSON inspected) and `C545D_CORE_ONLY_MSVC_64_AB_CORRECTED_PASS`: strict original SDK Key-growth positive control>20, candidate control-subtracted Key effect<=4, actual absolute candidate total handles<=4, candidate PrivateUsage effect lower than official. **No Windows replay and no host action.** [Correction commit fe4f7cf](https://github.com/taku077/c545d-recorder/commit/fe4f7cfe9970ffe9e1f5aa77010765b66d7eaa6e) aligns original workflow for future invocation and removes self-trigger path, avoiding automatic 4-mode remeasurement.
-- **Additional purely offline 16-cycle window analysis of same artifact, no new measurement**: official registry PrivateUsage deltas cycles **0–16 +23597056;16–32 +22433792;32–48 +21647360;48–64 +22253568 B**, consistent sustained huge growth. Candidate registry deltas **0–16 +958464;16–32 +221184;32–48 +241664;48–64 −65536 B**; candidate **32–64 +176128 B** and total registry settled **+1396736 B**. This suggests *possible* post-warmup plateau under these 64 cycles but DOES NOT prove zero lifetime slope or actual Win10/Tapo 24x365. No need to repeat 64-cycle run; use saved data for any further slope regression. Candidate raw total handle window deltas **+4,0,+2,−4** over those consecutive four 16-cycle periods.
-- Candidate PE inspection confirms **PE32+ x86-64** GIO DLL and identical direct-import DLL name set to official GStreamer SDK; `CANDIDATE_ONLY_DLL_DEPENDENTS=` empty. The 6 reported `api-ms-win-crt-*` API-set DLL names absent as literal files in SDK/System32 are imported by **both** official and candidate DLLs, and SDK-linked client **loaded candidate successfully** in CI; does not establish Windows10 user's local ABI/CRT availability.
-- **Next AI-only**: decide release-candidate host-specific acceptance based on saved resource slopes and one short, fully scripted Windows10-specific smoke/rollback after other AI-side checks. No surprise DLL swapping, no installed recorder changes, no recurring restarts; no repeated 4h measurements. The genuine MSIX resource-only `GAppInfoMonitor` prequery notification #44755755882 also PASS but diagnostic-only WinRT bridge is NOT shipped in this conservative DLL. Localized `ms-resource:` title value mutation remains unverified and is not falsely claimed. 24x365 CPU/PrivateUsage/Key handles exact zero and real 2×RTSP/audio/1-hour segmented MP4 remain unverified.
+Protected evidence exists in the exact-commit full handoff but was omitted from this size-limited excerpt: core-only MSVC 64-cycle A/B measured. Read the verified snapshot source above.
 
 ## Resume rules (fail closed)
 
