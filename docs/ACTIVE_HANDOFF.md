@@ -3,9 +3,9 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `4a9bcf747ac1cf0b2a577a5eb10418aa8c8f3448`
-- **PR updated at (UTC):** `2026-12-01T15:07:11Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/4a9bcf747ac1cf0b2a577a5eb10418aa8c8f3448/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `facad3207916a35a61b1c4d6d667312836161b26`
+- **PR updated at (UTC):** `2026-12-01T15:07:50Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/facad3207916a35a61b1c4d6d667312836161b26/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
@@ -13,11 +13,14 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 | Workflow | Event | Outcome | Evidence |
 |---|---|---|---|
-| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46675277354](https://github.com/taku077/c545d-recorder/actions/runs/46675277354) (attempt 1) |
-| C545D sender latency residual correlation (CI ONLY) | push | in_progress | [#46675271450](https://github.com/taku077/c545d-recorder/actions/runs/46675271450) (attempt 1) |
-| C545D Windows RTSP compressed hold (CI ONLY) | push | queued | [#46675271420](https://github.com/taku077/c545d-recorder/actions/runs/46675271420) (attempt 1) |
+| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46675411894](https://github.com/taku077/c545d-recorder/actions/runs/46675411894) (attempt 1) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-12-02 JST — second five-minute identity PASS, steady interval measured
+
+- [recording run46673505158](https://github.com/taku077/c545d-recorder/actions/runs/46673505158) 300s paced job142734893985 SUCCESS actual logs: frame identity4500 each, 10/10 files/decode, wall300004538us max lateness89536us. Postwarm private delta -757760B span3334144B handles -43. Steady interval excluding final cleanup row900..4425, 48 samples, elapsed234998323us, private delta -118784B span122880B handles -11, average CPU cores by quarter0.0529/0.0081/0.0083/0.0105. No monotonic growth in this short low-complexity fixture; not real camera or long-term proof. 600s moving job142734894425 still running.
+- Code HEAD4a9bcf74 starts [sender projection46675271450](https://github.com/taku077/c545d-recorder/actions/runs/46675271450) and [RTSP regression46675271420](https://github.com/taku077/c545d-recorder/actions/runs/46675271420). Verify exact code-commit runs despite documentation-only HEAD. No production change, host operation or release.
 
 ### UPDATE 2026-12-02 JST — actual RTSP video projection PASS; audio probe configuration fix and natural-late comparison
 
