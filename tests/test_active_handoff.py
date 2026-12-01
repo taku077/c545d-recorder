@@ -1,5 +1,7 @@
 """No-network regression tests: an old handoff must never replace newer active evidence."""
 import importlib.util
+import io
+from unittest.mock import patch
 import unittest
 from pathlib import Path
 
@@ -14,6 +16,27 @@ SAMPLE = ("# project\n<!-- CURRENT_HANDOFF_START: current -->\n"
           + BOUNDARY + "\nOLD: ETL WAIT\n")
 
 class TestHandoff(unittest.TestCase):
+    def test_raw_exact_sha_above_base64_limit(self):
+        sha = 'a' * 40
+        source = ('日本語 evidence\n' * 100000).encode('utf-8')
+        self.assertGreater(len(source), 1024 * 1024)
+        with patch.object(module, 'request', return_value=io.BytesIO(source)) as request:
+            self.assertEqual(module.read_source(sha), source.decode('utf-8'))
+        request.assert_called_once_with(
+            f'/repos/{module.REPO}/contents/docs/HANDOFF_CURRENT.md?ref={sha}',
+            'application/vnd.github.raw+json')
+
+    def test_source_ceiling(self):
+        with patch.object(module, 'MAX_SOURCE_BYTES', 16), patch.object(
+                module, 'request', return_value=io.BytesIO(b'x' * 17)):
+            with self.assertRaisesRegex(ValueError, 'safety ceiling'):
+                module.read_source('a' * 40)
+
+    def test_invalid_utf8_never_silently_replaced(self):
+        with patch.object(module, 'request', return_value=io.BytesIO(b'\xff')):
+            with self.assertRaises(UnicodeDecodeError):
+                module.read_source('a' * 40)
+
     def test_current_excludes_stale_archive(self):
         actual = module.extract_current(SAMPLE, BOUNDARY, "96.29%")
         self.assertIn("96.29%", actual)
