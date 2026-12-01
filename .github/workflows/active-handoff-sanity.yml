@@ -28,3 +28,23 @@ jobs:
         run: |
           python -m py_compile tools/refresh_active_handoff.py
           python -m unittest discover -s tests -p test_active_handoff.py -v
+      - name: Verify real historical oversized GitHub source at exact SHA
+        if: github.event_name == 'push'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python - <<'PY'
+          import hashlib
+          from tools.refresh_active_handoff import read_source, extract_current, CONFIG
+          import json
+          sha = "fa75b48e796a87c4b3314c70474a8505ba5374b4"
+          source = read_source(sha)
+          data = source.encode("utf-8")
+          assert len(data) == 1050078, len(data)
+          blob = hashlib.sha1(f"blob {len(data)}\0".encode("ascii") + data).hexdigest()
+          assert blob == "dd796a2ce70fa6606efe9e68056d0da07384b3d8", blob
+          cfg = json.loads(CONFIG.read_text(encoding="utf-8"))
+          current = extract_current(source, cfg["archive_heading_marker"], cfg["required_evidence"])
+          assert cfg["required_evidence"] in current
+          print(f"HANDOFF_RAW_REAL_PASS bytes={len(data)} blob={blob} excerpt_chars={len(current)}")
+          PY
