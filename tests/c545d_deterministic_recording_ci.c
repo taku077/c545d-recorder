@@ -89,7 +89,26 @@ static gboolean raw_attach(GstElement *e,const gchar *name,RawAudit *a){
   gulong token=gst_pad_add_probe(pad,GST_PAD_PROBE_TYPE_BUFFER,raw_audit,a,NULL);
   gst_object_unref(pad);return token!=0;
 }
-static gboolean record(const gchar *path,guint seconds){
+/* Only for finite synthetic fixtures: preserve the original segment
+ * mapping, but set its known exclusive end before videorate receives it.
+ * No buffer drop, no changes to the open-ended production pipeline. */
+typedef struct {guint64 stop;guint seen;gboolean bad;} FiniteSegment;
+static GstPadProbeReturn finite_segment(GstPad *pad,GstPadProbeInfo *info,gpointer data){
+  (void)pad;FiniteSegment *f=data;GstEvent *ev=GST_PAD_PROBE_INFO_EVENT(info);
+  if(!ev||GST_EVENT_TYPE(ev)!=GST_EVENT_SEGMENT)return GST_PAD_PROBE_OK;
+  const GstSegment *original=NULL;gst_event_parse_segment(ev,&original);
+  if(!original||original->format!=GST_FORMAT_TIME||original->rate!=1.0||
+     original->applied_rate!=1.0||original->start||original->time||original->base||
+     original->offset||GST_CLOCK_TIME_IS_VALID(original->stop)||f->seen){
+    f->bad=TRUE;return GST_PAD_PROBE_OK;
+  }
+  GstSegment seg=*original;seg.stop=f->stop;
+  GstEvent *replacement=gst_event_new_segment(&seg);
+  gst_event_set_seqnum(replacement,gst_event_get_seqnum(ev));
+  GST_PAD_PROBE_INFO_DATA(info)=replacement;gst_event_unref(ev);f->seen++;
+  return GST_PAD_PROBE_OK;
+}
+static gboolean record(const gchar *path,guint seconds,gboolean paced){
   GError *err=NULL;
   GstElement *in=gst_parse_launch(
     "videotestsrc name=s0 pattern=black ! video/x-raw,format=I420,width=1280,height=720,framerate=15/1 ! "
@@ -107,6 +126,7 @@ static gboolean record(const gchar *path,guint seconds){
   guint n[3]={0},limit[3]={seconds*15,seconds*15,seconds*25},opened=0,closed=0;
   guint split_seconds=seconds==30?2:10,expected_parts=seconds/split_seconds;
   RawAudit raw[3]={{0}};GstElement *rate[2]={0},*enc=NULL;
+  FiniteSegment finite[2]={{0}};
   guint64 last_close=0;gboolean ok=FALSE,eos=FALSE;
   CHECK(in&&!err&&out);
   mux=gst_bin_get_by_name(GST_BIN(out),"mux");CHECK(mux);
@@ -137,17 +157,29 @@ static gboolean record(const gchar *path,guint seconds){
     rate[k]=peer?gst_pad_get_parent_element(peer):NULL;
     if(peer)gst_object_unref(peer);if(p)gst_object_unref(p);
     CHECK(rate[k]&&raw_attach(rate[k],"src",&raw[k]));
+    finite[k].stop=(guint64)seconds*GST_SECOND;
+    GstPad *rate_sink=gst_element_get_static_pad(rate[k],"sink");CHECK(rate_sink);
+    gulong probe=gst_pad_add_probe(rate_sink,GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,finite_segment,&finite[k],NULL);
+    gst_object_unref(rate_sink);CHECK(probe);
   }
   enc=gst_bin_get_by_name(GST_BIN(out),"enc");CHECK(raw_attach(enc,"sink",&raw[2]));
   resource_origin=g_get_monotonic_time();
   ib=gst_element_get_bus(in);ob=gst_element_get_bus(out);CHECK(ib&&ob&&resources(0));
   CHECK(gst_element_set_state(out,GST_STATE_PLAYING)!=GST_STATE_CHANGE_FAILURE);
   CHECK(gst_element_set_state(in,GST_STATE_PLAYING)!=GST_STATE_CHANGE_FAILURE);
-  gint64 deadline=g_get_monotonic_time()+600*G_TIME_SPAN_SECOND;
+  gint64 pace_origin=g_get_monotonic_time();
+  gint64 deadline=pace_origin+600*G_TIME_SPAN_SECOND;
+  guint64 max_late_us=0;
   for(guint i=0;i<seconds*55;i++){
     guint k=3;guint64 earliest=GST_CLOCK_TIME_NONE;
     for(guint j=0;j<3;j++)if(n[j]<limit[j]&&stamp(j,n[j])<earliest){k=j;earliest=stamp(j,n[j]);}
     CHECK(k<3&&g_get_monotonic_time()<deadline);
+    if(paced){
+      gint64 target=pace_origin+(gint64)(earliest/1000);
+      gint64 now=g_get_monotonic_time();
+      while(now<target){g_usleep((gulong)MIN(target-now,10000));now=g_get_monotonic_time();}
+      max_late_us=MAX(max_late_us,(guint64)(now-target));
+    }
     m=gst_bus_pop_filtered(ib,GST_MESSAGE_ERROR);CHECK(!m);
     while((m=gst_bus_pop_filtered(ob,OUTPUT_MESSAGES))!=NULL){
       CHECK(output_audit(m,&opened,&closed,&last_close,&eos)&&!eos);
@@ -188,6 +220,13 @@ static gboolean record(const gchar *path,guint seconds){
         (unsigned long long)ni,(unsigned long long)no,(unsigned long long)du,(unsigned long long)dr);
     }
   }
+  for(guint k=0;k<2;k++){
+    g_print("C545D_FINITE_SEGMENT,track=%u,seen=%u,bad=%u,stop_ns=%llu,publication=0\n",k,finite[k].seen,finite[k].bad?1u:0u,(unsigned long long)finite[k].stop);
+    CHECK(finite[k].seen==1&&!finite[k].bad);
+  }
+  guint64 elapsed=(guint64)(g_get_monotonic_time()-pace_origin);
+  g_print("C545D_RECORDING_PACE,paced=%u,media_seconds=%u,wall_us=%llu,max_late_us=%llu,publication=0\n",paced?1u:0u,seconds,(unsigned long long)elapsed,(unsigned long long)max_late_us);
+  CHECK(!paced||elapsed>=((guint64)seconds*G_TIME_SPAN_SECOND-40000));
   CHECK(resources(limit[0]+1));
   ok=TRUE;
 done:
@@ -206,5 +245,8 @@ done:
 int main(int argc,char **argv){
   if(argc!=2||g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted")||g_strcmp0(g_getenv("RUNNER_OS"),"Windows"))return 2;
   guint seconds=fixture_seconds();if(!seconds)return 2;
-  gst_init(NULL,NULL);gboolean ok=output_bus_selftest()&&record(argv[1],seconds);gst_deinit();return ok?0:1;
+  const gchar *mode=g_getenv("C545D_CI_PACE");
+  if(mode&&g_strcmp0(mode,"0")&&g_strcmp0(mode,"1"))return 2;
+  gboolean paced=!g_strcmp0(mode,"1");
+  gst_init(NULL,NULL);gboolean ok=output_bus_selftest()&&record(argv[1],seconds,paced);gst_deinit();return ok?0:1;
 }

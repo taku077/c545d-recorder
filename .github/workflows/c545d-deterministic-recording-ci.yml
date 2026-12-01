@@ -20,9 +20,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        seconds: [30, 120]
+        include:
+          - seconds: 30
+            pace: 0
+          - seconds: 120
+            pace: 0
+          - seconds: 120
+            pace: 1
     env:
       C545D_CI_MEDIA_SECONDS: ${{ matrix.seconds }}
+      C545D_CI_PACE: ${{ matrix.pace }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -109,6 +116,21 @@ jobs:
             $rows=@(Get-Content -LiteralPath $stdout)
             $seconds=[int]$env:C545D_CI_MEDIA_SECONDS
             $video=$seconds*15;$audio=$seconds*25
+            # Diagnostic resource summary for identical process checkpoints;
+            # do not make a short-run drift threshold a release gate.
+            $samples=@(foreach($line in $rows){
+              if($line -cmatch '^C545D_DETERMINISTIC_RESOURCE,row=([0-9]+),private=([0-9]+),working_set=([0-9]+),handles=([0-9]+),cpu_100ns=([0-9]+),wall_us=([0-9]+),publication=0$'){
+                [pscustomobject]@{row=[int]$Matches[1];private=[long]$Matches[2];handles=[long]$Matches[4];cpu=[long]$Matches[5];wall=[long]$Matches[6]}
+              }
+            })
+            $late=@($samples|Where-Object {$_.row -ge 225 -and $_.row -le $video})
+            if($late.Count -lt 4 -or $late[-1].wall -le $late[0].wall){throw 'DETERMINISTIC_RESOURCE_COVERAGE'}
+            $pmin=($late|Measure-Object private -Minimum).Minimum
+            $pmax=($late|Measure-Object private -Maximum).Maximum
+            $hmin=($late|Measure-Object handles -Minimum).Minimum
+            $hmax=($late|Measure-Object handles -Maximum).Maximum
+            $cpuCores=($late[-1].cpu-$late[0].cpu)/10.0/($late[-1].wall-$late[0].wall)
+            Write-Output ('C545D_RESOURCE_SUMMARY,seconds='+$seconds+',paced='+$env:C545D_CI_PACE+',samples='+$late.Count+',private_delta='+($late[-1].private-$late[0].private)+',private_span='+($pmax-$pmin)+',handle_delta='+($late[-1].handles-$late[0].handles)+',handle_span='+($hmax-$hmin)+',avg_cpu_cores='+$cpuCores.ToString('F4',[Globalization.CultureInfo]::InvariantCulture)+',publication=0')
             $expectedParts=if($seconds -eq 30){15}else{12}
             $pattern='^C545D_DETERMINISTIC_RECORD_PASS,video_left='+$video+',video_right='+$video+',audio='+$audio+',parts=[1-9][0-9]*,eos=1,graph_restarts=0,rtsp=0,publication=0$'
             $markers=@($rows|Where-Object {$_ -cmatch $pattern})
