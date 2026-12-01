@@ -3,6 +3,7 @@
  * Short split threshold is fixture-only; production graph stays unchanged. */
 #include "c545d_native_graph_v2_ci.h"
 #include "c545d_bounded_appsrc_ci.h"
+#include "c545d_deterministic_config_ci.h"
 #include <gst/app/gstappsink.h>
 #include <stdio.h>
 #define WIN32_LEAN_AND_MEAN
@@ -12,12 +13,15 @@
 static guint64 stamp(guint k,guint n){
   return gst_util_uint64_scale(n,GST_SECOND,k==2?25:15);
 }
+static guint64 ft_ns100(FILETIME t){return ((guint64)t.dwHighDateTime<<32)|t.dwLowDateTime;}
+static gint64 resource_origin;
 static gboolean resources(guint row){
-  PROCESS_MEMORY_COUNTERS_EX m={0};DWORD handles=0;m.cb=sizeof m;
+  PROCESS_MEMORY_COUNTERS_EX m={0};DWORD handles=0;FILETIME cr,ex,kr,us;m.cb=sizeof m;
   if(!GetProcessMemoryInfo(GetCurrentProcess(),(PROCESS_MEMORY_COUNTERS*)&m,sizeof m)||
-     !GetProcessHandleCount(GetCurrentProcess(),&handles))return FALSE;
-  g_print("C545D_DETERMINISTIC_RESOURCE,row=%u,private=%llu,working_set=%llu,handles=%lu,publication=0\n",
-    row,(unsigned long long)m.PrivateUsage,(unsigned long long)m.WorkingSetSize,(unsigned long)handles);
+     !GetProcessHandleCount(GetCurrentProcess(),&handles)||!GetProcessTimes(GetCurrentProcess(),&cr,&ex,&kr,&us))return FALSE;
+  g_print("C545D_DETERMINISTIC_RESOURCE,row=%u,private=%llu,working_set=%llu,handles=%lu,cpu_100ns=%llu,wall_us=%llu,publication=0\n",
+    row,(unsigned long long)m.PrivateUsage,(unsigned long long)m.WorkingSetSize,(unsigned long)handles,
+    (unsigned long long)(ft_ns100(kr)+ft_ns100(us)),(unsigned long long)(g_get_monotonic_time()-resource_origin));
   return TRUE;
 }
 /* One consumer for the entire output bus lifetime. Filtered ERROR-only
@@ -67,29 +71,54 @@ done:
   if(ok)g_print("C545D_OUTPUT_BUS_SELFTEST_PASS,old_filter_discards=1,new_preserves=1,publication=0\n");
   return ok;
 }
-static gboolean record(const gchar *path){
+/* Scalar-only probes; each raw pad is serialized by its streaming thread.
+ * Read after bus EOS, no retained buffer references. */
+typedef struct {guint rows;guint64 first,last,duration;gboolean bad;} RawAudit;
+static GstPadProbeReturn raw_audit(GstPad *pad,GstPadProbeInfo *info,gpointer data){
+  (void)pad;RawAudit *a=data;GstBuffer *b=GST_PAD_PROBE_INFO_BUFFER(info);
+  if(!b||!GST_BUFFER_PTS_IS_VALID(b)){a->bad=TRUE;return GST_PAD_PROBE_OK;}
+  guint64 t=GST_BUFFER_PTS(b);
+  if(!a->rows)a->first=t;
+  else if(t<=a->last)a->bad=TRUE;
+  a->last=t;a->duration=GST_BUFFER_DURATION(b);a->rows++;
+  return GST_PAD_PROBE_OK;
+}
+static gboolean raw_attach(GstElement *e,const gchar *name,RawAudit *a){
+  GstPad *pad=e?gst_element_get_static_pad(e,name):NULL;
+  if(!pad)return FALSE;
+  gulong token=gst_pad_add_probe(pad,GST_PAD_PROBE_TYPE_BUFFER,raw_audit,a,NULL);
+  gst_object_unref(pad);return token!=0;
+}
+static gboolean record(const gchar *path,guint seconds){
   GError *err=NULL;
   GstElement *in=gst_parse_launch(
-    "videotestsrc num-buffers=450 pattern=black ! video/x-raw,format=I420,width=1280,height=720,framerate=15/1 ! "
+    "videotestsrc name=s0 pattern=black ! video/x-raw,format=I420,width=1280,height=720,framerate=15/1 ! "
     "x264enc tune=zerolatency speed-preset=ultrafast key-int-max=30 bframes=0 ! h264parse ! avdec_h264 max-threads=2 ! "
     "video/x-raw,format=I420,width=1280,height=720,framerate=15/1 ! appsink name=i0 sync=false max-buffers=4 drop=false "
-    "videotestsrc num-buffers=450 pattern=white ! video/x-raw,format=I420,width=1280,height=720,framerate=15/1 ! "
+    "videotestsrc name=s1 pattern=white ! video/x-raw,format=I420,width=1280,height=720,framerate=15/1 ! "
     "x264enc tune=zerolatency speed-preset=ultrafast key-int-max=30 bframes=0 ! h264parse ! avdec_h264 max-threads=2 ! "
     "video/x-raw,format=I420,width=1280,height=720,framerate=15/1 ! appsink name=i1 sync=false max-buffers=4 drop=false "
-    "audiotestsrc num-buffers=750 samplesperbuffer=320 wave=sine freq=440 ! "
+    "audiotestsrc name=s2 samplesperbuffer=320 wave=sine freq=440 ! "
     "audio/x-raw,format=S16LE,layout=interleaved,rate=8000,channels=1 ! alawenc ! alawdec ! "
     "audio/x-raw,format=S16LE,layout=interleaved,rate=8000,channels=1 ! appsink name=i2 sync=false max-buffers=4 drop=false",&err);
   GstElement *out=build_output(),*mux=NULL,*sink[3]={0},*elem[3]={0};
   GstBus *ib=NULL,*ob=NULL;GstMessage *m=NULL;GstSample *s=NULL;GstBuffer *copy=NULL;
   GstAppSrc *src[3]={0};FeedCensus census[3]={{0}};
-  guint n[3]={0},limit[3]={450,450,750},opened=0,closed=0;
+  guint n[3]={0},limit[3]={seconds*15,seconds*15,seconds*25},opened=0,closed=0;
+  guint split_seconds=seconds==30?2:10,expected_parts=seconds/split_seconds;
+  RawAudit raw[3]={{0}};GstElement *rate[2]={0},*enc=NULL;
   guint64 last_close=0;gboolean ok=FALSE,eos=FALSE;
   CHECK(in&&!err&&out);
   mux=gst_bin_get_by_name(GST_BIN(out),"mux");CHECK(mux);
   guint64 configured=0,bytes=1;
   g_object_get(mux,"max-size-time",&configured,"max-size-bytes",&bytes,NULL);
   CHECK(configured==3600*GST_SECOND&&!bytes);
-  g_object_set(mux,"max-size-time",(guint64)(2*GST_SECOND),"location",path,NULL);
+  g_object_set(mux,"max-size-time",(guint64)split_seconds*GST_SECOND,"location",path,NULL);
+  for(guint k=0;k<3;k++){
+    gchar name[8];g_snprintf(name,sizeof name,"s%u",k);
+    GstElement *source=gst_bin_get_by_name(GST_BIN(in),name);CHECK(source);
+    g_object_set(source,"num-buffers",(gint)limit[k],NULL);gst_object_unref(source);
+  }
   GstCaps *audio=gst_caps_from_string("audio/x-raw,format=S16LE,layout=interleaved,rate=8000,channels=1");
   for(guint k=0;k<3;k++){
     gchar name[8];g_snprintf(name,sizeof name,"i%u",k);sink[k]=gst_bin_get_by_name(GST_BIN(in),name);
@@ -102,11 +131,20 @@ static gboolean record(const gchar *path){
     if(k==2)gst_app_src_set_caps(src[k],audio);
   }
   gst_caps_unref(audio);
+  for(guint k=0;k<2;k++){
+    GstPad *p=gst_element_get_static_pad(elem[k],"src");
+    GstPad *peer=p?gst_pad_get_peer(p):NULL;
+    rate[k]=peer?gst_pad_get_parent_element(peer):NULL;
+    if(peer)gst_object_unref(peer);if(p)gst_object_unref(p);
+    CHECK(rate[k]&&raw_attach(rate[k],"src",&raw[k]));
+  }
+  enc=gst_bin_get_by_name(GST_BIN(out),"enc");CHECK(raw_attach(enc,"sink",&raw[2]));
+  resource_origin=g_get_monotonic_time();
   ib=gst_element_get_bus(in);ob=gst_element_get_bus(out);CHECK(ib&&ob&&resources(0));
   CHECK(gst_element_set_state(out,GST_STATE_PLAYING)!=GST_STATE_CHANGE_FAILURE);
   CHECK(gst_element_set_state(in,GST_STATE_PLAYING)!=GST_STATE_CHANGE_FAILURE);
-  gint64 deadline=g_get_monotonic_time()+300*G_TIME_SPAN_SECOND;
-  for(guint i=0;i<1650;i++){
+  gint64 deadline=g_get_monotonic_time()+600*G_TIME_SPAN_SECOND;
+  for(guint i=0;i<seconds*55;i++){
     guint k=3;guint64 earliest=GST_CLOCK_TIME_NONE;
     for(guint j=0;j<3;j++)if(n[j]<limit[j]&&stamp(j,n[j])<earliest){k=j;earliest=stamp(j,n[j]);}
     CHECK(k<3&&g_get_monotonic_time()<deadline);
@@ -134,12 +172,23 @@ static gboolean record(const gchar *path){
     CHECK(output_audit(m,&opened,&closed,&last_close,&eos));
     gst_message_unref(m);m=NULL;
   }
-  g_print("C545D_DETERMINISTIC_SPLIT_CENSUS,opened=%u,closed=%u,eos=%u,expected=15,publication=0\n",opened,closed,eos?1u:0u);
-  CHECK(eos&&opened==closed&&closed>0&&closed<=450);
+  g_print("C545D_DETERMINISTIC_SPLIT_CENSUS,opened=%u,closed=%u,eos=%u,expected=%u,publication=0\n",opened,closed,eos?1u:0u,expected_parts);
+  CHECK(eos&&opened==closed&&closed>0&&closed<=limit[0]);
   /* Keep the original exact 15-part CI gate, but evaluate it after
    * independent readback so a count discrepancy does not hide data evidence. */
   for(guint k=0;k<3;k++)CHECK(feed_census_done(src[k],&census[k],limit[k],4,k));
-  CHECK(resources(451));
+  for(guint k=0;k<3;k++){
+    g_print("C545D_DETERMINISTIC_RAW_STAGE,stage=%u,rows=%u,first_ns=%llu,last_ns=%llu,last_duration_ns=%llu,bad=%u,publication=0\n",
+      k,raw[k].rows,(unsigned long long)raw[k].first,(unsigned long long)raw[k].last,(unsigned long long)raw[k].duration,raw[k].bad?1u:0u);
+    CHECK(raw[k].rows&&!raw[k].bad);
+    if(k<2){
+      guint64 ni=0,no=0,du=0,dr=0;
+      g_object_get(rate[k],"in",&ni,"out",&no,"duplicate",&du,"drop",&dr,NULL);
+      g_print("C545D_DETERMINISTIC_RATE,track=%u,in=%llu,out=%llu,duplicate=%llu,drop=%llu,publication=0\n",k,
+        (unsigned long long)ni,(unsigned long long)no,(unsigned long long)du,(unsigned long long)dr);
+    }
+  }
+  CHECK(resources(limit[0]+1));
   ok=TRUE;
 done:
   if(m){if(GST_MESSAGE_TYPE(m)==GST_MESSAGE_ERROR){GError *e=NULL;gchar *debug=NULL;gst_message_parse_error(m,&e,&debug);g_printerr("DETERMINISTIC_BUS %s\n",e?e->message:"unknown");if(e)g_error_free(e);g_free(debug);}gst_message_unref(m);}
@@ -147,12 +196,15 @@ done:
   if(in)gst_element_set_state(in,GST_STATE_NULL);
   if(out)gst_element_set_state(out,GST_STATE_NULL);
   for(guint k=0;k<3;k++){if(sink[k])gst_object_unref(sink[k]);if(elem[k])gst_object_unref(elem[k]);}
+  for(guint k=0;k<2;k++)if(rate[k])gst_object_unref(rate[k]);
+  if(enc)gst_object_unref(enc);
   if(mux)gst_object_unref(mux);if(ib)gst_object_unref(ib);if(ob)gst_object_unref(ob);
   if(in)gst_object_unref(in);if(out)gst_object_unref(out);if(err)g_error_free(err);
-  if(ok)g_print("C545D_DETERMINISTIC_RECORD_PASS,video_left=450,video_right=450,audio=750,parts=%u,eos=1,graph_restarts=0,rtsp=0,publication=0\n",closed);
+  if(ok)g_print("C545D_DETERMINISTIC_RECORD_PASS,video_left=%u,video_right=%u,audio=%u,parts=%u,eos=1,graph_restarts=0,rtsp=0,publication=0\n",limit[0],limit[1],limit[2],closed);
   return ok;
 }
 int main(int argc,char **argv){
   if(argc!=2||g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted")||g_strcmp0(g_getenv("RUNNER_OS"),"Windows"))return 2;
-  gst_init(NULL,NULL);gboolean ok=output_bus_selftest()&&record(argv[1]);gst_deinit();return ok?0:1;
+  guint seconds=fixture_seconds();if(!seconds)return 2;
+  gst_init(NULL,NULL);gboolean ok=output_bus_selftest()&&record(argv[1],seconds);gst_deinit();return ok?0:1;
 }

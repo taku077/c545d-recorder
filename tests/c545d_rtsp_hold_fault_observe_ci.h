@@ -223,6 +223,25 @@ static gboolean recovery_pts_selftest(void){
     g_mutex_clear(&a->lock);g_free(a);
     if(!reason_ok||ok!=(fault==0)||(!fault&&out!=4742417833ULL))return FALSE;
   }
+  /* Saved Auto row47 rejection: exact endpoint identities and first
+   * offending packet from job142692071065. Remaining packets synthetic.
+   * Negative regression only; do not infer absent historical packet data. */
+  {
+    Attr *a=g_new0(Attr,1);g_mutex_init(&a->lock);
+    const guint64 prior=3224618199ULL,current=3431164000ULL;
+    a->all_count=2;a->total=6;
+    a->all_markers[0]=(StartMarker){prior,1936278472u,3264543814u,32632};
+    a->all_markers[1]=(StartMarker){current,1936278472u,3264549814u,32637};
+    a->rows[0]=(AttrRow){.pts=prior,.ssrc=1936278472u,.tick=3264543814u,.seq=32632,.marker=TRUE,.valid=TRUE};
+    for(guint j=1;j<=5;j++)a->rows[j]=(AttrRow){.pts=current,.ssrc=1936278472u,.tick=3264549814u,.seq=(guint16)(32632+j),.marker=j==5,.valid=TRUE};
+    a->rows[1].pts=3506277333ULL;
+    EdgeEvidence e;
+    gboolean accepted=recovery_edge(a,prior,current,&e);
+    gboolean pass=!accepted&&e.reason==EDGE_PACKET_PTS&&e.packet_index==1&&e.packet.seq==32633&&e.packet.pts==3506277333ULL;
+    g_mutex_clear(&a->lock);g_free(a);
+    if(!pass)return FALSE;
+    g_print("C545D_SAVED_MIXED_PACKET_PTS_REJECT_PASS,cases=1,wire_live=0,publication=0\n");
+  }
   g_print("C545D_RECOVERY_PTS_REASON_SELFTEST_PASS,cases=7,publication=0\n");
   g_print("C545D_RECOVERY_PTS_SELFTEST_PASS,cases=7,accepted=1,rejected=6,wire_live=0\n");
   return TRUE;

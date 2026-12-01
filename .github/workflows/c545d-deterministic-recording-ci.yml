@@ -5,6 +5,7 @@ on:
     paths:
       - 'tests/c545d_deterministic_recording_ci.c'
       - 'tests/c545d_deterministic_readback_ci.c'
+      - 'tests/c545d_deterministic_config_ci.h'
       - 'tests/c545d_native_graph_v2_ci.h'
       - 'tests/c545d_bounded_appsrc_ci.h'
       - '.github/workflows/c545d-deterministic-recording-ci.yml'
@@ -15,7 +16,13 @@ permissions:
 jobs:
   graph:
     runs-on: windows-2022
-    timeout-minutes: 20
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        seconds: [30, 120]
+    env:
+      C545D_CI_MEDIA_SECONDS: ${{ matrix.seconds }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -59,7 +66,7 @@ jobs:
           }
           "C545D_FROZEN_DIR=$dir"|Out-File $env:GITHUB_ENV -Append -Encoding utf8
           Write-Host 'C545D_FROZEN_INPUT_REUSE_PASS,run_identity=1,outer_digest=1,manifest=1,dll_hashes=3,rebuild=0,release_HOLD=1'
-      - name: Record and decode deterministic 30-second media across 2-second splits
+      - name: Record and decode deterministic media with independent duration matrix
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'
@@ -97,10 +104,14 @@ jobs:
             $stdout=Join-Path $root 'worker.stdout'
             $stderr=Join-Path $root 'worker.stderr'
             $worker=Start-Process -FilePath $exe -ArgumentList ('"'+$pattern+'"') -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
-            if(!$worker.WaitForExit(420000)){throw 'DETERMINISTIC_DEADLINE'}
+            if(!$worker.WaitForExit(720000)){throw 'DETERMINISTIC_DEADLINE'}
             if($worker.ExitCode -ne 0){throw 'DETERMINISTIC_WORKER'}
             $rows=@(Get-Content -LiteralPath $stdout)
-            $markers=@($rows|Where-Object {$_ -cmatch '^C545D_DETERMINISTIC_RECORD_PASS,video_left=450,video_right=450,audio=750,parts=[1-9][0-9]*,eos=1,graph_restarts=0,rtsp=0,publication=0$'})
+            $seconds=[int]$env:C545D_CI_MEDIA_SECONDS
+            $video=$seconds*15;$audio=$seconds*25
+            $expectedParts=if($seconds -eq 30){15}else{12}
+            $pattern='^C545D_DETERMINISTIC_RECORD_PASS,video_left='+$video+',video_right='+$video+',audio='+$audio+',parts=[1-9][0-9]*,eos=1,graph_restarts=0,rtsp=0,publication=0$'
+            $markers=@($rows|Where-Object {$_ -cmatch $pattern})
             if($markers.Count -ne 1 -or $markers[0] -cnotmatch ',parts=([1-9][0-9]*),'){throw 'DETERMINISTIC_MARKER'}
             $partCount=[int]$Matches[1]
             $files=@(Get-ChildItem -LiteralPath $root -Filter 'part-*.mp4' -File|Sort-Object Name)
@@ -122,9 +133,10 @@ jobs:
             $readback=@(& $reader (Join-Path $root 'part-*.mp4'))
             $readbackExit=$LASTEXITCODE
             $readback|Write-Output
-            if($readbackExit -ne 0 -or @($readback|Where-Object {$_ -cmatch '^C545D_DETERMINISTIC_READBACK,video=450,.*pass=1,publication=0$'}).Count -ne 1){throw 'DETERMINISTIC_READBACK'}
-            if($partCount -ne 15){throw 'DETERMINISTIC_EXPECTED_PART_COUNT'}
-            Write-Output 'C545D_DETERMINISTIC_CI_PASS,files=15,decode=15,accelerated=1,physical_sync_proof=0,release_HOLD=1'
+            $readPattern='^C545D_DETERMINISTIC_READBACK,video='+$video+',.*pass=1,publication=0$'
+            if($readbackExit -ne 0 -or @($readback|Where-Object {$_ -cmatch $readPattern}).Count -ne 1){throw 'DETERMINISTIC_READBACK'}
+            if($partCount -ne $expectedParts){throw 'DETERMINISTIC_EXPECTED_PART_COUNT'}
+            Write-Output "C545D_DETERMINISTIC_CI_PASS,files=$partCount,decode=$partCount,seconds=$seconds,accelerated=1,physical_sync_proof=0,release_HOLD=1"
           }finally{
             if($worker){if(!$worker.HasExited){$worker.Kill();$null=$worker.WaitForExit(5000)};$worker.Dispose()}
             foreach($f in @($stdout,$stderr)){if($f -and (Test-Path -LiteralPath $f)){Get-Content -LiteralPath $f}}
