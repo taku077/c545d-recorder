@@ -16,7 +16,7 @@ static guint prefix(guint k){return k==2?75u:45u;}
 #define LIMIT (32u*1024u*1024u)
 typedef struct {GstBuffer *b[N];GstCaps *caps;guint n;guint64 charge;} Input;
 typedef struct {GMutex lock;RtClock clock;gboolean full;guint64 ref[TRACKS][N];gboolean inferred[TRACKS][N];GstAppSrc *out[TRACKS];gint64 out_deadline;} PrivateRetime;
-typedef struct {PrivateRetime *retime;GMutex lock;GCond cond;guint n,track;gboolean bad,start_edge_verified;guint64 pts[N],duration[N],ref_lo[N],ref_hi[N];guint ref_count[N];guint64 mapped[N];guint mapped_count;gchar digest[N][65];} Output;
+typedef struct {PrivateRetime *retime;GMutex lock;GCond cond;guint n,track;gboolean bad,start_edge_verified;guint64 pts[N],duration[N],ref_lo[N],ref_hi[N];guint ref_count[N];guint64 mapped[N];guint mapped_count;guint64 last_slot;gchar digest[N][65];} Output;
 static void input_clear(Input *x){
   for(guint i=0;i<x->n;i++)gst_buffer_unref(x->b[i]);
   if(x->caps)gst_caps_unref(x->caps);
@@ -26,6 +26,7 @@ static GstFlowReturn receive(GstAppSink *sink,gpointer data){
   if(!s)return GST_FLOW_ERROR;
   GstBuffer *b=gst_sample_get_buffer(s);GstCaps *caps=gst_sample_get_caps(s);
   gboolean ok=b&&caps&&GST_BUFFER_PTS_IS_VALID(b)&&GST_BUFFER_DURATION_IS_VALID(b);
+  guint barcode=G_MAXUINT;
   GChecksum *hash=g_checksum_new(G_CHECKSUM_SHA256);
   if(ok&&o->track==2){
     GstMapInfo m=GST_MAP_INFO_INIT;
@@ -46,6 +47,22 @@ static GstFlowReturn receive(GstAppSink *sink,gpointer data){
         gint stride=GST_VIDEO_FRAME_COMP_STRIDE(&f,k);
         if(stride<(gint)width){ok=FALSE;break;}
         for(guint y=0;y<height;y++)g_checksum_update(hash,pixels+(gsize)y*stride,width);
+      }
+      /* Decode synthetic fixture's actual pixel identity before encoding.
+       * Do not infer identity from row number. */
+      const guint8 *y=GST_VIDEO_FRAME_COMP_DATA(&f,0);
+      gint stride=GST_VIDEO_FRAME_COMP_STRIDE(&f,0);
+      if(ok&&stride>=1280){
+        guint id=0;gboolean valid=TRUE;
+        for(guint bit=0;bit<12;bit++){
+          guint x=(bit+2)*1280/16,yy=3*720/32,sum=0;
+          for(gint dy=-2;dy<=2;dy++)for(gint dx=-2;dx<=2;dx++)
+            sum+=y[((gint)yy+dy)*stride+(gint)x+dx];
+          guint v=sum>=25*180?1:sum<=25*70?0:2;
+          if(v==2||(bit==0&&v!=1)||(bit==11&&v!=0)){valid=FALSE;break;}
+          if(bit>0&&bit<11&&v==1)id|=1u<<(bit-1);
+        }
+        if(valid&&id>=o->track*512&&id<o->track*512+512)barcode=id-o->track*512;
       }
       gst_video_frame_unmap(&f);
     }
@@ -107,8 +124,27 @@ static GstFlowReturn receive(GstAppSink *sink,gpointer data){
     if(ok&&copy&&rt->out[o->track]){
       GST_BUFFER_PTS(copy)=expected;
       GST_BUFFER_DTS(copy)=GST_CLOCK_TIME_NONE;
-      FeedResult feed=bounded_feed(rt->out[o->track],copy,
-        MIN(rt->out_deadline,g_get_monotonic_time()+5*G_TIME_SPAN_SECOND),NULL);
+      /* For the isolated fixed 15fps output, quantize both cameras onto
+       * ONE absolute grid, not independent videorate startup phases.
+       * Refuse collisions/gaps instead of silently dropping/duplicating.
+       * Keep the underlying 500us reference oracle unchanged. */
+      if(o->track<2){
+        guint64 slot=gst_util_uint64_scale_round(expected,15,GST_SECOND);
+        guint64 grid=gst_util_uint64_scale(slot,GST_SECOND,15);
+        guint64 next=gst_util_uint64_scale(slot+1,GST_SECOND,15);
+        if(barcode==G_MAXUINT||slot>10000||(o->n&&slot!=o->last_slot+1)||
+           rt_distance(grid,expected)>33333334u){
+          g_printerr("PRIVATE_GRID_REJECT track=%u row=%u id=%u slot=%" G_GUINT64_FORMAT "\n",o->track,o->n,barcode,slot);
+          ok=FALSE;
+        }else{
+          o->last_slot=slot;
+          GST_BUFFER_PTS(copy)=grid;GST_BUFFER_DURATION(copy)=next-grid;
+          g_print("C545D_PRIVATE_GRID_INPUT,track=%u,row=%u,id=%u,mapped_ns=%" G_GUINT64_FORMAT ",slot=%" G_GUINT64_FORMAT ",grid_ns=%" G_GUINT64_FORMAT "\n",
+            o->track,o->n,barcode,expected,slot,grid);
+        }
+      }
+      FeedResult feed=ok?bounded_feed(rt->out[o->track],copy,
+        MIN(rt->out_deadline,g_get_monotonic_time()+5*G_TIME_SPAN_SECOND),NULL):FEED_CONFIG;
       if(feed!=FEED_OK){
         g_printerr("PRIVATE_MP4_FEED_FAIL track=%u row=%u reason=%u\n",o->track,o->n,(guint)feed);
         ok=FALSE;

@@ -7,6 +7,7 @@ on:
       - 'tests/c545d_rtsp_hold_decode_ci.h'
       - 'tests/c545d_rtsp_epoch_video_oracle_ci.py'
       - 'tests/c545d_rtsp_epoch_audio_oracle_ci.py'
+      - 'tests/c545d_rtsp_private_mp4_grid_ci.py'
       - 'tests/c545d_native_source_clock_latency_ci.h'
       - 'tests/c545d_reference_retime_model_ci.h'
       - 'tests/c545d_rtsp_hold_fault_observe_ci.h'
@@ -96,6 +97,8 @@ jobs:
           }
           & python tests/c545d_rtsp_epoch_video_oracle_ci.py --selftest
           if($LASTEXITCODE -ne 0){throw 'EPOCH_VIDEO_ORACLE_SELFTEST'}
+          & python tests/c545d_rtsp_private_mp4_grid_ci.py --selftest
+          if($LASTEXITCODE -ne 0){throw 'PRIVATE_GRID_SELFTEST'}
           $exe=Join-Path $workerDir 'rtsp-hold.exe'
           & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_rtsp_compressed_hold_ci.c "/Fe:$exe" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
           if($LASTEXITCODE -ne 0){throw 'HOLD_COMPILE'}
@@ -170,8 +173,11 @@ jobs:
             if($LASTEXITCODE -ne 0){throw 'PRIVATE_MP4_READER_COMPILE'}
             try{
               Write-Output "C545D_PRIVATE_MP4_FILE,bytes=$((Get-Item $mp4).Length)"
-              & $reader $mp4
+              $readout=Join-Path $root 'private-mp4-reader.stdout'
+              & $reader $mp4 | Tee-Object -FilePath $readout
               if($LASTEXITCODE -ne 0){throw 'PRIVATE_MP4_DECODE'}
+              & python tests/c545d_rtsp_private_mp4_grid_ci.py $out $readout
+              if($LASTEXITCODE -ne 0){throw 'PRIVATE_GRID_CONTENT'}
             }finally{Remove-Item $mp4 -ErrorAction SilentlyContinue}
             & python tests/c545d_rtsp_epoch_video_oracle_ci.py $source $out
             if($LASTEXITCODE -ne 0){throw 'EPOCH_VIDEO_ORACLE_ERROR'}

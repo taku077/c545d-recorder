@@ -401,9 +401,9 @@ static gboolean private_mp4_open(PrivateMp4 *m,PrivateRetime *rt,const gchar *pa
     "video/x-h264,profile=high ! h264parse ! mux.video_0 "
     "mp4mux name=mux ! filesink name=dest sync=false "
     "appsrc name=o0 format=time is-live=false block=false max-bytes=33554432 leaky-type=none caps=\"video/x-raw,format=I420,width=1280,height=720,framerate=15/1\" ! "
-    "videorate max-duplication-time=300000000 skip-to-first=true ! m.sink_0 "
+    "m.sink_0 "
     "appsrc name=o1 format=time is-live=false block=false max-bytes=33554432 leaky-type=none caps=\"video/x-raw,format=I420,width=1280,height=720,framerate=15/1\" ! "
-    "videorate max-duplication-time=300000000 skip-to-first=true ! m.sink_1 "
+    "m.sink_1 "
     "appsrc name=o2 format=time is-live=false block=false max-bytes=1048576 leaky-type=none caps=\"audio/x-raw,format=S16LE,layout=interleaved,rate=8000,channels=1\" ! "
     "audioresample ! audio/x-raw,format=S16LE,layout=interleaved,rate=48000,channels=1 ! audioconvert ! avenc_aac bitrate=192000 aac-coder=twoloop ! aacparse ! "
     "queue max-size-buffers=0 max-size-bytes=4194304 max-size-time=0 ! mux.audio_0",&err);
