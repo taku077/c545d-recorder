@@ -2,6 +2,12 @@
 
 <!-- CURRENT_HANDOFF_START: update this block, not only append to the archive -->
 
+### UPDATE 2026-12-02 JST — deterministic native late-evidence qualification
+
+- Resumed PR62 fcae5d0e, main ACTIVE_HANDOFF exact matched; [run46679209263](https://github.com/taku077/c545d-recorder/actions/runs/46679209263) 1800s paced job142755547431 in progress, 120s accelerated job142755547451 SUCCESS at lookup; other legs in progress. No long-duration result inferred.
+- Prior two RTSP matrices green but live late admission coverage zero. New CI-only refactor factors actual C anchor selection/interval projection into late_evaluate and final admission into late_admission. Same live path uses both; adds explicit bracket validity, unit calibration, base validity and arithmetic overflow checks (no weakened bound). Native server late-selftest mode requires 2 positive cases (correct interval/most recent anchor), 14 negative clock/identity/age/lag/bracket/overflow cases and 7 negative final admission conditions (masks, existing rows, missing/invalid latency). Mandatory exact marker before fault server start on both modes. Existing independent Python provenance audit and receiver gates retained. Synthetic scalar fixture, not a live network case, no claim of physical sync or live nonzero late admissions. No production changes. Native compile/runtime pending.
+- Next inspect exact new RTSP CI and 30-minute recording run. Need naturally late or independently controlled real sender observation with nonzero admitted coverage and same receiver oracle. Mixed AU PTS rejection still open; no removal of safety gate. Prior65min failure and real camera qualification unresolved. No host action or release.
+
 ### UPDATE 2026-12-02 JST — two consecutive RTSP matrices PASS; 30-minute moving fixture
 
 - Resumed PR62 1d8707e7 main ACTIVE_HANDOFF exact matched. [run46676644624](https://github.com/taku077/c545d-recorder/actions/runs/46676644624) Auto/None SUCCESS; None142746237078 L/R120/120 max164945/133101ns, audio199/200 max235167ns payload200, recovery37 repair19, all440 retired. Both modes had zero late admissions, so no live qualification of candidate in that matrix.

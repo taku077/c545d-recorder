@@ -135,6 +135,11 @@ int main(int argc, char **argv)
 #ifdef C545D_CI_RTSP_SYNC
   if(g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted"))return 3;
 #endif
+#if defined(C545D_CI_NATURAL_LATE_CLOCK) && defined(C545D_CI_NATURAL_LATE_ADMIT)
+  if(argc==2&&!strcmp(argv[1],"late-selftest")){
+    gst_init(NULL,NULL);gboolean ok=late_native_selftest();gst_deinit();return ok?0:1;
+  }
+#endif
   if (argc != 2 || strcmp(argv[1],"server") != 0) return 3;
   gst_init(&argc,&argv);
   return run_server();

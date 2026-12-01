@@ -169,6 +169,10 @@ jobs:
           $faultExe=Join-Path $env:RUNNER_TEMP 'rtsp-hold-fault-server.exe'
           & cl.exe /nologo /W4 /MD /O2 /TC /DC545D_CI_RTSP_STEADY /DC545D_CI_RTSP_SYNC /DC545D_CI_AUDIO_EPOCH_OBSERVE /DC545D_CI_NATURAL_LATE_CLOCK /DC545D_CI_NATURAL_LATE_ADMIT "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_source_clock_latency_server_ci.c "/Fe:$faultExe" /link "/LIBPATH:$sdk/lib" gstrtspserver-1.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
           if($LASTEXITCODE -ne 0){throw 'FAULT_SERVER_COMPILE'}
+          $lateNative=@(& $faultExe late-selftest)
+          $lateNativeExit=$LASTEXITCODE
+          $lateNative|Write-Output
+          if($lateNativeExit -ne 0 -or @($lateNative|Where-Object {$_ -ceq 'C545D_LATE_NATIVE_SELFTEST_PASS,accepted=2,rejected=21,wire_live=0,publication=0'}).Count -ne 1){throw 'LATE_NATIVE_SELFTEST'}
           $server=$null;$worker=$null
           try{
             $source=Join-Path $root 'fault-source.stdout'

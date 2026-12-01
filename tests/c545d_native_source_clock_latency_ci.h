@@ -332,6 +332,94 @@ static LateAnchor late_anchors[3][LATE_ANCHORS];
 static guint late_next[3],late_count[3];
 static guint64 late_dist(guint64 a,guint64 b){return a>=b?a-b:b-a;}
 typedef struct {guint64 lo,hi,worst;gboolean qualified;guint64 early_lo,early_hi,late_lo,late_hi;} LateEvidence;
+/* Same numerical and identity predicates for live observation and
+ * deterministic native regression. No clock adjustment or RTP mutation. */
+static LateEvidence late_evaluate(const LateAnchor *anchors,guint n,
+    const LateAnchor *now,guint64 media,gboolean *paired,guint64 *age,guint64 *worst){
+  LateEvidence evidence={0};
+  *paired=FALSE;*age=0;*worst=G_MAXUINT64;
+  if(n>LATE_ANCHORS||!GST_CLOCK_TIME_IS_VALID(media)||
+     !GST_CLOCK_TIME_IS_VALID(now->before)||!GST_CLOCK_TIME_IS_VALID(now->after)||
+     now->after<now->before||now->after-now->before>GST_MSECOND||
+     now->before<=media||now->before-media<=GST_SECOND||
+     now->after-media>3*GST_SECOND||now->utc<=now->after-media+100||
+     !now->base||now->cn!=1||now->cd!=1)return evidence;
+  const LateAnchor *best=NULL;
+  for(guint j=0;j<n;j++){
+    const LateAnchor *r=&anchors[j];
+    if(r->ssrc==now->ssrc&&r->base==now->base&&r->ci==now->ci&&r->ce==now->ce&&
+       r->cn==now->cn&&r->cd==now->cd&&GST_CLOCK_TIME_IS_VALID(r->before)&&
+       GST_CLOCK_TIME_IS_VALID(r->after)&&r->before<=r->after&&
+       r->after-r->before<=GST_MSECOND&&r->after<=media&&
+       media-r->after<=250*GST_MSECOND&&r->utc>100&&
+       r->utc<=G_MAXUINT64-(media-r->before)-100&&(!best||r->after>best->after))best=r;
+  }
+  if(!best||now->utc-(now->before-media)>G_MAXUINT64-100)return evidence;
+  *paired=TRUE;*age=media-best->after;
+  guint64 elo=best->utc+(media-best->after)-100,ehi=best->utc+(media-best->before)+100;
+  guint64 llo=now->utc-(now->after-media)-100,lhi=now->utc-(now->before-media)+100;
+  *worst=MAX(late_dist(elo,lhi),late_dist(ehi,llo));
+  guint64 lo=MIN(elo,llo),hi=MAX(ehi,lhi);
+  if(*worst<=500000&&lo>0&&hi>=lo&&hi-lo<=500000)
+    evidence=(LateEvidence){lo,hi,*worst,TRUE,elo,ehi,llo,lhi};
+  return evidence;
+}
+#ifdef C545D_CI_NATURAL_LATE_ADMIT
+static gboolean late_admission(const LateEvidence *e,guint common,guint precise,guint legacy,
+    gboolean precise_logged,gboolean legacy_logged,guint count,guint64 latency){
+  return common==0&&precise==16u&&legacy==16u&&!precise_logged&&!legacy_logged&&
+    e->qualified&&count&&GST_CLOCK_TIME_IS_VALID(latency);
+}
+/* Not a live network test. Exact same evaluator and final admission
+ * predicate exercised with positive and adversarial scalar inputs. */
+static gboolean late_native_selftest(void){
+  const guint64 media=2*GST_SECOND,utc=G_GUINT64_CONSTANT(4000000000000000000);
+  const LateAnchor anchor={media-100000100,media-100000000,utc-100000000,GST_SECOND,0,0,1,1,7};
+  const LateAnchor current={media+1200000000,media+1200000100,utc+1200000100,GST_SECOND,0,0,1,1,7};
+  gboolean paired;guint64 age,worst;guint accepted=0,rejected=0;
+  LateEvidence e=late_evaluate(&anchor,1,&current,media,&paired,&age,&worst);
+  if(!paired||!e.qualified||age!=100000000||worst!=300||
+     e.lo!=utc-100||e.hi!=utc+200||!late_admission(&e,0,16,16,FALSE,FALSE,1,1000))return FALSE;
+  accepted++;
+  /* Choose the most recent eligible anchor regardless of ring order. */
+  LateAnchor two[2]={anchor,anchor};
+  two[0].before-=50000000;two[0].after-=50000000;two[0].utc-=50000000;
+  e=late_evaluate(two,2,&current,media,&paired,&age,&worst);
+  if(!e.qualified||age!=100000000)return FALSE;
+  accepted++;
+  for(guint fault=0;fault<14;fault++){
+    LateAnchor old=anchor,now=current;guint n=1;
+    switch(fault){
+      case 0:n=0;break;
+      case 1:old.ssrc++;break;
+      case 2:old.base++;break;
+      case 3:old.ci++;break;
+      case 4:old.before-=200000000;old.after-=200000000;old.utc-=200000000;break;
+      case 5:now.before=media+GST_SECOND;now.after=now.before+100;break;
+      case 6:now.after=media+3*GST_SECOND+1;now.before=now.after-100;break;
+      case 7:now.after=now.before-1;break;
+      case 8:now.after=now.before+GST_MSECOND+1;break;
+      case 9:now.utc+=1000000;break;
+      case 10:old.before=old.after+1;break;
+      case 11:now.cn=2;break;
+      case 12:old.utc=G_MAXUINT64;break;
+      case 13:now.utc=100;break;
+    }
+    e=late_evaluate(&old,n,&now,media,&paired,&age,&worst);
+    if(e.qualified||late_admission(&e,0,16,16,FALSE,FALSE,1,1000))return FALSE;
+    rejected++;
+  }
+  e=late_evaluate(&anchor,1,&current,media,&paired,&age,&worst);
+  if(!e.qualified)return FALSE;
+  for(guint fault=0;fault<7;fault++){
+    if(late_admission(&e,fault==0?1:0,fault==1?20:16,fault==2?20:16,
+       fault==3,fault==4,fault==5?0:1,fault==6?GST_CLOCK_TIME_NONE:1000))return FALSE;
+    rejected++;
+  }
+  g_print("C545D_LATE_NATIVE_SELFTEST_PASS,accepted=%u,rejected=%u,wire_live=0,publication=0\n",accepted,rejected);
+  return accepted==2&&rejected==21;
+}
+#endif
 static LateEvidence natural_late_clock(GstClock *clock,guint track,guint64 media,guint64 base,
                                guint32 ssrc,guint32 tick,guint16 seq,
                                guint64 before,guint64 after,guint64 ticks){
@@ -349,28 +437,12 @@ static LateEvidence natural_late_clock(GstClock *clock,guint track,guint64 media
   guint64 utc=(ticks-epoch)*100u;
   g_mutex_lock(&late_clock_lock);
   if(before>media&&before-media>GST_SECOND){
-    const LateAnchor *best=NULL;
-    if(after-media<=3*GST_SECOND)for(guint j=0;j<late_count[track];j++){
-      const LateAnchor *r=&late_anchors[track][j];
-      if(r->ssrc==ssrc&&r->base==base&&r->ci==ci&&r->ce==ce&&r->cn==cn&&r->cd==cd&&
-         r->after<=media&&media-r->after<=250*GST_MSECOND&&(!best||r->after>best->after))best=r;
-    }
-    gboolean valid=best&&utc>after-media+100&&best->utc>100;
-    guint64 worst=G_MAXUINT64,age=0;
-    if(valid){
-      age=media-best->after;
-      guint64 elo=best->utc+media-best->after-100,ehi=best->utc+media-best->before+100;
-      guint64 llo=utc-(after-media)-100,lhi=utc-(before-media)+100;
-      worst=MAX(late_dist(elo,lhi),late_dist(ehi,llo));
-      /* Conservative union, never intersection: do not hide either
-       * bracket's uncertainty. Both original intervals include 100ns. */
-      guint64 lo=MIN(elo,llo),hi=MAX(ehi,lhi);
-      if(worst<=500000&&lo>0&&hi>=lo&&hi-lo<=500000)
-        evidence=(LateEvidence){lo,hi,worst,TRUE,elo,ehi,llo,lhi};
-    }
+    const LateAnchor now={before,after,utc,base,ci,ce,cn,cd,ssrc};
+    gboolean valid=FALSE;guint64 age=0,worst=G_MAXUINT64;
+    evidence=late_evaluate(late_anchors[track],late_count[track],&now,media,&valid,&age,&worst);
     g_print("C545D_NATURAL_LATE_CLOCK,track=%u,ssrc=%u,tick=%u,seq=%u,lag_ns=%llu,anchor_age_ns=%llu,paired=%u,worst_ns=%llu,pass=%u,publication=0\n",
       track,ssrc,tick,(guint)seq,(unsigned long long)(before-media),(unsigned long long)age,
-      valid?1u:0u,(unsigned long long)worst,valid&&worst<=500000?1u:0u);
+      valid?1u:0u,(unsigned long long)worst,evidence.qualified?1u:0u);
   }
   guint n=late_count[track],last=(late_next[track]+LATE_ANCHORS-1)%LATE_ANCHORS;
   if(!n||(after>=late_anchors[track][last].after&&after-late_anchors[track][last].after>=50*GST_MSECOND)){
@@ -488,7 +560,7 @@ static void pay_packet(GstPad *pad,GstBuffer *buf,guint track){
         g_mutex_lock(&latency_lock);
         guint count=latency_count[track];guint64 latency=latency_last[track];
         g_mutex_unlock(&latency_lock);
-        if(count&&GST_CLOCK_TIME_IS_VALID(latency)){
+        if(late_admission(&late,common,precise_reason,legacy_reason,precise_logged,legacy_logged,count,latency)){
           g_print("%s,track=%u,ssrc=%u,tick=%u,seq=%u,low_ns=%llu,high_ns=%llu,bracket_ns=%llu\n",
             track==2?"C545D_AUDIO_SOURCE_PRECISE_ROW":"C545D_SOURCE_PRECISE_ROW",track,
             gst_rtp_buffer_get_ssrc(&rtp),gst_rtp_buffer_get_timestamp(&rtp),gst_rtp_buffer_get_seq(&rtp),
