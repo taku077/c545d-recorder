@@ -351,6 +351,7 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault,Inp
          !charge_buffer(b,LIMIT-total,&bytes)){
         g_printerr("LIVE_SAMPLE_REJECT track=%u row=%u size=%" G_GSIZE_FORMAT " pts=%" G_GUINT64_FORMAT " flags=%u\n",k,x[k].n,b?gst_buffer_get_size(b):0,pts,b?(guint)GST_BUFFER_FLAGS(b):0);
         if(b)g_printerr("LIVE_SAMPLE_FLAGS,corrupt=%u,gap=%u,discont=%u,raw_order=%u\n",GST_BUFFER_FLAG_IS_SET(b,GST_BUFFER_FLAG_CORRUPTED)?1u:0u,GST_BUFFER_FLAG_IS_SET(b,GST_BUFFER_FLAG_GAP)?1u:0u,GST_BUFFER_FLAG_IS_SET(b,GST_BUFFER_FLAG_DISCONT)?1u:0u,x[k].n&&raw_run<=GST_BUFFER_PTS(x[k].b[x[k].n-1])?1u:0u);
+        if(b&&x[k].n)g_printerr("C545D_SAMPLE_ORDER_REJECT,track=%u,row=%u,raw_run_ns=%" G_GUINT64_FORMAT ",candidate_ns=%" G_GUINT64_FORMAT ",previous_private_ns=%" G_GUINT64_FORMAT ",raw_buffer_pts_ns=%" G_GUINT64_FORMAT ",publication=0\n",k,x[k].n,raw_run,pts,GST_BUFFER_PTS(x[k].b[x[k].n-1]),GST_BUFFER_PTS(b));
         gst_sample_unref(sample);goto done;
       }
       if(fault&&k<2){

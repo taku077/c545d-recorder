@@ -115,10 +115,28 @@ def verify(source, receiver, output):
         if interval_status(chosen-u-entry[3],chosen-p-entry[3])!=1 or interval_status(suspect-u-entry[3],suspect-p-entry[3])!=-1:
             return (0,0)
         if bad[0]!=injected:
-            # Only earlier ordinary suspect generation, not arbitrary
-            # later faults. Exact single-ref parser evidence mandatory.
-            if sr_order.index(bad[0])!=sr_order.index(injected)-1 or sr_order.index(good[0])!=sr_order.index(bad[0])-1 or parsed.get((k,pts))!=(row,1,suspect,suspect):
+            # Only the immediate earlier ordinary suspect generation.
+            if sr_order.index(bad[0])!=sr_order.index(injected)-1 or sr_order.index(good[0])!=sr_order.index(bad[0])-1:
                 return (0,0)
+            if parsed.get((k,pts))!=(row,1,suspect,suspect):
+                # First mixed ordinary suspect AU: require exact two-ref
+                # attribution and adjacent predecessor with the good SR.
+                # The independent inside/outside intervals above still apply.
+                lo,hi=sorted((suspect,chosen))
+                if row!=min(v[1] for v in shadow) or observed!=suspect or hi-lo<=500000 or parsed.get((k,pts))!=(row,2,lo,hi) or attrs.count((t,pts,s,tk,q,lo,hi))!=1:
+                    return (0,0)
+                packet_rows=list(rows(receiver,"C545D_NATIVE_PACKET_ATTR",("track","pts_ns","rows","valid","markers","breaks","other_group","boundary","refs","matched","input_span_ns","attributed")))
+                proof=[v for v in packet_rows if v[:2]==(t,pts)]
+                if len(proof)!=1 or not (proof[0][2]>0 and proof[0][2]==proof[0][3] and proof[0][4:]==(1,0,0,1,2,2,hi-lo,1)):
+                    return (0,0)
+                ordered=[r for r in rows(receiver,"C545D_RECEIVER_CLOCK_MARKER",KEY+("ref_ns","pts_ns")) if r[:2]==(t,s)]
+                hits=[i for i,v in enumerate(ordered) if v[:4]==key]
+                if len(hits)!=1 or hits[0]==0:
+                    return (0,0)
+                pt,ps,ptk,pq,pref,ppts=ordered[hits[0]-1]
+                if ((tk-ptk)&0xffffffff)!=6000 or not 1<=((q-pq)&65535)<=128 or pref!=project_sr(good[0][3],ptk,good[0][2]) or parsed.get((pt,ppts))!=(row-1,1,pref,pref):
+                    return (0,0)
+                print(f"C545D_ORDINARY_SUSPECT_MIXED_ORACLE,track={t},row={row},span_ns={hi-lo},publication=0")
         repaired_sr[row]=(bad[0],good[0],key)
     if not any(v[0]==injected for v in repaired_sr.values()):
         return (0,0)
