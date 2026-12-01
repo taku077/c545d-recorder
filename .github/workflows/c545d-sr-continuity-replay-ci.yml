@@ -1,0 +1,19 @@
+name: C545D receiver SR continuity replay (CI ONLY)
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - 'tests/c545d_sr_continuity_candidate_ci.py'
+      - '.github/workflows/c545d-sr-continuity-replay-ci.yml'
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Replay exact synthetic SR evidence and fail-closed cases
+        run: python3 tests/c545d_sr_continuity_candidate_ci.py
