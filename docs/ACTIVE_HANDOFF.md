@@ -3,9 +3,9 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `73033d64dab5d3557de63d8b802c291ceb475187`
-- **PR updated at (UTC):** `2026-12-01T07:53:51Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/73033d64dab5d3557de63d8b802c291ceb475187/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `13f7ddd9690b276ca762551756142f1b67a4de32`
+- **PR updated at (UTC):** `2026-12-01T07:57:50Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/13f7ddd9690b276ca762551756142f1b67a4de32/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
@@ -13,7 +13,15 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 | Workflow | Event | Outcome | Evidence |
 |---|---|---|---|
-| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46602168432](https://github.com/taku077/c545d-recorder/actions/runs/46602168432) (attempt 1) |
+| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46602731328](https://github.com/taku077/c545d-recorder/actions/runs/46602731328) (attempt 1) |
+| C545D native sender clock residual series (CI ONLY) | push | in_progress | [#46602728122](https://github.com/taku077/c545d-recorder/actions/runs/46602728122) (attempt 1) |
+| C545D live SR latch full decoded content (CI ONLY) | push | in_progress | [#46602728107](https://github.com/taku077/c545d-recorder/actions/runs/46602728107) (attempt 1) |
+| C545D native live SR AU latch (CI ONLY) | push | in_progress | [#46602728089](https://github.com/taku077/c545d-recorder/actions/runs/46602728089) (attempt 1) |
+| C545D native RTCP sender report observation (CI ONLY) | push | in_progress | [#46602728053](https://github.com/taku077/c545d-recorder/actions/runs/46602728053) (attempt 1) |
+| C545D sender latency residual correlation (CI ONLY) | push | in_progress | [#46602728031](https://github.com/taku077/c545d-recorder/actions/runs/46602728031) (attempt 1) |
+| C545D real 65-minute SR latch and rollover content (CI ONLY) | push | in_progress | [#46602728000](https://github.com/taku077/c545d-recorder/actions/runs/46602728000) (attempt 1) |
+| C545D native sender media-clock correlation (CI ONLY) | push | in_progress | [#46602727971](https://github.com/taku077/c545d-recorder/actions/runs/46602727971) (attempt 1) |
+| C545D native SR latch operator stop (CI ONLY) | push | in_progress | [#46602727956](https://github.com/taku077/c545d-recorder/actions/runs/46602727956) (attempt 1) |
 
 ## Current development findings from the active PR
 
