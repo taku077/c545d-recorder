@@ -139,18 +139,7 @@ jobs:
             if(Test-Path $source){Get-Content $source|Where-Object {$_ -match '^C545D_(SOURCE_SR,|SOURCE_SR_TAP,|SOURCE_LATENCY_EVENT,|SOURCE_CLOCK_SETTINGS,|SR_FAULT)' }}
             if($worker.ExitCode -ne 0){throw 'FAULT_WORKER_FAIL'}
             if(@(Get-Content $out|Where-Object {$_ -cmatch '^C545D_HOLD_FAULT_PRIVATE_RESUME,large=[0-9]+,held_rows=275,private_suffix_pushed=275,decoder_restarts=0,eos=1,publication=0$'}).Count -ne 1){throw 'FAULT_PRIVATE_RESUME_MARKER'}
-            if(@(Get-Content $out|Where-Object {$_ -cmatch '^C545D_PRIVATE_RESUME_META,track=[012],rows=[0-9]+,present=[0-9]+,exact=[0-9]+,missing=[0-9]+,ambiguous=[0-9]+,input_missing=[0-9]+,physical_sync_proof=0
-            if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_SHADOW_DECODE_PASS,hash_match=440,pts_match=440,duration_match=440,publication=0'}).Count -ne 1){throw 'SHADOW_DECODE_MARKER'}
-            if(!$server.HasExited){$server.Kill();if(!$server.WaitForExit(5000)){throw 'FAULT_SERVER_CLEANUP'}}
-            & python tests/c545d_rtsp_hold_fault_verify_ci.py $source $err $out
-            if($LASTEXITCODE -ne 0){
-              Get-Content $source|Where-Object {$_ -match '^C545D_SOURCE_(PRECISE_ROW|CLOCK_ROW|CLOCK_LATENCY_JOIN),' }
-              throw 'FAULT_EVIDENCE'
-            }
-          }finally{
-            foreach($p in @($worker,$server)){if($null -ne $p -and !$p.HasExited){$p.Kill();$p.WaitForExit(5000)|Out-Null}}
-          }
-}).Count -ne 3){throw 'PRIVATE_RESUME_META_CENSUS'}
+            if(@(Get-Content $out|Where-Object {$_ -cmatch '^C545D_PRIVATE_RESUME_META,track=[012],rows=[0-9]+,present=[0-9]+,exact=[0-9]+,missing=[0-9]+,ambiguous=[0-9]+,input_missing=[0-9]+,physical_sync_proof=0$'}).Count -ne 3){throw 'PRIVATE_RESUME_META_CENSUS'}
             if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_SHADOW_DECODE_PASS,hash_match=440,pts_match=440,duration_match=440,publication=0'}).Count -ne 1){throw 'SHADOW_DECODE_MARKER'}
             if(!$server.HasExited){$server.Kill();if(!$server.WaitForExit(5000)){throw 'FAULT_SERVER_CLEANUP'}}
             & python tests/c545d_rtsp_hold_fault_verify_ci.py $source $err $out
