@@ -184,7 +184,7 @@ jobs:
             if($observed -eq 1){
               if($track -gt 2 -or $discarded -lt 1){throw 'DOMAIN_STOP'}
               if(@($diag|Where-Object {$_.StartsWith("C545D_NATIVE_META_CONFLICT,track=$track,stage=4,")}).Count -ne 1){throw 'DOMAIN_CONFLICT_EVIDENCE'}
-            }elseif($track -ne 3 -or $discarded -ne 0){throw 'DOMAIN_NORMAL'}
+            }elseif($track -ne 3){throw 'DOMAIN_NORMAL'}
             if($observed -ne 0){throw 'LATCH_DOMAIN_STOP'}
             $fixed=0;$attempted=0
             foreach($k in @(0,1)){
@@ -196,9 +196,9 @@ jobs:
             }
             # The active-stop trial is independent of stochastic SR conflicts.
             # Any conflicts that occur must still be corrected, but zero is allowed.
-            $stop=@($diag|Where-Object {$_ -cmatch '^C545D_NATIVE_OPERATOR_STOP,armed=1,requested=1,eos_ns=([0-9]+),cutoff=([0-9]+/[0-9]+/[0-9]+),final=([0-9]+/[0-9]+/[0-9]+),pending_discarded=[0-3],pass=1$'})
-            if($stop.Count -ne 1 -or $stop[0] -cnotmatch '^C545D_NATIVE_OPERATOR_STOP,armed=1,requested=1,eos_ns=([0-9]+),cutoff=([0-9]+/[0-9]+/[0-9]+),final=([0-9]+/[0-9]+/[0-9]+),pending_discarded=[0-3],pass=1$'){throw 'STOP_RESULT'}
-            if([uint64]$Matches[1] -gt 15000000000 -or $Matches[2] -cne $Matches[3]){throw 'STOP_CUTOFF_OR_EOS'}
+            $stop=@($diag|Where-Object {$_ -cmatch '^C545D_NATIVE_OPERATOR_STOP,armed=1,requested=1,eos_ns=([0-9]+),cutoff=([0-9]+/[0-9]+/[0-9]+),final=([0-9]+/[0-9]+/[0-9]+),pending_discarded=([0-3]),pass=1$'})
+            if($stop.Count -ne 1 -or $stop[0] -cnotmatch '^C545D_NATIVE_OPERATOR_STOP,armed=1,requested=1,eos_ns=([0-9]+),cutoff=([0-9]+/[0-9]+/[0-9]+),final=([0-9]+/[0-9]+/[0-9]+),pending_discarded=([0-3]),pass=1$'){throw 'STOP_RESULT'}
+            if([uint64]$Matches[1] -gt 15000000000 -or $Matches[2] -cne $Matches[3] -or [int]$Matches[4] -ne $discarded){throw 'STOP_CUTOFF_OR_EOS'}
             if(@($diag|Where-Object {$_ -ceq 'C545D_NATIVE_LIVE_CHECKPOINT,operator_stop_admission_closed'}).Count -ne 1){throw 'STOP_ADMISSION'}
             if(@($diag|Where-Object {$_ -cmatch '^C545D_NATIVE_HOUR_RESULT,elapsed_ns=[0-9]+,samples=[0-9]+,opened=1,closed=1,first_close_ns=([0-9]+),last_close_ns=([0-9]+),pass=1$'}).Count -ne 1){throw 'LATCH_DURATION_SHAPE'}
             if($result[0] -cnotmatch ',last_close_ns=([0-9]+),pass=1$' -or [uint64]$Matches[1] -lt 5000000000 -or [uint64]$Matches[1] -ge 89000000000){throw 'STOP_DURATION'}
