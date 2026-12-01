@@ -246,7 +246,13 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault,Inp
         guint i=x[k].n;
         if(!recovery_pts(&attr[k],raw_video[k][i-1],GST_BUFFER_PTS(b),pts,
              GST_BUFFER_PTS(x[k].b[prefix(k)-1]),i-prefix(k)+1,&pts)){
-          g_printerr("RECOVERY_PTS_EVIDENCE_REJECT row=%u\n",i);
+          guint64 anchor=GST_BUFFER_PTS(x[k].b[prefix(k)-1]);
+          guint64 delta=gst_util_uint64_scale(i-prefix(k)+1,GST_SECOND,15);
+          guint64 candidate=delta<GST_CLOCK_TIME_NONE-anchor?anchor+delta:GST_CLOCK_TIME_NONE;
+          g_printerr("RECOVERY_PTS_EVIDENCE_REJECT row=%u raw_run_ns=%" G_GUINT64_FORMAT
+            " candidate_ns=%" G_GUINT64_FORMAT " correction_ns=%" G_GUINT64_FORMAT
+            " edge_recheck=%u limit_ns=500000000\n",i,raw_run,candidate,
+            rt_distance(candidate,raw_run),recovery_edge(&attr[k],raw_video[k][i-1],GST_BUFFER_PTS(b))?1u:0u);
           gst_sample_unref(sample);goto done;
         }
         g_print("C545D_RECOVERY_PTS_ROW,row=%u,original_run_ns=%" G_GUINT64_FORMAT ",private_run_ns=%" G_GUINT64_FORMAT ",publication=0\n",i,raw_run,pts);
@@ -296,11 +302,18 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault,Inp
       gst_sample_unref(sample);
       guint i=x[k].n++;
       x[k].b[i]=copy;total+=bytes;rows++;progress=TRUE;
-      if(i==0&&!open_graph(&g[k],&x[k],&o[k]))goto done;
+      /* In fault mode the early common-clock graph is the only decoder
+       * set during capture. Defer the comparison graph until the finite
+       * capture finishes; do not run duplicate H264 decoders alongside
+       * the new early compositor/encoder on the hosted runner. Normal
+       * mode retains the live-prefix/hold comparison unchanged. */
+      if(!fault&&i==0&&!open_graph(&g[k],&x[k],&o[k]))goto done;
       if(i<prefix(k)){
-        gint64 deadline=MIN(start+30*G_TIME_SPAN_SECOND,g_get_monotonic_time()+G_TIME_SPAN_SECOND);
-        if(first_hold)deadline=MIN(deadline,first_hold+6*G_TIME_SPAN_SECOND);
-        if(bounded_feed(GST_APP_SRC(g[k].src),copy,deadline,NULL)!=FEED_OK)goto done;
+        if(!fault){
+          gint64 deadline=MIN(start+30*G_TIME_SPAN_SECOND,g_get_monotonic_time()+G_TIME_SPAN_SECOND);
+          if(first_hold)deadline=MIN(deadline,first_hold+6*G_TIME_SPAN_SECOND);
+          if(bounded_feed(GST_APP_SRC(g[k].src),copy,deadline,NULL)!=FEED_OK)goto done;
+        }
       }else{
         if(i==prefix(k)&&k<2&&!GST_BUFFER_FLAG_IS_SET(copy,GST_BUFFER_FLAG_DELTA_UNIT))goto done;
         gint64 now=g_get_monotonic_time();
@@ -322,9 +335,9 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault,Inp
   if(fault&&(!startup->ready||!early->early_decoded)){g_printerr("EARLY_DRAIN_NOT_OBSERVED\n");goto done;}
   if(held_rows!=275||last_hold-first_hold<4700000||
      g_get_monotonic_time()-first_hold>=6*G_TIME_SPAN_SECOND||total>LIMIT)goto done;
-  /* All three held suffixes must exist before any suffix push. Fault
-   * mode uses provisional private header copies in the SAME three decoder
-   * graphs that received the prefix. All sinks are test-only appsinks;
+  /* All three held suffixes must exist before any comparison suffix push.
+   * Fault mode uses provisional private header copies in comparison
+   * decoders, opened after capture. All their sinks are test-only appsinks;
    * no mux, real output, or publication. Independent evidence is offline.
    * This is not atomic downstream publication on push failure. */
   if(fault&&!shadow_plan(x,shadow,&attr[1],&sr[1],raw_video[1])){
@@ -333,6 +346,23 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault,Inp
   if(fault&&!shadow_left_small(x,shadow,&attr[0],&sr[0],raw_video[0])){g_printerr("LEFT_SMALL_UNQUALIFIED\n");goto done;}
   Input *feed=fault?shadow:x;
   if(fault){
+    /* The early graph has independently drained its startup while RTSP
+     * was live. Start the comparison graphs only after capture and
+     * shadow qualification; still compare all decoded rows and retain
+     * the existing private suffix mapping and exact metadata audits. */
+    for(guint k=0;k<TRACKS;k++)if(!open_graph(&g[k],&x[k],&o[k]))goto done;
+    guint prefix_cursor[TRACKS]={0};
+    gint64 prefix_deadline=g_get_monotonic_time()+5*G_TIME_SPAN_SECOND;
+    for(;;){
+      guint k=TRACKS;guint64 earliest=GST_CLOCK_TIME_NONE;
+      for(guint j=0;j<TRACKS;j++)if(prefix_cursor[j]<prefix(j)&&GST_BUFFER_PTS(x[j].b[prefix_cursor[j]])<earliest){
+        k=j;earliest=GST_BUFFER_PTS(x[j].b[prefix_cursor[j]]);
+      }
+      if(k==TRACKS)break;
+      if(bounded_feed(GST_APP_SRC(g[k].src),x[k].b[prefix_cursor[k]],prefix_deadline,NULL)!=FEED_OK)goto done;
+      prefix_cursor[k]++;
+    }
+    g_print("C545D_DEFERRED_COMPARE_PREFIX,rows=165,during_capture=0,publication=0\n");
     guint64 ref[TRACKS],run[TRACKS];
     for(guint k=0;k<TRACKS;k++){
       guint64 lo,hi;guint n;
