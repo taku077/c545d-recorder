@@ -11,6 +11,7 @@ on:
     paths:
       - 'tools/refresh_active_handoff.py'
       - 'tests/test_active_handoff.py'
+      - '.github/workflows/active-handoff-sanity.yml'
 
 permissions:
   contents: read
