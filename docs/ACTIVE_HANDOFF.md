@@ -3,9 +3,9 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `07050e55f0600ceb7fe9fb9e8843cd045bdc6e88`
-- **PR updated at (UTC):** `2026-12-01T15:02:17Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/07050e55f0600ceb7fe9fb9e8843cd045bdc6e88/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `f88b68733097354519b46c5bb0f51ef9ff13dc6e`
+- **PR updated at (UTC):** `2026-12-01T15:03:16Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/f88b68733097354519b46c5bb0f51ef9ff13dc6e/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
@@ -13,11 +13,15 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 | Workflow | Event | Outcome | Evidence |
 |---|---|---|---|
-| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46674318816](https://github.com/taku077/c545d-recorder/actions/runs/46674318816) (attempt 1) |
-| C545D Windows RTSP compressed hold (CI ONLY) | push | in_progress | [#46674311584](https://github.com/taku077/c545d-recorder/actions/runs/46674311584) (attempt 1) |
-| C545D sender latency residual correlation (CI ONLY) | push | in_progress | [#46674310696](https://github.com/taku077/c545d-recorder/actions/runs/46674310696) (attempt 1) |
+| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46674504750](https://github.com/taku077/c545d-recorder/actions/runs/46674504750) (attempt 1) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-12-02 JST — loaded clock full PASS and third paced120 PASS
+
+- [loaded clock run46673689224](https://github.com/taku077/c545d-recorder/actions/runs/46673689224) job142735562213 SUCCESS actual logs. Idle8/8, loaded12/12, maximum105400ns, per case maxima38500/55500/76500/105400ns; actual delays about1.305..2.614s. Left/right150/150 and audio250/250, EOS1. Packets766/2488/250, max bursts7/44/1, skipped0 all, maximum early lag108211400/112149300/106651100ns. Fair burst drain removes previous incomplete census in this trial; no actual RTSP or external clock certification.
+- [recording run46673505158](https://github.com/taku077/c545d-recorder/actions/runs/46673505158) 30 and120 accelerated PASS, paced120 job142734894687 SUCCESS private delta -4706304B handle delta -35 avg CPU0.0854 core; third repeat. 300/600 paced still running, no result assumed.
+- Code commit07050e55 actual loopback payloader projection experiment [sender latency run46674310696](https://github.com/taku077/c545d-recorder/actions/runs/46674310696) and existing [RTSP regression run46674311584](https://github.com/taku077/c545d-recorder/actions/runs/46674311584) started; both pending. This documentation-only update records confirmed results, no new source changes. Inspect those exact code-commit runs rather than expecting test runs at documentation HEAD. No source gate changed, no production or host action, release HOLD.
 
 ### UPDATE 2026-12-02 JST — actual RTSP payloader projection, no observation gate changes
 
@@ -69,13 +73,6 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 - [RTSP run46669778480](https://github.com/taku077/c545d-recorder/actions/runs/46669778480) Auto142721502566 SUCCESS L/R120/120 max142823/105100ns, audio199/200 max207967ns payload200, repair19 recovery31, all440 retired/six queues PASS; None142721501843 FAILURE L/R97/120 audio153/200, no outside, 317 source rejects all mask16 both clocks (87/87/143), same late-observation condition. Both saved mixed PTS negative selftest PASS. No proof intermittent failures solved.
 - New CI-only finite-segment candidate: set explicit exclusive stop for each video videorate input via replacement SEGMENT event, require zero-origin unit-rate original open-ended segment and exactly one replacement, retain seqnum, never drop frames or alter shared graph. Compare against saved unbounded baseline. Matrix 30 accelerated,120 accelerated,120 paced (serialized feed scheduled against monotonic timestamps, measured elapsed/lateness). Add resource summary per job from row225 onward (private delta/span, handle delta/span, CPU cores); diagnostic not release criterion. Existing strict counts/audio/split gates maintained. No production changes, build/runtime pending. Official https://gstreamer.freedesktop.org/documentation/videorate/index.html and upstream tag https://github.com/GStreamer/gstreamer/blob/1.28.8/subprojects/gst-plugins-base/gst/videorate/gstvideorate.c .
 - Next verify exact three jobs; check finite segment and video counts, paced resource behavior, no sample loss. No actual long-term evidence yet. Source lateness separate, no relaxation or further ungrounded diagnostic changes. Physical sync, first audio row, prior65min failure remain; frozen recorder2dc42121/GIO HOLD, no host action/release.
-
-### UPDATE 2026-12-01 JST — batch development: 30/120s independent matrix, raw video stage proof, CPU census, saved RTP reject
-
-- Resumed PR62 3c81a6d3, main ACTIVE_HANDOFF exact matched. Exact [run46668448506](https://github.com/taku077/c545d-recorder/actions/runs/46668448506) job142716727780 FAILURE only final strict reader count: 451 video frames, last30s, grid error1ns; audio1408 buffers/1441792 samples, nonquiet1420804, start0/end30037333332ns, max gap1ns, both tracks rejected0, EOS1. Audio meets existing duration/continuity predicates. Extra video frame at30s, source of it unproven. 15/15 parts individually decoded, worker record PASS, queue final0/0, row225/300/375/450/EOS private613322752/613498880/613498880/607932416/607870976, handles753 throughout. Constant images do not prove frame identity.
-- User approved larger batches and independent parallel jobs. New deterministic workflow matrix 30s/120s fail-fast false; 30s retains2s split/15 parts, 120s uses10s split/12 parts, unchanged output graph and production3600s config. Shared bounded fixture config, dynamic input/readback counts, strict exact video frame count and original audio/grid limits maintained. Added CPU time/wall alongside memory/handles at75-frame checkpoints; 3 raw scalar pad probes after each videorate and at output encoder sink, plus videorate in/out/duplicate/drop counters, distinguish extra frame upstream of encoding from readback. No retained buffers, no suppression of terminal frame, no production behavior change. 120s is accelerated not real time; cannot certify 24/7 or compare CPU across different runners directly. Build/runtime unverified.
-- Parallel RTSP CI-only negative regression of actual saved Auto row47 endpoint identities and offending packet PTS from job142692071065; remaining packets synthetic, must reject EDGE_PACKET_PTS. No admission relaxation, no claim complete original packet capture. Prior sender late >1s evidence still valid; no basis to weaken independent source bound without clock calibration. Official videorate https://gstreamer.freedesktop.org/documentation/videorate/index.html (EOS duplication behavior), splitmuxsrc and GstClock docs.
-- Next inspect exact matrix and RTSP run; quantify 120s resource trends independently of count rejection; locate extra frame, compare stage counters; decide narrow candidate only after evidence. Sender late observation and mixed PTS remain open; first audio evidence, prior65min FAIL57m31s, physical sync/continuous memory unresolved. Recorder frozen2dc42121/GIO HOLD, no host operation/release.
 
 Older UPDATE sections remain at the exact-commit source link above; do not treat their omission here as forgotten validation.
 
