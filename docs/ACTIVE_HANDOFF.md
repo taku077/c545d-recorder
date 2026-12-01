@@ -3,16 +3,16 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `f7e7bb5c0efbd5d62ae8fd982206e6ec70f9aadd`
-- **PR updated at (UTC):** `2026-12-01T05:40:26Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/f7e7bb5c0efbd5d62ae8fd982206e6ec70f9aadd/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `fe2e34bdfd1fd03da83d26f9c165524d3741b23d`
+- **PR updated at (UTC):** `2026-12-01T05:41:09Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/fe2e34bdfd1fd03da83d26f9c165524d3741b23d/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46584674646](https://github.com/taku077/c545d-recorder/actions/runs/46584674646) |
-| .github/workflows/c545d-native-sr-observe-ci.yml | failure | [#46584669709](https://github.com/taku077/c545d-recorder/actions/runs/46584669709) |
+| C545D active development handoff auto-refresh | in_progress | [#46584763350](https://github.com/taku077/c545d-recorder/actions/runs/46584763350) |
+| C545D native RTCP sender report observation (CI ONLY) | in_progress | [#46584760009](https://github.com/taku077/c545d-recorder/actions/runs/46584760009) |
 
 ## Current development findings from the active PR
 
