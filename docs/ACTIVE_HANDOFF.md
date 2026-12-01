@@ -3,9 +3,9 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `d24ee104132bb88c0e529cc4e36c6d70c536e7df`
-- **PR updated at (UTC):** `2026-12-01T08:14:51Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/d24ee104132bb88c0e529cc4e36c6d70c536e7df/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `918bd99cbbc0aadf189bfdce48cb9f60e186e0e1`
+- **PR updated at (UTC):** `2026-12-01T08:15:18Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/918bd99cbbc0aadf189bfdce48cb9f60e186e0e1/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
@@ -13,10 +13,15 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 | Workflow | Event | Outcome | Evidence |
 |---|---|---|---|
-| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46605191118](https://github.com/taku077/c545d-recorder/actions/runs/46605191118) (attempt 1) |
-| C545D sender latency residual correlation (CI ONLY) | push | in_progress | [#46605187535](https://github.com/taku077/c545d-recorder/actions/runs/46605187535) (attempt 1) |
+| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46605262398](https://github.com/taku077/c545d-recorder/actions/runs/46605262398) (attempt 1) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-12-01 JST — short live latch PASS; exact wire SR replay and paired conflict qualification
+
+- Resumed PR62 dd21ee91, main ACTIVE_HANDOFF matched. Exact 5a3d27e3 [#46604587326 job142494016770](https://github.com/taku077/c545d-recorder/actions/runs/46604587326/job/142494016770) SUCCESS: elapsed92.9466861s, L3/3 R1/1 latch repairs, rejected0, no domain stop, EOS1, close92.866666666s, MP4 decode PASS. Startup RT_GAP did not recur; previous rejection cause still unknown. Existing unintended hour #46602728000 remained in_progress at lookup; no new hour request.
+- Saved #46604149881 exact source wire replay, independent integer projection: right conflict marker SSRC2023250000 tick376168330 seq5211, low4005101395127038999 high4005101395127084666ns. SR tick375723451 NTP17201779488004153429 maps EXACT low; tick376168711 NTP17201779509252984435 maps EXACT high; delta45667ns. Both source wire event5 valid latency86666666ns. Earlier SR tick375427922 projects 4445ns below low (not exact). Same observed latency not proof generation-time state or choice of correct candidate. RFC3550 https://datatracker.ietf.org/doc/html/rfc3550 and GStreamer https://gstreamer.freedesktop.org/documentation/rtpmanager/rtpjitterbuffer.html . Precise individual conflict row not preserved in prior log top8.
+- [d24ee104](https://github.com/taku077/c545d-recorder/commit/d24ee104132bb88c0e529cc4e36c6d70c536e7df) changes only CI Python analyzer: exact SR projection with signed wrap and 10s range; exact joined marker precise interval, both conflict candidates separately classified entire inside/outside/overlap +/-500us, count exact matching source/receiver SR tuples with valid matching propagated event/latency, report missing/ambiguous, no mutation or certified bound. Three additional unittest methods: actual saved synthetic SR projection and wrap, interval edge, controlled +/-1389890ns and small45667ns transitions including missing/duplicate precise row. Not a real controlled live repair test; no threshold or admission change. Exact HEAD runs at lookup: 46605191118 C545D active development handoff auto-refresh completed success; 46605187535 C545D sender latency residual correlation (CI ONLY) in_progress . Next inspect actual targeted CI; evaluate both candidate residuals and source coverage, then qualify larger controlled live transition with decoded LR/AV before deliberate hour request. Startup rejection remains unqualified; no random repeat runs. No host action, recorder frozen2dc42121, GIO HOLD.
 
 ### UPDATE 2026-12-01 JST — paired precise UTC eliminates observed large diagnostic residuals; startup rejection instrumented
 
