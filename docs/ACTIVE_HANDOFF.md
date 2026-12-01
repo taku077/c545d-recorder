@@ -3,9 +3,9 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `3e4b26ce517bc8c383712af14cb66513e128a0b9`
-- **PR updated at (UTC):** `2026-12-01T11:52:18Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/3e4b26ce517bc8c383712af14cb66513e128a0b9/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `ed4356b9ec947fac4af846a9649bd417122bb464`
+- **PR updated at (UTC):** `2026-12-01T11:53:25Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/ed4356b9ec947fac4af846a9649bd417122bb464/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
@@ -13,10 +13,15 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 | Workflow | Event | Outcome | Evidence |
 |---|---|---|---|
-| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46640606809](https://github.com/taku077/c545d-recorder/actions/runs/46640606809) (attempt 1) |
-| C545D Windows RTSP compressed hold (CI ONLY) | push | in_progress | [#46640602520](https://github.com/taku077/c545d-recorder/actions/runs/46640602520) (attempt 1) |
+| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46640781796](https://github.com/taku077/c545d-recorder/actions/runs/46640781796) (attempt 1) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-12-01 JST — saved mixed recovery native regression added; source residuals verified
+
+- Resumed Tapo録画40 at PR62 9d40d020, main ACTIVE_HANDOFF matched live HEAD. Prior code b766f0b0 run46638920385 job142612640288 completed SUCCESS; previous run46638283073 job142610458306 failed at mixed recovery row88. Read actual failed log. [3e4b26ce](https://github.com/taku077/c545d-recorder/commit/3e4b26ce517bc8c383712af14cb66513e128a0b9) adds saved numerical replay to tests/c545d_rtsp_recovery_saved_ci.h: 5 exact SRs, 97 receiver markers, 75 held rows45..119, 23 previous repair candidate expected values, exact two-ref row88 and attributed proof, 31 later single-ref rows. Existing native shadow_plan_mode called; original metadata, PTS, memory identity and unchanged buffer identity checked. 8 expected cases (1 accept, 7 reject missing/duplicate proof, wrong sequence/range, proof overflow, missing successor, disabled recovery). Existing single recovery test retained; worker failure if any new case fails. Dummy buffers and saved proof record, NOT captured packet replay. No threshold or production change. Build/runtime not yet verified; workflow is push-only, connector PR-filtered run lookup empty and combined status empty, not evidence of CI absence or rate limits.
+- Independently recalculated saved source precise bracket + qualified latency for rows88..119 and exact unique SR projection: 32/32 within500us. Row88 residual -113855..-113155ns, row119 -113334..-112534ns. This is numerical recovery evidence, not a successful native rerun, not full offline oracle qualification. Prior mixed native path not live-exercised. Official https://gstreamer.freedesktop.org/documentation/rtpmanager/rtpjitterbuffer.html .
+- Next check exact code HEAD CI via accessible run metadata/log, then prioritize bounded rolling drain while capture continues; current full finite replay is not continuous publication. Keep strict500us, first audio absolute evidence missing, prior65min FAIL57m31s/startup RT_GAP unresolved; recorder frozen2dc42121/GIO HOLD. No new hour run, host/user action, merge or release authorization.
 
 ### UPDATE 2026-12-01 JST — early compressed clock decoded agreement PASS; mixed recovery coverage still open
 
