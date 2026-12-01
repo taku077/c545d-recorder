@@ -1,0 +1,64 @@
+name: C545D native raw SR rejection diagnostics fixture (CI ONLY)
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - 'tests/c545d_native_sr_reject_fixture_ci.c'
+      - 'tests/c545d_native_sr_latch_hour_reject_ci.c'
+      - '.github/workflows/c545d-native-sr-reject-fixture-ci.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  buffer:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Verify SDK compile and exercise native buffers
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'
+          if((git rev-parse HEAD) -cne $env:GITHUB_SHA){throw 'SOURCE_PIN'}
+          $sdk=Join-Path $env:RUNNER_TEMP 'gst-1.28.8'
+          $installer=Join-Path $env:RUNNER_TEMP 'sdk.exe'
+          Invoke-WebRequest 'https://gstreamer.freedesktop.org/data/pkg/windows/1.28.8/msvc/gstreamer-1.0-msvc-x86_64-1.28.8.exe' -OutFile $installer -TimeoutSec 180
+          if((Get-Item $installer).Length -lt 15000000){throw 'SDK_DOWNLOAD'}
+          $p=Start-Process $installer -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/TYPE=devel',"/DIR=$sdk") -PassThru -Wait
+          if($p.ExitCode -ne 0){throw 'SDK_INSTALL'}
+          $ref=Get-Content docs/CORE_GIO_SDK_1288_REFERENCE.json -Raw|ConvertFrom-Json
+          if(@($ref.dll_sha256.PSObject.Properties).Count -ne 6){throw 'SDK_REFERENCE_COUNT'}
+          foreach($entry in $ref.dll_sha256.PSObject.Properties){
+            if((Get-FileHash (Join-Path "$sdk/bin" $entry.Name)).Hash -cne $entry.Value){throw 'SDK_REFERENCE_HASH'}
+          }
+          $env:PATH="$sdk/bin;$env:PATH"
+          foreach($key in @('GST_TRACERS','GST_DEBUG','GST_PLUGIN_PATH','GST_PLUGIN_PATH_1_0','GST_PLUGIN_SYSTEM_PATH')){Remove-Item "Env:$key" -ErrorAction SilentlyContinue}
+          $env:GST_REGISTRY=Join-Path $env:RUNNER_TEMP 'native-au-buffer-registry.bin'
+          $env:GST_PLUGIN_SCANNER=Join-Path $sdk 'libexec/gstreamer-1.0/gst-plugin-scanner.exe'
+          $env:GST_PLUGIN_SYSTEM_PATH_1_0=Join-Path $sdk 'lib/gstreamer-1.0'
+          $exe=Join-Path $env:RUNNER_TEMP 'native-au-buffer.exe'
+          & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_sr_reject_fixture_ci.c "/Fe:$exe" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstvideo-1.0.lib gstrtp-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib gio-2.0.lib psapi.lib
+          if($LASTEXITCODE -ne 0){throw 'COMPILE'}
+          $stderr=Join-Path $env:RUNNER_TEMP 'sr-reject.stderr'
+          $rows=@(& $exe 2> $stderr)
+          $rc=$LASTEXITCODE
+          $diag=@(Get-Content -LiteralPath $stderr)
+          $rows
+          $diag
+          if($rc -ne 0){throw 'SR_REJECT_FIXTURE'}
+          foreach($shift in @(225890,1389890,-1389890)){
+            $accept=if($shift -eq 225890){1}else{0}
+            if(@($rows|Where-Object {$_ -ceq "C545D_SR_REJECT_FIXTURE_PASS,shift_ns=$shift,accepted=$accept,attempted=17,original_unchanged=1,sr_count=2,fixture_only=1"}).Count -ne 1){throw 'SR_FIXTURE_MARKER'}
+          }
+          if(@($diag|Where-Object {$_ -cmatch '^C545D_NATIVE_SR_LATCH_REJECT,track=0,reason=intra_bound,pts_ns=133333334,rows=5,refs=0,span_ns=1389890,intra_max_ns=1389890,adjacent_error_ns=[0-9]+,prior=1,first_version=1,last_version=2$'}).Count -ne 2){throw 'SR_REJECT_REASON'}
+          if(@($diag|Where-Object {$_ -cmatch '^C545D_NATIVE_PACKET_ATTR,track=0,pts_ns=133333334,rows=5,valid=5,markers=1,breaks=0,other_group=0,boundary=1,refs=2,matched=2,input_span_ns=1389890,attributed=1$'}).Count -ne 2){throw 'SR_REJECT_ATTRIBUTION'}
+          if(@($diag|Where-Object {$_ -cmatch '^C545D_NATIVE_SR_COMPARE,track=0,rank=[01],age_ns=[0-9]+,refs=2,min_abs_ns=0,max_abs_ns=1389890,min_signed_ns=-?[0-9]+,max_signed_ns=-?[0-9]+,exact=1$'}).Count -ne 4){throw 'SR_REJECT_PROJECTION'}
+          Write-Output 'C545D_SR_REJECT_DIAGNOSTICS_PASS,rejected=2,accepted=1,late_logging=1,bound_ns=500000,fixture_only=1'
+          foreach($entry in $ref.dll_sha256.PSObject.Properties){
+            if((Get-FileHash (Join-Path "$sdk/bin" $entry.Name)).Hash -cne $entry.Value){throw 'SDK_CHANGED'}
+          }
