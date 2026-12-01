@@ -3,9 +3,9 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `bdbf43a3765901af277cf6e19a9c430ad0c955c4`
-- **PR updated at (UTC):** `2026-12-01T18:49:26Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/bdbf43a3765901af277cf6e19a9c430ad0c955c4/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `39a716a8da54bc7ecaa61e7af369ebe8958f5f5f`
+- **PR updated at (UTC):** `2026-12-01T18:55:46Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/39a716a8da54bc7ecaa61e7af369ebe8958f5f5f/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
@@ -13,10 +13,14 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 | Workflow | Event | Outcome | Evidence |
 |---|---|---|---|
-| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46719222792](https://github.com/taku077/c545d-recorder/actions/runs/46719222792) (attempt 1) |
-| C545D private timed packet capture (CI ONLY) | push | in_progress | [#46719212740](https://github.com/taku077/c545d-recorder/actions/runs/46719212740) (attempt 1) |
+| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46720444221](https://github.com/taku077/c545d-recorder/actions/runs/46720444221) (attempt 1) |
+| C545D private timed packet capture (CI ONLY) | push | in_progress | [#46720436690](https://github.com/taku077/c545d-recorder/actions/runs/46720436690) (attempt 1) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-12-02 JST — bounded boundary candidate PASS; native same-RTP decode comparison added
+- PR62 bdbf43a3 exact ACTIVE_HANDOFF matched. [run46719212740 job142899694646](https://github.com/taku077/c545d-recorder/actions/runs/46719212740/job/142899694646) SUCCESS, eight atomic selftests, fault1, capture4125 rows696660B, hash fff4153fab9799649aec4ae8e459528fae6ea09b5a7745f024001f52816f7aee. All 1096 video-marker/audio units accounted, no incomplete/capacity/nonmonotonic, all mapped oracle joined inside500us. Same capture mapped 767/821 without extrapolation at5/10s, 884/959 with3s horizon at5/10s, 980 with10s wait/5s horizon. Last L285/299 R227/299 audio468/498, max190768/192708/338157ns. 159 extra recovered, max124515ns. Missing116 (L14,R72,audio30), no bridge in this capture; not same capture as earlier 926. Peak276982B/1815 packets, final0. No proof of production continuity.
+- New CI-only native decode of same captured RTP bytes: 3 tracks, nominal relative RTP tick control vs atomic candidate diagnostic PTS with explicit offline nominal fallback for unresolved groups (not live policy or qualification); same SDK, same input hashes, exact frame/PCM sample counts, visible I420 and PCM content SHA256, PTS propagation <=1000ns, EOS, bounded appsrc block/64 buffers. No jitterbuffer/RTCP replay at decoder, no MP4 or cross-track physical sync proof. Offline fallback may be nonmonotonic and fails rather than silently clamping. Compile/runtime pending. No production/host changes. Next inspect native results and unresolved reason census; decide if current development graph is safer than replacement. HOLD.
 
 ### UPDATE 2026-12-02 JST — same packet replay PASS; atomic marker groups and bounded boundary candidate
 - PR62 dfe320c2 ACTIVE_HANDOFF exact match. [run46696095238 job142816389021](https://github.com/taku077/c545d-recorder/actions/runs/46696095238/job/142816389021) SUCCESS, 4125 captured rows, 695859B, fault1, hash b1948dd20fc37e91fb50209a5b155d5ca9ad0e5bd892f19910870545eba65082. 3600 selected RTP packets, 1096 marker/audio units. Same-packet virtual replay nominal mapped998/1096 outside9 max1344800ns; direct 3/5/10s mapped665/844/889 outside0; bridge 3/5/10s mapped683/881/926 outside0 max258718ns; all scored mapped units joined, packet disposition/hash census complete. Peak wire bytes 95868/142636/276220 for 3/5/10s, capacity0, final0. 10s bridge still170 units unqualified; nominal accuracy not sufficient. Probe next-SR max L5306656900/R1815839000/audio5979630600ns. Not actual decoding/release or camera sync.
