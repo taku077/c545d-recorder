@@ -64,7 +64,52 @@ def assess(source,output):
         else:print(f"C545D_EPOCH_AUDIO_OUTLIER,row={i},low_ns={low},high_ns={high},status={status}")
     return c
 
+# Failure-path evidence only: no inferred epoch, no corrected timestamps.
+# Compare observed audio reference transitions with exact sender identities.
+def raw_cadence(source,output):
+    precise=unique([(*r[:4],r[4:]) for r in rows(source,"C545D_AUDIO_SOURCE_PRECISE_ROW",KEY+("low_ns","high_ns","bracket_ns"))])
+    hashes=unique([(*r[:3],(r[3],r[4])) for r in hashed(source,"C545D_AUDIO_SOURCE_PAYLOAD",("ssrc","tick","seq","bytes"))])
+    joins=unique([(i,(s,t,q,p,h)) for i,s,t,q,p,h in hashed(output,"C545D_EPOCH_AUDIO_JOIN",("row","ssrc","tick","seq","decoded_pts_ns"))])
+    raw=unique([(i,(p,d,n,lo,hi)) for k,i,p,d,n,lo,hi in rows(output,"C545D_FULL_EPOCH_INPUT",("track","row","pts_ns","duration_ns","refs","lo_ns","hi_ns")) if k==2])
+    lat=unique([(*r[:4],r[4:]) for r in rows(source,"C545D_AUDIO_SOURCE_LATENCY_JOIN",KEY+("events","valid","latency_ns"))])
+    events=unique([(k,i,(v,n)) for k,i,v,n in rows(source,"C545D_AUDIO_SOURCE_LATENCY_EVENT",("track","index","valid","ns"))])
+    settings=list(rows(source,"C545D_AUDIO_SOURCE_CLOCK_SETTINGS",("track","valid","managers","bin_send","bin_ntp","session_send","session_ntp")))
+    mode=settings[0][5] if len(settings)==1 and settings[0][:3]==(2,1,1) and settings[0][3]==settings[0][5] and settings[0][4]==settings[0][6]==0 and settings[0][5] in (0,1) else None
+    def evidence(i):
+        j=joins.get((i,)); r=raw.get((i,))
+        if j is None or r is None or mode is None:return None
+        s,t,q,p,h=j; pts,d,n,lo,hi=r; key=(2,s,t,q)
+        if p!=pts or hashes.get((s,t,q))!=(320,h) or key not in precise or key not in lat:return None
+        a,b,w=precise[key]; e,v,delay=lat[key]
+        if not (0<a<=b<2**63 and b-a==w and 0<=w<=1000000):return None
+        if mode and not (v==1 and 0<=delay<=10**9 and events.get((2,e))==(1,delay)):return None
+        corr=delay if mode else 0
+        return s,t,q,a+corr,b+corr
+    anomalies=paired=0
+    for i in range(1,200):
+        r=raw.get((i,)); old=raw.get((i-1,))
+        if r is None or old is None:continue
+        p,d,n,lo,hi=r; pp,pd,pn,pl,ph=old
+        if n!=1 or pn!=1 or not (0<lo==hi<2**63 and 0<pl==ph<2**63):continue
+        error=lo-pl-pd
+        if abs(error)<=500000:continue
+        anomalies+=1
+        a=evidence(i-1); b=evidence(i)
+        valid=a is not None and b is not None and a[0]==b[0] and (b[1]-a[1])%2**32==320 and (b[2]-a[2])%65536==1
+        if valid:
+            paired+=1
+            delta_lo=b[3]-a[4];delta_hi=b[4]-a[3]
+            residual_lo=lo-pl-delta_hi;residual_hi=lo-pl-delta_lo
+            print(f"C545D_AUDIO_RAW_CADENCE_PAIR,row={i},ssrc={b[0]},tick={b[1]},seq={b[2]},sender_delta_low_ns={delta_lo},sender_delta_high_ns={delta_hi},residual_low_ns={residual_lo},residual_high_ns={residual_hi},publication=0")
+        print(f"C545D_AUDIO_RAW_CADENCE,row={i},pts_delta_ns={p-pp},reference_delta_ns={lo-pl},expected_ns={pd},error_ns={error},paired={int(valid)},publication=0")
+    print(f"C545D_AUDIO_RAW_CADENCE_CENSUS,raw={len(raw)},joins={len(joins)},anomalies={anomalies},paired={paired},publication=0")
+
 if __name__=="__main__":
+    if len(sys.argv)==4 and sys.argv[1]=="--raw-cadence":
+        with open(sys.argv[2],encoding="utf-8-sig") as f:source=f.readlines()
+        with open(sys.argv[3],encoding="utf-8-sig") as f:output=f.readlines()
+        raw_cadence(source,output)
+        raise SystemExit(0)
     with open(sys.argv[1],encoding="utf-8-sig") as f:source=f.readlines()
     with open(sys.argv[2],encoding="utf-8-sig") as f:output=f.readlines()
     c=assess(source,output)

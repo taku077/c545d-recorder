@@ -209,7 +209,9 @@ jobs:
                 & python tests/c545d_rtsp_hold_fault_verify_ci.py $source $err $out
                 Write-Output "C545D_FAILED_EPOCH_PRIOR_ORACLE_EXIT=$LASTEXITCODE"
               }
-              Get-Content $source|Where-Object {$_ -match '^C545D_SOURCE_(PRECISE_ROW|CLOCK_ROW|CLOCK_LATENCY_JOIN),'}
+              & python tests/c545d_rtsp_epoch_audio_oracle_ci.py --raw-cadence $source $out
+              Write-Output "C545D_FAILED_AUDIO_CADENCE_DIAGNOSTIC_EXIT=$LASTEXITCODE"
+              Get-Content $source|Where-Object {$_ -match '^C545D_(SOURCE_(PRECISE_ROW|CLOCK_ROW|CLOCK_LATENCY_JOIN)|AUDIO_SOURCE_(PRECISE_ROW|CLOCK_ROW|LATENCY_JOIN|LATENCY_EVENT|CLOCK_SETTINGS)),'}
               throw 'FAULT_WORKER_FAIL'
             }
             if(@(Get-Content $out|Where-Object {$_ -cmatch '^C545D_HOLD_FAULT_PRIVATE_RESUME,large=[0-9]+,held_rows=275,private_suffix_pushed=275,decoder_restarts=0,eos=1,publication=0$'}).Count -ne 1){throw 'FAULT_PRIVATE_RESUME_MARKER'}
