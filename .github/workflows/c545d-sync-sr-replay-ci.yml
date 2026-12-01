@@ -1,0 +1,22 @@
+name: C545D saved RTCP timing comparison (CI ONLY)
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-sync-sr-replay-ci.yml'
+      - 'tests/c545d_sync_sr_replay_saved_ci.js'
+      - 'tests/c545d_sync_sr_replay_saved_ci.json'
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        run: |
+          $rows=@(& node tests/c545d_sync_sr_replay_saved_ci.js)
+          $rc=$LASTEXITCODE
+          $rows|Write-Output
+          if($rc -ne 0 -or @($rows|Where-Object {$_ -ceq 'C545D_SR_SAVED_REPLAY_PASS,actual_ci_numeric=1,packet_replay=0,streaming=0,publication=0'}).Count -ne 1){throw 'SAVED_REPLAY'}

@@ -428,7 +428,10 @@ try {
     $readout=Join-Path $stage 'shared-full-content.stdout'
     & $reader $f.FullName | Set-Content -LiteralPath $readout -Encoding UTF8
     if($LASTEXITCODE -ne 0){throw 'SYNC_DECODE_COVERAGE'}
-    & python tests/c545d_shared_sync_content_ci.py stock $svrOut $readout
+    # Read a closed snapshot, never a live Windows redirected file handle.
+    $sourceSnapshot=Join-Path $stage 'shared-source-snapshot.stdout'
+    [IO.File]::WriteAllText($sourceSnapshot,$srvStream)
+    & python tests/c545d_shared_sync_content_ci.py stock $sourceSnapshot $readout
     if($LASTEXITCODE -ne 0){throw 'SYNC_DECODE_COVERAGE'}
   }elseif($CiSyncMarkers){
     $phase='MP4_SYNC_VERIFY'
@@ -525,8 +528,8 @@ try {
   elseif($_.Exception -is [Management.Automation.RuntimeException]){$errorKind=2}
   elseif($_.Exception -is [ArgumentException]){$errorKind=3}
   elseif($_.Exception -is [InvalidOperationException]){$errorKind=4}
-  Write-Output "C545D_DEMAND_RECORDER_FAILURE_DETAIL,line=$errorLine,kind=$errorKind"
-  Write-Output "C545D_RECORDER_LIVE_RTSP_FAIL,phase=$phase,reason=$reason,real_camera=0,host_modified=0"
+  Write-Host "C545D_DEMAND_RECORDER_FAILURE_DETAIL,line=$errorLine,kind=$errorKind"
+  Write-Host "C545D_RECORDER_LIVE_RTSP_FAIL,phase=$phase,reason=$reason,real_camera=0,host_modified=0"
   throw 'SANITIZED_CI_LOOPBACK_RECORD_TEST_FAILED'
  } finally {
   if($recordChild){$recordChild.Dispose()}
