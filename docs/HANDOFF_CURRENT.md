@@ -2,6 +2,12 @@
 
 <!-- CURRENT_HANDOFF_START: update this block, not only append to the archive -->
 
+### UPDATE 2026-12-02 JST — loaded clock full PASS and third paced120 PASS
+
+- [loaded clock run46673689224](https://github.com/taku077/c545d-recorder/actions/runs/46673689224) job142735562213 SUCCESS actual logs. Idle8/8, loaded12/12, maximum105400ns, per case maxima38500/55500/76500/105400ns; actual delays about1.305..2.614s. Left/right150/150 and audio250/250, EOS1. Packets766/2488/250, max bursts7/44/1, skipped0 all, maximum early lag108211400/112149300/106651100ns. Fair burst drain removes previous incomplete census in this trial; no actual RTSP or external clock certification.
+- [recording run46673505158](https://github.com/taku077/c545d-recorder/actions/runs/46673505158) 30 and120 accelerated PASS, paced120 job142734894687 SUCCESS private delta -4706304B handle delta -35 avg CPU0.0854 core; third repeat. 300/600 paced still running, no result assumed.
+- Code commit07050e55 actual loopback payloader projection experiment [sender latency run46674310696](https://github.com/taku077/c545d-recorder/actions/runs/46674310696) and existing [RTSP regression run46674311584](https://github.com/taku077/c545d-recorder/actions/runs/46674311584) started; both pending. This documentation-only update records confirmed results, no new source changes. Inspect those exact code-commit runs rather than expecting test runs at documentation HEAD. No source gate changed, no production or host action, release HOLD.
+
 ### UPDATE 2026-12-02 JST — actual RTSP payloader projection, no observation gate changes
 
 - Resumed PR62 fecc4ef4, main ACTIVE_HANDOFF exact matched. [recording run46673505158](https://github.com/taku077/c545d-recorder/actions/runs/46673505158) 30/120 accelerated successful at inspection; 120/300/600 paced not yet complete. [loaded clock run46673689224](https://github.com/taku077/c545d-recorder/actions/runs/46673689224) still in progress at inspection; verify exact jobs. Prior300s PASS unchanged.
