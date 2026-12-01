@@ -205,6 +205,7 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault,Inp
   const gchar *names[]={"l","r","u"};
   GError *err=NULL;GstElement *p=gst_parse_launch(desc,&err),*sink[TRACKS]={0};
   Graph g[TRACKS]={0};GstBus *bus=NULL;
+  Input startup_view[TRACKS]={0};
   guint64 total=0,held=0;guint rows=0,held_rows=0,derived_audio=0,derived_video=0;
   gint64 first_hold=0,last_hold=0,start=g_get_monotonic_time();
   gboolean ok=FALSE;
@@ -352,12 +353,24 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault,Inp
       }
     }
     if(fault&&!startup->ready&&x[0].n>prefix(0)&&x[1].n>prefix(1)&&x[2].n>prefix(2)){
-      if(!compressed_start_plan(x,attr,raw_video,startup)){
+      /* Use a private prefix view. Keep every original compressed buffer
+       * for the baseline and independent RTP identity evidence. The first
+       * held row still follows the existing strict suffix admission rule. */
+      for(guint k=0;k<TRACKS;k++){
+        startup_view[k].caps=gst_caps_ref(x[k].caps);
+        for(guint i=0;i<=prefix(k);i++)
+          startup_view[k].b[startup_view[k].n++]=gst_buffer_ref(x[k].b[i]);
+      }
+      for(guint k=0;k<2;k++)
+        if(!shadow_small_range(x,startup_view,&attr[k],&sr[k],raw_video[k],k,0,prefix(k),TRUE)){
+          g_printerr("START_SMALL_EVIDENCE_REJECT track=%u\n",k);goto done;
+        }
+      if(!compressed_start_plan(startup_view,attr,raw_video,startup)){
         g_printerr("COMPRESSED_START_PLAN_REJECT rows=%u/%u/%u\n",x[0].n,x[1].n,x[2].n);goto done;
       }
       g_print("C545D_COMPRESSED_START_READY,rows=%u,planned=168,total_charge=%" G_GUINT64_FORMAT ",elapsed_us=%" G_GINT64_FORMAT ",ref_ns=%" G_GUINT64_FORMAT ",run_ns=%" G_GUINT64_FORMAT ",publication=0\n",
         rows,total,g_get_monotonic_time()-start,startup->clock.ref_anchor,startup->clock.run_anchor);
-      early->start_input=x;early->start_plan=startup;
+      early->start_input=startup_view;early->start_plan=startup;
       early->starter=g_thread_new("ci-early-start",early_start_worker,early);
     }
     if(fault&&startup->ready&&!early_observe(early,rows))goto done;
@@ -378,6 +391,10 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault,Inp
   if(fault&&!shadow_left_small(x,shadow,&attr[0],&sr[0],raw_video[0])){g_printerr("LEFT_SMALL_UNQUALIFIED\n");goto done;}
   Input *feed=fault?shadow:x;
   if(fault){
+    for(guint k=0;k<TRACKS;k++)for(guint i=0;i<prefix(k);i++)
+      if(shadow[k].b[i]!=startup_view[k].b[i]){
+        gst_buffer_unref(shadow[k].b[i]);shadow[k].b[i]=gst_buffer_ref(startup_view[k].b[i]);
+      }
     /* The early graph has independently drained its startup while RTSP
      * was live. Start the comparison graphs only after capture and
      * shadow qualification; still compare all decoded rows and retain
@@ -391,7 +408,7 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault,Inp
         k=j;earliest=GST_BUFFER_PTS(x[j].b[prefix_cursor[j]]);
       }
       if(k==TRACKS)break;
-      if(bounded_feed(GST_APP_SRC(g[k].src),x[k].b[prefix_cursor[k]],prefix_deadline,NULL)!=FEED_OK)goto done;
+      if(bounded_feed(GST_APP_SRC(g[k].src),shadow[k].b[prefix_cursor[k]],prefix_deadline,NULL)!=FEED_OK)goto done;
       prefix_cursor[k]++;
     }
     g_print("C545D_DEFERRED_COMPARE_PREFIX,rows=165,during_capture=0,publication=0\n");
@@ -525,6 +542,7 @@ done:
     max_poll_gap,after_start_gap,rows);
   if(p)gst_element_set_state(p,GST_STATE_NULL);
   early_join(early);
+  for(guint k=0;k<TRACKS;k++)input_clear(&startup_view[k]);
   if(audio_pad){if(audio_token)gst_pad_remove_probe(audio_pad,audio_token);gst_object_unref(audio_pad);}
   g_mutex_clear(&audio->lock);g_free(audio);
   for(guint k=0;k<2;k++){
