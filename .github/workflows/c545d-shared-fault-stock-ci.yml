@@ -45,6 +45,8 @@ jobs:
           $gio=Join-Path $sdk 'bin/gio-2.0-0.dll'
           $glib=Join-Path $sdk 'bin/glib-2.0-0.dll'
           $manifest=(Resolve-Path docs/CORE_GIO_SDK_1288_REFERENCE.json).Path
+          python tests/c545d_shared_sync_content_ci.py --selftest
+          if($LASTEXITCODE -ne 0){throw 'SHARED_WRAP_SELFTEST'}
           $rows=@(& tests/Assert-C545DStockSyncControlCI.ps1 -SdkRoot $sdk -CandidateDll $gio -CandidateGlib $glib -ExpectedGioSha256 $reference.dll_sha256.'gio-2.0-0.dll' -ExpectedGlibSha256 $reference.dll_sha256.'glib-2.0-0.dll' -ReferenceManifest $manifest -SharedFaultFixture)
           $rows|Write-Output
           if(@($rows|Where-Object {$_ -clike 'C545D_SHARED_SYNC_CONTENT,arm=stock,*'}).Count -ne 1 -or @($rows|Where-Object {$_.StartsWith('C545D_STOCK_SYNC_CAPTURE_COMPLETE,')}).Count -ne 1){throw 'SHARED_STOCK_CAPTURE'}

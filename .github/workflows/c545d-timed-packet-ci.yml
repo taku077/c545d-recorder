@@ -1,0 +1,79 @@
+name: C545D private timed packet capture (CI ONLY)
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-timed-packet-ci.yml'
+      - 'tests/c545d_timed_packet_ci.c'
+      - 'tests/c545d_timed_packet_audit_ci.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  stock-sync-control:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Capture actual ingress RTP and RTCP bytes with monotonic times
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'
+          $sdk=Join-Path $env:RUNNER_TEMP 'gst-1.28.8'
+          $installer=Join-Path $env:RUNNER_TEMP 'sdk.exe'
+          Invoke-WebRequest 'https://gstreamer.freedesktop.org/data/pkg/windows/1.28.8/msvc/gstreamer-1.0-msvc-x86_64-1.28.8.exe' -OutFile $installer -TimeoutSec 180
+          if((Get-Item $installer).Length -lt 15000000){throw 'SDK download truncated'}
+          $p=Start-Process $installer -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/TYPE=devel',"/DIR=$sdk") -PassThru -Wait
+          if($p.ExitCode -ne 0){throw 'SDK install failed'}
+          $refHash=(Get-FileHash "$sdk/bin/gio-2.0-0.dll" -Algorithm SHA256).Hash
+          $reference=Get-Content docs/CORE_GIO_SDK_1288_REFERENCE.json -Raw|ConvertFrom-Json
+          if($refHash -ne 'A875107C180FB248236D1E96E14F362F117124DF2FEE1237FA2142B7B363941B'){throw 'SDK GIO provenance mismatch'}
+          foreach($entry in $reference.dll_sha256.PSObject.Properties){
+            if((Get-FileHash (Join-Path "$sdk/bin" $entry.Name) -Algorithm SHA256).Hash -ne $entry.Value){throw 'SDK dependency provenance mismatch'}
+          }
+          $env:LIB="$sdk/lib;$env:LIB"; $env:INCLUDE="$sdk/include;$env:INCLUDE"
+          $env:PKG_CONFIG_PATH="$sdk/lib/pkgconfig;$env:PKG_CONFIG_PATH"
+          $env:CMAKE_PREFIX_PATH="$sdk;$env:CMAKE_PREFIX_PATH"
+          $env:PATH="$sdk/bin;$env:PATH"
+          foreach($key in @('GST_TRACERS','GST_DEBUG','GST_PLUGIN_PATH','GST_PLUGIN_PATH_1_0','GST_PLUGIN_SYSTEM_PATH')){Remove-Item "Env:$key" -ErrorAction SilentlyContinue}
+          $env:GST_REGISTRY=Join-Path $env:RUNNER_TEMP ('identity-registry-'+[guid]::NewGuid().ToString('N')+'.bin')
+          $env:GST_PLUGIN_SCANNER=Join-Path $sdk 'libexec/gstreamer-1.0/gst-plugin-scanner.exe'
+          $env:GST_PLUGIN_SYSTEM_PATH_1_0=Join-Path $sdk 'lib/gstreamer-1.0'
+          $root=Join-Path $env:RUNNER_TEMP ('packet-'+[guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $root|Out-Null
+          $server=$null;$worker=$null
+          try{
+            $exe=Join-Path $root 'capture.exe'
+            $srv=Join-Path $root 'server.exe'
+            & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_timed_packet_ci.c "/Fe:$exe" /link "/LIBPATH:$sdk/lib" gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+            if($LASTEXITCODE -ne 0){throw 'CAPTURE_COMPILE'}
+            & cl.exe /nologo /W4 /MD /O2 /TC /DC545D_CI_RTSP_STEADY /DC545D_CI_RTSP_SYNC /DC545D_CI_AUDIO_EPOCH_OBSERVE /DC545D_CI_NATURAL_LATE_CLOCK /DC545D_CI_NATURAL_LATE_ADMIT "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_source_clock_latency_server_ci.c "/Fe:$srv" /link "/LIBPATH:$sdk/lib" gstrtspserver-1.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+            if($LASTEXITCODE -ne 0){throw 'SERVER_COMPILE'}
+            $env:C545D_CI_SR_FAULT='right-second-plus-1389890ns'
+            $env:C545D_CI_SR_RECOVERY='window-60-90'
+            $log=Join-Path $root 'server.stdout'
+            $server=Start-Process -FilePath $srv -ArgumentList 'server' -PassThru -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+            $end=[DateTime]::UtcNow.AddSeconds(30)
+            while(!(Test-Path $log) -or !(Select-String -Path $log -SimpleMatch 'C545D_FINITE_RTSP_SERVER,ready=1,loopback_only=1,port=554,streams=2' -Quiet)){
+              if($server.HasExited -or [DateTime]::UtcNow -ge $end){throw 'SERVER_READY'}
+              Start-Sleep -Milliseconds 100
+            }
+            $packet=Join-Path $root 'capture.bin'
+            $out=Join-Path $root 'capture.stdout'
+            $worker=Start-Process -FilePath $exe -ArgumentList ('"'+$packet+'"') -PassThru -RedirectStandardOutput $out -RedirectStandardError "$out.err"
+            if(!$worker.WaitForExit(60000)){throw 'CAPTURE_TIMEOUT'}
+            Get-Content $out|Where-Object {$_ -match '^C545D_PACKET_CAPTURE,'}
+            if($worker.ExitCode -ne 0){throw 'CAPTURE_FAILURE'}
+            python tests/c545d_timed_packet_audit_ci.py $packet
+            if($LASTEXITCODE -ne 0){throw 'PACKET_AUDIT'}
+            if(!$server.HasExited){$server.Kill();$server.WaitForExit(5000)|Out-Null}
+            $fault=@(Get-Content $log|Where-Object {$_ -match '^C545D_SR_FAULT,track=1,'})
+            Write-Output "C545D_PACKET_FAULT_COVERAGE,count=$($fault.Count),publication=0"
+            if($fault.Count -ne 1){throw 'FAULT_COVERAGE'}
+          }finally{
+            foreach($p in @($worker,$server)){if($p -and !$p.HasExited){$p.Kill();$p.WaitForExit(5000)|Out-Null}}
+            Remove-Item -LiteralPath $root -Recurse -Force
+          }
