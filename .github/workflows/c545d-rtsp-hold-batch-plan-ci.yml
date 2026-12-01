@@ -1,0 +1,20 @@
+name: C545D RTSP held video batch plan replay (CI ONLY)
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - 'tests/c545d_rtsp_hold_batch_plan_ci.py'
+      - 'tests/fixtures/c545d_rtsp_hold_boundary_46618289794.json'
+      - '.github/workflows/c545d-rtsp-hold-batch-plan-ci.yml'
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Replay exact held video batch and reject incomplete evidence
+        run: python3 tests/c545d_rtsp_hold_batch_plan_ci.py
