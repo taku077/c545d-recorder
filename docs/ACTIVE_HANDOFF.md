@@ -3,9 +3,9 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `ab5f14fb0ad882c474a81974d48b6da06289cc9d`
-- **PR updated at (UTC):** `2026-12-01T08:07:44Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/ab5f14fb0ad882c474a81974d48b6da06289cc9d/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `1dffe66c4a1dfb294d341776c63d8b540c523e7d`
+- **PR updated at (UTC):** `2026-12-01T08:08:33Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/1dffe66c4a1dfb294d341776c63d8b540c523e7d/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
@@ -13,10 +13,16 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 | Workflow | Event | Outcome | Evidence |
 |---|---|---|---|
-| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46604157777](https://github.com/taku077/c545d-recorder/actions/runs/46604157777) (attempt 1) |
-| C545D sender latency residual correlation (CI ONLY) | push | in_progress | [#46604149881](https://github.com/taku077/c545d-recorder/actions/runs/46604149881) (attempt 1) |
+| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46604270407](https://github.com/taku077/c545d-recorder/actions/runs/46604270407) (attempt 1) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-12-01 JST — source clock outliers localized; paired precise UTC diagnostic and hour trigger isolation
+
+- Exact 13f7ddd9 [#46602728031 job142487749367](https://github.com/taku077/c545d-recorder/actions/runs/46602728031/job/142487749367) SUCCESS, observation-only safe stop after 11.596s, independent MP4 decode PASS. Joined L133/R132, intervals entirely outside +/-500us L6/R4; max adjusted L5912655/R8702333ns, median intervals L142300..142500/R150644..150744ns. At max outlier receiver step L0/R1ns, sender step L-1013600..-1012800/R-6962699..-6962499ns, propagated latency step0 both. No receiver step >500us among 132/131 pairs. This localizes those residual changes to sender observation, not proof of actual sender clock or SR generation error. Wire SR exact join L2/2 R3/3, no missing; latest latency snapshot valid, generation_proof=0. No tolerance change.
+- Other same-HEAD runs: #46602727971 media-clock, #46602728053 SR observation, #46602728122 series, #46602727956 operator stop all SUCCESS (status only). [#46602728107 job142487749214](https://github.com/taku077/c545d-recorder/actions/runs/46602728107/job/142487749214) full decoded content PASS, elapsed92.9666s, no domain stop, EOS1. [#46602728089 job142487749508](https://github.com/taku077/c545d-recorder/actions/runs/46602728089/job/142487749508) FAILURE at 0.2005s before activation, stage3 right track, reason7 = RT_GAP per c545d_reference_retime_model_ci.h, startup proof L1/R0, trace_bad0/overflow0. Exact failing proof predicate unknown; investigate separately, do not dismiss because other run passed. Unintended 65min #46602728000 still in_progress at last check; no new hour run or cancellation claimed.
+- [ab5f14fb](https://github.com/taku077/c545d-recorder/commit/ab5f14fb0ad882c474a81974d48b6da06289cc9d) adds paired GetSystemTimePreciseAsFileTime observation of same sender media time, independent monotonic bracket, exact NTP era arithmetic, Python comparison of old/precise per-marker residual and top8, unit test for bracket/pair. CI-only, no clock mutation or certified error bound. Microsoft https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-getsystemtimepreciseasfiletime ; GLib wallclock https://docs.gtk.org/glib/func.get_real_time.html . Also changed long workflow push trigger to deliberate docs/ci-requests/SR_LATCH_HOUR_REQUEST.md only (workflow_dispatch retained, branch-only workflow dispatch availability not verified). New commit exact run listing initially shows ONLY targeted [#46604149881 job142492533888](https://github.com/taku077/c545d-recorder/actions/runs/46604149881/job/142492533888), in progress; no new hour trigger observed. No build or paired comparison PASS claimed yet.
+- Next inspect targeted precise UTC CI once, compare paired residual counts and clock delta, examine right startup RT_GAP rejection predicate, inspect already running hour CI once; qualify controlled larger transition before new hour request. Keep 500us gate, recorder frozen2dc42121/GIO HOLD, no user work or production change. PR62 remains active.
 
 ### UPDATE 2026-12-01 JST — recorder resumed, saved receiver step analysis and bounded SR/outlier diagnostics
 
