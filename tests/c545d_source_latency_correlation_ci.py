@@ -140,6 +140,90 @@ def report_sr(source,receiver):
         print(f"C545D_SR_WIRE_JOIN,track={track},sender={sum(r[0]==track for r in sent)},receiver_unique={len(keys)},joined={len(matches)},valid_latency_snapshot={valid},missing={len(keys-matches)},generation_proof=0")
     return table
 
+def project_sr(ntp,tick,sr_tick):
+    # Match native sr_project: truncate magnitude before applying sign.
+    if not (0<ntp<2**64 and 0<=tick<2**32 and 0<=sr_tick<2**32):
+        return None
+    delta=(tick-sr_tick)&0xffffffff
+    if delta>=2**31:
+        delta-=2**32
+    if abs(delta)>900000:
+        return None
+    ns=ntp*10**9//2**32
+    step=abs(delta)*10**9//90000
+    projected=ns-step if delta<0 else ns+step
+    return projected if 0<projected<2**63 else None
+
+def interval_status(lo,hi,bound=500000):
+    # Entire interval inside, entire interval outside, or undecidable.
+    if lo>hi:
+        raise ValueError("interval order")
+    if -bound<=lo and hi<=bound:
+        return 1
+    if lo>bound or hi< -bound:
+        return -1
+    return 0
+
+def conflict_evidence(source,receiver,detail,wire):
+    precise=unique([(*r[:4],r[4:]) for r in rows(source,"C545D_SOURCE_PRECISE_ROW",
+        KEY+("low_ns","high_ns","bracket_ns"))])
+    received={r[:4] for r in rows(receiver,"C545D_RECEIVER_SR",
+        ("track","ssrc","tick","ntp","session")) if r[4]==0}
+    events={(k,i):(valid,ns) for k,i,valid,ns in rows(source,"C545D_SOURCE_LATENCY_EVENT",
+        ("track","index","valid","ns"))}
+    conflicts=list(rows(receiver,"C545D_RECEIVER_CLOCK_CONFLICT",
+        KEY+("low_ref_ns","high_ref_ns")))
+    seen=set()
+    for *key,low,high in conflicts:
+        key=tuple(key)
+        if key in seen:
+            raise ValueError("duplicate conflict")
+        seen.add(key)
+        track,ssrc,tick,seq=key
+        if not 0<low<high<2**63:
+            raise ValueError("conflict references")
+        if key not in detail or key not in precise:
+            yield (key,None)
+            continue
+        entry,event,width,ref,_,_=detail[key]
+        p,q,b=precise[key]
+        if not (0<p<=q<2**63 and q-p==b and 0<=b<=1000000):
+            raise ValueError("conflict precise bracket")
+        if ref not in (low,high):
+            yield (key,None)
+            continue
+        correction=entry[3]
+        candidates=[]
+        for candidate in (low,high):
+            matched=[]
+            for sr,snapshot in wire.items():
+                if sr[:2]!=(track,ssrc) or sr not in received:
+                    continue
+                if project_sr(sr[3],tick,sr[2])!=candidate:
+                    continue
+                idx,valid,latency=snapshot
+                # Same observed latency and valid event identity required.
+                # Wire snapshot cannot establish private generation state.
+                if valid==1 and 0<=latency<=10**9 and events.get((track,idx))==(1,latency) and latency==correction:
+                    matched.append(sr)
+            lo,hi=candidate-q-correction,candidate-p-correction
+            candidates.append((lo,hi,interval_status(lo,hi),len(matched)))
+        yield (key,(high-low,b,*candidates))
+
+def report_conflicts(source,receiver,detail,wire):
+    results=list(conflict_evidence(source,receiver,detail,wire))
+    qualified=0
+    for key,result in results:
+        track,ssrc,tick,seq=key
+        prefix=f"C545D_PRECISE_CONFLICT,track={track},ssrc={ssrc},tick={tick},seq={seq}"
+        if result is None:
+            print(prefix+",joined=0,certified_bound=0,generation_proof=0,mutation=0")
+            continue
+        span,b,low,high=result
+        qualified+=1
+        print(prefix+f",joined=1,span_ns={span},bracket_ns={b},low_residual_min_ns={low[0]},low_residual_max_ns={low[1]},low_status={low[2]},low_sr_matches={low[3]},high_residual_min_ns={high[0]},high_residual_max_ns={high[1]},high_status={high[2]},high_sr_matches={high[3]},certified_bound=0,generation_proof=0,mutation=0")
+    print(f"C545D_PRECISE_CONFLICT_CENSUS,conflicts={len(results)},joined={qualified},missing={len(results)-qualified},mutation=0")
+
 class Test(unittest.TestCase):
     def setUp(self):
         self.s=[];self.r=[]
@@ -185,6 +269,38 @@ class Test(unittest.TestCase):
         self.assertIn("clock_delta_low_ns=-200,clock_delta_high_ns=200",out.getvalue())
         with self.assertRaises(ValueError):
             report_precise([src[0].replace("bracket_ns=100","bracket_ns=99")],detail)
+    def test_sr_projection_saved_synthetic_wire(self):
+        # Exact two SR tuples from hosted loopback CI 46604149881.
+        self.assertEqual(project_sr(17201779488004153429,376168330,375723451),4005101395127038999)
+        self.assertEqual(project_sr(17201779509252984435,376168330,376168711),4005101395127084666)
+        self.assertEqual(project_sr(2**32,0,0xffffffff),1000011111)
+        self.assertEqual(project_sr(2**32,0xffffffff,0),999988889)
+        self.assertIsNone(project_sr(2**32,900001,0))
+    def test_interval_classification(self):
+        self.assertEqual(interval_status(-500000,500000),1)
+        self.assertEqual(interval_status(500001,500002),-1)
+        self.assertEqual(interval_status(-500002,-500001),-1)
+        self.assertEqual(interval_status(499999,500001),0)
+        self.assertEqual(interval_status(-500001,-499999),0)
+        with self.assertRaises(ValueError):
+            interval_status(1,0)
+    def test_conflict_candidates(self):
+        detail={}
+        correlate(self.s,self.r,detail)
+        base=4000000000000000000
+        precise=f"C545D_SOURCE_PRECISE_ROW,track=0,ssrc=7,tick=6,seq=1,low_ns={base},high_ns={base+300},bracket_ns=300"
+        low=base+87000100
+        # Controlled larger transitions, both signs, not a camera bound.
+        for offset in (45667,1389890,-1389890):
+            a,b=sorted((low,low+offset))
+            conflict=f"C545D_RECEIVER_CLOCK_CONFLICT,track=0,ssrc=7,tick=6,seq=1,low_ref_ns={a},high_ref_ns={b}"
+            result=list(conflict_evidence(self.s+[precise],self.r+[conflict],detail,{}))
+            self.assertEqual(len(result),1)
+            span,_,left,right=result[0][1]
+            self.assertEqual(span,abs(offset))
+            self.assertEqual((left[2],right[2]),(1,1) if offset==45667 else (1,-1) if offset>0 else (-1,1))
+            self.assertEqual((left[3],right[3]),(0,0))
+            self.assertIsNone(list(conflict_evidence(self.s+[precise,precise],self.r+[conflict],detail,{}))[0][1])
     def test_capture_mode(self):
         s=[x.replace("bin_send=1","bin_send=0").replace("session_send=1","session_send=0") for x in self.s]
         self.assertEqual(correlate(s,self.r)[0][1][0][3],0)
@@ -203,6 +319,7 @@ if __name__=="__main__":
             result=correlate(source,receiver,detail)
             report_detail(detail)
             report_precise(source,detail)
-            report_sr(source,receiver)
+            wire=report_sr(source,receiver)
+            report_conflicts(source,receiver,detail,wire)
         if not summarize(result):
             raise SystemExit("LATENCY_UNQUALIFIED_COVERAGE")
