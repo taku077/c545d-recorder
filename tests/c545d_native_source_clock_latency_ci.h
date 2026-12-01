@@ -315,6 +315,65 @@ static void pay_projection(GstClock *clock,guint track,guint64 media,guint64 bas
   g_mutex_unlock(&projection_lock);
 }
 #endif
+/* Observation only: for naturally late RTP identities, project the
+ * media tick from a previously sampled wall/monotonic clock anchor.
+ * Do not emit source-oracle rows or change the one-second admission.
+ * At most 64 scalar anchors per track, spaced >=50ms apart.
+ * Require same SSRC/base/calibration and an anchor <=250ms before
+ * media time. This is a clock comparison, not physical capture truth. */
+#ifdef C545D_CI_NATURAL_LATE_CLOCK
+#define LATE_ANCHORS 64u
+typedef struct {
+  guint64 before,after,utc,base,ci,ce,cn,cd;
+  guint32 ssrc;
+} LateAnchor;
+static GMutex late_clock_lock;
+static LateAnchor late_anchors[3][LATE_ANCHORS];
+static guint late_next[3],late_count[3];
+static guint64 late_dist(guint64 a,guint64 b){return a>=b?a-b:b-a;}
+static void natural_late_clock(GstClock *clock,guint track,guint64 media,guint64 base,
+                               guint32 ssrc,guint32 tick,guint16 seq,
+                               guint64 before,guint64 after,guint64 ticks){
+  const guint64 epoch=G_GUINT64_CONSTANT(94354848000000000);
+  if(track>=3||clock!=sync_clock||!GST_CLOCK_TIME_IS_VALID(before)||
+     !GST_CLOCK_TIME_IS_VALID(after)||after<before||after-before>GST_MSECOND||
+     ticks<epoch||ticks-epoch>=(G_GUINT64_CONSTANT(1)<<32)*10000000u)return;
+  GstClockType type=GST_CLOCK_TYPE_REALTIME;g_object_get(clock,"clock-type",&type,NULL);
+  GstClock *master=gst_clock_get_master(clock);
+  gboolean qualified=type==GST_CLOCK_TYPE_MONOTONIC&&!master;
+  if(master)gst_object_unref(master);
+  GstClockTime ci,ce,cn,cd;gst_clock_get_calibration(clock,&ci,&ce,&cn,&cd);
+  if(!qualified||cn!=1||cd!=1)return;
+  guint64 utc=(ticks-epoch)*100u;
+  g_mutex_lock(&late_clock_lock);
+  if(before>media&&before-media>GST_SECOND){
+    const LateAnchor *best=NULL;
+    if(after-media<=3*GST_SECOND)for(guint j=0;j<late_count[track];j++){
+      const LateAnchor *r=&late_anchors[track][j];
+      if(r->ssrc==ssrc&&r->base==base&&r->ci==ci&&r->ce==ce&&r->cn==cn&&r->cd==cd&&
+         r->after<=media&&media-r->after<=250*GST_MSECOND&&(!best||r->after>best->after))best=r;
+    }
+    gboolean valid=best&&utc>after-media+100&&best->utc>100;
+    guint64 worst=G_MAXUINT64,age=0;
+    if(valid){
+      age=media-best->after;
+      guint64 elo=best->utc+media-best->after-100,ehi=best->utc+media-best->before+100;
+      guint64 llo=utc-(after-media)-100,lhi=utc-(before-media)+100;
+      worst=MAX(late_dist(elo,lhi),late_dist(ehi,llo));
+    }
+    g_print("C545D_NATURAL_LATE_CLOCK,track=%u,ssrc=%u,tick=%u,seq=%u,lag_ns=%llu,anchor_age_ns=%llu,paired=%u,worst_ns=%llu,pass=%u,publication=0\n",
+      track,ssrc,tick,(guint)seq,(unsigned long long)(before-media),(unsigned long long)age,
+      valid?1u:0u,(unsigned long long)worst,valid&&worst<=500000?1u:0u);
+  }
+  guint n=late_count[track],last=(late_next[track]+LATE_ANCHORS-1)%LATE_ANCHORS;
+  if(!n||(after>=late_anchors[track][last].after&&after-late_anchors[track][last].after>=50*GST_MSECOND)){
+    late_anchors[track][late_next[track]]=(LateAnchor){before,after,utc,base,ci,ce,cn,cd,ssrc};
+    late_next[track]=(late_next[track]+1)%LATE_ANCHORS;
+    if(n<LATE_ANCHORS)late_count[track]++;
+  }
+  g_mutex_unlock(&late_clock_lock);
+}
+#endif
 static void pay_packet(GstPad *pad,GstBuffer *buf,guint track){
   GstRTPBuffer rtp=GST_RTP_BUFFER_INIT;
   if(track>=3||!gst_rtp_buffer_map(buf,GST_MAP_READ,&rtp))return;
@@ -362,6 +421,10 @@ static void pay_packet(GstPad *pad,GstBuffer *buf,guint track){
       const guint64 ntp_epoch=G_GUINT64_CONSTANT(94354848000000000);
 #ifdef C545D_CI_PAY_PROJECTION
       pay_projection(clock,track,media,base,gst_rtp_buffer_get_ssrc(&rtp),gst_rtp_buffer_get_timestamp(&rtp),
+        gst_rtp_buffer_get_seq(&rtp),precise_before,precise_after,ticks);
+#endif
+#ifdef C545D_CI_NATURAL_LATE_CLOCK
+      natural_late_clock(clock,track,media,base,gst_rtp_buffer_get_ssrc(&rtp),gst_rtp_buffer_get_timestamp(&rtp),
         gst_rtp_buffer_get_seq(&rtp),precise_before,precise_after,ticks);
 #endif
       diag_media=media;diag_pb=precise_before;diag_pa=precise_after;diag_lb=before;diag_la=after;
