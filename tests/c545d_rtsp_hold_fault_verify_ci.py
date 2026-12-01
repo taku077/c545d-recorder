@@ -111,13 +111,17 @@ def verify(source, receiver, output):
             return (0,0)
     schedules=list(rows(source,"C545D_SR_RECOVERY_SCHEDULE",("old_ns","actual_ns","valid")))
     recovery=list(rows(output,"C545D_SHADOW_RECOVERY_ROW",("track","row","ssrc","tick","seq","pts_ns","ref_ns","sr_tick","sr_ntp")))
+    mixed_recovery=list(rows(output,"C545D_SHADOW_RECOVERY_MIXED",("track","row","ssrc","tick","seq","pts_ns","lo_ns","hi_ns","chosen_ns")))
+    if len(mixed_recovery)>1 or (mixed_recovery and not schedules):
+        return (0,0)
+    mixed_keys=unique([((t,row), (s,tk,q,pts,lo,hi,chosen)) for t,row,s,tk,q,pts,lo,hi,chosen in mixed_recovery])
     if schedules:
         windows=list(rows(source,"C545D_SR_RECOVERY_WINDOW",("ordinal","source_markers")))
         if len(schedules)!=1 or schedules[0][1:]!=(1500000000,1) or len(windows)!=1 or windows[0][0]<2 or not 60<=windows[0][1]<=90:
             return (0,0)
         if len(recovery)<3 or sorted(r[1] for r in recovery)!=list(range(max(r[1] for r in shadow)+1,120)):
             return (0,0)
-        seen=set()
+        seen=set();used_mixed=set()
         for t,row,s,tk,q,pts,ref,report_tick,report_ntp in recovery:
             key=(t,s,tk,q);sr=(t,s,report_tick,report_ntp)
             if t!=k or s!=ssrc or key in seen or key not in detail or key not in precise or sr not in received or sr not in wire or sr==injected:
@@ -126,12 +130,29 @@ def verify(source, receiver, output):
             entry,_,_,observed,_,_=detail[key]
             p,u,b=precise[key]
             snap=wire[sr]
-            if sr_order.index(sr)<=sr_order.index(injected) or project_sr(report_ntp,tk,report_tick)!=ref or observed!=ref or entry[0]!=pts:
+            if sr_order.index(sr)<=sr_order.index(injected) or project_sr(report_ntp,tk,report_tick)!=ref or entry[0]!=pts:
+                return (0,0)
+            mixed=mixed_keys.get(((t,row),))
+            if mixed is not None:
+                ms,mt,mq,mp,lo,hi,chosen=mixed
+                bad=project_sr(new,tk,srtick)
+                if row!=max(v[1] for v in shadow)+1 or (ms,mt,mq,mp)!=(s,tk,q,pts) or chosen!=ref or bad is None or sorted((bad,ref))!=[lo,hi] or observed not in (lo,hi):
+                    return (0,0)
+                if parsed.get((k,pts))!=(row,2,lo,hi) or attrs.count((t,pts,s,tk,q,lo,hi))!=1:
+                    return (0,0)
+                if sr_order.index(sr)!=sr_order.index(injected)+1 or any(sum(project_sr(v[3],tk,v[2])==candidate for v in sr_order)!=1 for candidate in (bad,ref)):
+                    return (0,0)
+                if interval_status(bad-u-entry[3],bad-p-entry[3])!=-1:
+                    return (0,0)
+                used_mixed.add((t,row))
+            elif observed!=ref:
                 return (0,0)
             if not (0<p<=u<2**63 and u-p==b and 0<=b<=1000000 and snap[1]==1 and snap[2]==entry[3] and events.get((k,snap[0]))==(1,snap[2])):
                 return (0,0)
             if interval_status(ref-u-entry[3],ref-p-entry[3])!=1:
                 return (0,0)
+        if len(used_mixed)!=len(mixed_recovery):
+            return (0,0)
         print(f"C545D_SHADOW_RECOVERY_ORACLE,rows={len(recovery)},inside={len(recovery)},publication=0")
     elif recovery:
         return (0,0)

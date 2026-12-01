@@ -49,13 +49,15 @@ fail:
 static gboolean shadow_plan_mode(Input x[TRACKS],Input shadow[TRACKS],Attr *a,SrState *state,const guint64 raw[N],gboolean recovery_trial,gboolean emit){
   SrRow sr[SR_CAP];guint n=0;
   AttrRow markers[256];guint nm=0;
+  MixedProof proof[128];guint np=0;
   g_mutex_lock(&state->lock);
   gboolean valid=state->total<=SR_CAP&&!state->invalid&&!state->failed;
   if(valid)for(guint64 i=0;i<state->total;i++)if(state->rows[i].session==0)sr[n++]=state->rows[i];
   g_mutex_unlock(&state->lock);
   g_mutex_lock(&a->lock);
-  valid=valid&&!a->marker_overflow;nm=a->marker_count;
+  valid=valid&&!a->marker_overflow&&!a->proof_overflow;nm=a->marker_count;np=a->proof_count;
   memcpy(markers,a->markers,nm*sizeof *markers);
+  memcpy(proof,a->proof,np*sizeof *proof);
   g_mutex_unlock(&a->lock);
   if(!valid||!n||n>SR_CAP){g_printerr("SHADOW_SR_REJECT valid=%u,video_reports=%u\n",valid?1u:0u,n);return FALSE;}
   /* A single received report cannot exercise injected second-SR repair.
@@ -89,6 +91,29 @@ static gboolean shadow_plan_mode(Input x[TRACKS],Input shadow[TRACKS],Attr *a,Sr
     /* A mixed AU can have a marker still matching the earlier report.
      * Require exact old/new candidates, never merely a numerical span. */
     guint target=gen;
+    if(nr==2&&recovery_trial&&suspect!=G_MAXUINT&&recovery_gen==G_MAXUINT&&suspect+1<n&&
+       projections[suspect]&&projections[suspect+1]&&
+       MIN(projections[suspect],projections[suspect+1])==lo&&
+       MAX(projections[suspect],projections[suspect+1])==hi){
+      /* Transition from injected report to its immediate successor.
+       * Require the complete depay packet-group proof, not just the
+       * marker projection. Original compressed payload is untouched. */
+      guint hits=0;
+      for(guint j=0;j<np;j++)if(proof[j].pts==raw[i]&&proof[j].lo==lo&&proof[j].hi==hi&&
+        proof[j].ssrc==m->ssrc&&proof[j].tick==m->tick&&proof[j].seq==m->seq)hits++;
+      guint64 chosen=projections[suspect+1];
+      if(hits!=1||!projections[active]||rt_distance(chosen,projections[active])>500000u||
+         rt_distance(chosen,projections[suspect])<=500000u) return FALSE;
+      GstBuffer *copy=shadow_ref(x[1].b[i],chosen);
+      if(!copy)return FALSE;
+      gst_buffer_unref(shadow[1].b[i]);shadow[1].b[i]=copy;
+      recovery_gen=suspect+1;recovered++;
+      if(emit){
+        g_print("C545D_SHADOW_RECOVERY_MIXED,track=1,row=%u,ssrc=%u,tick=%u,seq=%u,pts_ns=%" G_GUINT64_FORMAT ",lo_ns=%" G_GUINT64_FORMAT ",hi_ns=%" G_GUINT64_FORMAT ",chosen_ns=%" G_GUINT64_FORMAT "\n",i,m->ssrc,m->tick,m->seq,raw[i],lo,hi,chosen);
+        g_print("C545D_SHADOW_RECOVERY_ROW,track=1,row=%u,ssrc=%u,tick=%u,seq=%u,pts_ns=%" G_GUINT64_FORMAT ",ref_ns=%" G_GUINT64_FORMAT ",sr_tick=%u,sr_ntp=%" G_GUINT64_FORMAT "\n",i,m->ssrc,m->tick,m->seq,raw[i],chosen,sr[recovery_gen].tick,sr[recovery_gen].ntp);
+      }
+      continue;
+    }
     if(nr==2){
       if(active+1>=n||!projections[active]||!projections[active+1]||
          MIN(projections[active],projections[active+1])!=lo||
