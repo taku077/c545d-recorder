@@ -58,6 +58,8 @@ static gboolean loaded(GstClock *clock){
   LoadedRow rows[3][4]={0};
   const guint waits[]={1200,1500,1900,2500};
   guint selected[3]={0},seen[3]={0},skipped[3]={0},accepted=0;
+  guint packets[3]={0},max_burst[3]={0};
+  guint64 max_early_lag[3]={0};
   gboolean ok=FALSE,eos=FALSE;
   if(!p||err)goto done;
   gst_pipeline_use_clock(GST_PIPELINE(p),clock);
@@ -74,9 +76,16 @@ static gboolean loaded(GstClock *clock){
       if(GST_MESSAGE_TYPE(msg)==GST_MESSAGE_ERROR)goto done;
       eos=TRUE;gst_message_unref(msg);msg=NULL;
     }
+    /* The former one-packet-per-poll loop imposed a packet-rate ceiling
+     * unrelated to frame rate. Drain a bounded fair burst on each track,
+     * and only sleep when no track has work. Keep clock gates unchanged. */
+    gboolean progress=FALSE;
     for(guint k=0;k<3;k++){
+      guint burst=0;
+      for(;burst<64;burst++){
       GstSample *s=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),0);
-      if(!s)continue;
+      if(!s)break;
+      progress=TRUE;packets[k]++;
       GstBuffer *b=gst_sample_get_buffer(s);
       GstRTPBuffer rtp=GST_RTP_BUFFER_INIT;
       if(!b||!gst_rtp_buffer_map(b,GST_MAP_READ,&rtp)){gst_sample_unref(s);goto done;}
@@ -94,8 +103,9 @@ static gboolean loaded(GstClock *clock){
           guint64 media=GST_CLOCK_TIME_NONE;
           if(same&&GST_CLOCK_TIME_IS_VALID(base)&&base&&GST_CLOCK_TIME_IS_VALID(run)&&run<GST_CLOCK_TIME_NONE-base)
             media=base+run;
-          if(GST_CLOCK_TIME_IS_VALID(media)&&capture(clock,&early)&&media<=early.before&&
-             early.after-media<=GST_SECOND&&project(&early,media,&mapped)){
+          gboolean captured=GST_CLOCK_TIME_IS_VALID(media)&&capture(clock,&early);
+          if(captured&&early.before>=media)max_early_lag[k]=MAX(max_early_lag[k],early.before-media);
+          if(captured&&media<=early.before&&early.after-media<=GST_SECOND&&project(&early,media,&mapped)){
             guint j=selected[k];
             LoadedRow *r=&rows[k][j];
             r->early=early;r->mapped=mapped;r->media=media;r->base=base;
@@ -108,6 +118,8 @@ static gboolean loaded(GstClock *clock){
         }
       }
       gst_rtp_buffer_unmap(&rtp);gst_sample_unref(s);
+      }
+      max_burst[k]=MAX(max_burst[k],burst);
     }
     guint64 now=gst_clock_get_time(clock);
     for(guint k=0;k<3;k++)for(guint j=0;j<selected[k];j++){
@@ -129,13 +141,15 @@ static gboolean loaded(GstClock *clock){
       ok=accepted==12&&seen[0]==150&&seen[1]==150&&seen[2]==250;
       break;
     }
-    g_usleep(1000);
+    if(!progress)g_usleep(1000);
   }
 done:
   if(msg){if(GST_MESSAGE_TYPE(msg)==GST_MESSAGE_ERROR){GError *e=NULL;gchar *debug=NULL;gst_message_parse_error(msg,&e,&debug);g_printerr("LOADED_CLOCK_BUS %s\n",e?e->message:"unknown");if(e)g_error_free(e);g_free(debug);}gst_message_unref(msg);}
   if(p&&gst_element_set_state(p,GST_STATE_NULL)==GST_STATE_CHANGE_FAILURE)ok=FALSE;
   for(guint k=0;k<3;k++){
     g_print("C545D_LOADED_CLOCK_CENSUS,track=%u,seen=%u,selected=%u,skipped=%u,publication=0\n",k,seen[k],selected[k],skipped[k]);
+    g_print("C545D_LOADED_CLOCK_DRAIN,track=%u,packets=%u,max_burst=%u,max_early_lag_ns=%llu,publication=0\n",
+      k,packets[k],max_burst[k],(unsigned long long)max_early_lag[k]);
     if(sink[k])gst_object_unref(sink[k]);
   }
   if(bus)gst_object_unref(bus);if(p)gst_object_unref(p);if(err)g_error_free(err);

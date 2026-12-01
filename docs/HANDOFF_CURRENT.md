@@ -2,6 +2,12 @@
 
 <!-- CURRENT_HANDOFF_START: update this block, not only append to the archive -->
 
+### UPDATE 2026-12-01 JST — loaded clock partial pass; remove artificial packet polling bottleneck
+
+- [run46672885097](https://github.com/taku077/c545d-recorder/actions/runs/46672885097) job142732659037 FAILURE actual logs: idle8/8 PASS; loaded9/12 comparisons all inside500us (maximum21900ns). Track0 150 marker frames/selected4, track1 76/150 markers selected1 skipped75, track2 250/250 selected4; EOS0. Not an observed clock accuracy failure; missing 3 right-track comparisons and incomplete census. One packet per track per poll plus unconditional sleep is an artificial throughput limit for multi-packet video; plausible contributor, not yet confirmed root cause. New fair bounded64-packet burst per track, only idle sleep, separate packet/max burst/max early lag census. No increased queue cap, clock bracket/lag, deadline or EOS/count relaxation. Build/runtime pending.
+- Prior 10d7fd4f started [run46673505158](https://github.com/taku077/c545d-recorder/actions/runs/46673505158), queued at inspection. 600s moving identity and steady resources pending. Previous five-minute identity PASS preserved. Actual RTSP sender projection not yet tested; no production changes or release, no host action.
+
+
 ### UPDATE 2026-12-01 JST — five-minute frame identity PASS; ten-minute paced moving fixture
 
 - Resumed PR62 99f47cc6, main ACTIVE_HANDOFF exact matched. [run46671265414](https://github.com/taku077/c545d-recorder/actions/runs/46671265414) all4 SUCCESS. 300s paced job142726810779 actual logs: identity source/readback4500 each track, audio14401536 samples/end300031999997ns, grid2ns/gap1ns, 10/10 splits and decodes, 3 queues final0/0, wall300051760us max lateness119213us. Postwarm private delta -5033984B span5242880B handle delta -43 avg CPU0.0242 core. Private row225/900/1800/2700/3600/4500/EOS=499974144/499834880/499871744/499814400/499957760/494940160/495120384, handles751/719/716/714/712/708/708. Low-complexity marked synthetic content, not camera CPU or long-duration qualification.
