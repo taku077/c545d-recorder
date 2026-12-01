@@ -1,0 +1,50 @@
+name: C545D shared fault source stock recorder (CI ONLY)
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-shared-fault-stock-ci.yml'
+      - 'tests/Assert-C545DStockSyncControlCI.ps1'
+      - 'tests/c545d_shared_sync_content_ci.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  stock-sync-control:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Capture stock exact recorder with current fault source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'
+          $sdk=Join-Path $env:RUNNER_TEMP 'gst-1.28.8'
+          $installer=Join-Path $env:RUNNER_TEMP 'sdk.exe'
+          Invoke-WebRequest 'https://gstreamer.freedesktop.org/data/pkg/windows/1.28.8/msvc/gstreamer-1.0-msvc-x86_64-1.28.8.exe' -OutFile $installer -TimeoutSec 180
+          if((Get-Item $installer).Length -lt 15000000){throw 'SDK download truncated'}
+          $p=Start-Process $installer -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/TYPE=devel',"/DIR=$sdk") -PassThru -Wait
+          if($p.ExitCode -ne 0){throw 'SDK install failed'}
+          $refHash=(Get-FileHash "$sdk/bin/gio-2.0-0.dll" -Algorithm SHA256).Hash
+          $reference=Get-Content docs/CORE_GIO_SDK_1288_REFERENCE.json -Raw|ConvertFrom-Json
+          if($refHash -ne 'A875107C180FB248236D1E96E14F362F117124DF2FEE1237FA2142B7B363941B'){throw 'SDK GIO provenance mismatch'}
+          foreach($entry in $reference.dll_sha256.PSObject.Properties){
+            if((Get-FileHash (Join-Path "$sdk/bin" $entry.Name) -Algorithm SHA256).Hash -ne $entry.Value){throw 'SDK dependency provenance mismatch'}
+          }
+          $env:LIB="$sdk/lib;$env:LIB"; $env:INCLUDE="$sdk/include;$env:INCLUDE"
+          $env:PKG_CONFIG_PATH="$sdk/lib/pkgconfig;$env:PKG_CONFIG_PATH"
+          $env:CMAKE_PREFIX_PATH="$sdk;$env:CMAKE_PREFIX_PATH"
+          $env:PATH="$sdk/bin;$env:PATH"
+          foreach($key in @('GST_TRACERS','GST_DEBUG','GST_PLUGIN_PATH','GST_PLUGIN_PATH_1_0','GST_PLUGIN_SYSTEM_PATH')){Remove-Item "Env:$key" -ErrorAction SilentlyContinue}
+          $env:GST_REGISTRY=Join-Path $env:RUNNER_TEMP ('identity-registry-'+[guid]::NewGuid().ToString('N')+'.bin')
+          $env:GST_PLUGIN_SCANNER=Join-Path $sdk 'libexec/gstreamer-1.0/gst-plugin-scanner.exe'
+          $env:GST_PLUGIN_SYSTEM_PATH_1_0=Join-Path $sdk 'lib/gstreamer-1.0'
+          $gio=Join-Path $sdk 'bin/gio-2.0-0.dll'
+          $glib=Join-Path $sdk 'bin/glib-2.0-0.dll'
+          $manifest=(Resolve-Path docs/CORE_GIO_SDK_1288_REFERENCE.json).Path
+          $rows=@(& tests/Assert-C545DStockSyncControlCI.ps1 -SdkRoot $sdk -CandidateDll $gio -CandidateGlib $glib -ExpectedGioSha256 $reference.dll_sha256.'gio-2.0-0.dll' -ExpectedGlibSha256 $reference.dll_sha256.'glib-2.0-0.dll' -ReferenceManifest $manifest -SharedFaultFixture)
+          $rows|Write-Output
+          if(@($rows|Where-Object {$_ -clike 'C545D_SHARED_SYNC_CONTENT,arm=stock,*'}).Count -ne 1 -or @($rows|Where-Object {$_.StartsWith('C545D_STOCK_SYNC_CAPTURE_COMPLETE,')}).Count -ne 1){throw 'SHARED_STOCK_CAPTURE'}

@@ -8,6 +8,7 @@ on:
       - 'tests/c545d_rtsp_epoch_video_oracle_ci.py'
       - 'tests/c545d_rtsp_epoch_audio_oracle_ci.py'
       - 'tests/c545d_rtsp_private_mp4_grid_ci.py'
+      - 'tests/c545d_shared_sync_content_ci.py'
       - 'tests/c545d_rtsp_private_split_compare_ci.py'
       - 'tests/c545d_native_full_content_ci.c'
       - 'tests/c545d_native_source_clock_latency_ci.h'
@@ -247,6 +248,9 @@ jobs:
               $readout=Join-Path $root 'private-mp4-reader.stdout'
               & $reader $mp4 | Tee-Object -FilePath $readout
               if($LASTEXITCODE -ne 0){throw 'PRIVATE_MP4_DECODE'}
+              # Supplemental comparison only. Keep all original qualification gates.
+              & python tests/c545d_shared_sync_content_ci.py current $source $readout
+              Write-Output "C545D_SHARED_SYNC_CONTENT_EXIT=$LASTEXITCODE"
               & python tests/c545d_rtsp_private_mp4_grid_ci.py $out $readout
               if($LASTEXITCODE -ne 0){throw 'PRIVATE_GRID_CONTENT'}
               $parts=@(Get-ChildItem -LiteralPath $root -File -Filter 'private-epoch.mp4.part-*.mp4'|Sort-Object Name)

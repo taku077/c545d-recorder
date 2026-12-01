@@ -14,7 +14,8 @@ param(
   [Parameter(Mandatory=$true)][string]$CandidateGlib,
   [Parameter(Mandatory=$true)][ValidatePattern('^[A-Fa-f0-9]{64}$')][string]$ExpectedGioSha256,
   [Parameter(Mandatory=$true)][ValidatePattern('^[A-Fa-f0-9]{64}$')][string]$ExpectedGlibSha256,
-  [Parameter(Mandatory=$true)][string]$ReferenceManifest
+  [Parameter(Mandatory=$true)][string]$ReferenceManifest,
+  [switch]$SharedFaultFixture
 )
 $ErrorActionPreference='Stop'
 $CiSyncMarkers=$true
@@ -148,13 +149,19 @@ try {
   $inc=Join-Path $SdkRoot 'include'
   $exe=Join-Path $stage 'c545d_finite_rtsp_server.exe'
   $sourceDefine=if($CiSyncMarkers){'/DC545D_CI_RTSP_SYNC'}else{'/DC545D_CI_RTSP_IDENTITY'}
-  $args=@('/nologo','/W4','/MD','/O2','/TC',$sourceDefine,
+  $sourceFile='tests/c545d_ci_finite_rtsp_server.c'
+  $sourceLibs=@('gstrtspserver-1.0.lib','gstvideo-1.0.lib','gstreamer-1.0.lib','gobject-2.0.lib','glib-2.0.lib')
+  if($SharedFaultFixture){
+    $sourceFile='tests/c545d_native_source_clock_latency_server_ci.c'
+    $sourceDefine=@('/DC545D_CI_RTSP_STEADY','/DC545D_CI_RTSP_SYNC','/DC545D_CI_AUDIO_EPOCH_OBSERVE','/DC545D_CI_NATURAL_LATE_CLOCK','/DC545D_CI_NATURAL_LATE_ADMIT')
+    # The same source compilation as the compressed-hold fault workflow.
+  }
+  $args=@('/nologo','/W4','/MD','/O2','/TC')+@($sourceDefine)+@(
     ('/I'+(Join-Path $inc 'gstreamer-1.0')),
     ('/I'+(Join-Path $inc 'glib-2.0')),
     ('/I'+(Join-Path $lib 'glib-2.0\include')),
-    'tests/c545d_ci_finite_rtsp_server.c',('/Fe:'+$exe),
-    '/link',('/LIBPATH:'+$lib),
-    'gstrtspserver-1.0.lib','gstvideo-1.0.lib','gstreamer-1.0.lib','gobject-2.0.lib','glib-2.0.lib')
+    $sourceFile,('/Fe:'+$exe),
+    '/link',('/LIBPATH:'+$lib))+ $sourceLibs
   $compileOutput=@(& cl.exe @args 2>&1)
   if($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $exe)){
     throw 'FINITE_RTSP_COMPILE_FAILED'
@@ -162,8 +169,17 @@ try {
   $phase='RTSP_BIND'
   $svrOut=Join-Path $stage 'server.stdout'
   $svrErr=Join-Path $stage 'server.stderr'
-  $server=Start-Process -FilePath $exe -ArgumentList 'server' -PassThru -WorkingDirectory $temp -RedirectStandardOutput $svrOut -RedirectStandardError $svrErr
+  if($SharedFaultFixture){
+    $env:C545D_CI_SR_FAULT='right-second-plus-1389890ns'
+    $env:C545D_CI_SR_RECOVERY='window-60-90'
+  }
+  try{
+    $server=Start-Process -FilePath $exe -ArgumentList 'server' -PassThru -WorkingDirectory $temp -RedirectStandardOutput $svrOut -RedirectStandardError $svrErr
+  }finally{
+    if($SharedFaultFixture){Remove-Item Env:C545D_CI_SR_FAULT,Env:C545D_CI_SR_RECOVERY -ErrorAction SilentlyContinue}
+  }
   $ready='C545D_FINITE_RTSP_SERVER,ready=1,loopback_only=1,port=554,streams=2,video_frames_per_stream=330,pcma_buffers_per_stream=550,real_camera=0'
+  if($SharedFaultFixture){$ready=$ready.Replace('video_frames_per_stream=330,pcma_buffers_per_stream=550','video_frames_per_stream=900,pcma_buffers_per_stream=1500')}
   for($i=0;$i -lt 160;$i++){
     Start-Sleep -Milliseconds 100
     if($server.HasExited){break}
@@ -399,7 +415,22 @@ try {
   if($topRc -ne 0 -or $topRows -cnotcontains 'C545D_MEDIA_TOPOLOGY,video=1,audio=1,other=0,qualified=1' -or
      @($topRows|Where-Object {$_ -cmatch '^C545D_MEDIA_TOPOLOGY_PASS,width=2560,height=720,fps=15,aac_mono=1,rate=48000,duration_ns=[1-9]\d*,seekable=1$'}).Count -ne 1){throw 'LIVE_MP4_TOPOLOGY_FAILED'}
   $topRows|Where-Object {$_ -cmatch '^C545D_MEDIA_TOPOLOGY(,video=1,audio=1,other=0,qualified=1|_PASS,width=2560,height=720,fps=15,aac_mono=1,rate=48000,duration_ns=[1-9]\d*,seekable=1)$'}|Write-Output
-  if($CiSyncMarkers){
+  if($SharedFaultFixture){
+    $phase='SHARED_FAULT_CONTENT_VERIFY'
+    $reader=Join-Path $stage 'shared-full-content.exe'
+    $readArgs=@('/nologo','/W4','/MD','/O2','/TC',
+      ('/I'+(Join-Path $inc 'gstreamer-1.0')),('/I'+(Join-Path $inc 'glib-2.0')),
+      ('/I'+(Join-Path $lib 'glib-2.0\include')),
+      'tests/c545d_native_full_content_ci.c',('/Fo'+(Join-Path $stage 'shared-content.obj')),('/Fe:'+$reader),
+      '/link',('/LIBPATH:'+$lib),'gstapp-1.0.lib','gstvideo-1.0.lib','gstreamer-1.0.lib','gobject-2.0.lib','glib-2.0.lib')
+    $readCompile=@(& cl.exe @readArgs 2>&1)
+    if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $reader)){throw 'SYNC_DECODER_COMPILE'}
+    $readout=Join-Path $stage 'shared-full-content.stdout'
+    & $reader $f.FullName | Set-Content -LiteralPath $readout -Encoding UTF8
+    if($LASTEXITCODE -ne 0){throw 'SYNC_DECODE_COVERAGE'}
+    & python tests/c545d_shared_sync_content_ci.py stock $svrOut $readout
+    if($LASTEXITCODE -ne 0){throw 'SYNC_DECODE_COVERAGE'}
+  }elseif($CiSyncMarkers){
     $phase='MP4_SYNC_VERIFY'
     # Different epochs: compare signed pairwise offsets and elapsed intervals.
     if($srvStream -match 'C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)' -or

@@ -2,6 +2,11 @@
 
 <!-- CURRENT_HANDOFF_START: update this block, not only append to the archive -->
 
+### UPDATE 2026-12-02 JST — Stage B shared fault source / decoded content comparison started
+
+- Resumed exact PR62 9f263825, ACTIVE_HANDOFF matched. Windows model [run46684913088](https://github.com/taku077/c545d-recorder/actions/runs/46684913088) SUCCESS actual job142776117437 logs: 600s/33000 rows PTS proxy outside23688 max79995333ns, meta proxy outside93 max4779000ns, SR bracket outside0 max121235ns, backward0; 11 negative tests. Synthetic model only. Latest RTSP Auto SUCCESS / None FAILURE capture397/440 held232, no epoch; diagnostic exit0 but coverage0. Recording matrix 600 SUCCESS, 1800 still running at lookup.
+- New CI-only shared fault fixture option in exact stock Record.ps1 mirror harness, same server compile defines, second-right SR fault and recovery-window configuration as compressed hold. Same full decoded content reader and pre-encode source-ID pair report for current and stock over 2..5s source window. Explicit distinct identity coverage, unknown pairs, actual per-output-frame source skew, fault row count, audio continuity census; no audio sync qualification. Existing stock default and current strict gates preserved. Fresh independent sessions/runners, not same packets; official SDK vs frozen patched DLL also confounds the architecture-only comparison; current arm may reject before MP4. Not actual streaming SR candidate yet. New CI build/runtime pending; no production/host change, no release. Next inspect both arm results, coverage and fault occurrence; add exact packet replay and common DLL control before causal conclusion.
+
 ### UPDATE 2026-12-02 JST — user approved architecture comparison, stop reactive sync patches
 
 - PR62 965f0f8a, main ACTIVE_HANDOFF exact matched. Record.ps1 at main/frozen2dc42121/PR62 identical as returned, stock NTP/TCP timestamp sync. Existing common-epoch rt_map consumes possibly unstable reference metadata; compressed-hold fixture adds right-only provisional PTS and strict cadence. User approved comparison of stock/current/candidate, not blanket production redesign.
