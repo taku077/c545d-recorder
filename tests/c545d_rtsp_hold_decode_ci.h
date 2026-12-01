@@ -1,0 +1,128 @@
+/* CI-only compressed AU hold/replay, no RTSP or timestamp repair.
+ * Two independently encoded synthetic tracks. Same decoder remains alive
+ * across a mid-GOP pause; compare visible decoded planes and PTS with
+ * uninterrupted feed of identical AUs. No production memory guarantee. */
+#include <gst/gst.h>
+#include <gst/app/gstappsrc.h>
+#include <gst/app/gstappsink.h>
+#include <gst/video/video.h>
+#include <string.h>
+#include "c545d_bounded_appsrc_ci.h"
+#define N 400u
+#define TRACKS 3u
+static guint count(guint k){return k==2?200u:120u;}
+static guint prefix(guint k){return k==2?75u:45u;}
+#define LIMIT (32u*1024u*1024u)
+typedef struct {GstBuffer *b[N];GstCaps *caps;guint n;guint64 charge;} Input;
+typedef struct {GMutex lock;GCond cond;guint n,track;gboolean bad;guint64 pts[N],duration[N];gchar digest[N][65];} Output;
+static void input_clear(Input *x){
+  for(guint i=0;i<x->n;i++)gst_buffer_unref(x->b[i]);
+  if(x->caps)gst_caps_unref(x->caps);
+}
+static GstFlowReturn receive(GstAppSink *sink,gpointer data){
+  Output *o=data;GstSample *s=gst_app_sink_pull_sample(sink);
+  if(!s)return GST_FLOW_ERROR;
+  GstBuffer *b=gst_sample_get_buffer(s);GstCaps *caps=gst_sample_get_caps(s);
+  gboolean ok=b&&caps&&GST_BUFFER_PTS_IS_VALID(b)&&GST_BUFFER_DURATION_IS_VALID(b);
+  GChecksum *hash=g_checksum_new(G_CHECKSUM_SHA256);
+  if(ok&&o->track==2){
+    GstMapInfo m=GST_MAP_INFO_INIT;
+    ok=gst_buffer_map(b,&m,GST_MAP_READ);
+    if(ok){
+      ok=m.size==640&&GST_BUFFER_DURATION(b)==40*GST_MSECOND;
+      if(ok)g_checksum_update(hash,m.data,m.size);
+      gst_buffer_unmap(b,&m);
+    }
+  }else if(ok){
+    GstVideoInfo vi;GstVideoFrame f={0};
+    ok=gst_video_info_from_caps(&vi,caps)&&GST_VIDEO_INFO_FORMAT(&vi)==GST_VIDEO_FORMAT_I420&&
+      GST_VIDEO_INFO_WIDTH(&vi)==1280&&GST_VIDEO_INFO_HEIGHT(&vi)==720&&gst_video_frame_map(&f,&vi,b,GST_MAP_READ);
+    if(ok){
+      for(guint k=0;k<3;k++){
+        guint width=k?640:1280,height=k?360:720;
+        const guint8 *pixels=GST_VIDEO_FRAME_COMP_DATA(&f,k);
+        gint stride=GST_VIDEO_FRAME_COMP_STRIDE(&f,k);
+        if(stride<(gint)width){ok=FALSE;break;}
+        for(guint y=0;y<height;y++)g_checksum_update(hash,pixels+(gsize)y*stride,width);
+      }
+      gst_video_frame_unmap(&f);
+    }
+  }
+  g_mutex_lock(&o->lock);
+  if(ok&&o->n<count(o->track)){
+    o->pts[o->n]=GST_BUFFER_PTS(b);o->duration[o->n]=GST_BUFFER_DURATION(b);
+    g_strlcpy(o->digest[o->n],g_checksum_get_string(hash),65);o->n++;
+  }else{ok=FALSE;o->bad=TRUE;}
+  g_cond_broadcast(&o->cond);g_mutex_unlock(&o->lock);
+  g_checksum_free(hash);gst_sample_unref(s);return ok?GST_FLOW_OK:GST_FLOW_ERROR;
+}
+typedef struct {GstElement *p,*src,*sink;GstBus *bus;} Graph;
+static void close_graph(Graph *g){
+  if(g->p)gst_element_set_state(g->p,GST_STATE_NULL);
+  if(g->bus)gst_object_unref(g->bus);
+  if(g->src)gst_object_unref(g->src);
+  if(g->sink)gst_object_unref(g->sink);
+  if(g->p)gst_object_unref(g->p);
+}
+static gboolean open_graph(Graph *g,Input *x,Output *o){
+  const gchar *desc=o->track==2?
+    "appsrc name=a format=time is-live=false block=false max-bytes=8388608 ! alawdec ! audio/x-raw,format=S16LE,rate=8000,channels=1 ! appsink name=s sync=false emit-signals=true":
+    "appsrc name=a format=time is-live=false block=false max-bytes=8388608 ! h264parse ! avdec_h264 max-threads=2 ! video/x-raw,format=I420 ! appsink name=s sync=false emit-signals=true";
+  GError *err=NULL;g->p=gst_parse_launch(desc,&err);
+  if(err){g_printerr("GRAPH_PARSE %s\n",err->message);g_error_free(err);return FALSE;}
+  if(!g->p)return FALSE;
+  g->src=gst_bin_get_by_name(GST_BIN(g->p),"a");g->sink=gst_bin_get_by_name(GST_BIN(g->p),"s");
+  if(!g->src||!g->sink)return FALSE;
+  g->bus=gst_element_get_bus(g->p);
+  gst_app_src_set_caps(GST_APP_SRC(g->src),x->caps);
+  g_signal_connect(g->sink,"new-sample",G_CALLBACK(receive),o);
+  return gst_element_set_state(g->p,GST_STATE_PLAYING)!=GST_STATE_CHANGE_FAILURE;
+}
+/* Feed each track in timestamp order; common barrier before 3s suffix.
+ * Actual wall pause >=5s, all graphs stay alive. Captured input is already
+ * in memory; this tests pause/resume, not live capture or a deadline cap. */
+static gboolean decode_all(Input x[TRACKS],Output o[TRACKS],gboolean pause){
+  Graph g[TRACKS]={0};guint cursor[TRACKS]={0};gboolean ok=FALSE;
+  for(guint k=0;k<TRACKS;k++)if(!open_graph(&g[k],&x[k],&o[k]))goto done;
+  guint phases=pause?2:1;
+  for(guint phase=0;phase<phases;phase++){
+    while(TRUE){
+      guint k=TRACKS;guint64 earliest=GST_CLOCK_TIME_NONE;
+      for(guint j=0;j<TRACKS;j++){
+        guint end=pause&&phase==0?prefix(j):count(j);
+        if(cursor[j]<end&&GST_BUFFER_PTS(x[j].b[cursor[j]])<earliest){
+          k=j;earliest=GST_BUFFER_PTS(x[j].b[cursor[j]]);
+        }
+      }
+      if(k==TRACKS)break;
+      if(bounded_feed(GST_APP_SRC(g[k].src),x[k].b[cursor[k]++],g_get_monotonic_time()+2*G_TIME_SPAN_SECOND,NULL)!=FEED_OK)goto done;
+    }
+    if(pause&&phase==0){
+      gint64 deadline=g_get_monotonic_time()+10*G_TIME_SPAN_SECOND;
+      for(guint k=0;k<TRACKS;k++){
+        guint need=prefix(k)-(k==2?0:8);
+        g_mutex_lock(&o[k].lock);
+        while(!o[k].bad&&o[k].n<need&&g_cond_wait_until(&o[k].cond,&o[k].lock,deadline)){}
+        gboolean ready=!o[k].bad&&o[k].n>=need;
+        g_mutex_unlock(&o[k].lock);
+        if(!ready){g_printerr("PREFIX_TIMEOUT track=%u\n",k);goto done;}
+      }
+      gint64 start=g_get_monotonic_time();
+      g_usleep(5*G_USEC_PER_SEC);
+      gint64 elapsed=g_get_monotonic_time()-start;
+      if(elapsed<5*G_USEC_PER_SEC)goto done;
+      g_print("C545D_AV_HOLD_PAUSE,elapsed_us=%" G_GINT64_FORMAT ",tracks=3\n",elapsed);
+    }
+  }
+  for(guint k=0;k<TRACKS;k++)if(gst_app_src_end_of_stream(GST_APP_SRC(g[k].src))!=GST_FLOW_OK)goto done;
+  for(guint k=0;k<TRACKS;k++){
+    GstMessage *m=gst_bus_timed_pop_filtered(g[k].bus,30*GST_SECOND,GST_MESSAGE_EOS|GST_MESSAGE_ERROR);
+    gboolean good=m&&GST_MESSAGE_TYPE(m)==GST_MESSAGE_EOS;
+    if(m)gst_message_unref(m);
+    if(!good||o[k].bad||o[k].n!=count(k)){g_printerr("DECODE_FAIL track=%u rows=%u\n",k,o[k].n);goto done;}
+  }
+  ok=TRUE;
+done:
+  for(guint k=0;k<TRACKS;k++)close_graph(&g[k]);
+  return ok;
+}
