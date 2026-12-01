@@ -56,8 +56,10 @@ def select(group, previous, output, window, last_ref, au_verified):
     if key != (window.generation, window.ssrc, window.tick):
         return None
     if (not previous.marker or previous.generation != first.generation or
-            previous.ssrc != first.ssrc or previous.tick == first.tick or
-            (first.seq - previous.seq) % 65536 != 1):
+            previous.ssrc != first.ssrc or not 0 <= previous.tick < 2**32 or
+            not 0 < (first.tick - previous.tick) % 2**32 < 2**31 or
+            not 0 <= previous.seq < 65536 or not 0 <= previous.pts < NONE or
+            previous.pts == first.pts or (first.seq - previous.seq) % 65536 != 1):
         return None
     for i, p in enumerate(group):
         if ((p.generation, p.ssrc, p.tick) != key or p.pts != first.pts or
@@ -86,7 +88,7 @@ class Policy(unittest.TestCase):
         self.b = replace(self.a, ns=self.a.ns + 54_446)
         self.g = [Packet(1, 7, 100, (65534+i)%65536, 5_926_306_511,
                          i == 4, self.a if i < 2 else self.b) for i in range(5)]
-        self.prev = replace(self.g[0], tick=2**32-5900, seq=65533, marker=True)
+        self.prev = replace(self.g[0], tick=2**32-5900, seq=65533, pts=self.g[0].pts-66_666_667, marker=True)
         self.w = ClockWindow(1,7,100,"sender-A",self.a.ns-1,self.a.ns+1,True)
         self.last = self.a.ns - 66_666_667
     def run_case(self, **kw):
@@ -102,6 +104,8 @@ class Policy(unittest.TestCase):
         cases = [
             dict(previous=None), dict(previous=replace(self.prev,marker=False)),
             dict(previous=replace(self.prev,seq=65532)),
+            dict(previous=replace(self.prev,pts=self.g[0].pts)),
+            dict(previous=replace(self.prev,tick=101)),
             dict(au_verified=False), dict(window=replace(self.w,qualified=False)),
             dict(window=replace(self.w,generation=2)),
             dict(window=replace(self.w,ssrc=8)), dict(window=replace(self.w,tick=101)),
