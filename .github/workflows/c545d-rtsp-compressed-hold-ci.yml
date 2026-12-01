@@ -156,6 +156,10 @@ jobs:
             if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_FULL_EPOCH_PASS,rows=440,common_anchor=1,gate_ns=500000,physical_sync_proof=0,publication=0'}).Count -ne 1){throw 'FULL_EPOCH_MARKER'}
             if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_SHADOW_DECODE_PASS,hash_match=440,pts_match=440,duration_match=440,publication=0'}).Count -ne 1){throw 'SHADOW_DECODE_MARKER'}
             if(!$server.HasExited){$server.Kill();if(!$server.WaitForExit(5000)){throw 'FAULT_SERVER_CLEANUP'}}
+            if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_SHADOW_NO_FAULT_COVERAGE,video_reports=1,qualified_held_rows=75,changed=0,publication=0'}).Count -eq 1){
+              Write-Output 'C545D_FULL_EPOCH_DIAGNOSTIC_ONLY,reason=SECOND_SR_NOT_RECEIVED,repair_qualified=0'
+              throw 'FAULT_COVERAGE_MISSING'
+            }
             & python tests/c545d_rtsp_hold_fault_verify_ci.py $source $err $out
             if($LASTEXITCODE -ne 0){
               Get-Content $source|Where-Object {$_ -match '^C545D_SOURCE_(PRECISE_ROW|CLOCK_ROW|CLOCK_LATENCY_JOIN),' }

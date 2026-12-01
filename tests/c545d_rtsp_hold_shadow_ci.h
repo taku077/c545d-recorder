@@ -57,7 +57,11 @@ static gboolean shadow_plan(Input x[TRACKS],Input shadow[TRACKS],Attr *a,SrState
   valid=valid&&!a->marker_overflow;nm=a->marker_count;
   memcpy(markers,a->markers,nm*sizeof *markers);
   g_mutex_unlock(&a->lock);
-  if(!valid||n<2||n>SR_CAP)return FALSE;
+  if(!valid||!n||n>SR_CAP){g_printerr("SHADOW_SR_REJECT valid=%u,video_reports=%u\n",valid?1u:0u,n);return FALSE;}
+  /* A single received report cannot exercise injected second-SR repair.
+   * Still run the private full-epoch diagnostic if every held right AU
+   * uniquely matches this report and the same continuity checks pass.
+   * No repaired rows, no fault qualification, no publication. */
   for(guint i=1;i<n;i++)if(sr[i].ssrc!=sr[0].ssrc||
     !(guint32)(sr[i].tick-sr[i-1].tick)||(guint32)(sr[i].tick-sr[i-1].tick)>900000u||sr[i].ntp<=sr[i-1].ntp)return FALSE;
   for(guint k=0;k<TRACKS;k++){
@@ -119,7 +123,11 @@ static gboolean shadow_plan(Input x[TRACKS],Input shadow[TRACKS],Attr *a,SrState
     g_print("C545D_SHADOW_ROW,track=1,row=%u,ssrc=%u,tick=%u,seq=%u,pts_ns=%" G_GUINT64_FORMAT ",old_ns=%" G_GUINT64_FORMAT ",suspect_ns=%" G_GUINT64_FORMAT ",chosen_ns=%" G_GUINT64_FORMAT "\n",
       i,m->ssrc,m->tick,m->seq,raw[i],m->ref,projections[suspect],projections[active]);
   }
-  if(!changed)return FALSE;
+  if(!changed){
+    if(n!=1||active!=0||suspect!=G_MAXUINT){g_printerr("SHADOW_NO_CANDIDATE video_reports=%u\n",n);return FALSE;}
+    g_print("C545D_SHADOW_NO_FAULT_COVERAGE,video_reports=1,qualified_held_rows=75,changed=0,publication=0\n");
+    return TRUE;
+  }
   g_print("C545D_SHADOW_PLAN,changed=%u,rows=440,publication=0\n",changed);
   return TRUE;
 }
