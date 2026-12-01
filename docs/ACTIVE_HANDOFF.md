@@ -3,16 +3,16 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `f720967ee3483f5b7b157faa40f206a573322ab3`
-- **PR updated at (UTC):** `2026-12-01T05:34:55Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/f720967ee3483f5b7b157faa40f206a573322ab3/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `4987cab49a078adc37dd0013d8feb71ed3af69aa`
+- **PR updated at (UTC):** `2026-12-01T05:35:31Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/4987cab49a078adc37dd0013d8feb71ed3af69aa/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46583997362](https://github.com/taku077/c545d-recorder/actions/runs/46583997362) |
-| C545D NTP independent clock window policy (CI ONLY) | success | [#46583994571](https://github.com/taku077/c545d-recorder/actions/runs/46583994571) |
+| C545D active development handoff auto-refresh | in_progress | [#46584073644](https://github.com/taku077/c545d-recorder/actions/runs/46584073644) |
+| C545D NTP independent clock window policy (CI ONLY) | success | [#46584070488](https://github.com/taku077/c545d-recorder/actions/runs/46584070488) |
 
 ## Current development findings from the active PR
 
