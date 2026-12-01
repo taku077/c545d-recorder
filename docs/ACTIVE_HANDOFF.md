@@ -11,7 +11,8 @@
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D SR bracketing uncertainty model (CI ONLY) | queued | [#46585246219](https://github.com/taku077/c545d-recorder/actions/runs/46585246219) |
+| C545D active development handoff auto-refresh | in_progress | [#46585249532](https://github.com/taku077/c545d-recorder/actions/runs/46585249532) |
+| C545D SR bracketing uncertainty model (CI ONLY) | success | [#46585246219](https://github.com/taku077/c545d-recorder/actions/runs/46585246219) |
 
 ## Current development findings from the active PR
 
