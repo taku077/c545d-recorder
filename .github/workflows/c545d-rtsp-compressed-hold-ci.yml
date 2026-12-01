@@ -125,6 +125,7 @@ jobs:
             $worker=Start-Process -FilePath $exe -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
             if(!$worker.WaitForExit(90000)){
               $worker.Kill();$worker.WaitForExit(5000)|Out-Null
+              if(!$server.HasExited){$server.Kill();$server.WaitForExit(5000)|Out-Null}
               Write-Output 'C545D_WORKER_TIMEOUT,mode=normal,limit_ms=90000'
               foreach($file in @($out,$err,$serverLog,"$serverLog.err")){
                 if(Test-Path -LiteralPath $file){Write-Output "C545D_TIMEOUT_LOG=$file";Get-Content -LiteralPath $file -Tail 500}
@@ -188,108 +189,8 @@ jobs:
             if(@(Get-Content $out|Where-Object {$_ -cmatch '^C545D_PRIVATE_RESUME_META,track=[012],rows=[0-9]+,present=[0-9]+,exact=[0-9]+,missing=[0-9]+,ambiguous=[0-9]+,input_missing=[0-9]+,physical_sync_proof=0$'}).Count -ne 3){throw 'PRIVATE_RESUME_META_CENSUS'}
             if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_PRIVATE_RETIME_PASS,rows=275,common_anchor=1,physical_sync_proof=0,publication=0'}).Count -ne 1){throw 'PRIVATE_RETIME_MARKER'}
             if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_COMPRESSED_START_FIXED,rows=168,anchor_unchanged=1,publication=0'}).Count -ne 1){throw 'COMPRESSED_START_FIXED_MARKER'}
-            $early=@(Get-Content $out|Where-Object {$_ -cmatch '^C545D_EARLY_PRIVATE_DRAIN,captured=[0-9]+,mapped_left=[0-9]+,mapped_right=[0-9]+,mapped_audio=[0-9]+,publication=0
-            if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_FULL_EPOCH_PASS,rows=440,common_anchor=1,gate_ns=500000,physical_sync_proof=0,publication=0'}).Count -ne 1){throw 'FULL_EPOCH_MARKER'}
-            if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_SHADOW_DECODE_PASS,hash_match=440,pts_match=440,duration_match=440,publication=0'}).Count -ne 1){throw 'SHADOW_DECODE_MARKER'}
-            if(!$server.HasExited){$server.Kill();if(!$server.WaitForExit(5000)){throw 'FAULT_SERVER_CLEANUP'}}
-            if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_PRIVATE_MP4_EOS,rows=440,publication=0'}).Count -ne 1){throw 'PRIVATE_MP4_EOS'}
-            if(!(Test-Path $mp4) -or (Get-Item $mp4).Length -le 0){throw 'PRIVATE_MP4_FILE'}
-            $reader=Join-Path $workerDir 'private-mp4-reader.exe'
-            & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_full_content_ci.c "/Fe:$reader" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
-            if($LASTEXITCODE -ne 0){throw 'PRIVATE_MP4_READER_COMPILE'}
-            try{
-              Write-Output "C545D_PRIVATE_MP4_FILE,bytes=$((Get-Item $mp4).Length)"
-              $readout=Join-Path $root 'private-mp4-reader.stdout'
-              & $reader $mp4 | Tee-Object -FilePath $readout
-              if($LASTEXITCODE -ne 0){throw 'PRIVATE_MP4_DECODE'}
-              & python tests/c545d_rtsp_private_mp4_grid_ci.py $out $readout
-              if($LASTEXITCODE -ne 0){throw 'PRIVATE_GRID_CONTENT'}
-              $parts=@(Get-ChildItem -LiteralPath $root -File -Filter 'private-epoch.mp4.part-*.mp4'|Sort-Object Name)
-              if($parts.Count -lt 2 -or $parts.Count -gt 8){throw 'PRIVATE_SPLIT_COUNT'}
-              for($i=0;$i -lt $parts.Count;$i++){
-                if($parts[$i].Name -cne ('private-epoch.mp4.part-{0:D3}.mp4' -f $i) -or $parts[$i].Length -le 0){throw 'PRIVATE_SPLIT_SEQUENCE'}
-                Write-Output "C545D_PRIVATE_SPLIT_FILE,index=$i,bytes=$($parts[$i].Length)"
-                & $reader $parts[$i].FullName
-                if($LASTEXITCODE -ne 0){throw 'PRIVATE_SPLIT_PART_DECODE'}
-              }
-              $splitout=Join-Path $root 'private-split-reader.stdout'
-              & $reader --split "$mp4.part-*.mp4" | Tee-Object -FilePath $splitout
-              if($LASTEXITCODE -ne 0){throw 'PRIVATE_SPLIT_CONTINUOUS_DECODE'}
-              & python tests/c545d_rtsp_private_split_compare_ci.py $readout $splitout $out
-              if($LASTEXITCODE -ne 0){throw 'PRIVATE_SPLIT_COMPARE'}
-            }finally{Remove-Item $mp4 -ErrorAction SilentlyContinue;Get-ChildItem -LiteralPath $root -File -Filter 'private-epoch.mp4.part-*.mp4'|Remove-Item -ErrorAction SilentlyContinue}
-            & python tests/c545d_rtsp_epoch_video_oracle_ci.py $source $out
-            if($LASTEXITCODE -ne 0){throw 'EPOCH_VIDEO_ORACLE_ERROR'}
-            & python tests/c545d_rtsp_epoch_audio_oracle_ci.py $source $out
-            if($LASTEXITCODE -ne 0){throw 'EPOCH_AUDIO_ORACLE_ERROR'}
-            Get-Content $source|Where-Object {$_ -match '^C545D_AUDIO_SOURCE_'}
-            Get-Content $source|Where-Object {$_ -match '^C545D_SOURCE_(PRECISE_ROW|CLOCK_LATENCY_JOIN),'}
-            if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_SHADOW_NO_FAULT_COVERAGE,video_reports=1,qualified_held_rows=75,changed=0,publication=0'}).Count -eq 1){
-              Write-Output 'C545D_FULL_EPOCH_DIAGNOSTIC_ONLY,reason=SECOND_SR_NOT_IN_PLAN_SNAPSHOT,repair_qualified=0'
-              throw 'FAULT_COVERAGE_MISSING'
-            }
-            $recoveryProof=@(& python tests/c545d_rtsp_hold_fault_verify_ci.py $source $err $out)
-            $proofExit=$LASTEXITCODE
-            $recoveryProof|Write-Output
-            if($proofExit -ne 0 -or @($recoveryProof|Where-Object {$_ -cmatch '^C545D_SHADOW_RECOVERY_ORACLE,rows=[0-9]+,inside=[0-9]+,publication=0$'}).Count -ne 1){
-              Get-Content $source|Where-Object {$_ -match '^C545D_SOURCE_(PRECISE_ROW|CLOCK_ROW|CLOCK_LATENCY_JOIN),' }
-              throw 'FAULT_EVIDENCE'
-            }
-          }finally{
-            foreach($p in @($worker,$server)){if($null -ne $p -and !$p.HasExited){$p.Kill();$p.WaitForExit(5000)|Out-Null}}
-          }
-})
-            if($early.Count -ne 1 -or $early[0] -cnotmatch '^C545D_EARLY_PRIVATE_DRAIN,captured=([0-9]+),mapped_left=([0-9]+),mapped_right=([0-9]+),mapped_audio=([0-9]+),publication=0
-            if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_FULL_EPOCH_PASS,rows=440,common_anchor=1,gate_ns=500000,physical_sync_proof=0,publication=0'}).Count -ne 1){throw 'FULL_EPOCH_MARKER'}
-            if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_SHADOW_DECODE_PASS,hash_match=440,pts_match=440,duration_match=440,publication=0'}).Count -ne 1){throw 'SHADOW_DECODE_MARKER'}
-            if(!$server.HasExited){$server.Kill();if(!$server.WaitForExit(5000)){throw 'FAULT_SERVER_CLEANUP'}}
-            if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_PRIVATE_MP4_EOS,rows=440,publication=0'}).Count -ne 1){throw 'PRIVATE_MP4_EOS'}
-            if(!(Test-Path $mp4) -or (Get-Item $mp4).Length -le 0){throw 'PRIVATE_MP4_FILE'}
-            $reader=Join-Path $workerDir 'private-mp4-reader.exe'
-            & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_full_content_ci.c "/Fe:$reader" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
-            if($LASTEXITCODE -ne 0){throw 'PRIVATE_MP4_READER_COMPILE'}
-            try{
-              Write-Output "C545D_PRIVATE_MP4_FILE,bytes=$((Get-Item $mp4).Length)"
-              $readout=Join-Path $root 'private-mp4-reader.stdout'
-              & $reader $mp4 | Tee-Object -FilePath $readout
-              if($LASTEXITCODE -ne 0){throw 'PRIVATE_MP4_DECODE'}
-              & python tests/c545d_rtsp_private_mp4_grid_ci.py $out $readout
-              if($LASTEXITCODE -ne 0){throw 'PRIVATE_GRID_CONTENT'}
-              $parts=@(Get-ChildItem -LiteralPath $root -File -Filter 'private-epoch.mp4.part-*.mp4'|Sort-Object Name)
-              if($parts.Count -lt 2 -or $parts.Count -gt 8){throw 'PRIVATE_SPLIT_COUNT'}
-              for($i=0;$i -lt $parts.Count;$i++){
-                if($parts[$i].Name -cne ('private-epoch.mp4.part-{0:D3}.mp4' -f $i) -or $parts[$i].Length -le 0){throw 'PRIVATE_SPLIT_SEQUENCE'}
-                Write-Output "C545D_PRIVATE_SPLIT_FILE,index=$i,bytes=$($parts[$i].Length)"
-                & $reader $parts[$i].FullName
-                if($LASTEXITCODE -ne 0){throw 'PRIVATE_SPLIT_PART_DECODE'}
-              }
-              $splitout=Join-Path $root 'private-split-reader.stdout'
-              & $reader --split "$mp4.part-*.mp4" | Tee-Object -FilePath $splitout
-              if($LASTEXITCODE -ne 0){throw 'PRIVATE_SPLIT_CONTINUOUS_DECODE'}
-              & python tests/c545d_rtsp_private_split_compare_ci.py $readout $splitout $out
-              if($LASTEXITCODE -ne 0){throw 'PRIVATE_SPLIT_COMPARE'}
-            }finally{Remove-Item $mp4 -ErrorAction SilentlyContinue;Get-ChildItem -LiteralPath $root -File -Filter 'private-epoch.mp4.part-*.mp4'|Remove-Item -ErrorAction SilentlyContinue}
-            & python tests/c545d_rtsp_epoch_video_oracle_ci.py $source $out
-            if($LASTEXITCODE -ne 0){throw 'EPOCH_VIDEO_ORACLE_ERROR'}
-            & python tests/c545d_rtsp_epoch_audio_oracle_ci.py $source $out
-            if($LASTEXITCODE -ne 0){throw 'EPOCH_AUDIO_ORACLE_ERROR'}
-            Get-Content $source|Where-Object {$_ -match '^C545D_AUDIO_SOURCE_'}
-            Get-Content $source|Where-Object {$_ -match '^C545D_SOURCE_(PRECISE_ROW|CLOCK_LATENCY_JOIN),'}
-            if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_SHADOW_NO_FAULT_COVERAGE,video_reports=1,qualified_held_rows=75,changed=0,publication=0'}).Count -eq 1){
-              Write-Output 'C545D_FULL_EPOCH_DIAGNOSTIC_ONLY,reason=SECOND_SR_NOT_IN_PLAN_SNAPSHOT,repair_qualified=0'
-              throw 'FAULT_COVERAGE_MISSING'
-            }
-            $recoveryProof=@(& python tests/c545d_rtsp_hold_fault_verify_ci.py $source $err $out)
-            $proofExit=$LASTEXITCODE
-            $recoveryProof|Write-Output
-            if($proofExit -ne 0 -or @($recoveryProof|Where-Object {$_ -cmatch '^C545D_SHADOW_RECOVERY_ORACLE,rows=[0-9]+,inside=[0-9]+,publication=0$'}).Count -ne 1){
-              Get-Content $source|Where-Object {$_ -match '^C545D_SOURCE_(PRECISE_ROW|CLOCK_ROW|CLOCK_LATENCY_JOIN),' }
-              throw 'FAULT_EVIDENCE'
-            }
-          }finally{
-            foreach($p in @($worker,$server)){if($null -ne $p -and !$p.HasExited){$p.Kill();$p.WaitForExit(5000)|Out-Null}}
-          }
-){throw 'EARLY_DRAIN_MARKER'}
+            $early=@(Get-Content $out|Where-Object {$_ -cmatch '^C545D_EARLY_PRIVATE_DRAIN,captured=[0-9]+,mapped_left=[0-9]+,mapped_right=[0-9]+,mapped_audio=[0-9]+,publication=0$'})
+            if($early.Count -ne 1 -or $early[0] -cnotmatch '^C545D_EARLY_PRIVATE_DRAIN,captured=([0-9]+),mapped_left=([0-9]+),mapped_right=([0-9]+),mapped_audio=([0-9]+),publication=0$'){throw 'EARLY_DRAIN_MARKER'}
             if([int]$Matches[1] -lt 168 -or [int]$Matches[1] -ge 440 -or [int]$Matches[2] -lt 1 -or [int]$Matches[2] -gt 46 -or [int]$Matches[3] -lt 1 -or [int]$Matches[3] -gt 46 -or [int]$Matches[4] -lt 1 -or [int]$Matches[4] -gt 76){throw 'EARLY_DRAIN_CENSUS'}
             if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_EARLY_PRIVATE_DRAIN_CONTINUED,rows=440,decoder_restarts=0,publication=0'}).Count -ne 1){throw 'EARLY_DRAIN_CONTINUATION_MARKER'}
             if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_FULL_EPOCH_PASS,rows=440,common_anchor=1,gate_ns=500000,physical_sync_proof=0,publication=0'}).Count -ne 1){throw 'FULL_EPOCH_MARKER'}
