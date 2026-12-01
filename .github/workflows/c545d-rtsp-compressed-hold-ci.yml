@@ -16,6 +16,7 @@ on:
       - 'tests/c545d_rtsp_hold_shadow_ci.h'
       - 'tests/c545d_rtsp_recovery_saved_ci.h'
       - 'tests/c545d_rtsp_hold_fault_verify_ci.py'
+      - 'tests/c545d_natural_late_proof_ci.py'
       - 'tests/c545d_rtsp_ordinary_mixed_saved_ci.py'
       - 'tests/c545d_rtsp_ordinary_mixed_saved_ci.json'
       - 'tests/c545d_bounded_appsrc_ci.h'
@@ -113,6 +114,8 @@ jobs:
             Copy-Item -LiteralPath (Join-Path $env:C545D_FROZEN_DIR $entry.Name) -Destination $workerDir
             if((Get-FileHash -LiteralPath (Join-Path $workerDir $entry.Name)).Hash -cne $entry.Value){throw 'STAGED_DLL_HASH'}
           }
+          & python tests/c545d_natural_late_proof_ci.py --selftest
+          if($LASTEXITCODE -ne 0){throw 'NATURAL_LATE_PROOF_SELFTEST'}
           & python tests/c545d_rtsp_epoch_video_oracle_ci.py --selftest
           if($LASTEXITCODE -ne 0){throw 'EPOCH_VIDEO_ORACLE_SELFTEST'}
           & python tests/c545d_rtsp_private_mp4_grid_ci.py --selftest
@@ -197,7 +200,7 @@ jobs:
               # Independent right-row oracle can still qualify the earlier
               # private decode stage when full epoch rejects; never mask failure.
               if(!$server.HasExited){$server.Kill();$server.WaitForExit(5000)|Out-Null}
-              Get-Content $source|Where-Object {$_ -match '^C545D_(SOURCE_OBSERVATION_REJECT|NATURAL_LATE_CLOCK|NATURAL_LATE_ADMITTED),'}
+              Get-Content $source|Where-Object {$_ -match '^C545D_(SOURCE_OBSERVATION_REJECT|NATURAL_LATE_CLOCK|NATURAL_LATE_ADMITTED|NATURAL_LATE_INTERVALS),'}
               if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_SHADOW_DECODE_PASS,hash_match=440,pts_match=440,duration_match=440,publication=0'}).Count -eq 1){
                 & python tests/c545d_rtsp_hold_fault_verify_ci.py $source $err $out
                 Write-Output "C545D_FAILED_EPOCH_PRIOR_ORACLE_EXIT=$LASTEXITCODE"
@@ -220,7 +223,7 @@ jobs:
             if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_FULL_EPOCH_PASS,rows=440,common_anchor=1,gate_ns=500000,physical_sync_proof=0,publication=0'}).Count -ne 1){throw 'FULL_EPOCH_MARKER'}
             if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_SHADOW_DECODE_PASS,hash_match=440,pts_match=440,duration_match=440,publication=0'}).Count -ne 1){throw 'SHADOW_DECODE_MARKER'}
             if(!$server.HasExited){$server.Kill();if(!$server.WaitForExit(5000)){throw 'FAULT_SERVER_CLEANUP'}}
-            Get-Content $source|Where-Object {$_ -match '^C545D_(SOURCE_OBSERVATION_REJECT|NATURAL_LATE_CLOCK|NATURAL_LATE_ADMITTED),'}
+            Get-Content $source|Where-Object {$_ -match '^C545D_(SOURCE_OBSERVATION_REJECT|NATURAL_LATE_CLOCK|NATURAL_LATE_ADMITTED|NATURAL_LATE_INTERVALS),'}
             foreach($stage in 0,1){
               foreach($track in 0,1,2){
                 $n=if($track -eq 2){200}else{120}
@@ -254,6 +257,8 @@ jobs:
               & python tests/c545d_rtsp_private_split_compare_ci.py $readout $splitout $out
               if($LASTEXITCODE -ne 0){throw 'PRIVATE_SPLIT_COMPARE'}
             }finally{Remove-Item $mp4 -ErrorAction SilentlyContinue;Get-ChildItem -LiteralPath $root -File -Filter 'private-epoch.mp4.part-*.mp4'|Remove-Item -ErrorAction SilentlyContinue}
+            & python tests/c545d_natural_late_proof_ci.py $source
+            if($LASTEXITCODE -ne 0){throw 'NATURAL_LATE_PROVENANCE'}
             $videoProof=@(& python tests/c545d_rtsp_epoch_video_oracle_ci.py $source $out)
             $videoExit=$LASTEXITCODE
             $videoProof|Write-Output

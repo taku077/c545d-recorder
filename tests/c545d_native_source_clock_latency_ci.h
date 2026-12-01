@@ -331,7 +331,7 @@ static GMutex late_clock_lock;
 static LateAnchor late_anchors[3][LATE_ANCHORS];
 static guint late_next[3],late_count[3];
 static guint64 late_dist(guint64 a,guint64 b){return a>=b?a-b:b-a;}
-typedef struct {guint64 lo,hi,worst;gboolean qualified;} LateEvidence;
+typedef struct {guint64 lo,hi,worst;gboolean qualified;guint64 early_lo,early_hi,late_lo,late_hi;} LateEvidence;
 static LateEvidence natural_late_clock(GstClock *clock,guint track,guint64 media,guint64 base,
                                guint32 ssrc,guint32 tick,guint16 seq,
                                guint64 before,guint64 after,guint64 ticks){
@@ -366,7 +366,7 @@ static LateEvidence natural_late_clock(GstClock *clock,guint track,guint64 media
        * bracket's uncertainty. Both original intervals include 100ns. */
       guint64 lo=MIN(elo,llo),hi=MAX(ehi,lhi);
       if(worst<=500000&&lo>0&&hi>=lo&&hi-lo<=500000)
-        evidence=(LateEvidence){lo,hi,worst,TRUE};
+        evidence=(LateEvidence){lo,hi,worst,TRUE,elo,ehi,llo,lhi};
     }
     g_print("C545D_NATURAL_LATE_CLOCK,track=%u,ssrc=%u,tick=%u,seq=%u,lag_ns=%llu,anchor_age_ns=%llu,paired=%u,worst_ns=%llu,pass=%u,publication=0\n",
       track,ssrc,tick,(guint)seq,(unsigned long long)(before-media),(unsigned long long)age,
@@ -499,6 +499,9 @@ static void pay_packet(GstPad *pad,GstBuffer *buf,guint track){
           g_print("C545D_NATURAL_LATE_ADMITTED,track=%u,ssrc=%u,tick=%u,seq=%u,low_ns=%llu,high_ns=%llu,worst_ns=%llu,publication=0\n",
             track,gst_rtp_buffer_get_ssrc(&rtp),gst_rtp_buffer_get_timestamp(&rtp),gst_rtp_buffer_get_seq(&rtp),
             (unsigned long long)late.lo,(unsigned long long)late.hi,(unsigned long long)late.worst);
+          g_print("C545D_NATURAL_LATE_INTERVALS,track=%u,ssrc=%u,tick=%u,seq=%u,early_lo=%llu,early_hi=%llu,late_lo=%llu,late_hi=%llu,publication=0\n",
+            track,gst_rtp_buffer_get_ssrc(&rtp),gst_rtp_buffer_get_timestamp(&rtp),gst_rtp_buffer_get_seq(&rtp),
+            (unsigned long long)late.early_lo,(unsigned long long)late.early_hi,(unsigned long long)late.late_lo,(unsigned long long)late.late_hi);
           precise_logged=TRUE;fflush(stdout);
         }
       }
