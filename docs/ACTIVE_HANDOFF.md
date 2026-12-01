@@ -3,9 +3,9 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `fecc4ef4ca894d0aafb573910aa7b33685b3e810`
-- **PR updated at (UTC):** `2026-12-01T14:59:08Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/fecc4ef4ca894d0aafb573910aa7b33685b3e810/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `07050e55f0600ceb7fe9fb9e8843cd045bdc6e88`
+- **PR updated at (UTC):** `2026-12-01T15:02:17Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/07050e55f0600ceb7fe9fb9e8843cd045bdc6e88/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
@@ -13,10 +13,17 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 | Workflow | Event | Outcome | Evidence |
 |---|---|---|---|
-| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46673698370](https://github.com/taku077/c545d-recorder/actions/runs/46673698370) (attempt 1) |
-| C545D GStreamer shared clock projection (CI ONLY) | push | in_progress | [#46673689224](https://github.com/taku077/c545d-recorder/actions/runs/46673689224) (attempt 1) |
+| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46674318816](https://github.com/taku077/c545d-recorder/actions/runs/46674318816) (attempt 1) |
+| C545D Windows RTSP compressed hold (CI ONLY) | push | in_progress | [#46674311584](https://github.com/taku077/c545d-recorder/actions/runs/46674311584) (attempt 1) |
+| C545D sender latency residual correlation (CI ONLY) | push | in_progress | [#46674310696](https://github.com/taku077/c545d-recorder/actions/runs/46674310696) (attempt 1) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-12-02 JST — actual RTSP payloader projection, no observation gate changes
+
+- Resumed PR62 fecc4ef4, main ACTIVE_HANDOFF exact matched. [recording run46673505158](https://github.com/taku077/c545d-recorder/actions/runs/46673505158) 30/120 accelerated successful at inspection; 120/300/600 paced not yet complete. [loaded clock run46673689224](https://github.com/taku077/c545d-recorder/actions/runs/46673689224) still in progress at inspection; verify exact jobs. Prior300s PASS unchanged.
+- Added compile-time opt-in C545D_CI_PAY_PROJECTION only to sender latency residual workflow. Uses existing precise clock observations at actual RTSP payloader marker/PCMA probe; selects four early RTP identities per track, compares their projected UTC interval after 1.2/1.5/1.9/2.5s using subsequent packets (not sleeping or delaying them). Same SSRC/base/clock and unchanged calibration required, monotonic/no master/unit rate, <=1ms brackets, <=3s actual media lag, worst pairwise <=500us. Fixed12 scalar records; no retained buffers or new source oracle rows, no changes to original 1s admission. Workflow separately verifies unique exact early/late keys and 12 pairs with existing sender residual qualification. A late comparison of an earlier observed identity is not proof that every naturally late packet is valid; still need comparison under actual late cases before any window change. Build/runtime unverified. Source GstClock/GstPad official APIs.
+- Next inspect all pending runs, including actual RTSP sender projection and 600s moving fixture. Do not mistake pending or incomplete census for sync accuracy failure. No release or host action, prior production-duration failure and physical sync unresolved.
 
 ### UPDATE 2026-12-01 JST — loaded clock partial pass; remove artificial packet polling bottleneck
 
