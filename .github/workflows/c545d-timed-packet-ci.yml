@@ -10,6 +10,9 @@ on:
       - 'tests/c545d_timed_packet_atomic_ci.py'
       - 'tests/c545d_native_packet_decode_ci.c'
       - 'tests/c545d_native_packet_compare_ci.py'
+      - 'tests/c545d_native_packet_mux_ci.c'
+      - 'tests/c545d_native_packet_mp4_ci.py'
+      - 'tests/c545d_native_full_content_ci.c'
   workflow_dispatch:
 permissions:
   contents: read
@@ -88,8 +91,16 @@ jobs:
             $decode=Join-Path $root 'decode.exe'
             & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_packet_decode_ci.c "/Fe:$decode" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
             if($LASTEXITCODE -ne 0){throw 'NATIVE_DECODE_COMPILE'}
-            python tests/c545d_native_packet_compare_ci.py $packet $decode $root
+            python tests/c545d_native_packet_compare_ci.py $packet $decode $root retain
             if($LASTEXITCODE -ne 0){throw 'NATIVE_PACKET_COMPARE'}
+            $mux=Join-Path $root 'mux.exe'
+            $reader=Join-Path $root 'reader.exe'
+            & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_packet_mux_ci.c "/Fe:$mux" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+            if($LASTEXITCODE -ne 0){throw 'NATIVE_MUX_COMPILE'}
+            & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_full_content_ci.c "/Fe:$reader" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+            if($LASTEXITCODE -ne 0){throw 'NATIVE_READER_COMPILE'}
+            python tests/c545d_native_packet_mp4_ci.py $root $log $mux $reader
+            if($LASTEXITCODE -ne 0){throw 'NATIVE_MP4_COMPARE'}
           }finally{
             foreach($p in @($worker,$server)){if($p -and !$p.HasExited){$p.Kill();$p.WaitForExit(5000)|Out-Null}}
             Remove-Item -LiteralPath $root -Recurse -Force

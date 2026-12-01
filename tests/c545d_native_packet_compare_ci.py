@@ -11,7 +11,7 @@ import sys
 from c545d_timed_packet_replay_ci import events, NS, MOD
 from c545d_timed_packet_atomic_ci import run
 
-def main(capture,exe,root):
+def main(capture,exe,root,retain=None):
     raw,selected,timeline,end=events(capture)
     decisions={}
     def unit(k,tick,choice):
@@ -65,7 +65,7 @@ def main(capture,exe,root):
             print(f"C545D_NATIVE_PACKET_PTS,track={t},arm={arm},rows={len(rows)},max_error_ns={maxerr},publication=0")
             if maxerr>1000:raise ValueError("native timestamp propagation")
             results.append(values)
-            path.unlink()
+            if retain is None:path.unlink()
         if results[0]["content_sha256"]!=results[1]["content_sha256"]:raise ValueError("decoded content changed")
         print(f"C545D_NATIVE_PACKET_COMPARE,track={t},units={len(units)},qualified={qualified},offline_fallback={len(units)-qualified},same_decoded_content=1,eos=1,publication=0")
     print(f"C545D_NATIVE_PACKET_COMPARE_PASS,sha256={hashlib.sha256(raw).hexdigest()},tracks=3,decoder=1,offline_fallback=1,live_policy=0,mp4=0,publication=0")
