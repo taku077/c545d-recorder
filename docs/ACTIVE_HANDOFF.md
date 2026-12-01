@@ -3,9 +3,9 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `cad4f6d74754e82090028ac009132655fc2d9bea`
-- **PR updated at (UTC):** `2026-12-01T14:38:49Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/cad4f6d74754e82090028ac009132655fc2d9bea/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `adc418a5e968af90fa1c647706125dc042086599`
+- **PR updated at (UTC):** `2026-12-01T14:42:53Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/adc418a5e968af90fa1c647706125dc042086599/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
@@ -13,11 +13,18 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 | Workflow | Event | Outcome | Evidence |
 |---|---|---|---|
-| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46669787821](https://github.com/taku077/c545d-recorder/actions/runs/46669787821) (attempt 1) |
-| C545D Windows RTSP compressed hold (CI ONLY) | push | queued | [#46669778480](https://github.com/taku077/c545d-recorder/actions/runs/46669778480) (attempt 1) |
-| C545D deterministic continuous recording (CI ONLY) | push | in_progress | [#46669778349](https://github.com/taku077/c545d-recorder/actions/runs/46669778349) (attempt 1) |
+| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46670566312](https://github.com/taku077/c545d-recorder/actions/runs/46670566312) (attempt 1) |
+| C545D deterministic continuous recording (CI ONLY) | push | in_progress | [#46670558136](https://github.com/taku077/c545d-recorder/actions/runs/46670558136) (attempt 1) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-12-01 JST — locate terminal frame, finite-segment candidate and paced resource matrix
+
+- Resumed PR62 cad4f6d7 main ACTIVE_HANDOFF exact matched. [deterministic run46669778349](https://github.com/taku077/c545d-recorder/actions/runs/46669778349) both jobs FAILURE final strict frame count only. 30s job142721501598: both videorate in450/out451 duplicate0/drop0, encoder451, readback451 audio1441792 samples, max video grid/audio gap1ns, EOS1, 15 splits/3 queues PASS. 120s job142721501225: both videorate in1800/out1801 duplicate0/drop0, encoder1801, readback1801 audio5761024 samples, max video grid/audio gap1ns, EOS1, 12 splits/3 queues PASS. Last extra raw frame exactly at30s/120s, duration66666666ns. Source location videorate, not mux or reader. Upstream exact GStreamer tag1.28.8 source subprojects/gst-plugins-base/gst/videorate/gstvideorate.c EOS branch with unbounded segment forces one prevbuf flush; bounded segment checks next timestamp < stop. Duplicate counter excludes first EOS flush. This explains likely mechanism, not yet demonstrated candidate.
+- 120s accelerated: row225 private609710080 handles753, row450609894400/753, row900610246656/753, row1350 same, row1800608161792/752, EOS605413376/752; final wall17791308us, CPU550312500x100ns. Row675..1575 exact plateau610246656. No actual 120s elapsed, no 24/7 claim.
+- [RTSP run46669778480](https://github.com/taku077/c545d-recorder/actions/runs/46669778480) Auto142721502566 SUCCESS L/R120/120 max142823/105100ns, audio199/200 max207967ns payload200, repair19 recovery31, all440 retired/six queues PASS; None142721501843 FAILURE L/R97/120 audio153/200, no outside, 317 source rejects all mask16 both clocks (87/87/143), same late-observation condition. Both saved mixed PTS negative selftest PASS. No proof intermittent failures solved.
+- New CI-only finite-segment candidate: set explicit exclusive stop for each video videorate input via replacement SEGMENT event, require zero-origin unit-rate original open-ended segment and exactly one replacement, retain seqnum, never drop frames or alter shared graph. Compare against saved unbounded baseline. Matrix 30 accelerated,120 accelerated,120 paced (serialized feed scheduled against monotonic timestamps, measured elapsed/lateness). Add resource summary per job from row225 onward (private delta/span, handle delta/span, CPU cores); diagnostic not release criterion. Existing strict counts/audio/split gates maintained. No production changes, build/runtime pending. Official https://gstreamer.freedesktop.org/documentation/videorate/index.html and upstream tag https://github.com/GStreamer/gstreamer/blob/1.28.8/subprojects/gst-plugins-base/gst/videorate/gstvideorate.c .
+- Next verify exact three jobs; check finite segment and video counts, paced resource behavior, no sample loss. No actual long-term evidence yet. Source lateness separate, no relaxation or further ungrounded diagnostic changes. Physical sync, first audio row, prior65min failure remain; frozen recorder2dc42121/GIO HOLD, no host action/release.
 
 ### UPDATE 2026-12-01 JST — batch development: 30/120s independent matrix, raw video stage proof, CPU census, saved RTP reject
 
@@ -64,13 +71,6 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 - Exact source diagnosis None: 120 rejected observation identities (L30 R35 A55), all common0 precise16 legacy16 (media behind observation >1s), respective distance ranges1002160567..1091846100,1005224600..1112115300,1007535800..1745288800ns. Exact match of all87 non-startup missing oracle rows L20/R22/A45 to these rejects; known audio row0 separate. This establishes cause of missing evidence in this run, not cause of sender lateness or true physical sync. Do not loosen 500us sync or 500ms PTS bounds. Existing one-second observation window is a separate fixture sanity condition; any future adjustment needs independent validation. Auto142692071065 row47 edge_reason10 PACKET_PTS: adjacent same SSRC, RTP ticks step6000, seq endpoints32632/32637, packet247 tick3264549814 seq32633 valid1 but packet PTS3506277333 vs marker/AU3431164000; correction139879134ns, rejection. Evidence of within-AU PTS variation; no claim of packet loss or safe correction.
 - New CI-only independent rolling test added to existing Linux feeder test, 8192 sequential 1024B buffers on one appsrc/fakesink graph (no RTSP, no restarts, cap32768B), checks each payload byte/PTS/duration/order, sampled live allocation ceiling36, 16 checkpoints while PLAYING with <=2 outstanding, EOS queue0/0 and all8192 finalized after NULL; no historical buffer references. This is accelerated finite ownership regression, not actual recorder long-duration or process memory proof. Build/runtime not yet verified. No change to sync predicates or production code.
 - Next verify exact Linux run then scale independent recording-path test (actual decode/encode and split, controlled timestamps, not stochastic SR) before more diagnostic additions. Sync work now has actionable two cases, separate deterministic tests. Physical sync, audio row0, prior65min FAIL57m31s/startup RT_GAP, continuous memory still unresolved. Recorder frozen2dc42121/GIO HOLD. No user action/release.
-
-### UPDATE 2026-12-01 JST — fix CI infrastructure errors; focus release-critical lanes
-
-- User asked whether development is getting stuck. Answer: leak mitigation progress real, overall release not on track; repeated reactive synchronization investigations have diminishing returns. Prioritize independent bounded memory/recording qualification and deterministic sync evidence; no further incidental instrumentation unless actionable; keep strict sync gates and release HOLD. Compare failure against stable baseline before attributing to new architecture. No release or host operation.
-- Resumed PR62 fc237155, main ACTIVE_HANDOFF exact matched. Exact [Windows run46660982869](https://github.com/taku077/c545d-recorder/actions/runs/46660982869) both Auto142690124102/None142690126188 failed PowerShell parse before RTSP test; workflow editing accidentally expanded JS replacement dollar-apostrophe sequence, duplicated tail and removed closing quote. [Linux feeder run46660982832](https://github.com/taku077/c545d-recorder/actions/runs/46660982832) job142690124433 failed -Werror unused feed_census_done. Both are introduced CI implementation defects, not new recording failures.
-- Rebuilt Windows workflow from clean immediate parent67b56e7b using literal replacement callback, reapplied only intended source diagnostic forwarding and six queue marker gates; checked exactly one PRIVATE_MP4_FILE and EOS gate and complete regex line. Added census to existing deterministic blocked-feed Linux test: accepted bytes/count, cap and peak2048, timeout/cancel not admitted, final queue0/0 after EOS, existing created/finalized comparison retained. No warning suppression. New tests not yet run. Source https://gstreamer.freedesktop.org/documentation/app/appsrc.html .
-- Next verify exact new run(s), focus first on independent feeder census; then separate deterministic bounded streaming memory test from stochastic RTSP fault oracle, use prior saved numeric evidence and stable baseline; do not treat one green matrix as qualification. Source rejection evidence still uncollected because prior workflow failed parse; rolling suffix, audio row0, prior65min FAIL57m31s/startup RT_GAP, physical sync and continuous memory unresolved. Recorder frozen2dc42121/GIO HOLD; no user action.
 
 Older UPDATE sections remain at the exact-commit source link above; do not treat their omission here as forgotten validation.
 
