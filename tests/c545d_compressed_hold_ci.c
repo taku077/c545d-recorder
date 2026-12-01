@@ -17,19 +17,22 @@ static void input_clear(Input *x){
   if(x->caps)gst_caps_unref(x->caps);
 }
 static gboolean capture(Input *x,guint track){
-  gchar *desc=g_strdup_printf("videotestsrc num-buffers=120 pattern=%s ! video/x-raw,format=I420,width=1280,height=720,framerate=15/1 ! x264enc tune=zerolatency speed-preset=medium bitrate=4000 key-int-max=150 bframes=0 ! h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream,alignment=au ! appsink name=s sync=false max-buffers=8 drop=false",track?"ball":"smpte");
+  gchar *desc=g_strdup_printf("videotestsrc num-buffers=120 pattern=%s ! video/x-raw,format=I420,width=1280,height=720,framerate=15/1 ! x264enc tune=zerolatency speed-preset=medium bitrate=4000 key-int-max=150 bframes=0 option-string=scenecut=0 ! h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream,alignment=au ! appsink name=s sync=false max-buffers=8 drop=false",track?"ball":"smpte");
   GError *err=NULL;GstElement *p=gst_parse_launch(desc,&err);g_free(desc);
   gboolean ok=FALSE;GstElement *sink=NULL;
-  if(err||!p)goto done;
+  if(err||!p){g_printerr("CAPTURE_PARSE track=%u error=%s\n",track,err?err->message:"null pipeline");goto done;}
   sink=gst_bin_get_by_name(GST_BIN(p),"s");
-  if(!sink||gst_element_set_state(p,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;
+  if(!sink||gst_element_set_state(p,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE){g_printerr("CAPTURE_STATE track=%u\n",track);goto done;}
   for(guint i=0;i<N;i++){
     GstSample *sample=gst_app_sink_try_pull_sample(GST_APP_SINK(sink),10*GST_SECOND);
-    if(!sample)goto done;
+    if(!sample){g_printerr("CAPTURE_PULL track=%u index=%u eos=%u\n",track,i,gst_app_sink_is_eos(GST_APP_SINK(sink))?1u:0u);goto done;}
     GstBuffer *b=gst_sample_get_buffer(sample);GstCaps *caps=gst_sample_get_caps(sample);
     if(!b||!caps||!GST_BUFFER_PTS_IS_VALID(b)||!GST_BUFFER_DURATION_IS_VALID(b)||
        (x->caps&&!gst_caps_is_equal(x->caps,caps))){
-      gst_sample_unref(sample);goto done;
+      gchar *old_caps=x->caps?gst_caps_to_string(x->caps):g_strdup("none");
+      gchar *new_caps=caps?gst_caps_to_string(caps):g_strdup("none");
+      g_printerr("CAPTURE_SAMPLE track=%u index=%u buffer=%u pts_valid=%u duration_valid=%u old_caps=%s new_caps=%s\n",track,i,b?1u:0u,b&&GST_BUFFER_PTS_IS_VALID(b)?1u:0u,b&&GST_BUFFER_DURATION_IS_VALID(b)?1u:0u,old_caps,new_caps);
+      g_free(old_caps);g_free(new_caps);gst_sample_unref(sample);goto done;
     }
     if(!x->caps)x->caps=gst_caps_ref(caps);
     x->b[x->n++]=gst_buffer_ref(b);
@@ -41,7 +44,22 @@ static gboolean capture(Input *x,guint track){
   }
   /* The pause begins on a dependent AU, not on an independently decodable IDR. */
   ok=GST_BUFFER_FLAG_IS_SET(x->b[PREFIX],GST_BUFFER_FLAG_DELTA_UNIT);
+  guint keyframes=0;
+  for(guint i=0;i<x->n;i++)if(!GST_BUFFER_FLAG_IS_SET(x->b[i],GST_BUFFER_FLAG_DELTA_UNIT))keyframes++;
+  g_print("C545D_COMPRESSED_CAPTURE,track=%u,rows=%u,keyframes=%u,prefix_delta=%u,charge=%" G_GUINT64_FORMAT "\n",track,x->n,keyframes,ok?1u:0u,x->charge);
 done:
+  if(!ok&&p){
+    GstBus *bus=gst_element_get_bus(p);GstMessage *m=NULL;
+    if(bus){
+      while((m=gst_bus_pop_filtered(bus,GST_MESSAGE_ERROR))){
+        GError *error=NULL;gchar *debug=NULL;gst_message_parse_error(m,&error,&debug);
+        g_printerr("CAPTURE_BUS track=%u error=%s debug=%s\n",track,error?error->message:"none",debug?debug:"none");
+        if(error)g_error_free(error);
+        g_free(debug);gst_message_unref(m);
+      }
+      gst_object_unref(bus);
+    }
+  }
   if(p)gst_element_set_state(p,GST_STATE_NULL);
   if(sink)gst_object_unref(sink);
   if(p)gst_object_unref(p);
