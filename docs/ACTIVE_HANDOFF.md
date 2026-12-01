@@ -3,9 +3,9 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `035167d5eeaabc351efa458a82dcd40dcb4196c1`
-- **PR updated at (UTC):** `2026-12-01T08:56:10Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/035167d5eeaabc351efa458a82dcd40dcb4196c1/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `a7e8126af86a75139767f196a88c82284a383293`
+- **PR updated at (UTC):** `2026-12-01T08:57:00Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/a7e8126af86a75139767f196a88c82284a383293/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
@@ -13,10 +13,16 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 | Workflow | Event | Outcome | Evidence |
 |---|---|---|---|
-| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46611559623](https://github.com/taku077/c545d-recorder/actions/runs/46611559623) (attempt 1) |
-| C545D native quarantine buffer ownership (CI ONLY) | push | in_progress | [#46611554166](https://github.com/taku077/c545d-recorder/actions/runs/46611554166) (attempt 1) |
+| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46611691299](https://github.com/taku077/c545d-recorder/actions/runs/46611691299) (attempt 1) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-12-01 JST — actual GstBuffer ownership fixture, raw-memory budget correction
+
+- Resumed PR62 5b9cc9a4; main ACTIVE_HANDOFF exact matched. Prior quarantine model Linux [#46610814888 job142515270127](https://github.com/taku077/c545d-recorder/actions/runs/46610814888/job/142515270127) verified 3+5 tests PASS, numeric only. Existing unintended hour #46602728000 remained in_progress at lookup; no duplicate.
+- Raw I420 1280x720 =1382400 bytes/frame, 30 combined frames/s =41472000 B/s (~39.55MiB/s), 5s=207360000B (~197.75MiB), before audio/overhead. Prior tentative32MiB permits ~0.8s, NOT 5s raw holding; do not silently increase production memory. Consider compressed AU holding/decoder dependency and cross-track transaction feasibility; actual camera independent clock evidence unavailable. 
+- [035167d5](https://github.com/taku077/c545d-recorder/commit/035167d5eeaabc351efa458a82dcd40dcb4196c1) adds isolated C GStreamer buffer ownership fixture and Linux push CI, not recorder integration. Serialized 3-track transaction holds actual GstBuffer refs, caps 32MiB charged per visible GstMemory maxsize, 75 rows/video and 512 audio, 5s deadline, monotonic PTS/ref, rejects gaps/corruption/discont, requires complete independent per-row intervals within500us for all three tracks before qualification; no output or timestamp mutation. 1024 cycles alternating full qualification/reject, weak finalization counts checked each cycle; timeout/missing track/row cap/reversed time/real raw allocation cap tests. Charge can overcount shared allocation, excludes overhead and is not total RSS/PrivateUsage. Test Linux distro GStreamer, not pinned Windows 1.28.8; no actual RTSP, decoded LR/AV, appsrc transaction or production approval. [#46611554166](https://github.com/taku077/c545d-recorder/actions/runs/46611554166) completed/success; job 142517805185 success: 2026-12-01T08:56:27.3925444Z 1.28.2 2026-12-01T08:56:27.8424627Z C545D_QUARANTINE_BUFFER_PASS,cycles=1024,created=3178,finalized=3178,raw_rows=24,peak_charge=33177768,limit=33554432,live_admission=0. Sources https://gstreamer.freedesktop.org/documentation/gstreamer/gstbuffer.html and https://gstreamer.freedesktop.org/documentation/gstreamer/gstminiobject.html .
+- Next inspect exact ownership CI logs if not completed; qualify bounded buffering layout without arbitrary budget expansion, and independent LR/AV verification in controlled live fixture; distinguish actual buffer ownership from safe continuous repair. Prior RT_GAP unresolved; no user action, recorder frozen2dc42121/GIO HOLD, 500us unchanged. No new Windows/hour run.
 
 ### UPDATE 2026-12-01 JST — bounded SR quarantine model, no live release approval
 
