@@ -81,11 +81,15 @@ static gboolean audio_mark(GstSample *s,guint64 t,Mark *m){
   }
   gst_buffer_unmap(b,&map);return ok;
 }
-static gboolean run(const gchar *path,Mark m[3]){
+static gboolean run(const gchar *path,Mark m[3],gboolean split){
   GError *err=NULL;
-  GstElement *p=gst_parse_launch("filesrc name=src ! qtdemux name=d "
-    "d.video_0 ! queue ! h264parse ! avdec_h264 ! video/x-raw,format=I420,width=2560,height=720,framerate=15/1 ! appsink name=v sync=false max-buffers=8 "
-    "d.audio_0 ! queue ! aacparse ! avdec_aac ! audioconvert ! audio/x-raw,format=S16LE,rate=48000,channels=1,layout=interleaved ! appsink name=a sync=false max-buffers=8",&err);
+  gchar *desc=g_strconcat(split?"splitmuxsrc name=src ":"filesrc name=src ! qtdemux name=d ",
+    split?"src.video_0 ":"d.video_0 ",
+    "! queue ! h264parse ! avdec_h264 ! video/x-raw,format=I420,width=2560,height=720,framerate=15/1 ! appsink name=v sync=false max-buffers=8 ",
+    split?"src.audio_0 ":"d.audio_0 ",
+    "! queue ! aacparse ! avdec_aac ! audioconvert ! audio/x-raw,format=S16LE,rate=48000,channels=1,layout=interleaved ! appsink name=a sync=false max-buffers=8",NULL);
+  GstElement *p=gst_parse_launch(desc,&err);g_free(desc);
+  /* Both branches are explicit; splitmuxsrc reconstructs continuous elementary streams. */
   GstElement *src=NULL,*sink[2]={0};GstBus *bus=NULL;GstMessage *msg=NULL;
   gboolean ok=FALSE;guint64 last[2]={GST_CLOCK_TIME_NONE,GST_CLOCK_TIME_NONE};guint n=0;
   if(!p||err)goto done;
@@ -118,9 +122,10 @@ done:
   if(p)gst_object_unref(p);if(err)g_error_free(err);return ok;
 }
 int main(int argc,char **argv){
-  if(argc!=2||g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||g_strcmp0(g_getenv("RUNNER_OS"),"Windows")||
+  gboolean split=argc==3&&!g_strcmp0(argv[1],"--split");
+  if((argc!=2&&!split)||g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||g_strcmp0(g_getenv("RUNNER_OS"),"Windows")||
      g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted"))return 2;
-  gst_init(NULL,NULL);Mark m[3]={{0}};gboolean ok=run(argv[1],m);
+  gst_init(NULL,NULL);Mark m[3]={{0}};gboolean ok=run(argv[split?2:1],m,split);
   for(guint k=0;k<3;k++){
     printf("C545D_FULL_CONTENT,track=%u,buffers=%u,valid=%u,invalid=%u,duplicates=%u,skips=%u,reverse=%u,wraps=%u,edges=%u,end_ns=%llu\n",
       k,m[k].count,m[k].valid,m[k].invalid,m[k].duplicates,m[k].skips,m[k].reverse,m[k].wraps,m[k].edges,(unsigned long long)m[k].pts);

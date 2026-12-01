@@ -8,6 +8,8 @@ on:
       - 'tests/c545d_rtsp_epoch_video_oracle_ci.py'
       - 'tests/c545d_rtsp_epoch_audio_oracle_ci.py'
       - 'tests/c545d_rtsp_private_mp4_grid_ci.py'
+      - 'tests/c545d_rtsp_private_split_compare_ci.py'
+      - 'tests/c545d_native_full_content_ci.c'
       - 'tests/c545d_native_source_clock_latency_ci.h'
       - 'tests/c545d_reference_retime_model_ci.h'
       - 'tests/c545d_rtsp_hold_fault_observe_ci.h'
@@ -178,7 +180,20 @@ jobs:
               if($LASTEXITCODE -ne 0){throw 'PRIVATE_MP4_DECODE'}
               & python tests/c545d_rtsp_private_mp4_grid_ci.py $out $readout
               if($LASTEXITCODE -ne 0){throw 'PRIVATE_GRID_CONTENT'}
-            }finally{Remove-Item $mp4 -ErrorAction SilentlyContinue}
+              $parts=@(Get-ChildItem -LiteralPath $root -File -Filter 'private-epoch.mp4.part-*.mp4'|Sort-Object Name)
+              if($parts.Count -lt 2 -or $parts.Count -gt 8){throw 'PRIVATE_SPLIT_COUNT'}
+              for($i=0;$i -lt $parts.Count;$i++){
+                if($parts[$i].Name -cne ('private-epoch.mp4.part-{0:D3}.mp4' -f $i) -or $parts[$i].Length -le 0){throw 'PRIVATE_SPLIT_SEQUENCE'}
+                Write-Output "C545D_PRIVATE_SPLIT_FILE,index=$i,bytes=$($parts[$i].Length)"
+                & $reader $parts[$i].FullName
+                if($LASTEXITCODE -ne 0){throw 'PRIVATE_SPLIT_PART_DECODE'}
+              }
+              $splitout=Join-Path $root 'private-split-reader.stdout'
+              & $reader --split "$mp4.part-*.mp4" | Tee-Object -FilePath $splitout
+              if($LASTEXITCODE -ne 0){throw 'PRIVATE_SPLIT_CONTINUOUS_DECODE'}
+              & python tests/c545d_rtsp_private_split_compare_ci.py $readout $splitout
+              if($LASTEXITCODE -ne 0){throw 'PRIVATE_SPLIT_COMPARE'}
+            }finally{Remove-Item $mp4 -ErrorAction SilentlyContinue;Get-ChildItem -LiteralPath $root -File -Filter 'private-epoch.mp4.part-*.mp4'|Remove-Item -ErrorAction SilentlyContinue}
             & python tests/c545d_rtsp_epoch_video_oracle_ci.py $source $out
             if($LASTEXITCODE -ne 0){throw 'EPOCH_VIDEO_ORACLE_ERROR'}
             & python tests/c545d_rtsp_epoch_audio_oracle_ci.py $source $out

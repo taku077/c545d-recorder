@@ -398,20 +398,30 @@ static gboolean private_mp4_open(PrivateMp4 *m,PrivateRetime *rt,const gchar *pa
     "video/x-raw,format=I420,width=2560,height=720,framerate=15/1 ! "
     "queue max-size-buffers=12 max-size-bytes=0 max-size-time=0 ! "
     "x264enc pass=qual quantizer=24 bitrate=15000 speed-preset=medium key-int-max=30 bframes=3 rc-lookahead=10 ! "
-    "video/x-h264,profile=high ! h264parse ! mux.video_0 "
+    "video/x-h264,profile=high ! h264parse ! tee name=vt "
+    "vt. ! queue max-size-buffers=0 max-size-bytes=8388608 max-size-time=0 ! mux.video_0 "
+    "vt. ! queue max-size-buffers=0 max-size-bytes=8388608 max-size-time=0 ! split.video "
     "mp4mux name=mux ! filesink name=dest sync=false "
+    "splitmuxsink name=split max-size-time=2000000000 max-size-bytes=0 async-finalize=false send-keyframe-requests=true "
     "appsrc name=o0 format=time is-live=false block=false max-bytes=33554432 leaky-type=none caps=\"video/x-raw,format=I420,width=1280,height=720,framerate=15/1\" ! "
     "m.sink_0 "
     "appsrc name=o1 format=time is-live=false block=false max-bytes=33554432 leaky-type=none caps=\"video/x-raw,format=I420,width=1280,height=720,framerate=15/1\" ! "
     "m.sink_1 "
     "appsrc name=o2 format=time is-live=false block=false max-bytes=1048576 leaky-type=none caps=\"audio/x-raw,format=S16LE,layout=interleaved,rate=8000,channels=1\" ! "
     "audioresample ! audio/x-raw,format=S16LE,layout=interleaved,rate=48000,channels=1 ! audioconvert ! avenc_aac bitrate=192000 aac-coder=twoloop ! aacparse ! "
-    "queue max-size-buffers=0 max-size-bytes=4194304 max-size-time=0 ! mux.audio_0",&err);
+    "tee name=at "
+    "at. ! queue max-size-buffers=0 max-size-bytes=4194304 max-size-time=0 ! mux.audio_0 "
+    "at. ! queue max-size-buffers=0 max-size-bytes=4194304 max-size-time=0 ! split.audio_0",&err);
   if(err){g_printerr("PRIVATE_MP4_PARSE %s\n",err->message);g_error_free(err);return FALSE;}
   if(!m->p)return FALSE;
   GstElement *dest=gst_bin_get_by_name(GST_BIN(m->p),"dest");
   if(!dest)return FALSE;
   g_object_set(dest,"location",path,NULL);gst_object_unref(dest);
+  GstElement *split=gst_bin_get_by_name(GST_BIN(m->p),"split");
+  if(!split)return FALSE;
+  gchar *pattern=g_strconcat(path,".part-%03d.mp4",NULL);
+  g_object_set(split,"location",pattern,NULL);
+  g_free(pattern);gst_object_unref(split);
   for(guint k=0;k<TRACKS;k++){
     gchar name[8];g_snprintf(name,sizeof name,"o%u",k);
     GstElement *e=gst_bin_get_by_name(GST_BIN(m->p),name);
@@ -425,8 +435,28 @@ static gboolean private_mp4_open(PrivateMp4 *m,PrivateRetime *rt,const gchar *pa
 static gboolean private_mp4_finish(PrivateMp4 *m,PrivateRetime *rt){
   for(guint k=0;k<TRACKS;k++)
     if(gst_app_src_end_of_stream(rt->out[k])!=GST_FLOW_OK)return FALSE;
-  GstMessage *msg=gst_bus_timed_pop_filtered(m->bus,45*GST_SECOND,GST_MESSAGE_EOS|GST_MESSAGE_ERROR);
-  gboolean ok=msg&&GST_MESSAGE_TYPE(msg)==GST_MESSAGE_EOS;
+  gint64 deadline=g_get_monotonic_time()+45*G_TIME_SPAN_SECOND;
+  GstMessage *msg=NULL;guint opened=0,closed=0;
+  while(g_get_monotonic_time()<deadline){
+    gint64 remaining=deadline-g_get_monotonic_time();
+    if(remaining<=0)break;
+    msg=gst_bus_timed_pop_filtered(m->bus,(GstClockTime)remaining*1000,
+      GST_MESSAGE_EOS|GST_MESSAGE_ERROR|GST_MESSAGE_ELEMENT);
+    if(!msg||GST_MESSAGE_TYPE(msg)!=GST_MESSAGE_ELEMENT)break;
+    const GstStructure *st=gst_message_get_structure(msg);
+    if(st&&(gst_structure_has_name(st,"splitmuxsink-fragment-opened")||
+            gst_structure_has_name(st,"splitmuxsink-fragment-closed"))){
+      gboolean close=gst_structure_has_name(st,"splitmuxsink-fragment-closed");
+      guint64 t=GST_CLOCK_TIME_NONE;
+      gst_structure_get_uint64(st,"running-time",&t);
+      if(close)closed++;else opened++;
+      g_print("C545D_PRIVATE_SPLIT_EVENT,closed=%u,index=%u,running_ns=%" G_GUINT64_FORMAT "\n",close?1u:0u,close?closed-1:opened-1,t);
+    }
+    gst_message_unref(msg);msg=NULL;
+  }
+  gboolean ok=msg&&GST_MESSAGE_TYPE(msg)==GST_MESSAGE_EOS&&opened==closed&&closed>=2&&closed<=8;
+  g_print("C545D_PRIVATE_SPLIT_CENSUS,opened=%u,closed=%u,eos=%u,publication=0\n",
+    opened,closed,msg&&GST_MESSAGE_TYPE(msg)==GST_MESSAGE_EOS?1u:0u);
   if(msg&&GST_MESSAGE_TYPE(msg)==GST_MESSAGE_ERROR){
     GError *err=NULL;gchar *debug=NULL;gst_message_parse_error(msg,&err,&debug);
     g_printerr("PRIVATE_MP4_ERROR %s\n",err?err->message:"unknown");
