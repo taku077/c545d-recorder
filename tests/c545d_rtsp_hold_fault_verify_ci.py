@@ -85,6 +85,22 @@ def verify(source, receiver, output):
             if interval_status(new_lo,new_hi)==-1 and interval_status(old_lo,old_hi)==1:
                 boundary.add(key)
                 print(f"C545D_HOLD_BOUNDARY,track={k},ssrc={ssrc},tick={key[2]},seq={key[3]},old_low_ns={old_lo},old_high_ns={old_hi},new_low_ns={new_lo},new_high_ns={new_hi},admission=0")
+    shadow=list(rows(output,"C545D_SHADOW_ROW",("track","row","ssrc","tick","seq","pts_ns","old_ns","suspect_ns","chosen_ns")))
+    if not shadow or len({(r[0],r[1]) for r in shadow})!=len(shadow):
+        return (0,0)
+    for t,row,s,tk,q,pts,observed,suspect,chosen in shadow:
+        key=(t,s,tk,q)
+        if t!=k or s!=ssrc or not 45<=row<120 or key not in detail or key not in precise:
+            return (0,0)
+        entry,_,_,ref,_,_=detail[key]
+        p,u,b=precise[key]
+        if entry[0]!=pts or ref!=observed or not (0<p<=u<2**63 and u-p==b and 0<=b<=1000000):
+            return (0,0)
+        if project_sr(new,tk,srtick)!=suspect or interval_status(chosen-u-entry[3],chosen-p-entry[3])!=1:
+            return (0,0)
+        if interval_status(suspect-u-entry[3],suspect-p-entry[3])!=-1:
+            return (0,0)
+    print(f"C545D_SHADOW_ORACLE,rows={len(shadow)},inside={len(shadow)},publication=0")
     return len(matched),len(boundary)
 
 if __name__=="__main__":

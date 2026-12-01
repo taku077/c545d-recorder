@@ -4,6 +4,7 @@
  * captured AUs. No SR repair or physical clock qualification. */
 #include "c545d_rtsp_hold_decode_ci.h"
 #include "c545d_rtsp_hold_fault_observe_ci.h"
+#include "c545d_rtsp_hold_shadow_ci.h"
 
 static gboolean charge_buffer(GstBuffer *b,guint64 remaining,guint64 *out){
   guint64 total=0;
@@ -15,7 +16,7 @@ static gboolean charge_buffer(GstBuffer *b,guint64 remaining,guint64 *out){
   if(!total||total<gst_buffer_get_size(b))return FALSE;
   *out=total;return TRUE;
 }
-static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault){
+static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault,Input shadow[TRACKS]){
   const gchar *desc=
     "rtspsrc location=rtsp://127.0.0.1:554/stream1 protocols=tcp latency=200 add-reference-timestamp-meta=true name=wide "
     "wide. ! application/x-rtp,media=video,encoding-name=H264 ! rtph264depay name=vd0 ! h264parse ! video/x-h264,stream-format=byte-stream,alignment=au ! appsink name=l sync=false max-buffers=8 max-bytes=2097152 drop=false "
@@ -31,7 +32,7 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault){
   gboolean ok=FALSE;
   SrState sr[2]={0};Attr attr[2]={0};HoldTap taps[2][2]={0};
   GstElement *src[2]={0};GstPad *pads[2][2]={0};gulong tokens[2][2]={0};
-  guint large_held=0;
+  guint large_held=0;guint64 raw_right[N]={0};
   for(guint k=0;k<2;k++){g_mutex_init(&sr[k].lock);g_mutex_init(&attr[k].lock);attr[k].sr=&sr[k];}
   if(err||!p){g_printerr("LIVE_PARSE %s\n",err?err->message:"null");goto done;}
   for(guint k=0;k<TRACKS;k++){
@@ -98,6 +99,7 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault){
           g_print("C545D_HOLD_LARGE,track=%u,row=%u,pts_ns=%" G_GUINT64_FORMAT ",span_ns=%" G_GUINT64_FORMAT "\n",k,x[k].n,GST_BUFFER_PTS(b),a.span);
         }
       }
+      if(k==1)raw_right[x[k].n]=GST_BUFFER_PTS(b);
       GstBuffer *copy=gst_buffer_copy(b);
       if(!copy){gst_sample_unref(sample);goto done;}
       GST_BUFFER_PTS(copy)=pts;GST_BUFFER_DTS(copy)=pts;
@@ -150,6 +152,7 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault){
   }
   g_print("C545D_LIVE_HOLD_CAPTURE,rows=%u,held_rows=%u,total_charge=%" G_GUINT64_FORMAT ",held_charge=%" G_GUINT64_FORMAT ",span_us=%" G_GINT64_FORMAT ",cap=%u\n",rows,held_rows,total,held,last_hold-first_hold,LIMIT);
   g_print("C545D_RTSP_HOLD_DURATIONS,derived_video=%u,derived_audio=%u\n",derived_video,derived_audio);
+  if(fault&&!shadow_plan(x,shadow,&attr[1],&sr[1],raw_right)){g_printerr("SHADOW_PLAN_UNQUALIFIED\n");goto done;}
   if(fault)g_print("C545D_HOLD_FAULT_WITHHELD,large=%u,held_rows=%u,suffix_pushed=0,eos=1\n",large_held,held_rows);
   ok=TRUE;
 done:
@@ -174,15 +177,18 @@ int main(int argc,char **argv){
   gboolean fault=argc==2&&!strcmp(argv[1],"fault");
   if(argc!=1&&!fault)return 3;
   gst_init(&argc,&argv);
-  Input x[TRACKS]={0};Output *live=g_new0(Output,TRACKS),*base=g_new0(Output,TRACKS);
+  Input x[TRACKS]={0},shadow[TRACKS]={0};Output *live=g_new0(Output,TRACKS),*base=g_new0(Output,TRACKS);
   gboolean ok=FALSE;
   for(guint k=0;k<TRACKS;k++){
     live[k].track=base[k].track=k;
     g_mutex_init(&live[k].lock);g_cond_init(&live[k].cond);
     g_mutex_init(&base[k].lock);g_cond_init(&base[k].cond);
   }
-  if(!live_capture(x,live,fault))goto done;
-  if(fault){ok=TRUE;goto done;}
+  if(!live_capture(x,live,fault,shadow))goto done;
+  if(fault){
+    for(guint k=0;k<TRACKS;k++){live[k].n=0;live[k].bad=FALSE;}
+    if(!decode_all(shadow,live,FALSE))goto done;
+  }
   if(!decode_all(x,base,FALSE))goto done;
   for(guint k=0;k<TRACKS;k++)for(guint i=0;i<count(k);i++){
     if(live[k].pts[i]!=base[k].pts[i]||live[k].duration[i]!=base[k].duration[i]||
@@ -190,11 +196,12 @@ int main(int argc,char **argv){
       g_printerr("LIVE_COMPARE_FAIL track=%u row=%u\n",k,i);goto done;
     }
   }
-  g_print("C545D_RTSP_HOLD_PASS,tracks=3,video_frames=240,audio_buffers=200,hash_match=440,pts_match=440,duration_match=440,live_rtsp=1,sr_repair=0\n");
+  if(fault)g_print("C545D_SHADOW_DECODE_PASS,hash_match=440,pts_match=440,duration_match=440,publication=0\n");
+  else g_print("C545D_RTSP_HOLD_PASS,tracks=3,video_frames=240,audio_buffers=200,hash_match=440,pts_match=440,duration_match=440,live_rtsp=1,sr_repair=0\n");
   ok=TRUE;
 done:
   for(guint k=0;k<TRACKS;k++){
-    input_clear(&x[k]);g_cond_clear(&live[k].cond);g_mutex_clear(&live[k].lock);
+    input_clear(&shadow[k]);input_clear(&x[k]);g_cond_clear(&live[k].cond);g_mutex_clear(&live[k].lock);
     g_cond_clear(&base[k].cond);g_mutex_clear(&base[k].lock);
   }
   g_free(live);g_free(base);gst_deinit();return ok?0:1;

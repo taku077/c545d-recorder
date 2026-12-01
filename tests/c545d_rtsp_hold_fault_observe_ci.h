@@ -6,7 +6,7 @@
 #include "c545d_native_sr_observe_ci.h"
 #define ATTR_CAP 128u
 typedef struct {guint64 pts,ref,dur;guint32 ssrc,tick;guint16 seq;gboolean marker,valid;} AttrRow;
-typedef struct {AttrRow rows[ATTR_CAP];guint64 total;GMutex lock;SrState *sr;guint clock_rows;} Attr;
+typedef struct {AttrRow rows[ATTR_CAP];guint64 total;GMutex lock;SrState *sr;guint clock_rows;AttrRow markers[256];guint marker_count;gboolean marker_overflow;} Attr;
 static void attr_record(Attr *a,GstBuffer *b,guint track){
   GstRTPBuffer r=GST_RTP_BUFFER_INIT;AttrRow row={0};
   row.pts=GST_BUFFER_PTS(b);
@@ -23,6 +23,10 @@ static void attr_record(Attr *a,GstBuffer *b,guint track){
     row.valid=rc==RT_OK&&n.count==1&&GST_CLOCK_TIME_IS_VALID(row.pts);
   }
   g_mutex_lock(&a->lock);a->rows[a->total%ATTR_CAP]=row;a->total++;
+  if(row.valid&&row.marker){
+    if(a->marker_count<G_N_ELEMENTS(a->markers))a->markers[a->marker_count++]=row;
+    else a->marker_overflow=TRUE;
+  }
   if(row.valid&&row.marker&&a->clock_rows<1800){
     a->clock_rows++;
     fprintf(stderr,"C545D_RECEIVER_CLOCK_MARKER,track=%u,ssrc=%u,tick=%u,seq=%u,ref_ns=%llu,pts_ns=%llu\n",
