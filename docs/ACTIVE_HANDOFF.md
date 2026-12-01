@@ -3,9 +3,9 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `965f0f8a323ab8961ca55680a58a836eb6f6bb83`
-- **PR updated at (UTC):** `2026-12-01T15:41:32Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/965f0f8a323ab8961ca55680a58a836eb6f6bb83/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `9f26382552ea257196a36c7d3cdb9201965f2de6`
+- **PR updated at (UTC):** `2026-12-01T15:55:22Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/9f26382552ea257196a36c7d3cdb9201965f2de6/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
@@ -13,10 +13,16 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 | Workflow | Event | Outcome | Evidence |
 |---|---|---|---|
-| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46682146307](https://github.com/taku077/c545d-recorder/actions/runs/46682146307) (attempt 1) |
-| C545D Windows RTSP compressed hold (CI ONLY) | push | in_progress | [#46682131166](https://github.com/taku077/c545d-recorder/actions/runs/46682131166) (attempt 1) |
+| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46684927040](https://github.com/taku077/c545d-recorder/actions/runs/46684927040) (attempt 1) |
+| C545D independent synchronization model comparison (CI ONLY) | push | in_progress | [#46684913088](https://github.com/taku077/c545d-recorder/actions/runs/46684913088) (attempt 1) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-12-02 JST — user approved architecture comparison, stop reactive sync patches
+
+- PR62 965f0f8a, main ACTIVE_HANDOFF exact matched. Record.ps1 at main/frozen2dc42121/PR62 identical as returned, stock NTP/TCP timestamp sync. Existing common-epoch rt_map consumes possibly unstable reference metadata; compressed-hold fixture adds right-only provisional PTS and strict cadence. User approved comparison of stock/current/candidate, not blanket production redesign.
+- Latest [RTSP run46682131166](https://github.com/taku077/c545d-recorder/actions/runs/46682131166) Auto PASS L/R120 max95900/71956ns, audio199/200 max219767ns, late coverage0; None FAIL capture397/440 held232, no full epoch, raw audio diagnostic coverage0. Stop incidental patching until comparative evidence. [recording run46679209263](https://github.com/taku077/c545d-recorder/actions/runs/46679209263) 600s repeat PASS identity9000/side, steady private +4771840B span4771840, handles -11, CPU quarters0.4195/0.4405/0.4195/0.4147; not proof of convergence. 1800s ongoing.
+- New CI-only JS numerical comparison executed successfully before commit, 30/600s synthetic 1650/33000 observations, independent known truth, raw PTS/reference proxies vs trusted synthetic SR interpolation. Exact wrap, generation, rate, bounded span and no extrapolation, 11 negative cases. Actual output in docs/SYNC_ARCHITECTURE_COMPARISON.md. Not actual stock/current recorder runs; future SR lookahead and actual clock domain unresolved. Windows CI pending. Next prioritize same-input end-to-end comparison reusing stock marker harness; no more isolated numerical cases without value. Latest release API 404, deployed release identity not certified. No production/host change, release HOLD.
 
 ### UPDATE 2026-12-02 JST — native late tests PASS; distinct live failures and third 5-minute result
 
@@ -68,12 +74,6 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 - [loaded clock run46673689224](https://github.com/taku077/c545d-recorder/actions/runs/46673689224) job142735562213 SUCCESS actual logs. Idle8/8, loaded12/12, maximum105400ns, per case maxima38500/55500/76500/105400ns; actual delays about1.305..2.614s. Left/right150/150 and audio250/250, EOS1. Packets766/2488/250, max bursts7/44/1, skipped0 all, maximum early lag108211400/112149300/106651100ns. Fair burst drain removes previous incomplete census in this trial; no actual RTSP or external clock certification.
 - [recording run46673505158](https://github.com/taku077/c545d-recorder/actions/runs/46673505158) 30 and120 accelerated PASS, paced120 job142734894687 SUCCESS private delta -4706304B handle delta -35 avg CPU0.0854 core; third repeat. 300/600 paced still running, no result assumed.
 - Code commit07050e55 actual loopback payloader projection experiment [sender latency run46674310696](https://github.com/taku077/c545d-recorder/actions/runs/46674310696) and existing [RTSP regression run46674311584](https://github.com/taku077/c545d-recorder/actions/runs/46674311584) started; both pending. This documentation-only update records confirmed results, no new source changes. Inspect those exact code-commit runs rather than expecting test runs at documentation HEAD. No source gate changed, no production or host action, release HOLD.
-
-### UPDATE 2026-12-02 JST — actual RTSP payloader projection, no observation gate changes
-
-- Resumed PR62 fecc4ef4, main ACTIVE_HANDOFF exact matched. [recording run46673505158](https://github.com/taku077/c545d-recorder/actions/runs/46673505158) 30/120 accelerated successful at inspection; 120/300/600 paced not yet complete. [loaded clock run46673689224](https://github.com/taku077/c545d-recorder/actions/runs/46673689224) still in progress at inspection; verify exact jobs. Prior300s PASS unchanged.
-- Added compile-time opt-in C545D_CI_PAY_PROJECTION only to sender latency residual workflow. Uses existing precise clock observations at actual RTSP payloader marker/PCMA probe; selects four early RTP identities per track, compares their projected UTC interval after 1.2/1.5/1.9/2.5s using subsequent packets (not sleeping or delaying them). Same SSRC/base/clock and unchanged calibration required, monotonic/no master/unit rate, <=1ms brackets, <=3s actual media lag, worst pairwise <=500us. Fixed12 scalar records; no retained buffers or new source oracle rows, no changes to original 1s admission. Workflow separately verifies unique exact early/late keys and 12 pairs with existing sender residual qualification. A late comparison of an earlier observed identity is not proof that every naturally late packet is valid; still need comparison under actual late cases before any window change. Build/runtime unverified. Source GstClock/GstPad official APIs.
-- Next inspect all pending runs, including actual RTSP sender projection and 600s moving fixture. Do not mistake pending or incomplete census for sync accuracy failure. No release or host action, prior production-duration failure and physical sync unresolved.
 
 Older UPDATE sections remain at the exact-commit source link above; do not treat their omission here as forgotten validation.
 
