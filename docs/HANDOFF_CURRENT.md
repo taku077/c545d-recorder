@@ -2,6 +2,13 @@
 
 <!-- CURRENT_HANDOFF_START: update this block, not only append to the archive -->
 
+### UPDATE 2026-12-02 JST — actual RTSP payloader projection, no observation gate changes
+
+- Resumed PR62 fecc4ef4, main ACTIVE_HANDOFF exact matched. [recording run46673505158](https://github.com/taku077/c545d-recorder/actions/runs/46673505158) 30/120 accelerated successful at inspection; 120/300/600 paced not yet complete. [loaded clock run46673689224](https://github.com/taku077/c545d-recorder/actions/runs/46673689224) still in progress at inspection; verify exact jobs. Prior300s PASS unchanged.
+- Added compile-time opt-in C545D_CI_PAY_PROJECTION only to sender latency residual workflow. Uses existing precise clock observations at actual RTSP payloader marker/PCMA probe; selects four early RTP identities per track, compares their projected UTC interval after 1.2/1.5/1.9/2.5s using subsequent packets (not sleeping or delaying them). Same SSRC/base/clock and unchanged calibration required, monotonic/no master/unit rate, <=1ms brackets, <=3s actual media lag, worst pairwise <=500us. Fixed12 scalar records; no retained buffers or new source oracle rows, no changes to original 1s admission. Workflow separately verifies unique exact early/late keys and 12 pairs with existing sender residual qualification. A late comparison of an earlier observed identity is not proof that every naturally late packet is valid; still need comparison under actual late cases before any window change. Build/runtime unverified. Source GstClock/GstPad official APIs.
+- Next inspect all pending runs, including actual RTSP sender projection and 600s moving fixture. Do not mistake pending or incomplete census for sync accuracy failure. No release or host action, prior production-duration failure and physical sync unresolved.
+
+
 ### UPDATE 2026-12-01 JST — loaded clock partial pass; remove artificial packet polling bottleneck
 
 - [run46672885097](https://github.com/taku077/c545d-recorder/actions/runs/46672885097) job142732659037 FAILURE actual logs: idle8/8 PASS; loaded9/12 comparisons all inside500us (maximum21900ns). Track0 150 marker frames/selected4, track1 76/150 markers selected1 skipped75, track2 250/250 selected4; EOS0. Not an observed clock accuracy failure; missing 3 right-track comparisons and incomplete census. One packet per track per poll plus unconditional sleep is an artificial throughput limit for multi-packet video; plausible contributor, not yet confirmed root cause. New fair bounded64-packet burst per track, only idle sleep, separate packet/max burst/max early lag census. No increased queue cap, clock bracket/lag, deadline or EOS/count relaxation. Build/runtime pending.

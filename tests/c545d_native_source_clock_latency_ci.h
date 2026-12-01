@@ -254,6 +254,67 @@ static GstPadProbeReturn source_sr_probe(GstPad *pad,GstPadProbeInfo *info,gpoin
   }
   return GST_PAD_PROBE_OK;
 }
+/* Dedicated sender-latency CI only. Fixed scalar evidence for four
+ * RTP marker identities per track. No sleeps, retained GstBuffers,
+ * event mutations, or new source-oracle rows. */
+#ifdef C545D_CI_PAY_PROJECTION
+typedef struct {
+  guint64 media,base,lo,hi,due,ci,ce,cn,cd;
+  guint32 ssrc,tick;guint16 seq;
+  gboolean done;
+} PayProjection;
+static GMutex projection_lock;
+static PayProjection projection_rows[3][4];
+static guint projection_n[3];
+static guint64 projection_distance(guint64 a,guint64 b){return a>=b?a-b:b-a;}
+static void pay_projection(GstClock *clock,guint track,guint64 media,guint64 base,
+                           guint32 ssrc,guint32 tick,guint16 seq,
+                           guint64 before,guint64 after,guint64 ticks){
+  if(track>=3||clock!=sync_clock||!GST_CLOCK_TIME_IS_VALID(before)||
+     !GST_CLOCK_TIME_IS_VALID(after)||after<before||after-before>GST_MSECOND)return;
+  const guint64 epoch=G_GUINT64_CONSTANT(94354848000000000);
+  if(ticks<epoch||ticks-epoch>=(G_GUINT64_CONSTANT(1)<<32)*10000000u)return;
+  GstClockType type=GST_CLOCK_TYPE_REALTIME;
+  g_object_get(clock,"clock-type",&type,NULL);
+  GstClock *master=gst_clock_get_master(clock);
+  gboolean qualified=type==GST_CLOCK_TYPE_MONOTONIC&&!master;
+  if(master)gst_object_unref(master);
+  GstClockTime ci,ce,cn,cd;gst_clock_get_calibration(clock,&ci,&ce,&cn,&cd);
+  if(!qualified||cn!=1||cd!=1)return;
+  guint64 utc=(ticks-epoch)*100u;
+  const guint waits[4]={1200,1500,1900,2500};
+  g_mutex_lock(&projection_lock);
+  for(guint j=0;j<projection_n[track];j++){
+    PayProjection *r=&projection_rows[track][j];
+    if(r->done||before<r->due)continue;
+    gboolean valid=r->ssrc==ssrc&&r->base==base&&r->ci==ci&&r->ce==ce&&r->cn==cn&&r->cd==cd&&
+      before>=r->media&&before-r->media>GST_SECOND&&after-r->media<=3*GST_SECOND&&utc>after-r->media+100;
+    guint64 lo=valid?utc-(after-r->media)-100:0;
+    guint64 hi=valid?utc-(before-r->media)+100:0;
+    guint64 worst=valid?MAX(projection_distance(r->lo,hi),projection_distance(r->hi,lo)):G_MAXUINT64;
+    gboolean pass=valid&&worst<=500000;
+    r->done=TRUE;
+    g_print("C545D_PAY_PROJECTION,track=%u,case=%u,ssrc=%u,tick=%u,seq=%u,lag_ns=%llu,worst_ns=%llu,pass=%u,publication=0\n",
+      track,j,r->ssrc,r->tick,(guint)r->seq,(unsigned long long)(before>=r->media?before-r->media:0),
+      (unsigned long long)worst,pass?1u:0u);
+    fflush(stdout);
+  }
+  guint j=projection_n[track];
+  if(j<4&&media<=before&&after-media<=GST_SECOND&&utc>after-media+100&&
+     after-media<=(guint64)(2900-waits[j])*GST_MSECOND&&
+     after<GST_CLOCK_TIME_NONE-(guint64)waits[j]*GST_MSECOND&&
+     (!j||(projection_rows[track][j-1].ssrc==ssrc&&projection_rows[track][j-1].tick!=tick))){
+    PayProjection *r=&projection_rows[track][j];
+    r->media=media;r->base=base;r->ssrc=ssrc;r->tick=tick;r->seq=seq;
+    r->lo=utc-(after-media)-100;r->hi=utc-(before-media)+100;
+    r->ci=ci;r->ce=ce;r->cn=cn;r->cd=cd;r->due=after+(guint64)waits[j]*GST_MSECOND;
+    projection_n[track]++;
+    g_print("C545D_PAY_PROJECTION_EARLY,track=%u,case=%u,ssrc=%u,tick=%u,seq=%u,publication=0\n",track,j,ssrc,tick,(guint)seq);
+    fflush(stdout);
+  }
+  g_mutex_unlock(&projection_lock);
+}
+#endif
 static void pay_packet(GstPad *pad,GstBuffer *buf,guint track){
   GstRTPBuffer rtp=GST_RTP_BUFFER_INIT;
   if(track>=3||!gst_rtp_buffer_map(buf,GST_MAP_READ,&rtp))return;
@@ -299,6 +360,10 @@ static void pay_packet(GstPad *pad,GstBuffer *buf,guint track){
       guint64 precise_after=gst_clock_get_time(clock);
       guint64 ticks=((guint64)ft.dwHighDateTime<<32)|ft.dwLowDateTime;
       const guint64 ntp_epoch=G_GUINT64_CONSTANT(94354848000000000);
+#ifdef C545D_CI_PAY_PROJECTION
+      pay_projection(clock,track,media,base,gst_rtp_buffer_get_ssrc(&rtp),gst_rtp_buffer_get_timestamp(&rtp),
+        gst_rtp_buffer_get_seq(&rtp),precise_before,precise_after,ticks);
+#endif
       diag_media=media;diag_pb=precise_before;diag_pa=precise_after;diag_lb=before;diag_la=after;
       precise_reason=(ticks<ntp_epoch||ticks-ntp_epoch>=(G_GUINT64_CONSTANT(1)<<32)*10000000u?1u:0u)|
         (precise_after<precise_before?2u:0u)|

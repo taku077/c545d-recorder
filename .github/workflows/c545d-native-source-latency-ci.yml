@@ -127,7 +127,7 @@ jobs:
           & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_source_clock_series_ci.c "/Fe:$exe" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib gio-2.0.lib psapi.lib
           if($LASTEXITCODE -ne 0){throw 'COMPILE'}
           $serverExe=Join-Path $env:RUNNER_TEMP 'native-rtsp-server.exe'
-          & cl.exe /nologo /W4 /MD /O2 /TC /DC545D_CI_RTSP_SYNC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_source_clock_latency_server_ci.c "/Fe:$serverExe" /link "/LIBPATH:$sdk/lib" gstrtspserver-1.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+          & cl.exe /nologo /W4 /MD /O2 /TC /DC545D_CI_RTSP_SYNC /DC545D_CI_PAY_PROJECTION "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_source_clock_latency_server_ci.c "/Fe:$serverExe" /link "/LIBPATH:$sdk/lib" gstrtspserver-1.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
           if($LASTEXITCODE -ne 0){throw 'SERVER_COMPILE'}
           $root=Join-Path $env:RUNNER_TEMP ('native-hour-'+[guid]::NewGuid().ToString('N'))
           New-Item -ItemType Directory -Path $root|Out-Null
@@ -212,6 +212,22 @@ jobs:
             }
             if(!$server.HasExited){$server.Kill();if(!$server.WaitForExit(5000)){throw 'SERVER_CLEANUP'}}
             if(Select-String -LiteralPath $serverLog -Pattern 'C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)' -Quiet){throw 'HOUR_SOURCE_ERROR'}
+            $projectionRows=@(Get-Content -LiteralPath $serverLog|Where-Object {$_ -cmatch '^C545D_PAY_PROJECTION(_EARLY)?,'})
+            $projectionRows|Write-Output
+            $early=@{};$late=@{};$identities=@{}
+            foreach($row in $projectionRows){
+              if($row -cmatch '^C545D_PAY_PROJECTION_EARLY,track=([0-2]),case=([0-3]),ssrc=([0-9]+),tick=([0-9]+),seq=([0-9]+),publication=0$'){
+                $key="$($Matches[1])/$($Matches[2])";$identity="$($Matches[1])/$($Matches[3])/$($Matches[4])/$($Matches[5])"
+                if($early.ContainsKey($key) -or $identities.ContainsKey($identity)){throw 'PAY_PROJECTION_EARLY_DUPLICATE'}
+                $early[$key]=$identity;$identities[$identity]=1
+              }elseif($row -cmatch '^C545D_PAY_PROJECTION,track=([0-2]),case=([0-3]),ssrc=([0-9]+),tick=([0-9]+),seq=([0-9]+),lag_ns=([0-9]+),worst_ns=([0-9]+),pass=([01]),publication=0$'){
+                $key="$($Matches[1])/$($Matches[2])";$identity="$($Matches[1])/$($Matches[3])/$($Matches[4])/$($Matches[5])"
+                if($late.ContainsKey($key) -or !$early.ContainsKey($key) -or $early[$key] -cne $identity -or [uint64]$Matches[6] -le 1000000000 -or [uint64]$Matches[6] -gt 3000000000 -or [uint64]$Matches[7] -gt 500000 -or $Matches[8] -cne '1'){throw 'PAY_PROJECTION_PAIR'}
+                $late[$key]=1
+              }else{throw 'PAY_PROJECTION_SHAPE'}
+            }
+            if($early.Count -ne 12 -or $late.Count -ne 12){throw 'PAY_PROJECTION_COVERAGE'}
+            Write-Output 'C545D_PAY_PROJECTION_PASS,paired=12,tracks=3,bound_ns=500000,rtsp=1,real_camera=0,publication=0'
             # Sender rows are numeric, finite and never uploaded. The measured
             # bracket alone is not a certified sender-clock uncertainty bound.
             $table=@{};$counts=@(0,0);$ambiguous=@{}
