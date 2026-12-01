@@ -144,22 +144,22 @@ static gboolean sync_attach(GstElement *bin,const gchar *name,guint track){
 /* Independent sender-media-time observation: not physical capture truth.
  * Bracket real-time reading with the factory's shared monotonic clock.
  * 1800 marker rows per video track; never retain media or use for admission. */
-static gint clock_rows[2];
+static gint clock_rows[3];
 /* Observation only. A propagated upstream event is not a direct read of
  * GstRtpSessionPrivate.send_latency. No live property changes. */
 static GMutex latency_lock;
-static guint latency_count[2];
-static guint64 latency_last[2]={GST_CLOCK_TIME_NONE,GST_CLOCK_TIME_NONE};
+static guint latency_count[3];
+static guint64 latency_last[3]={GST_CLOCK_TIME_NONE,GST_CLOCK_TIME_NONE,GST_CLOCK_TIME_NONE};
 static GstPadProbeReturn latency_event(GstPad *pad,GstPadProbeInfo *info,gpointer data){
   (void)pad;guint track=GPOINTER_TO_UINT(data);
   GstEvent *e=GST_PAD_PROBE_INFO_EVENT(info);
-  if(track<2&&e&&GST_EVENT_TYPE(e)==GST_EVENT_LATENCY){
+  if(track<3&&e&&GST_EVENT_TYPE(e)==GST_EVENT_LATENCY){
     GstClockTime value=GST_CLOCK_TIME_NONE;gst_event_parse_latency(e,&value);
     g_mutex_lock(&latency_lock);
     if(latency_count[track]<32){
       latency_count[track]++;
       latency_last[track]=value;
-      g_print("C545D_SOURCE_LATENCY_EVENT,track=%u,index=%u,valid=%u,ns=%llu\n",track,latency_count[track],GST_CLOCK_TIME_IS_VALID(value)?1u:0u,(unsigned long long)value);
+      g_print("%s,track=%u,index=%u,valid=%u,ns=%llu\n",track==2?"C545D_AUDIO_SOURCE_LATENCY_EVENT":"C545D_SOURCE_LATENCY_EVENT",track,latency_count[track],GST_CLOCK_TIME_IS_VALID(value)?1u:0u,(unsigned long long)value);
       fflush(stdout);
     }else latency_last[track]=GST_CLOCK_TIME_NONE; /* fail closed for overflow */
     g_mutex_unlock(&latency_lock);
@@ -243,8 +243,18 @@ static GstPadProbeReturn source_sr_probe(GstPad *pad,GstPadProbeInfo *info,gpoin
 }
 static void pay_packet(GstPad *pad,GstBuffer *buf,guint track){
   GstRTPBuffer rtp=GST_RTP_BUFFER_INIT;
-  if(track>=2||!gst_rtp_buffer_map(buf,GST_MAP_READ,&rtp))return;
-  if(gst_rtp_buffer_get_marker(&rtp)&&g_atomic_int_add(&clock_rows[track],1)<1800){
+  if(track>=3||!gst_rtp_buffer_map(buf,GST_MAP_READ,&rtp))return;
+  if((track==2||gst_rtp_buffer_get_marker(&rtp))&&g_atomic_int_add(&clock_rows[track],1)<1800){
+    if(track==2){
+      guint bytes=gst_rtp_buffer_get_payload_len(&rtp);
+      const guchar *payload=gst_rtp_buffer_get_payload(&rtp);
+      if(bytes==320&&payload){
+        gchar *hash=g_compute_checksum_for_data(G_CHECKSUM_SHA256,payload,bytes);
+        g_print("C545D_AUDIO_SOURCE_PAYLOAD,ssrc=%u,tick=%u,seq=%u,bytes=%u,sha256=%s\n",
+          gst_rtp_buffer_get_ssrc(&rtp),gst_rtp_buffer_get_timestamp(&rtp),gst_rtp_buffer_get_seq(&rtp),bytes,hash);
+        g_free(hash);
+      }
+    }
     GstElement *owner=gst_pad_get_parent_element(pad);
     GstClock *clock=owner?gst_element_get_clock(owner):NULL;
     GstEvent *e=gst_pad_get_sticky_event(pad,GST_EVENT_SEGMENT,0);
@@ -271,8 +281,8 @@ static void pay_packet(GstPad *pad,GstBuffer *buf,guint track){
         gint64 low=(gint64)ntp+(gint64)media-(gint64)precise_after;
         gint64 high=(gint64)ntp+(gint64)media-(gint64)precise_before;
         if(low>0&&high>=low)
-          g_print("C545D_SOURCE_PRECISE_ROW,track=%u,ssrc=%u,tick=%u,seq=%u,low_ns=%llu,high_ns=%llu,bracket_ns=%llu\n",
-            track,gst_rtp_buffer_get_ssrc(&rtp),gst_rtp_buffer_get_timestamp(&rtp),gst_rtp_buffer_get_seq(&rtp),
+          g_print("%s,track=%u,ssrc=%u,tick=%u,seq=%u,low_ns=%llu,high_ns=%llu,bracket_ns=%llu\n",
+            track==2?"C545D_AUDIO_SOURCE_PRECISE_ROW":"C545D_SOURCE_PRECISE_ROW",track,gst_rtp_buffer_get_ssrc(&rtp),gst_rtp_buffer_get_timestamp(&rtp),gst_rtp_buffer_get_seq(&rtp),
             (unsigned long long)low,(unsigned long long)high,(unsigned long long)(precise_after-precise_before));
       }
       /* Limit arithmetic to the current NTP era and a local one-second bracket.
@@ -283,14 +293,14 @@ static void pay_packet(GstPad *pad,GstBuffer *buf,guint track){
         guint64 ntp=(guint64)real_us*1000u+G_GUINT64_CONSTANT(2208988800000000000);
         gint64 dlo=(gint64)media-(gint64)after,dhi=(gint64)media-(gint64)before;
         guint64 low=(guint64)((gint64)ntp+dlo),high=(guint64)((gint64)ntp+dhi);
-        g_print("C545D_SOURCE_CLOCK_ROW,track=%u,ssrc=%u,tick=%u,seq=%u,low_ns=%llu,high_ns=%llu,bracket_ns=%llu\n",
-          track,gst_rtp_buffer_get_ssrc(&rtp),gst_rtp_buffer_get_timestamp(&rtp),gst_rtp_buffer_get_seq(&rtp),
+        g_print("%s,track=%u,ssrc=%u,tick=%u,seq=%u,low_ns=%llu,high_ns=%llu,bracket_ns=%llu\n",
+          track==2?"C545D_AUDIO_SOURCE_CLOCK_ROW":"C545D_SOURCE_CLOCK_ROW",track,gst_rtp_buffer_get_ssrc(&rtp),gst_rtp_buffer_get_timestamp(&rtp),gst_rtp_buffer_get_seq(&rtp),
           (unsigned long long)low,(unsigned long long)high,(unsigned long long)(after-before));
         g_mutex_lock(&latency_lock);
         guint count=latency_count[track];guint64 latency=latency_last[track];
         g_mutex_unlock(&latency_lock);
-        g_print("C545D_SOURCE_CLOCK_LATENCY_JOIN,track=%u,ssrc=%u,tick=%u,seq=%u,events=%u,valid=%u,latency_ns=%llu\n",
-          track,gst_rtp_buffer_get_ssrc(&rtp),gst_rtp_buffer_get_timestamp(&rtp),gst_rtp_buffer_get_seq(&rtp),
+        g_print("%s,track=%u,ssrc=%u,tick=%u,seq=%u,events=%u,valid=%u,latency_ns=%llu\n",
+          track==2?"C545D_AUDIO_SOURCE_LATENCY_JOIN":"C545D_SOURCE_CLOCK_LATENCY_JOIN",track,gst_rtp_buffer_get_ssrc(&rtp),gst_rtp_buffer_get_timestamp(&rtp),gst_rtp_buffer_get_seq(&rtp),
           count,GST_CLOCK_TIME_IS_VALID(latency)?1u:0u,(unsigned long long)latency);
         fflush(stdout);
       }
@@ -310,7 +320,7 @@ static GstPadProbeReturn pay_probe(GstPad *pad,GstPadProbeInfo *info,gpointer da
   return GST_PAD_PROBE_OK;
 }
 static gboolean attach_pay(GstElement *bin,guint track){
-  GstElement *p=gst_bin_get_by_name_recurse_up(GST_BIN(bin),"pay0");
+  GstElement *p=gst_bin_get_by_name_recurse_up(GST_BIN(bin),track==2?"pay1":"pay0");
   GstPad *pad=p?gst_element_get_static_pad(p,"src"):NULL;
   if(p)gst_object_unref(p);
   if(!pad)return FALSE;
@@ -353,7 +363,7 @@ static void clock_settings_prepared(GstRTSPMedia *media,gpointer data){
   ok=ok&&found==1&&manager&&g_object_class_find_property(G_OBJECT_GET_CLASS(manager),"rtcp-sync-send-time")&&g_object_class_find_property(G_OBJECT_GET_CLASS(manager),"ntp-time-source");
   if(ok){
     g_object_get(manager,"rtcp-sync-send-time",&send,"ntp-time-source",&ntp,NULL);
-    GstPad *ghost=gst_element_get_static_pad(manager,"send_rtp_src_0");
+    GstPad *ghost=gst_element_get_static_pad(manager,track==2?"send_rtp_src_1":"send_rtp_src_0");
     GstPad *target=ghost&&GST_IS_GHOST_PAD(ghost)?gst_ghost_pad_get_target(GST_GHOST_PAD(ghost)):NULL;
     GstElement *session=target?gst_pad_get_parent_element(target):NULL;
     GstElementFactory *factory=session?gst_element_get_factory(session):NULL;
@@ -361,15 +371,15 @@ static void clock_settings_prepared(GstRTSPMedia *media,gpointer data){
       g_object_class_find_property(G_OBJECT_GET_CLASS(session),"rtcp-sync-send-time")&&g_object_class_find_property(G_OBJECT_GET_CLASS(session),"ntp-time-source");
     if(ok){
       g_object_get(session,"rtcp-sync-send-time",&session_send,"ntp-time-source",&session_ntp,NULL);
-      GstPad *rtcp=gst_element_get_static_pad(session,"send_rtcp_src");
+      GstPad *rtcp=track==2?NULL:gst_element_get_static_pad(session,"send_rtcp_src");
       gulong tap=rtcp?gst_pad_add_probe(rtcp,GST_PAD_PROBE_TYPE_BUFFER|GST_PAD_PROBE_TYPE_BUFFER_LIST,source_sr_probe,GUINT_TO_POINTER(track),NULL):0;
       g_print("C545D_SOURCE_SR_TAP,track=%u,attached=%u\n",track,tap?1u:0u);
       if(rtcp)gst_object_unref(rtcp);
     }
     if(session)gst_object_unref(session);if(target)gst_object_unref(target);if(ghost)gst_object_unref(ghost);
   }
-  g_print("C545D_SOURCE_CLOCK_SETTINGS,track=%u,valid=%u,managers=%u,bin_send=%u,bin_ntp=%d,session_send=%u,session_ntp=%d\n",
-    track,ok?1u:0u,found,send?1u:0u,ntp,session_send?1u:0u,session_ntp);
+  g_print("%s,track=%u,valid=%u,managers=%u,bin_send=%u,bin_ntp=%d,session_send=%u,session_ntp=%d\n",
+    track==2?"C545D_AUDIO_SOURCE_CLOCK_SETTINGS":"C545D_SOURCE_CLOCK_SETTINGS",track,ok?1u:0u,found,send?1u:0u,ntp,session_send?1u:0u,session_ntp);
   fflush(stdout);if(manager)gst_object_unref(manager);if(root)gst_object_unref(root);
 }
 static void sync_media(GstRTSPMedia *media,gboolean wide){
@@ -378,6 +388,12 @@ static void sync_media(GstRTSPMedia *media,gboolean wide){
   if(ok&&wide)ok=sync_attach(bin,"synca",2);
   if(ok)ok=attach_pay(bin,wide?0:1);
   if(ok)g_signal_connect(media,"prepared",G_CALLBACK(clock_settings_prepared),GUINT_TO_POINTER(wide?0:1));
+#ifdef C545D_CI_AUDIO_EPOCH_OBSERVE
+  if(ok&&wide){
+    ok=attach_pay(bin,2);
+    if(ok)g_signal_connect(media,"prepared",G_CALLBACK(clock_settings_prepared),GUINT_TO_POINTER(2));
+  }
+#endif
   if(bin)gst_object_unref(bin);
   if(!ok){g_print("C545D_SYNC_SOURCE_ATTACH_FAIL\n");fflush(stdout);}
 }

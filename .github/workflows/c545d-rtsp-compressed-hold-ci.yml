@@ -6,6 +6,8 @@ on:
       - 'tests/c545d_rtsp_compressed_hold_ci.c'
       - 'tests/c545d_rtsp_hold_decode_ci.h'
       - 'tests/c545d_rtsp_epoch_video_oracle_ci.py'
+      - 'tests/c545d_rtsp_epoch_audio_oracle_ci.py'
+      - 'tests/c545d_native_source_clock_latency_ci.h'
       - 'tests/c545d_reference_retime_model_ci.h'
       - 'tests/c545d_rtsp_hold_fault_observe_ci.h'
       - 'tests/c545d_rtsp_hold_shadow_ci.h'
@@ -124,7 +126,7 @@ jobs:
           }
           # Same SDK/job; separate owned server with controlled SR injection.
           $faultExe=Join-Path $env:RUNNER_TEMP 'rtsp-hold-fault-server.exe'
-          & cl.exe /nologo /W4 /MD /O2 /TC /DC545D_CI_RTSP_STEADY /DC545D_CI_RTSP_SYNC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_source_clock_latency_server_ci.c "/Fe:$faultExe" /link "/LIBPATH:$sdk/lib" gstrtspserver-1.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+          & cl.exe /nologo /W4 /MD /O2 /TC /DC545D_CI_RTSP_STEADY /DC545D_CI_RTSP_SYNC /DC545D_CI_AUDIO_EPOCH_OBSERVE "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_source_clock_latency_server_ci.c "/Fe:$faultExe" /link "/LIBPATH:$sdk/lib" gstrtspserver-1.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
           if($LASTEXITCODE -ne 0){throw 'FAULT_SERVER_COMPILE'}
           $server=$null;$worker=$null
           try{
@@ -161,6 +163,9 @@ jobs:
             if(!$server.HasExited){$server.Kill();if(!$server.WaitForExit(5000)){throw 'FAULT_SERVER_CLEANUP'}}
             & python tests/c545d_rtsp_epoch_video_oracle_ci.py $source $out
             if($LASTEXITCODE -ne 0){throw 'EPOCH_VIDEO_ORACLE_ERROR'}
+            & python tests/c545d_rtsp_epoch_audio_oracle_ci.py $source $out
+            if($LASTEXITCODE -ne 0){throw 'EPOCH_AUDIO_ORACLE_ERROR'}
+            Get-Content $source|Where-Object {$_ -match '^C545D_AUDIO_SOURCE_'}
             Get-Content $source|Where-Object {$_ -match '^C545D_SOURCE_(PRECISE_ROW|CLOCK_LATENCY_JOIN),'}
             if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_SHADOW_NO_FAULT_COVERAGE,video_reports=1,qualified_held_rows=75,changed=0,publication=0'}).Count -eq 1){
               Write-Output 'C545D_FULL_EPOCH_DIAGNOSTIC_ONLY,reason=SECOND_SR_NOT_RECEIVED,repair_qualified=0'

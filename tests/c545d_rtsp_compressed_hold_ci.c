@@ -16,11 +16,41 @@ static gboolean charge_buffer(GstBuffer *b,guint64 remaining,guint64 *out){
   if(!total||total<gst_buffer_get_size(b))return FALSE;
   *out=total;return TRUE;
 }
+typedef struct {guint64 pts;guint32 ssrc,tick;guint16 seq;gchar hash[65];} AudioPacket;
+typedef struct {GMutex lock;AudioPacket packet[512];guint n;gboolean bad;} AudioEvidence;
+static void audio_packet(AudioEvidence *a,GstBuffer *b){
+  GstRTPBuffer r=GST_RTP_BUFFER_INIT;
+  g_mutex_lock(&a->lock);
+  if(a->n>=G_N_ELEMENTS(a->packet)||!b||!gst_rtp_buffer_map(b,GST_MAP_READ,&r)){
+    a->bad=TRUE;goto done;
+  }
+  guint bytes=gst_rtp_buffer_get_payload_len(&r);
+  const guchar *data=gst_rtp_buffer_get_payload(&r);
+  if(bytes!=320||!data||!GST_BUFFER_PTS_IS_VALID(b)||GST_BUFFER_FLAG_IS_SET(b,GST_BUFFER_FLAG_CORRUPTED)||
+     GST_BUFFER_FLAG_IS_SET(b,GST_BUFFER_FLAG_GAP)||(a->n&&GST_BUFFER_FLAG_IS_SET(b,GST_BUFFER_FLAG_DISCONT)))a->bad=TRUE;
+  else{
+    AudioPacket *v=&a->packet[a->n++];
+    v->pts=GST_BUFFER_PTS(b);v->ssrc=gst_rtp_buffer_get_ssrc(&r);v->tick=gst_rtp_buffer_get_timestamp(&r);v->seq=gst_rtp_buffer_get_seq(&r);
+    gchar *hash=g_compute_checksum_for_data(G_CHECKSUM_SHA256,data,bytes);
+    g_strlcpy(v->hash,hash,sizeof v->hash);g_free(hash);
+  }
+  gst_rtp_buffer_unmap(&r);
+done:g_mutex_unlock(&a->lock);
+}
+static GstPadProbeReturn audio_probe(GstPad *pad,GstPadProbeInfo *info,gpointer data){
+  (void)pad;AudioEvidence *a=data;
+  if(GST_PAD_PROBE_INFO_TYPE(info)&GST_PAD_PROBE_TYPE_BUFFER)audio_packet(a,GST_PAD_PROBE_INFO_BUFFER(info));
+  else if(GST_PAD_PROBE_INFO_TYPE(info)&GST_PAD_PROBE_TYPE_BUFFER_LIST){
+    GstBufferList *l=GST_PAD_PROBE_INFO_BUFFER_LIST(info);
+    if(l)for(guint i=0;i<gst_buffer_list_length(l);i++)audio_packet(a,gst_buffer_list_get(l,i));
+  }
+  return GST_PAD_PROBE_OK;
+}
 static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault,Input shadow[TRACKS]){
   const gchar *desc=
     "rtspsrc location=rtsp://127.0.0.1:554/stream1 protocols=tcp latency=200 add-reference-timestamp-meta=true name=wide "
     "wide. ! application/x-rtp,media=video,encoding-name=H264 ! rtph264depay name=vd0 ! h264parse ! video/x-h264,stream-format=byte-stream,alignment=au ! appsink name=l sync=false max-buffers=8 max-bytes=2097152 drop=false "
-    "wide. ! application/x-rtp,media=audio,encoding-name=PCMA ! rtppcmadepay ! appsink name=u sync=false max-buffers=8 max-bytes=2097152 drop=false "
+    "wide. ! application/x-rtp,media=audio,encoding-name=PCMA ! rtppcmadepay name=ad ! appsink name=u sync=false max-buffers=8 max-bytes=2097152 drop=false "
     "rtspsrc location=rtsp://127.0.0.1:554/stream6 protocols=tcp latency=200 add-reference-timestamp-meta=true name=tele "
     "tele. ! application/x-rtp,media=video,encoding-name=H264 ! rtph264depay name=vd1 ! h264parse ! video/x-h264,stream-format=byte-stream,alignment=au ! appsink name=r sync=false max-buffers=8 max-bytes=2097152 drop=false "
     "tele. ! application/x-rtp,media=audio,encoding-name=PCMA ! rtppcmadepay ! fakesink sync=false async=false";
@@ -34,7 +64,9 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault,Inp
   if(fault)for(guint k=0;k<TRACKS;k++)o[k].retime=&rt;
   SrState sr[2]={0};Attr attr[2]={0};HoldTap taps[2][2]={0};
   GstElement *src[2]={0};GstPad *pads[2][2]={0};gulong tokens[2][2]={0};
-  guint large_held=0;guint64 raw_video[2][N]={0};
+  guint large_held=0;guint64 raw_video[2][N]={0},raw_audio[N]={0};
+  AudioEvidence *audio=g_new0(AudioEvidence,1);g_mutex_init(&audio->lock);
+  GstPad *audio_pad=NULL;gulong audio_token=0;
   for(guint k=0;k<2;k++){g_mutex_init(&sr[k].lock);g_mutex_init(&attr[k].lock);attr[k].sr=&sr[k];}
   if(err||!p){g_printerr("LIVE_PARSE %s\n",err?err->message:"null");goto done;}
   for(guint k=0;k<TRACKS;k++){
@@ -53,6 +85,14 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault,Inp
       tokens[k][t]=gst_pad_add_probe(pads[k][t],GST_PAD_PROBE_TYPE_BUFFER|GST_PAD_PROBE_TYPE_BUFFER_LIST,hold_probe,&taps[k][t],NULL);
       if(!tokens[k][t])goto done;
     }
+  }
+  if(fault){
+    GstElement *ad=gst_bin_get_by_name(GST_BIN(p),"ad");
+    audio_pad=ad?gst_element_get_static_pad(ad,"sink"):NULL;
+    if(ad)gst_object_unref(ad);
+    if(!audio_pad)goto done;
+    audio_token=gst_pad_add_probe(audio_pad,GST_PAD_PROBE_TYPE_BUFFER|GST_PAD_PROBE_TYPE_BUFFER_LIST,audio_probe,audio,NULL);
+    if(!audio_token)goto done;
   }
   bus=gst_element_get_bus(p);
   if(gst_element_set_state(p,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;
@@ -102,6 +142,7 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault,Inp
         }
       }
       if(k<2)raw_video[k][x[k].n]=GST_BUFFER_PTS(b);
+      else raw_audio[x[k].n]=GST_BUFFER_PTS(b);
       GstBuffer *copy=gst_buffer_copy(b);
       if(!copy){gst_sample_unref(sample);goto done;}
       GST_BUFFER_PTS(copy)=pts;GST_BUFFER_DTS(copy)=pts;
@@ -175,6 +216,24 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault,Inp
   g_print("C545D_LIVE_HOLD_CAPTURE,rows=%u,held_rows=%u,total_charge=%" G_GUINT64_FORMAT ",held_charge=%" G_GUINT64_FORMAT ",span_us=%" G_GINT64_FORMAT ",cap=%u\n",rows,held_rows,total,held,last_hold-first_hold,LIMIT);
   g_print("C545D_RTSP_HOLD_DURATIONS,derived_video=%u,derived_audio=%u\n",derived_video,derived_audio);
   if(fault){
+    g_mutex_lock(&audio->lock);
+    guint audio_joined=0;
+    if(!audio->bad)for(guint i=0;i<count(2);i++){
+      guint hits=0;AudioPacket *v=NULL;
+      for(guint j=0;j<audio->n;j++)if(audio->packet[j].pts==raw_audio[i]){hits++;v=&audio->packet[j];}
+      GstMapInfo m=GST_MAP_INFO_INIT;
+      if(hits==1&&v&&o[2].pts[i]==GST_BUFFER_PTS(x[2].b[i])&&gst_buffer_map(x[2].b[i],&m,GST_MAP_READ)){
+        gchar *hash=g_compute_checksum_for_data(G_CHECKSUM_SHA256,m.data,m.size);
+        if(m.size==320&&!strcmp(v->hash,hash)){
+          audio_joined++;
+          g_print("C545D_EPOCH_AUDIO_JOIN,row=%u,ssrc=%u,tick=%u,seq=%u,decoded_pts_ns=%" G_GUINT64_FORMAT ",sha256=%s\n",
+            i,v->ssrc,v->tick,v->seq,o[2].pts[i],hash);
+        }
+        g_free(hash);gst_buffer_unmap(x[2].b[i],&m);
+      }
+    }
+    g_print("C545D_EPOCH_AUDIO_JOIN_CENSUS,rows=200,joined=%u,overflow_or_invalid=%u\n",audio_joined,audio->bad?1u:0u);
+    g_mutex_unlock(&audio->lock);
     for(guint k=0;k<2;k++){
       g_mutex_lock(&attr[k].lock);
       /* Exact parser-to-RTP marker identity for all captured video rows,
@@ -251,6 +310,8 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault,Inp
 done:
   if(!ok)g_printerr("LIVE_CAPTURE_FAIL rows=%u held=%u charge=%" G_GUINT64_FORMAT "\n",rows,held_rows,total);
   if(p)gst_element_set_state(p,GST_STATE_NULL);
+  if(audio_pad){if(audio_token)gst_pad_remove_probe(audio_pad,audio_token);gst_object_unref(audio_pad);}
+  g_mutex_clear(&audio->lock);g_free(audio);
   for(guint k=0;k<2;k++){
     for(guint t=0;t<2;t++)if(pads[k][t]){
       if(tokens[k][t])gst_pad_remove_probe(pads[k][t],tokens[k][t]);gst_object_unref(pads[k][t]);
@@ -342,8 +403,8 @@ static gboolean full_epoch_replay(Input shadow[TRACKS],Output original[TRACKS],O
       if(!rt_translate(rt->clock.run_anchor,rt->clock.ref_anchor,rt->ref[k][i],&expected)||
          replay[k].mapped[i]!=expected||replay[k].pts[i]!=original[k].pts[i]||
          replay[k].duration[i]!=original[k].duration[i]||strcmp(replay[k].digest[i],original[k].digest[i]))goto done;
-      if(k<2)g_print("C545D_EPOCH_VIDEO_MAP,track=%u,row=%u,decoded_pts_ns=%" G_GUINT64_FORMAT ",reference_ns=%" G_GUINT64_FORMAT ",mapped_ns=%" G_GUINT64_FORMAT ",inferred=%u\n",
-        k,i,replay[k].pts[i],rt->ref[k][i],expected,rt->inferred[k][i]?1u:0u);
+      g_print("%s,track=%u,row=%u,decoded_pts_ns=%" G_GUINT64_FORMAT ",reference_ns=%" G_GUINT64_FORMAT ",mapped_ns=%" G_GUINT64_FORMAT ",inferred=%u\n",
+        k==2?"C545D_EPOCH_AUDIO_MAP":"C545D_EPOCH_VIDEO_MAP",k,i,replay[k].pts[i],rt->ref[k][i],expected,rt->inferred[k][i]?1u:0u);
       if(i){
         if(expected<=replay[k].mapped[i-1])goto done;
         guint64 e=rt_distance(expected-replay[k].mapped[i-1],replay[k].duration[i-1]);
