@@ -44,9 +44,16 @@ def assess(source,output):
         c["payload_match"]+=1
         key=(2,*key)
         if mode is None or key not in precise or key not in lat:
+            reason="settings" if mode is None else "precise_missing" if key not in precise else "latency_missing"
+            print(f"C545D_EPOCH_AUDIO_MISSING,row={i},reason={reason},ssrc={s},tick={t},seq={q}")
             c["missing"]+=1;continue
         lo,hi,width=precise[key];e,v,n=lat[key]
-        if not 0<lo<=hi<2**63 or hi-lo!=width or not 0<=width<=1000000 or (mode==1 and (v!=1 or not 0<=n<=10**9 or events.get((2,e))!=(1,n))):
+        if not 0<lo<=hi<2**63 or hi-lo!=width or not 0<=width<=1000000:
+            print(f"C545D_EPOCH_AUDIO_MISSING,row={i},reason=invalid_precise_bracket,ssrc={s},tick={t},seq={q},bracket_ns={width}")
+            c["missing"]+=1;continue
+        if mode==1 and (v!=1 or not 0<=n<=10**9 or events.get((2,e))!=(1,n)):
+            reason="no_latency_event_yet" if e==0 and v==0 else "invalid_latency_snapshot" if v!=1 or not 0<=n<=10**9 else "latency_event_identity"
+            print(f"C545D_EPOCH_AUDIO_MISSING,row={i},reason={reason},ssrc={s},tick={t},seq={q},event={e},valid={v},latency_ns={n}")
             c["missing"]+=1;continue
         corr=n if mode else 0
         low,high=ref-hi-corr,ref-lo-corr

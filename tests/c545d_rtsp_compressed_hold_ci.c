@@ -189,12 +189,37 @@ static gboolean early_observe(EarlyDrain *e,guint captured){
   }
   return TRUE;
 }
-static void early_close(EarlyDrain *e){
+static void early_close(EarlyDrain *e,gboolean success){
   /* Cancel capacity waits first; put downstream in flushing state before
    * stopping upstream callbacks. Keep all appsrc references alive until
    * callbacks have stopped; no EOS is claimed on the failure path. */
   g_atomic_int_set(&e->rt->cancel,1);
   early_join(e);
+  /* Failure only: stop admission, then end every initialized output
+   * source to release muxer/aggregator waits. These files are PRIVATE
+   * and remain unqualified even if EOS arrives. Never use this path to
+   * claim a successful recording or to discard a production buffer. */
+  if(!success&&e->mp4.p&&e->mp4.bus){
+    guint sources=0,eos_accepted=0;
+    g_print("C545D_ABORT_DRAIN,stage=eos_begin,publication=0\n");fflush(stdout);
+    for(guint k=0;k<TRACKS;k++)if(e->rt->out[k]){
+      sources++;
+      GstFlowReturn r=gst_app_src_end_of_stream(e->rt->out[k]);
+      if(r==GST_FLOW_OK||r==GST_FLOW_EOS)eos_accepted++;
+      g_print("C545D_ABORT_DRAIN_SOURCE,track=%u,flow=%d\n",k,(gint)r);fflush(stdout);
+    }
+    GstMessage *msg=NULL;
+    if(sources==TRACKS&&eos_accepted==TRACKS)
+      msg=gst_bus_timed_pop_filtered(e->mp4.bus,5*GST_SECOND,GST_MESSAGE_EOS|GST_MESSAGE_ERROR);
+    gboolean eos=msg&&GST_MESSAGE_TYPE(msg)==GST_MESSAGE_EOS;
+    g_print("C545D_ABORT_DRAIN,stage=eos_end,sources=%u,accepted=%u,eos=%u,publication=0\n",sources,eos_accepted,eos?1u:0u);fflush(stdout);
+    if(msg)gst_message_unref(msg);
+    if(!eos){
+      g_print("C545D_ABORT_DRAIN,stage=flush_begin,publication=0\n");fflush(stdout);
+      gboolean flushed=gst_element_send_event(e->mp4.p,gst_event_new_flush_start());
+      g_print("C545D_ABORT_DRAIN,stage=flush_end,accepted=%u,publication=0\n",flushed?1u:0u);fflush(stdout);
+    }
+  }
   g_print("C545D_EARLY_CLOSE,stage=output_null_begin\n");fflush(stdout);
   if(e->mp4.p)gst_element_set_state(e->mp4.p,GST_STATE_NULL);
   g_print("C545D_EARLY_CLOSE,stage=output_null_end\n");fflush(stdout);
@@ -839,7 +864,7 @@ int main(int argc,char **argv){
   else g_print("C545D_RTSP_HOLD_PASS,tracks=3,video_frames=240,audio_buffers=200,hash_match=440,pts_match=440,duration_match=440,live_rtsp=1,sr_repair=0\n");
   ok=TRUE;
 done:
-  early_close(&early);
+  early_close(&early,ok);
   for(guint k=0;k<TRACKS;k++){
     g_cond_clear(&early.out[k].cond);g_mutex_clear(&early.out[k].lock);
     input_clear(&shadow[k]);input_clear(&x[k]);g_cond_clear(&live[k].cond);g_mutex_clear(&live[k].lock);
