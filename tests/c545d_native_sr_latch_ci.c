@@ -343,6 +343,38 @@ static gboolean check_caps(GstCaps *caps,guint k){
     gst_structure_get_int(s,"rate",&x)&&gst_structure_get_int(s,"channels",&y)&&x==8000&&y==1;
 }
 static void checkpoint(const gchar *phase){fprintf(stderr,"C545D_NATIVE_LIVE_CHECKPOINT,%s\n",phase);fflush(stderr);}
+/* CI-only failed startup proof census. Evaluate the existing predicate
+ * and report its inputs under the same locks; never alter acceptance. */
+static gboolean startup_gap_observe(Trace *t,AuTrace *a,const Decoded *p,const Decoded *q,guint track){
+  g_mutex_lock(&t->lock);g_mutex_lock(&a->lock);
+  gboolean ok=au_pair_locked(t,a,p->pts,q->pts,p->dur);
+  if(!ok){
+    guint x=0,y=0,u=0,v=0,mp=marker_join(t,p->pts,&x),mq=marker_join(t,q->pts,&y),
+      ap=au_join(a,p->pts,&u),aq=au_join(a,q->pts,&v);
+    guint breaks=0,ssrc_diff=0,tick_diff=0,markers=0,bad_au=0,vcls=0;
+    guint32 delta=0;
+    gboolean rtp_pair=mp==1&&mq==1&&x<y,au_pair=ap==1&&aq==1&&u<v;
+    if(rtp_pair){
+      delta=t->rows[y].stamp-t->rows[x].stamp;
+      for(guint j=x+1;j<=y;j++){
+        breaks+=(guint16)(t->rows[j].seq-t->rows[j-1].seq)!=1;
+        ssrc_diff+=t->rows[j].ssrc!=t->rows[x].ssrc;
+        tick_diff+=t->rows[j].stamp!=t->rows[y].stamp;
+        markers+=t->rows[j].marker?1u:0u;
+      }
+    }
+    if(au_pair)for(guint j=u+1;j<=v;j++){
+      bad_au+=a->rows[j].bad?1u:0u;vcls+=a->rows[j].vcl?1u:0u;
+    }
+    fprintf(stderr,"C545D_START_GAP_REJECT,track=%u,prev_pts=%llu,cur_pts=%llu,prev_dur=%llu,rtp_prev=%u,rtp_cur=%u,au_prev=%u,au_cur=%u,rtp_pair=%u,au_pair=%u,tick_delta=%u,seq_breaks=%u,ssrc_diff=%u,tick_diff=%u,markers=%u,bad_au=%u,vcls=%u,trace_bad=%u,trace_overflow=%u,au_invalid=%u,au_overflow=%u,oracle_prev=%u,oracle_cur=%u,oracle_adjacent=%u\n",
+      track,(unsigned long long)p->pts,(unsigned long long)q->pts,(unsigned long long)p->dur,
+      mp,mq,ap,aq,rtp_pair?1u:0u,au_pair?1u:0u,delta,breaks,ssrc_diff,tick_diff,markers,bad_au,vcls,t->bad,t->overflow,a->invalid,a->overflow,
+      p->valid?1u:0u,q->valid?1u:0u,(p->valid&&q->valid&&q->id==p->id+1)?1u:0u);
+    fflush(stderr);
+  }
+  g_mutex_unlock(&a->lock);g_mutex_unlock(&t->lock);
+  return ok;
+}
 static gboolean run(const gchar *path,gboolean fault_mode){
   checkpoint("construct_begin");
   GstElement *in=build_input(),*out=build_output(),*w=NULL,*t=NULL,*mux=NULL,*sink[3]={0},*elem[3]={0};
@@ -470,7 +502,7 @@ static gboolean run(const gchar *path,gboolean fault_mode){
           cur.valid=barcode(pending[k],k,&cur.id);
           if(reason==RT_GAP&&prior[k]){
             attempted[k]++;
-            gboolean evidence=au_prove(&tr[k],&au[k],prev[k].pts,cur.pts,prev[k].dur);
+            gboolean evidence=startup_gap_observe(&tr[k],&au[k],&prev[k],&cur,k);
             gboolean oracle=prev[k].valid&&cur.valid&&cur.id==prev[k].id+1;
             if(evidence!=oracle)disagree[k]++;
             if(evidence){
@@ -479,6 +511,12 @@ static gboolean run(const gchar *path,gboolean fault_mode){
             }
           }
           if(reason==RT_OK){prev[k]=cur;prior[k]=TRUE;}
+        }
+        if(reason==RT_GAP){
+          guint64 now_gap=gst_util_get_timestamp();
+          fprintf(stderr,"C545D_START_GATE_GAP,track=%u,rows=%u,prior=%u,elapsed_ns=%llu,time_ok=%u\n",
+            k,gate.n[k],k<2&&prior[k]?1u:0u,(unsigned long long)(now_gap-gate.started),start_time_ok(&gate,now_gap)?1u:0u);
+          fflush(stderr);
         }
         gst_clear_buffer(&normalized);
         if(reason!=RT_OK)goto done;
