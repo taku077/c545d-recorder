@@ -3,9 +3,9 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `52c6c749f0a072fd258adc8f0b8b971b40f2165f`
-- **PR updated at (UTC):** `2026-12-01T16:17:32Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/52c6c749f0a072fd258adc8f0b8b971b40f2165f/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `fb6c4a32a9fe16365a48d6432b7f7990ebb04045`
+- **PR updated at (UTC):** `2026-12-01T16:18:17Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/fb6c4a32a9fe16365a48d6432b7f7990ebb04045/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
@@ -13,12 +13,13 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 | Workflow | Event | Outcome | Evidence |
 |---|---|---|---|
-| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46689394653](https://github.com/taku077/c545d-recorder/actions/runs/46689394653) (attempt 1) |
-| C545D shared fault source stock recorder (CI ONLY) | push | in_progress | [#46689382795](https://github.com/taku077/c545d-recorder/actions/runs/46689382795) (attempt 1) |
-| C545D saved RTCP timing comparison (CI ONLY) | push | in_progress | [#46689382614](https://github.com/taku077/c545d-recorder/actions/runs/46689382614) (attempt 1) |
-| C545D stock exact recorder sync controls | push | in_progress | [#46689382593](https://github.com/taku077/c545d-recorder/actions/runs/46689382593) (attempt 1) |
+| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46689546314](https://github.com/taku077/c545d-recorder/actions/runs/46689546314) (attempt 1) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-12-02 JST — 30-minute moving recording PASS and SR bridge Windows CI PASS
+- [recording run46679209263 job142755547431](https://github.com/taku077/c545d-recorder/actions/runs/46679209263/job/142755547431) completed SUCCESS, all six legs now PASS. Actual 1800s paced logs: wall1800090692us, max late139222us, left/right27000 exact decoded identities each, no videorate dup/drop, 45000 input audio buffers, decoded86401024 audio samples, max video grid error19ns/audio gap1ns, 30/30 parts decoded, EOS, queue final bytes/buffers zero. Steady row900..26925 elapsed1734997059us, private499924992->507629568 (+7704576B=7.347MiB), span7729152B, handles719->708 (-11), CPU quarters0.4149/0.4106/0.4092/0.4034 core. Row19500..26475 private507592704B unchanged for ~465s, then +36864B late step. No monotonic CPU/handle growth in this run, private not zero growth; not real RTSP/camera/long-duration GIO proof. 60s accelerated split cadence, not production hourly qualification.
+- [saved bridge run46689382614](https://github.com/taku077/c545d-recorder/actions/runs/46689382614) SUCCESS at code HEAD52c6c749. Shared stock fixed-link [run46689382795](https://github.com/taku077/c545d-recorder/actions/runs/46689382795) and stock regression [run46689382593](https://github.com/taku077/c545d-recorder/actions/runs/46689382593) in progress at lookup. No host action or release. Next inspect exact stock shared comparison, then actual arrival-time/RTP packet capture and bounded playout; do not infer full sync from offline bridge.
 
 ### UPDATE 2026-12-02 JST — isolated SR bridge covers 40 rejected rows offline
 - Resumed PR62 86c49b14, ACTIVE_HANDOFF matched. [saved replay46687151826](https://github.com/taku077/c545d-recorder/actions/runs/46687151826) SUCCESS identical results. [stock repeat46687152309](https://github.com/taku077/c545d-recorder/actions/runs/46687152309) SUCCESS, added skew105177732/101965898/105264165ns; six of six over provisional100ms across two matrices. [shared stock46687152284](https://github.com/taku077/c545d-recorder/actions/runs/46687152284) FAIL COMPILER line167. Source audit found missing gstrtp-1.0.lib relative to successful fault server. Added library and numeric-only compiler diagnostic codes; exact earlier linker error unavailable. No timing policy change.
@@ -59,13 +60,6 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 - [run46677387811](https://github.com/taku077/c545d-recorder/actions/runs/46677387811) Auto142748919464 and None142748920161 SUCCESS. Auto L/R120/120 max113378/114100ns audio199/200 max77667ns, repair22 recovery31. None L/R120/120 max204100/321445ns audio199/200 max207467ns, repair22 recovery21. Both all440 capture/shadow retired slots0, full epoch440 and PCM385024, independent late proof selftests3/3 PASS but live admitted coverage0 in both. Neither intermittent mixed PTS nor live natural-late candidate proven resolved. [sender run46677388599](https://github.com/taku077/c545d-recorder/actions/runs/46677388599) SUCCESS exact12 pairs again.
 - New independent recording matrix leg1800s paced with same moving ball/SMPTE pattern as600s, 15-bit absolute ordinal (27000 unique frames each track), adjusted patch spacing to fit1280 pixels, same center sentinel. 60s split unchanged from600s (30 files), 45000 PCMA input buffers, all frame/PTS/audio/queue/EOS/readback checks retained. Worker deadline based on allowed duration, workflow90min for record plus two readback passes. GitHub hosted job hard limit6h https://docs.github.com/en/actions/reference/limits . No changes to existing production3600s split, shared graph, sync gates or shorter fixture identity layouts. New CI not yet verified. 30min synthetic, no real camera/RTSP or long-run GIO proof.
 - Next inspect exact new matrix, especially steady memory from row900 through pre-EOS and CPU quarters. For natural-late candidate need nonzero accepted coverage with same strict receiver oracle; avoid treating zero coverage as qualification. Mixed packet PTS gate unchanged until independent AU identity proof. Prior65min failure/physical sync/long-duration remain unresolved, recorder frozen2dc42121/GIO HOLD. No host action/release.
-
-### UPDATE 2026-12-02 JST — ten-minute moving fixture PASS; independent late interval audit
-
-- Resumed PR62 8a74b785, main ACTIVE_HANDOFF matched. [recording run46673505158](https://github.com/taku077/c545d-recorder/actions/runs/46673505158) all5 SUCCESS; 600s paced job142734894425 actual logs: 9000 unique identities per side, 28801024 audio samples, grid5ns/gap1ns, 10/10 split/decode, queue final0/0, wall600091856us, max lateness40570us. Steady row900..8925 elapsed534994492us, private delta626688B (612KiB), span655360B, handles -11; row6300..8925 private exact501432320B plateau, 708 handles. CPU quarters0.4206/0.4134/0.4225/0.4255 core. Postwarm incl terminal cleanup delta -7098368B/handles -44. Short synthetic paced result, not camera/long-duration/GIO qualification.
-- [sender run46676644700](https://github.com/taku077/c545d-recorder/actions/runs/46676644700) job142746237464 SUCCESS 12/12 pay projection; [RTSP candidate run46676644624](https://github.com/taku077/c545d-recorder/actions/runs/46676644624) both legs still running at check. No result assumed.
-- New CI-only audit logs both independently observed projected intervals for each admitted late identity. Separate Python verifier checks exact key uniqueness, matching comparison/rejection/precise/latency-event rows, no legacy row, pure lateness masks and bracket widths, recomputes conservative union and worst cross-distance <=500us, rejects missing/duplicate/mutated data. Zero admissions reported explicitly as zero coverage; not qualification. Selftests positive, zero coverage, 7 missing cases, 10 mutations and 2 conflicting/duplicate cases. Mandatory on completed capture before existing receiver oracles; existing receiver gates unchanged. This audit checks emitted scalar intervals, not raw external capture timestamps. Build/runtime pending. No production changes or user action.
-- Auto packet PTS separate: RFC6184 marker/time semantics and GstRtpJitterBuffer outgoing PTS computation do not by themselves prove reconstructed AU identity. Do not remove packet PTS gate based only on common RTP tick. Need independent sender/AU correlation and payload continuity evidence. Sources https://www.rfc-editor.org/rfc/rfc6184 and https://gstreamer.freedesktop.org/documentation/rtpmanager/rtpjitterbuffer.html . Next inspect exact candidate runs, audit outcomes and natural coverage; prior long-run and physical sync unresolved, release HOLD.
 
 Older UPDATE sections remain at the exact-commit source link above; do not treat their omission here as forgotten validation.
 
