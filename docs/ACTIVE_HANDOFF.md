@@ -3,9 +3,9 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `fd89a149a145dc089e02606699b536177f555558`
-- **PR updated at (UTC):** `2026-12-01T14:12:06Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/fd89a149a145dc089e02606699b536177f555558/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `ff01c281431859b38d5fc628b4a757fabb118f43`
+- **PR updated at (UTC):** `2026-12-01T14:14:53Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/ff01c281431859b38d5fc628b4a757fabb118f43/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
@@ -13,10 +13,16 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 | Workflow | Event | Outcome | Evidence |
 |---|---|---|---|
-| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46664682288](https://github.com/taku077/c545d-recorder/actions/runs/46664682288) (attempt 1) |
-| C545D deterministic continuous recording (CI ONLY) | push | queued | [#46664675196](https://github.com/taku077/c545d-recorder/actions/runs/46664675196) (attempt 1) |
+| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46665200357](https://github.com/taku077/c545d-recorder/actions/runs/46665200357) (attempt 1) |
+| C545D deterministic continuous recording (CI ONLY) | push | in_progress | [#46665192067](https://github.com/taku077/c545d-recorder/actions/runs/46665192067) (attempt 1) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-12-01 JST — deterministic readback added while initial recording CI runs
+
+- Resumed PR62 fd89a149, main ACTIVE_HANDOFF exact matched. [run46664675196](https://github.com/taku077/c545d-recorder/actions/runs/46664675196) job142703239558 fixed artifact verification SUCCESS, actual record/decode step in progress at last lookup; not a pass yet. Prior rolling8192 PASS remains unchanged.
+- Independent CI-only reader for 30s split output, using splitmuxsrc and avdec_h264/avdec_aac, validates all450 decoded video frames' 15fps grid within1ms and black-left/white-right center patches, 48k mono audio PTS continuity within1ms, duration count 1440000 +/-2048 samples for AAC priming/padding, nonquiet >=half, start/end bounds. Requires EOS, reports numeric counts/maximum errors. Constant source images do not establish original-frame identity; audio duration/energy not sample-exact payload proof. Bounds are test-specific and do not alter 500us RTSP gate. Workflow requires readback pass in addition to existing per-part decode. No production changes or host action. Build/runtime unverified, possible mux timestamp/edit-list effects need evidence if fails. Official https://gstreamer.freedesktop.org/documentation/multifile/splitmuxsrc.html .
+- Next check exact original and new CI; analyze actual resource snapshots and record/readback failures before scaling. Prior intermittent sync issues, first audio row, prior65min FAIL57m31s/startup RT_GAP, physical sync and long-run memory remain unresolved. Recorder frozen2dc42121/GIO HOLD.
 
 ### UPDATE 2026-12-01 JST — rolling ownership PASS; deterministic recording lane implemented
 
