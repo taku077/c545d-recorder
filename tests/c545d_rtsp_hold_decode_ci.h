@@ -8,13 +8,15 @@
 #include <gst/video/video.h>
 #include <string.h>
 #include "c545d_bounded_appsrc_ci.h"
+#include "c545d_reference_retime_model_ci.h"
 #define N 400u
 #define TRACKS 3u
 static guint count(guint k){return k==2?200u:120u;}
 static guint prefix(guint k){return k==2?75u:45u;}
 #define LIMIT (32u*1024u*1024u)
 typedef struct {GstBuffer *b[N];GstCaps *caps;guint n;guint64 charge;} Input;
-typedef struct {GMutex lock;GCond cond;guint n,track;gboolean bad;guint64 pts[N],duration[N],ref_lo[N],ref_hi[N];guint ref_count[N];gchar digest[N][65];} Output;
+typedef struct {GMutex lock;RtClock clock;} PrivateRetime;
+typedef struct {PrivateRetime *retime;GMutex lock;GCond cond;guint n,track;gboolean bad;guint64 pts[N],duration[N],ref_lo[N],ref_hi[N];guint ref_count[N];guint64 mapped[N];guint mapped_count;gchar digest[N][65];} Output;
 static void input_clear(Input *x){
   for(guint i=0;i<x->n;i++)gst_buffer_unref(x->b[i]);
   if(x->caps)gst_caps_unref(x->caps);
@@ -56,6 +58,30 @@ static GstFlowReturn receive(GstAppSink *sink,gpointer data){
     }
   }
   g_mutex_lock(&o->lock);
+  if(ok&&o->retime&&o->n>=prefix(o->track)&&o->n<count(o->track)){
+    PrivateRetime *rt=o->retime;
+    GstBuffer *copy=NULL;
+    const GstSegment *seg=gst_sample_get_segment(s);
+    guint64 old=GST_BUFFER_PTS(b),expected=GST_CLOCK_TIME_NONE;
+    g_mutex_lock(&rt->lock);
+    RtResult rc=rt_buffer(&rt->clock,o->track,1,seg,b,&copy);
+    if(rc==RT_OK&&copy){
+      guint64 mapped=gst_segment_to_running_time(seg,GST_FORMAT_TIME,GST_BUFFER_PTS(copy));
+      ok=refs==1&&lo==hi&&rt_translate(rt->clock.run_anchor,rt->clock.ref_anchor,lo,&expected)&&
+        mapped==expected&&GST_BUFFER_PTS(b)==old&&
+        GST_BUFFER_DURATION(copy)==GST_BUFFER_DURATION(b)&&GST_BUFFER_FLAGS(copy)==GST_BUFFER_FLAGS(b)&&
+        GST_BUFFER_OFFSET(copy)==GST_BUFFER_OFFSET(b)&&GST_BUFFER_OFFSET_END(copy)==GST_BUFFER_OFFSET_END(b)&&
+        gst_buffer_get_size(copy)==gst_buffer_get_size(b)&&gst_buffer_n_memory(copy)==gst_buffer_n_memory(b);
+      for(guint j=0;ok&&j<gst_buffer_n_memory(b);j++)
+        ok=gst_buffer_peek_memory(copy,j)==gst_buffer_peek_memory(b,j);
+      if(ok){
+        o->mapped[o->n]=mapped;o->mapped_count++;
+      }
+    }else ok=FALSE;
+    if(copy)gst_buffer_unref(copy);
+    g_mutex_unlock(&rt->lock);
+    if(!ok)g_printerr("PRIVATE_RETIME_REJECT track=%u row=%u reason=%u\n",o->track,o->n,(guint)rc);
+  }
   if(ok&&o->n<count(o->track)){
     o->ref_count[o->n]=refs;o->ref_lo[o->n]=lo;o->ref_hi[o->n]=hi;
     o->pts[o->n]=GST_BUFFER_PTS(b);o->duration[o->n]=GST_BUFFER_DURATION(b);

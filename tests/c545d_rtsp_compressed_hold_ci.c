@@ -30,6 +30,8 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault,Inp
   guint64 total=0,held=0;guint rows=0,held_rows=0,derived_audio=0,derived_video=0;
   gint64 first_hold=0,last_hold=0,start=g_get_monotonic_time();
   gboolean ok=FALSE;
+  PrivateRetime rt={0};g_mutex_init(&rt.lock);
+  if(fault)for(guint k=0;k<TRACKS;k++)o[k].retime=&rt;
   SrState sr[2]={0};Attr attr[2]={0};HoldTap taps[2][2]={0};
   GstElement *src[2]={0};GstPad *pads[2][2]={0};gulong tokens[2][2]={0};
   guint large_held=0;guint64 raw_right[N]={0};
@@ -138,6 +140,22 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault,Inp
     g_printerr("SHADOW_PLAN_UNQUALIFIED\n");goto done;
   }
   Input *feed=fault?shadow:x;
+  if(fault){
+    guint64 ref[TRACKS],run[TRACKS];
+    for(guint k=0;k<TRACKS;k++){
+      guint64 lo,hi;guint n;
+      GstBuffer *b=feed[k].b[prefix(k)];
+      if(!refs(b,&lo,&hi,&n)||n!=1||lo!=hi)goto done;
+      ref[k]=lo;run[k]=GST_BUFFER_PTS(b);
+    }
+    /* CI-only hypothetical common clock. These reference values have
+     * NOT been independently certified for all tracks. Never publish. */
+    g_mutex_lock(&rt.lock);
+    RtResult rc=rt_begin(&rt.clock,1,ref,run,TRUE);
+    g_mutex_unlock(&rt.lock);
+    if(rc!=RT_OK){g_printerr("PRIVATE_RETIME_BEGIN reason=%u\n",(guint)rc);goto done;}
+    g_print("C545D_PRIVATE_RETIME_ANCHOR,ref_ns=%" G_GUINT64_FORMAT ",run_ns=%" G_GUINT64_FORMAT ",trusted_real_domain=0\n",ref[0],run[0]);
+  }
   guint cursor[TRACKS];for(guint k=0;k<TRACKS;k++)cursor[k]=prefix(k);
   gint64 drain_deadline=g_get_monotonic_time()+5*G_TIME_SPAN_SECOND;
   for(guint i=0;i<held_rows;i++){
@@ -174,6 +192,31 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault,Inp
       g_print("C545D_PRIVATE_RESUME_META,track=%u,rows=%u,present=%u,exact=%u,missing=%u,ambiguous=%u,input_missing=%u,physical_sync_proof=0\n",
         k,count(k)-prefix(k),present,exact,missing,ambiguous,input_missing);
     }
+    for(guint k=0;k<TRACKS;k++){
+      guint64 max_shift=0,max_step_error=0;
+      if(o[k].mapped_count!=count(k)-prefix(k))goto done;
+      for(guint i=prefix(k);i<count(k);i++){
+        guint64 lo,hi;guint n;
+        if(!refs(shadow[k].b[i],&lo,&hi,&n)||n!=1||lo!=hi||
+           o[k].ref_count[i]!=1||o[k].ref_lo[i]!=lo||o[k].ref_hi[i]!=lo||
+           GST_BUFFER_PTS(shadow[k].b[i])!=o[k].pts[i])goto done;
+        guint64 expected;
+        if(!rt_translate(rt.clock.run_anchor,rt.clock.ref_anchor,lo,&expected)||
+           expected!=o[k].mapped[i])goto done;
+        max_shift=MAX(max_shift,rt_distance(expected,o[k].pts[i]));
+        if(i>prefix(k)){
+          if(expected<=o[k].mapped[i-1])goto done;
+          max_step_error=MAX(max_step_error,rt_distance(expected-o[k].mapped[i-1],o[k].duration[i-1]));
+        }
+        g_print("C545D_PRIVATE_RETIME_ROW,track=%u,row=%u,ref_ns=%" G_GUINT64_FORMAT ",old_pts_ns=%" G_GUINT64_FORMAT ",mapped_ns=%" G_GUINT64_FORMAT "\n",k,i,lo,o[k].pts[i],expected);
+      }
+      /* Prefix has not been retimed: measure the splice, not a release gate. */
+      guint i=prefix(k);
+      guint64 prior_end=o[k].pts[i-1]+o[k].duration[i-1];
+      g_print("C545D_PRIVATE_RETIME_TRACK,track=%u,rows=%u,max_shift_ns=%" G_GUINT64_FORMAT ",max_step_error_ns=%" G_GUINT64_FORMAT ",prefix_splice_error_ns=%" G_GUINT64_FORMAT ",publication=0\n",
+        k,o[k].mapped_count,max_shift,max_step_error,rt_distance(o[k].mapped[i],prior_end));
+    }
+    g_print("C545D_PRIVATE_RETIME_PASS,rows=275,common_anchor=1,physical_sync_proof=0,publication=0\n");
     g_print("C545D_HOLD_FAULT_PRIVATE_RESUME,large=%u,held_rows=%u,private_suffix_pushed=%u,decoder_restarts=0,eos=1,publication=0\n",large_held,held_rows,held_rows);
   }
   ok=TRUE;
@@ -188,7 +231,8 @@ done:
     if(src[k])gst_object_unref(src[k]);
     g_mutex_clear(&attr[k].lock);
   }
-  for(guint k=0;k<TRACKS;k++){close_graph(&g[k]);if(sink[k])gst_object_unref(sink[k]);}
+  for(guint k=0;k<TRACKS;k++){close_graph(&g[k]);o[k].retime=NULL;if(sink[k])gst_object_unref(sink[k]);}
+  g_mutex_clear(&rt.lock);
   if(bus)gst_object_unref(bus);
   if(p)gst_object_unref(p);
   if(err)g_error_free(err);
