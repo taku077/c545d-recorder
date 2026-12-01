@@ -173,3 +173,66 @@ static gboolean shadow_left_small(Input x[TRACKS],Input shadow[TRACKS],Attr *a,S
 done:
   g_mutex_unlock(&a->lock);return ok;
 }
+
+/* Exact numerical replay of left row113 from CI 46621396393.
+ * Constructed RTP proof record is synthetic, not a replay of wire payloads.
+ * Exercise actual shadow_left_small and header copy, not a duplicate model. */
+static gboolean shadow_left_case(guint fault){
+  Input x[TRACKS]={0},shadow[TRACKS]={0};
+  Attr *a=g_new0(Attr,1);SrState *state=g_new0(SrState,1);
+  GstCaps *caps=gst_caps_new_empty_simple("timestamp/x-ntp");
+  GstBuffer *plain=gst_buffer_new_allocate(NULL,4,NULL),*mixed=gst_buffer_new_allocate(NULL,4,NULL);
+  guint64 raw[N]={0};
+  const guint64 lo=G_GUINT64_CONSTANT(4005107821461709443),hi=G_GUINT64_CONSTANT(4005107821461853666);
+  const guint64 pts=G_GUINT64_CONSTANT(7640815044);
+  const guint target=113;
+  gboolean ok=FALSE;
+  g_mutex_init(&a->lock);g_mutex_init(&state->lock);
+  if(!caps||!plain||!mixed)goto done;
+  GST_BUFFER_PTS(mixed)=pts;GST_BUFFER_DTS(mixed)=pts;GST_BUFFER_DURATION(mixed)=66666666;
+  GST_BUFFER_OFFSET(mixed)=7;GST_BUFFER_OFFSET_END(mixed)=8;
+  if(!gst_buffer_add_reference_timestamp_meta(plain,caps,lo,66666666)||
+     !gst_buffer_add_reference_timestamp_meta(mixed,caps,lo,66666666)||
+     !gst_buffer_add_reference_timestamp_meta(mixed,caps,hi,66666666))goto done;
+  x[0].n=shadow[0].n=count(0);
+  for(guint i=0;i<count(0);i++){
+    x[0].b[i]=gst_buffer_ref(i==target?mixed:plain);
+    shadow[0].b[i]=gst_buffer_ref(x[0].b[i]);
+  }
+  raw[target]=pts;
+  state->total=2;
+  state->rows[0]=(SrRow){192963668u,3049134273u,G_GUINT64_CONSTANT(17201807089901932631),0,0};
+  state->rows[1]=(SrRow){192963668u,3049558351u,G_GUINT64_CONSTANT(17201807110140342516),0,0};
+  a->marker_count=2;
+  a->markers[0]=(AttrRow){.pts=G_GUINT64_CONSTANT(7574148378),.ref=G_GUINT64_CONSTANT(4005107821395042776),.ssrc=192963668u,.tick=3049552186u,.seq=14637,.marker=TRUE,.valid=TRUE};
+  a->markers[1]=(AttrRow){.pts=pts,.ref=hi,.ssrc=192963668u,.tick=3049558186u,.seq=14642,.marker=TRUE,.valid=TRUE};
+  a->proof_count=1;
+  a->proof[0]=(MixedProof){pts,lo,hi,192963668u,3049558186u,14642};
+  if(fault==1)a->proof_count=0;
+  if(fault==2){a->proof[1]=a->proof[0];a->proof_count=2;}
+  if(fault==3)a->markers[0].tick--;
+  if(fault==4){state->rows[2]=state->rows[1];state->total=3;}
+  if(fault==5)a->markers[0].ref++;
+  if(fault==6)a->proof_overflow=TRUE;
+  gboolean accepted=shadow_left_small(x,shadow,a,state,raw);
+  guint64 l,u;guint n;
+  if(!refs(mixed,&l,&u,&n)||l!=lo||u!=hi||n!=2)goto done;
+  if(fault){ok=!accepted&&shadow[0].b[target]==mixed;goto done;}
+  ok=accepted&&shadow[0].b[target]!=mixed&&refs(shadow[0].b[target],&l,&u,&n)&&
+    n==1&&l==lo&&u==lo&&GST_BUFFER_PTS(shadow[0].b[target])==pts&&
+    gst_buffer_peek_memory(shadow[0].b[target],0)==gst_buffer_peek_memory(mixed,0);
+done:
+  input_clear(&x[0]);input_clear(&shadow[0]);
+  if(plain)gst_buffer_unref(plain);
+  if(mixed)gst_buffer_unref(mixed);
+  if(caps)gst_caps_unref(caps);
+  g_mutex_clear(&a->lock);g_mutex_clear(&state->lock);g_free(a);g_free(state);
+  return ok;
+}
+static gboolean shadow_left_selftest(void){
+  for(guint i=0;i<7;i++)if(!shadow_left_case(i)){
+    g_printerr("LEFT_SMALL_SELFTEST_FAIL case=%u\n",i);return FALSE;
+  }
+  g_print("C545D_LEFT_SMALL_SELFTEST_PASS,cases=7,accepted=1,rejected=6,saved_span_ns=144223,wire_live=0\n");
+  return TRUE;
+}

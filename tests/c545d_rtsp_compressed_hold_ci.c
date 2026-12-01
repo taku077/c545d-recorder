@@ -247,19 +247,24 @@ done:
 static gboolean full_epoch_plan(Output o[TRACKS],PrivateRetime *rt){
   guint64 anchors[TRACKS],runs[TRACKS],shift=0;
   guint inferred_count[TRACKS]={0};
+  /* Preserve every decoded timing row BEFORE the first failure, including
+   * pre-SR prefix. Bounded 440 numeric rows, owned synthetic CI only. */
+  for(guint k=0;k<TRACKS;k++)for(guint i=0;i<count(k);i++)
+    g_print("C545D_FULL_EPOCH_INPUT,track=%u,row=%u,pts_ns=%" G_GUINT64_FORMAT ",duration_ns=%" G_GUINT64_FORMAT ",refs=%u,lo_ns=%" G_GUINT64_FORMAT ",hi_ns=%" G_GUINT64_FORMAT "\n",k,i,o[k].pts[i],o[k].duration[i],o[k].ref_count[i],o[k].ref_lo[i],o[k].ref_hi[i]);
   for(guint k=0;k<TRACKS;k++){
     guint n=count(k),first=0;
     while(first<n&&!o[k].ref_count[first])first++;
-    if(first>prefix(k)||first==n)return FALSE;
+    if(first>prefix(k)||first==n){g_printerr("FULL_EPOCH_START_MISSING track=%u first=%u prefix=%u\n",k,first,prefix(k));return FALSE;}
     for(guint i=first;i<n;i++){
       if(o[k].ref_count[i]!=1||!o[k].ref_lo[i]||o[k].ref_lo[i]!=o[k].ref_hi[i]||
-         !GST_CLOCK_TIME_IS_VALID(o[k].ref_lo[i]))return FALSE;
+         !GST_CLOCK_TIME_IS_VALID(o[k].ref_lo[i])){g_printerr("FULL_EPOCH_REFERENCE track=%u row=%u count=%u\n",k,i,o[k].ref_count[i]);return FALSE;}
       rt->ref[k][i]=o[k].ref_lo[i];
     }
     for(guint i=first;i>0;i--){
       guint j=i-1;guint64 d=o[k].duration[j];
       if(!d||d>=rt->ref[k][i]||o[k].pts[i]<=o[k].pts[j]||
-         rt_distance(o[k].pts[i]-o[k].pts[j],d)>5*GST_MSECOND)return FALSE;
+         rt_distance(o[k].pts[i]-o[k].pts[j],d)>5*GST_MSECOND){
+        g_printerr("FULL_EPOCH_BACKFILL track=%u row=%u pts_ns=%" G_GUINT64_FORMAT ",next_pts_ns=%" G_GUINT64_FORMAT ",duration_ns=%" G_GUINT64_FORMAT "\n",k,j,o[k].pts[j],o[k].pts[i],d);return FALSE;}
       rt->ref[k][j]=rt->ref[k][i]-d;
       rt->inferred[k][j]=TRUE;inferred_count[k]++;
     }
@@ -284,7 +289,8 @@ static gboolean full_epoch_plan(Output o[TRACKS],PrivateRetime *rt){
     if(shift>=GST_CLOCK_TIME_NONE-runs[k])return FALSE;
     runs[k]+=shift;
   }
-  if(rt_begin(&rt->clock,1,anchors,runs,TRUE)!=RT_OK)return FALSE;
+  RtResult rc=rt_begin(&rt->clock,1,anchors,runs,TRUE);
+  if(rc!=RT_OK){g_printerr("FULL_EPOCH_ANCHOR_REJECT reason=%u\n",(guint)rc);return FALSE;}
   rt->full=TRUE;
   g_print("C545D_FULL_EPOCH_ANCHOR,ref_ns=%" G_GUINT64_FORMAT ",run_ns=%" G_GUINT64_FORMAT ",shared_shift_ns=%" G_GUINT64_FORMAT ",trusted_real_domain=0\n",anchors[0],runs[0],shift);
   return TRUE;
@@ -326,6 +332,7 @@ int main(int argc,char **argv){
   gboolean fault=argc==2&&!strcmp(argv[1],"fault");
   if(argc!=1&&!fault)return 3;
   gst_init(&argc,&argv);
+  if(!fault&&!shadow_left_selftest()){gst_deinit();return 4;}
   Input x[TRACKS]={0},shadow[TRACKS]={0};Output *live=g_new0(Output,TRACKS),*base=g_new0(Output,TRACKS);
   gboolean ok=FALSE;
   for(guint k=0;k<TRACKS;k++){
@@ -341,8 +348,10 @@ int main(int argc,char **argv){
       g_printerr("LIVE_COMPARE_FAIL track=%u row=%u\n",k,i);goto done;
     }
   }
-  if(fault&&!full_epoch_replay(shadow,live,base))goto done;
-  if(fault)g_print("C545D_SHADOW_DECODE_PASS,hash_match=440,pts_match=440,duration_match=440,publication=0\n");
+  if(fault){
+    g_print("C545D_SHADOW_DECODE_PASS,hash_match=440,pts_match=440,duration_match=440,publication=0\n");
+    if(!full_epoch_replay(shadow,live,base))goto done;
+  }
   else g_print("C545D_RTSP_HOLD_PASS,tracks=3,video_frames=240,audio_buffers=200,hash_match=440,pts_match=440,duration_match=440,live_rtsp=1,sr_repair=0\n");
   ok=TRUE;
 done:

@@ -114,6 +114,7 @@ jobs:
             Get-Content $out
             Get-Content $err
             if($worker.ExitCode -ne 0){throw 'HOLD_WORKER_FAIL'}
+            if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_LEFT_SMALL_SELFTEST_PASS,cases=7,accepted=1,rejected=6,saved_span_ns=144223,wire_live=0'}).Count -ne 1){throw 'LEFT_SMALL_SELFTEST_MARKER'}
             if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_RTSP_HOLD_PASS,tracks=3,video_frames=240,audio_buffers=200,hash_match=440,pts_match=440,duration_match=440,live_rtsp=1,sr_repair=0'}).Count -ne 1){throw 'HOLD_MARKER'}
           }finally{
             foreach($p in @($worker,$server)){if($null -ne $p -and !$p.HasExited){$p.Kill();$p.WaitForExit(5000)|Out-Null}}
@@ -138,7 +139,17 @@ jobs:
             Get-Content $out
             Get-Content $err
             if(Test-Path $source){Get-Content $source|Where-Object {$_ -match '^C545D_(SOURCE_SR,|SOURCE_SR_TAP,|SOURCE_LATENCY_EVENT,|SOURCE_CLOCK_SETTINGS,|SR_FAULT)' }}
-            if($worker.ExitCode -ne 0){throw 'FAULT_WORKER_FAIL'}
+            if($worker.ExitCode -ne 0){
+              # Independent right-row oracle can still qualify the earlier
+              # private decode stage when full epoch rejects; never mask failure.
+              if(!$server.HasExited){$server.Kill();$server.WaitForExit(5000)|Out-Null}
+              if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_SHADOW_DECODE_PASS,hash_match=440,pts_match=440,duration_match=440,publication=0'}).Count -eq 1){
+                & python tests/c545d_rtsp_hold_fault_verify_ci.py $source $err $out
+                Write-Output "C545D_FAILED_EPOCH_PRIOR_ORACLE_EXIT=$LASTEXITCODE"
+              }
+              Get-Content $source|Where-Object {$_ -match '^C545D_SOURCE_(PRECISE_ROW|CLOCK_ROW|CLOCK_LATENCY_JOIN),'}
+              throw 'FAULT_WORKER_FAIL'
+            }
             if(@(Get-Content $out|Where-Object {$_ -cmatch '^C545D_HOLD_FAULT_PRIVATE_RESUME,large=[0-9]+,held_rows=275,private_suffix_pushed=275,decoder_restarts=0,eos=1,publication=0$'}).Count -ne 1){throw 'FAULT_PRIVATE_RESUME_MARKER'}
             if(@(Get-Content $out|Where-Object {$_ -cmatch '^C545D_PRIVATE_RESUME_META,track=[012],rows=[0-9]+,present=[0-9]+,exact=[0-9]+,missing=[0-9]+,ambiguous=[0-9]+,input_missing=[0-9]+,physical_sync_proof=0$'}).Count -ne 3){throw 'PRIVATE_RESUME_META_CENSUS'}
             if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_PRIVATE_RETIME_PASS,rows=275,common_anchor=1,physical_sync_proof=0,publication=0'}).Count -ne 1){throw 'PRIVATE_RETIME_MARKER'}
