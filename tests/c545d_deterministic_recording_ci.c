@@ -109,10 +109,10 @@ static GstPadProbeReturn finite_segment(GstPad *pad,GstPadProbeInfo *info,gpoint
   GST_PAD_PROBE_INFO_DATA(info)=replacement;gst_event_unref(ev);f->seen++;
   return GST_PAD_PROBE_OK;
 }
-/* 13-bit absolute frame ordinal, track bit and two sentinels.
- * Mark only the 300-second fixture, before its first H264 encoding.
+/* Absolute frame ordinal, track bit and two sentinels.
+ * Mark the 300/600-second fixtures before their first H264 encoding.
  * Patches are outside the independently checked center image. */
-typedef struct {guint track,rows,limit;gboolean bad;} Identity;
+typedef struct {guint track,rows,limit;gboolean bad,moving;} Identity;
 static GstPadProbeReturn frame_identity(GstPad *pad,GstPadProbeInfo *info,gpointer data){
   Identity *id=data;
   GstBuffer *b=GST_PAD_PROBE_INFO_BUFFER(info);
@@ -128,10 +128,15 @@ static GstPadProbeReturn frame_identity(GstPad *pad,GstPadProbeInfo *info,gpoint
   if(!b||!gst_video_frame_map(&vf,&vi,b,GST_MAP_WRITE)){id->bad=TRUE;return GST_PAD_PROBE_OK;}
   guint8 *y=GST_VIDEO_FRAME_COMP_DATA(&vf,0);gint stride=GST_VIDEO_FRAME_COMP_STRIDE(&vf,0);
   if(stride<1280)id->bad=TRUE;
-  else for(guint bit=0;bit<16;bit++){
-    guint value=bit==0?1:bit==15?0:bit==14?id->track:(id->rows>>(bit-1))&1u;
-    guint x=64+bit*72;
-    for(guint yy=48;yy<88;yy++)memset(y+yy*stride+x-20,value?235:16,40);
+  else{
+    guint bits=id->moving?14:13;
+    for(guint bit=0;bit<bits+3;bit++){
+      guint value=bit==0?1:bit==bits+2?0:bit==bits+1?id->track:(id->rows>>(bit-1))&1u;
+      guint x=64+bit*(id->moving?68:72);
+      for(guint yy=48;yy<88;yy++)memset(y+yy*stride+x-20,value?235:16,40);
+    }
+    /* Keep a separate left/right placement sentinel on moving backgrounds. */
+    if(id->moving)for(guint yy=320;yy<400;yy++)memset(y+yy*stride+600,id->track?235:16,80);
   }
   gst_video_frame_unmap(&vf);id->rows++;
   return GST_PAD_PROBE_OK;
@@ -152,7 +157,7 @@ static gboolean record(const gchar *path,guint seconds,gboolean paced){
   GstBus *ib=NULL,*ob=NULL;GstMessage *m=NULL;GstSample *s=NULL;GstBuffer *copy=NULL;
   GstAppSrc *src[3]={0};FeedCensus census[3]={{0}};
   guint n[3]={0},limit[3]={seconds*15,seconds*15,seconds*25},opened=0,closed=0;
-  guint split_seconds=seconds==30?2:seconds==120?10:30,expected_parts=seconds/split_seconds;
+  guint split_seconds=seconds==30?2:seconds==120?10:seconds==300?30:60,expected_parts=seconds/split_seconds;
   Identity identity[2]={{0}};
   RawAudit raw[3]={{0}};GstElement *rate[2]={0},*enc=NULL;
   FiniteSegment finite[2]={{0}};
@@ -167,8 +172,9 @@ static gboolean record(const gchar *path,guint seconds,gboolean paced){
     gchar name[8];g_snprintf(name,sizeof name,"s%u",k);
     GstElement *source=gst_bin_get_by_name(GST_BIN(in),name);CHECK(source);
     g_object_set(source,"num-buffers",(gint)limit[k],NULL);
-    if(seconds==300&&k<2){
-      identity[k].track=k;identity[k].limit=limit[k];
+    if(seconds>=300&&k<2){
+      identity[k].track=k;identity[k].limit=limit[k];identity[k].moving=seconds==600;
+      if(identity[k].moving)gst_util_set_object_arg(G_OBJECT(source),"pattern",k==0?"ball":"smpte");
       GstPad *pad=gst_element_get_static_pad(source,"src");
       gulong token=pad?gst_pad_add_probe(pad,GST_PAD_PROBE_TYPE_BUFFER,frame_identity,&identity[k],NULL):0;
       if(pad)gst_object_unref(pad);
@@ -205,7 +211,7 @@ static gboolean record(const gchar *path,guint seconds,gboolean paced){
   CHECK(gst_element_set_state(out,GST_STATE_PLAYING)!=GST_STATE_CHANGE_FAILURE);
   CHECK(gst_element_set_state(in,GST_STATE_PLAYING)!=GST_STATE_CHANGE_FAILURE);
   gint64 pace_origin=g_get_monotonic_time();
-  gint64 deadline=pace_origin+600*G_TIME_SPAN_SECOND;
+  gint64 deadline=pace_origin+(gint64)(seconds+180)*G_TIME_SPAN_SECOND;
   guint64 max_late_us=0;
   for(guint i=0;i<seconds*55;i++){
     guint k=3;guint64 earliest=GST_CLOCK_TIME_NONE;
@@ -264,7 +270,7 @@ static gboolean record(const gchar *path,guint seconds,gboolean paced){
   guint64 elapsed=(guint64)(g_get_monotonic_time()-pace_origin);
   g_print("C545D_RECORDING_PACE,paced=%u,media_seconds=%u,wall_us=%llu,max_late_us=%llu,publication=0\n",paced?1u:0u,seconds,(unsigned long long)elapsed,(unsigned long long)max_late_us);
   CHECK(!paced||elapsed>=((guint64)seconds*G_TIME_SPAN_SECOND-40000));
-  if(seconds==300)for(guint k=0;k<2;k++){
+  if(seconds>=300)for(guint k=0;k<2;k++){
     g_print("C545D_FRAME_ID_SOURCE,track=%u,rows=%u,bad=%u,publication=0\n",k,identity[k].rows,identity[k].bad?1u:0u);
     CHECK(identity[k].rows==limit[k]&&!identity[k].bad);
   }

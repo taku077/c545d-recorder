@@ -6,6 +6,7 @@ static guint fixture_seconds(void){
   if(!v||!g_strcmp0(v,"30"))return 30;
   if(!g_strcmp0(v,"120"))return 120;
   if(!g_strcmp0(v,"300"))return 300;
+  if(!g_strcmp0(v,"600"))return 600;
   return 0;
 }
 #endif

@@ -25,15 +25,15 @@ static gboolean video_check(GstSample *s,guint64 t,Audit *a){
   /* Center patches distinguish the expected black left / white right. */
   for(guint j=340;ok&&j<360;j++)for(guint i=620;i<640;i++)
     if(y[j*stride+i]>70||y[j*stride+i+1280]<180){ok=FALSE;break;}
-  if(ok&&a->seconds==300){
-    guint ids[2]={0};
+  if(ok&&a->seconds>=300){
+    guint ids[2]={0},bits=a->seconds==600?14:13;
     for(guint k=0;k<2&&ok;k++){
-      for(guint bit=0;bit<16;bit++){
-        guint x=k*1280+64+bit*72,sum=0;
+      for(guint bit=0;bit<bits+3;bit++){
+        guint x=k*1280+64+bit*(a->seconds==600?68:72),sum=0;
         for(guint yy=62;yy<67;yy++)for(guint xx=x-2;xx<=x+2;xx++)sum+=y[yy*stride+xx];
         guint value=sum>=25*180?1:sum<=25*70?0:2;
-        if(value>1||(bit==0&&value!=1)||(bit==15&&value!=0)||(bit==14&&value!=k)){ok=FALSE;break;}
-        if(bit>=1&&bit<=13)ids[k]|=value<<(bit-1);
+        if(value>1||(bit==0&&value!=1)||(bit==bits+2&&value!=0)||(bit==bits+1&&value!=k)){ok=FALSE;break;}
+        if(bit>=1&&bit<=bits)ids[k]|=value<<(bit-1);
       }
       if(ok&&ids[k]!=a->video)ok=FALSE;
     }
@@ -91,7 +91,7 @@ static gboolean readback(const gchar *pattern,guint seconds){
   CHECK(src&&sink[0]&&sink[1]&&bus);
   g_object_set(src,"location",pattern,NULL);
   CHECK(gst_element_set_state(p,GST_STATE_PLAYING)!=GST_STATE_CHANGE_FAILURE);
-  gint64 deadline=g_get_monotonic_time()+480*G_TIME_SPAN_SECOND;
+  gint64 deadline=g_get_monotonic_time()+(gint64)(seconds+180)*G_TIME_SPAN_SECOND;
   while(g_get_monotonic_time()<deadline){
     while((m=gst_bus_pop_filtered(bus,GST_MESSAGE_ERROR|GST_MESSAGE_EOS))!=NULL){
       CHECK(GST_MESSAGE_TYPE(m)!=GST_MESSAGE_ERROR);
@@ -123,7 +123,7 @@ static gboolean readback(const gchar *pattern,guint seconds){
       g_print("C545D_READBACK_DRAIN,video_observed=%u,audio_observed=%u,video_rejected=%u,audio_rejected=%u,eos=%u,publication=0\n",
         a.observed[0],a.observed[1],a.rejected[0],a.rejected[1],bus_eos?1u:0u);
       CHECK(!a.rejected[0]&&!a.rejected[1]);
-      if(seconds==300){
+      if(seconds>=300){
         g_print("C545D_FRAME_ID_READBACK,left=%u,right=%u,expected=%u,publication=0\n",a.identity_rows[0],a.identity_rows[1],seconds*15);
         CHECK(a.identity_rows[0]==seconds*15&&a.identity_rows[1]==seconds*15);
       }

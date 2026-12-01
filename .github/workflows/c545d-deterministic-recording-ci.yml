@@ -16,7 +16,7 @@ permissions:
 jobs:
   graph:
     runs-on: windows-2022
-    timeout-minutes: 30
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -28,6 +28,8 @@ jobs:
           - seconds: 120
             pace: 1
           - seconds: 300
+            pace: 1
+          - seconds: 600
             pace: 1
     env:
       C545D_CI_MEDIA_SECONDS: ${{ matrix.seconds }}
@@ -113,7 +115,7 @@ jobs:
             $stdout=Join-Path $root 'worker.stdout'
             $stderr=Join-Path $root 'worker.stderr'
             $worker=Start-Process -FilePath $exe -ArgumentList ('"'+$pattern+'"') -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
-            if(!$worker.WaitForExit(720000)){throw 'DETERMINISTIC_DEADLINE'}
+            if(!$worker.WaitForExit(840000)){throw 'DETERMINISTIC_DEADLINE'}
             if($worker.ExitCode -ne 0){throw 'DETERMINISTIC_WORKER'}
             $rows=@(Get-Content -LiteralPath $stdout)
             $seconds=[int]$env:C545D_CI_MEDIA_SECONDS
@@ -133,6 +135,21 @@ jobs:
             $hmax=($late|Measure-Object handles -Maximum).Maximum
             $cpuCores=($late[-1].cpu-$late[0].cpu)/10.0/($late[-1].wall-$late[0].wall)
             Write-Output ('C545D_RESOURCE_SUMMARY,seconds='+$seconds+',paced='+$env:C545D_CI_PACE+',samples='+$late.Count+',private_delta='+($late[-1].private-$late[0].private)+',private_span='+($pmax-$pmin)+',handle_delta='+($late[-1].handles-$late[0].handles)+',handle_span='+($hmax-$hmin)+',avg_cpu_cores='+$cpuCores.ToString('F4',[Globalization.CultureInfo]::InvariantCulture)+',publication=0')
+            if($seconds -ge 300){
+              $steady=@($samples|Where-Object {$_.row -ge 900 -and $_.row -lt $video})
+              if($steady.Count -lt 12 -or $steady[-1].wall -le $steady[0].wall){throw 'STEADY_RESOURCE_COVERAGE'}
+              $first=$steady[0];$last=$steady[-1]
+              $span=($steady|Measure-Object private -Maximum).Maximum-($steady|Measure-Object private -Minimum).Minimum
+              Write-Output ('C545D_STEADY_RESOURCE,seconds='+$seconds+',samples='+$steady.Count+',elapsed_us='+($last.wall-$first.wall)+',private_delta='+($last.private-$first.private)+',private_span='+$span+',handle_delta='+($last.handles-$first.handles)+',publication=0')
+              $quarter=[int][math]::Floor($steady.Count/4)
+              for($q=0;$q -lt 4;$q++){
+                $lo=$steady[$q*$quarter]
+                $hi=if($q -eq 3){$steady[-1]}else{$steady[($q+1)*$quarter]}
+                if($hi.wall -le $lo.wall){throw 'RESOURCE_INTERVAL'}
+                $cores=($hi.cpu-$lo.cpu)/10.0/($hi.wall-$lo.wall)
+                Write-Output ('C545D_STEADY_CPU,seconds='+$seconds+',quarter='+$q+',avg_cores='+$cores.ToString('F4',[Globalization.CultureInfo]::InvariantCulture)+',publication=0')
+              }
+            }
             $expectedParts=if($seconds -eq 30){15}elseif($seconds -eq 120){12}else{10}
             $pattern='^C545D_DETERMINISTIC_RECORD_PASS,video_left='+$video+',video_right='+$video+',audio='+$audio+',parts=[1-9][0-9]*,eos=1,graph_restarts=0,rtsp=0,publication=0$'
             $markers=@($rows|Where-Object {$_ -cmatch $pattern})
