@@ -34,7 +34,7 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault,Inp
   if(fault)for(guint k=0;k<TRACKS;k++)o[k].retime=&rt;
   SrState sr[2]={0};Attr attr[2]={0};HoldTap taps[2][2]={0};
   GstElement *src[2]={0};GstPad *pads[2][2]={0};gulong tokens[2][2]={0};
-  guint large_held=0;guint64 raw_right[N]={0};
+  guint large_held=0;guint64 raw_video[2][N]={0};
   for(guint k=0;k<2;k++){g_mutex_init(&sr[k].lock);g_mutex_init(&attr[k].lock);attr[k].sr=&sr[k];}
   if(err||!p){g_printerr("LIVE_PARSE %s\n",err?err->message:"null");goto done;}
   for(guint k=0;k<TRACKS;k++){
@@ -101,7 +101,7 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault,Inp
           g_print("C545D_HOLD_LARGE,track=%u,row=%u,pts_ns=%" G_GUINT64_FORMAT ",span_ns=%" G_GUINT64_FORMAT "\n",k,x[k].n,GST_BUFFER_PTS(b),a.span);
         }
       }
-      if(k==1)raw_right[x[k].n]=GST_BUFFER_PTS(b);
+      if(k<2)raw_video[k][x[k].n]=GST_BUFFER_PTS(b);
       GstBuffer *copy=gst_buffer_copy(b);
       if(!copy){gst_sample_unref(sample);goto done;}
       GST_BUFFER_PTS(copy)=pts;GST_BUFFER_DTS(copy)=pts;
@@ -136,9 +136,10 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault,Inp
    * graphs that received the prefix. All sinks are test-only appsinks;
    * no mux, real output, or publication. Independent evidence is offline.
    * This is not atomic downstream publication on push failure. */
-  if(fault&&!shadow_plan(x,shadow,&attr[1],&sr[1],raw_right)){
+  if(fault&&!shadow_plan(x,shadow,&attr[1],&sr[1],raw_video[1])){
     g_printerr("SHADOW_PLAN_UNQUALIFIED\n");goto done;
   }
+  if(fault&&!shadow_left_small(x,shadow,&attr[0],&sr[0],raw_video[0])){g_printerr("LEFT_SMALL_UNQUALIFIED\n");goto done;}
   Input *feed=fault?shadow:x;
   if(fault){
     guint64 ref[TRACKS],run[TRACKS];

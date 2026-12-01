@@ -6,7 +6,8 @@
 #include "c545d_native_sr_observe_ci.h"
 #define ATTR_CAP 128u
 typedef struct {guint64 pts,ref,dur;guint32 ssrc,tick;guint16 seq;gboolean marker,valid;} AttrRow;
-typedef struct {AttrRow rows[ATTR_CAP];guint64 total;GMutex lock;SrState *sr;guint clock_rows;AttrRow markers[256];guint marker_count;gboolean marker_overflow;} Attr;
+typedef struct {guint64 pts,lo,hi;guint32 ssrc,tick;guint16 seq;} MixedProof;
+typedef struct {MixedProof proof[128];guint proof_count;gboolean proof_overflow;AttrRow rows[ATTR_CAP];guint64 total;GMutex lock;SrState *sr;guint clock_rows;AttrRow markers[256];guint marker_count;gboolean marker_overflow;} Attr;
 static void attr_record(Attr *a,GstBuffer *b,guint track){
   GstRTPBuffer r=GST_RTP_BUFFER_INIT;AttrRow row={0};
   row.pts=GST_BUFFER_PTS(b);
@@ -65,6 +66,10 @@ static void attr_report(Attr *a,GstBuffer *b,guint track){
   fprintf(stderr,"C545D_NATIVE_PACKET_ATTR,track=%u,pts_ns=%llu,rows=%u,valid=%u,markers=%u,breaks=%u,other_group=%u,boundary=%u,refs=%u,matched=%u,input_span_ns=%llu,attributed=%u\n",
     track,(unsigned long long)pts,rows,valid,markers,breaks,other,boundary?1u:0u,refs,matched,
     (unsigned long long)(valid?hi-lo:0),same?1u:0u);fflush(stderr);
+  if(same){
+    if(a->proof_count<G_N_ELEMENTS(a->proof))a->proof[a->proof_count++]=(MixedProof){pts,lo,hi,ssrc,tick,last};
+    else a->proof_overflow=TRUE;
+  }
   if(same)fprintf(stderr,"C545D_HOLD_ATTRIBUTED,track=%u,pts_ns=%llu,ssrc=%u,tick=%u,seq=%u,low_ref_ns=%llu,high_ref_ns=%llu\n",track,(unsigned long long)pts,ssrc,tick,last,(unsigned long long)lo,(unsigned long long)hi);
   if(same)fprintf(stderr,"C545D_RECEIVER_CLOCK_CONFLICT,track=%u,ssrc=%u,tick=%u,seq=%u,low_ref_ns=%llu,high_ref_ns=%llu\n",
     track,ssrc,tick,last,(unsigned long long)lo,(unsigned long long)hi);
@@ -79,7 +84,7 @@ static void hold_sample(HoldTap *t,GstBuffer *b){
   if(t->input)attr_record(t->attr,b,t->track);
   else{
     NtpAudit n;
-    if(audit_ntp(b,&n)!=RT_OK&&n.span>500000u)attr_report(t->attr,b,t->track);
+    if(audit_ntp(b,&n)!=RT_OK&&n.span>0)attr_report(t->attr,b,t->track);
   }
 }
 static GstPadProbeReturn hold_probe(GstPad *pad,GstPadProbeInfo *info,gpointer data){

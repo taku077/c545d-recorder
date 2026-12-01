@@ -123,3 +123,53 @@ static gboolean shadow_plan(Input x[TRACKS],Input shadow[TRACKS],Attr *a,SrState
   g_print("C545D_SHADOW_PLAN,changed=%u,rows=440,publication=0\n",changed);
   return TRUE;
 }
+
+/* Narrow left small-span normalization. Exact complete RTP-group proof
+ * captured at depay, exact two distinct SR projections, previous marker
+ * continuity, original buffer unchanged. Not independent clock truth. */
+static gboolean shadow_left_small(Input x[TRACKS],Input shadow[TRACKS],Attr *a,SrState *state,const guint64 raw[N]){
+  SrRow sr[SR_CAP];guint n=0;
+  g_mutex_lock(&state->lock);
+  gboolean valid=state->total<=SR_CAP&&!state->invalid&&!state->failed;
+  if(valid)for(guint64 i=0;i<state->total;i++)if(state->rows[i].session==0)sr[n++]=state->rows[i];
+  g_mutex_unlock(&state->lock);
+  if(!valid)return FALSE;
+  g_mutex_lock(&a->lock);
+  gboolean ok=FALSE;guint fixed=0;
+  if(a->proof_overflow||a->marker_overflow)goto done;
+  for(guint i=prefix(0);i<count(0);i++){
+    guint64 lo,hi;guint nr;
+    if(!refs(x[0].b[i],&lo,&hi,&nr))goto done;
+    if(nr==1)continue;
+    if(hi<=lo||hi-lo>500000u)goto done;
+    MixedProof *p=NULL;guint hits=0;
+    for(guint j=0;j<a->proof_count;j++)if(a->proof[j].pts==raw[i]&&a->proof[j].lo==lo&&a->proof[j].hi==hi){p=&a->proof[j];hits++;}
+    if(hits!=1||!p)goto done;
+    guint idx=G_MAXUINT;hits=0;
+    for(guint j=0;j<a->marker_count;j++)if(a->markers[j].pts==p->pts&&a->markers[j].ssrc==p->ssrc&&
+       a->markers[j].tick==p->tick&&a->markers[j].seq==p->seq){idx=j;hits++;}
+    if(hits!=1||idx==0)goto done;
+    AttrRow *prev=&a->markers[idx-1],*current=&a->markers[idx];
+    if(prev->ssrc!=p->ssrc||(guint32)(p->tick-prev->tick)!=6000u||
+       !(guint16)(p->seq-prev->seq)||(guint16)(p->seq-prev->seq)>128u||
+       (current->ref!=lo&&current->ref!=hi))goto done;
+    guint l=0,u=0,prior=0;guint64 chosen=0;
+    for(guint j=0;j<n;j++){
+      guint64 projected,old;
+      if(sr[j].ssrc!=p->ssrc||!sr_project(&sr[j],p->tick,&projected))continue;
+      l+=projected==lo;u+=projected==hi;
+      if((projected==lo||projected==hi)&&sr_project(&sr[j],prev->tick,&old)&&old==prev->ref){
+        chosen=projected;prior++;
+      }
+    }
+    if(l!=1||u!=1||prior!=1||rt_distance(chosen,prev->ref+gst_util_uint64_scale(6000,GST_SECOND,90000))>500000u)goto done;
+    GstBuffer *copy=shadow_ref(x[0].b[i],chosen);
+    if(!copy)goto done;
+    gst_buffer_unref(shadow[0].b[i]);shadow[0].b[i]=copy;fixed++;
+    g_print("C545D_LEFT_SMALL_FIXED,row=%u,span_ns=%" G_GUINT64_FORMAT ",chosen_ns=%" G_GUINT64_FORMAT ",publication=0\n",i,hi-lo,chosen);
+  }
+  g_print("C545D_LEFT_SMALL_CENSUS,fixed=%u,gate_ns=500000,publication=0\n",fixed);
+  ok=TRUE;
+done:
+  g_mutex_unlock(&a->lock);return ok;
+}
