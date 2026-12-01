@@ -16,7 +16,7 @@ static guint prefix(guint k){return k==2?75u:45u;}
 #define LIMIT (32u*1024u*1024u)
 typedef struct {GstBuffer *b[N];GstCaps *caps;guint n;guint64 charge;} Input;
 typedef struct {GMutex lock;RtClock clock;gboolean full;guint64 ref[TRACKS][N];gboolean inferred[TRACKS][N];GstAppSrc *out[TRACKS];gint64 out_deadline;} PrivateRetime;
-typedef struct {PrivateRetime *retime;GMutex lock;GCond cond;guint n,track;gboolean bad,start_edge_verified;guint64 pts[N],duration[N],ref_lo[N],ref_hi[N];guint ref_count[N];guint64 mapped[N];guint mapped_count;guint64 last_slot;gchar digest[N][65];} Output;
+typedef struct {PrivateRetime *retime;GMutex lock;GCond cond;guint n,track;gboolean bad,start_edge_verified,input_mark_seen;guint64 pts[N],duration[N],ref_lo[N],ref_hi[N];guint ref_count[N];guint64 mapped[N];guint mapped_count;guint64 last_slot;gchar digest[N][65];} Output;
 static void input_clear(Input *x){
   for(guint i=0;i<x->n;i++)gst_buffer_unref(x->b[i]);
   if(x->caps)gst_caps_unref(x->caps);
@@ -26,14 +26,20 @@ static GstFlowReturn receive(GstAppSink *sink,gpointer data){
   if(!s)return GST_FLOW_ERROR;
   GstBuffer *b=gst_sample_get_buffer(s);GstCaps *caps=gst_sample_get_caps(s);
   gboolean ok=b&&caps&&GST_BUFFER_PTS_IS_VALID(b)&&GST_BUFFER_DURATION_IS_VALID(b);
-  guint barcode=G_MAXUINT;
+  guint barcode=G_MAXUINT,mark_sample=G_MAXUINT;
   GChecksum *hash=g_checksum_new(G_CHECKSUM_SHA256);
   if(ok&&o->track==2){
     GstMapInfo m=GST_MAP_INFO_INIT;
     ok=gst_buffer_map(b,&m,GST_MAP_READ);
     if(ok){
       ok=m.size==640&&GST_BUFFER_DURATION(b)==40*GST_MSECOND;
-      if(ok)g_checksum_update(hash,m.data,m.size);
+      if(ok){
+        g_checksum_update(hash,m.data,m.size);
+        for(guint i=0;i<320;i++){
+          gint16 v=(gint16)GST_READ_UINT16_LE(m.data+2*i);
+          if(v>5000||v< -5000){mark_sample=i;break;}
+        }
+      }
       gst_buffer_unmap(b,&m);
     }
   }else if(ok){
@@ -142,6 +148,11 @@ static GstFlowReturn receive(GstAppSink *sink,gpointer data){
           g_print("C545D_PRIVATE_GRID_INPUT,track=%u,row=%u,id=%u,mapped_ns=%" G_GUINT64_FORMAT ",slot=%" G_GUINT64_FORMAT ",grid_ns=%" G_GUINT64_FORMAT "\n",
             o->track,o->n,barcode,expected,slot,grid);
         }
+      }
+      if(ok&&o->track==2&&!o->input_mark_seen&&mark_sample!=G_MAXUINT){
+        o->input_mark_seen=TRUE;
+        g_print("C545D_PRIVATE_INPUT_AUDIO_MARK,row=%u,sample=%u,pts_ns=%" G_GUINT64_FORMAT "\n",
+          o->n,mark_sample,expected+gst_util_uint64_scale(mark_sample,GST_SECOND,8000));
       }
       FeedResult feed=ok?bounded_feed(rt->out[o->track],copy,
         MIN(rt->out_deadline,g_get_monotonic_time()+5*G_TIME_SPAN_SECOND),NULL):FEED_CONFIG;

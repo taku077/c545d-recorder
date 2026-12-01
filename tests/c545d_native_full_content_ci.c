@@ -8,7 +8,7 @@
 /* Independent output census, not a source-clock truth gate.
  * Barcode wraps every 512 source frames. Duplicates/skips are reported,
  * not automatically classified as loss: videorate and start/end grids matter. */
-typedef struct {guint count,valid,invalid,duplicates,skips,reverse,wraps,last,bright,edges;guint64 pts,edge[4];gboolean found,high;} Mark;
+typedef struct {guint count,valid,invalid,duplicates,skips,reverse,wraps,last,bright,edges;guint64 pts,edge[4];gboolean found,high;GChecksum *pcm;} Mark;
 static gboolean video_mark(GstSample *s,guint64 t,Mark m[3]){
   GstVideoInfo vi;GstVideoFrame vf={0};
   if(!gst_video_info_from_caps(&vi,gst_sample_get_caps(s))||
@@ -64,6 +64,7 @@ static gboolean audio_mark(GstSample *s,guint64 t,Mark *m){
         if(diff>GST_MSECOND)m->skips++;
         if(t<m->pts&&diff>GST_MSECOND)m->reverse++;
       }
+      if(m->pcm)g_checksum_update(m->pcm,map.data,map.size);
       m->count++;m->valid+=(guint)samples;m->pts=t+duration;m->found=TRUE;
       /* Detect tone envelopes, allowing short zero crossings and AAC ringing.
        * First above-threshold sample after at least 100 ms quiet. */
@@ -125,11 +126,12 @@ int main(int argc,char **argv){
   gboolean split=argc==3&&!g_strcmp0(argv[1],"--split");
   if((argc!=2&&!split)||g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||g_strcmp0(g_getenv("RUNNER_OS"),"Windows")||
      g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted"))return 2;
-  gst_init(NULL,NULL);Mark m[3]={{0}};gboolean ok=run(argv[split?2:1],m,split);
+  gst_init(NULL,NULL);Mark m[3]={{0}};m[2].pcm=g_checksum_new(G_CHECKSUM_SHA256);gboolean ok=run(argv[split?2:1],m,split);
   for(guint k=0;k<3;k++){
     printf("C545D_FULL_CONTENT,track=%u,buffers=%u,valid=%u,invalid=%u,duplicates=%u,skips=%u,reverse=%u,wraps=%u,edges=%u,end_ns=%llu\n",
       k,m[k].count,m[k].valid,m[k].invalid,m[k].duplicates,m[k].skips,m[k].reverse,m[k].wraps,m[k].edges,(unsigned long long)m[k].pts);
     for(guint i=0;i<MIN(m[k].edges,4u);i++)printf("C545D_FULL_MARK,track=%u,index=%u,pts_ns=%llu\n",k,i,(unsigned long long)m[k].edge[i]);
   }
-  gst_deinit();return ok?0:3;
+  if(ok)printf("C545D_FULL_PCM,samples=%u,sha256=%s\n",m[2].valid,g_checksum_get_string(m[2].pcm));
+  g_checksum_free(m[2].pcm);gst_deinit();return ok?0:3;
 }

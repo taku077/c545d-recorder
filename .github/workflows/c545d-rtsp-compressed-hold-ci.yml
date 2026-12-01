@@ -101,6 +101,8 @@ jobs:
           if($LASTEXITCODE -ne 0){throw 'EPOCH_VIDEO_ORACLE_SELFTEST'}
           & python tests/c545d_rtsp_private_mp4_grid_ci.py --selftest
           if($LASTEXITCODE -ne 0){throw 'PRIVATE_GRID_SELFTEST'}
+          & python tests/c545d_rtsp_private_split_compare_ci.py --selftest
+          if($LASTEXITCODE -ne 0){throw 'PRIVATE_SPLIT_SELFTEST'}
           $exe=Join-Path $workerDir 'rtsp-hold.exe'
           & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_rtsp_compressed_hold_ci.c "/Fe:$exe" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
           if($LASTEXITCODE -ne 0){throw 'HOLD_COMPILE'}
@@ -191,7 +193,7 @@ jobs:
               $splitout=Join-Path $root 'private-split-reader.stdout'
               & $reader --split "$mp4.part-*.mp4" | Tee-Object -FilePath $splitout
               if($LASTEXITCODE -ne 0){throw 'PRIVATE_SPLIT_CONTINUOUS_DECODE'}
-              & python tests/c545d_rtsp_private_split_compare_ci.py $readout $splitout
+              & python tests/c545d_rtsp_private_split_compare_ci.py $readout $splitout $out
               if($LASTEXITCODE -ne 0){throw 'PRIVATE_SPLIT_COMPARE'}
             }finally{Remove-Item $mp4 -ErrorAction SilentlyContinue;Get-ChildItem -LiteralPath $root -File -Filter 'private-epoch.mp4.part-*.mp4'|Remove-Item -ErrorAction SilentlyContinue}
             & python tests/c545d_rtsp_epoch_video_oracle_ci.py $source $out
@@ -201,7 +203,7 @@ jobs:
             Get-Content $source|Where-Object {$_ -match '^C545D_AUDIO_SOURCE_'}
             Get-Content $source|Where-Object {$_ -match '^C545D_SOURCE_(PRECISE_ROW|CLOCK_LATENCY_JOIN),'}
             if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_SHADOW_NO_FAULT_COVERAGE,video_reports=1,qualified_held_rows=75,changed=0,publication=0'}).Count -eq 1){
-              Write-Output 'C545D_FULL_EPOCH_DIAGNOSTIC_ONLY,reason=SECOND_SR_NOT_RECEIVED,repair_qualified=0'
+              Write-Output 'C545D_FULL_EPOCH_DIAGNOSTIC_ONLY,reason=SECOND_SR_NOT_IN_PLAN_SNAPSHOT,repair_qualified=0'
               throw 'FAULT_COVERAGE_MISSING'
             }
             & python tests/c545d_rtsp_hold_fault_verify_ci.py $source $err $out

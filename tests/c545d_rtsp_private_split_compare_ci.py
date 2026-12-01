@@ -1,9 +1,18 @@
 """Compare short private MP4 rollover against same encoded single MP4.
 No real-hour or physical synchronization claim. No media retained."""
 import sys
+import re
+import unittest
 from c545d_source_latency_correlation_ci import rows
 
-def audit(single, split):
+def pcm(lines):
+    p=[re.fullmatch(r"C545D_FULL_PCM,samples=(\d+),sha256=([0-9a-f]{64})",x.strip())
+       for x in lines if x.strip().startswith("C545D_FULL_PCM,")]
+    if len(p)!=1 or p[0] is None:
+        raise ValueError("PCM evidence")
+    return int(p[0][1]),p[0][2]
+
+def audit(single, split, worker=None):
     fields=("pts_ns","left_valid","left","right_valid","right","left_bright","right_bright")
     a=list(rows(single,"C545D_FULL_VIDEO",fields))
     b=list(rows(split,"C545D_FULL_VIDEO",fields))
@@ -30,9 +39,43 @@ def audit(single, split):
     # Diagnostic audio difference is not treated as a pass.
     if offset!=0 or audio_delta!=0 or marker_error>1000000:
         raise ValueError("split timeline or audio differs")
+    pa,pb=pcm(single),pcm(split)
+    if pa[0]!=ac[2][2] or pb[0]!=bc[2][2] or pa!=pb:
+        raise ValueError("decoded PCM differs")
+    print(f"C545D_PRIVATE_SPLIT_PCM_PASS,samples={pa[0]},publication=0")
+    if worker is not None:
+        raw=list(rows(worker,"C545D_PRIVATE_INPUT_AUDIO_MARK",("row","sample","pts_ns")))
+        maps=list(rows(worker,"C545D_EPOCH_AUDIO_MAP",("track","row","decoded_pts_ns","reference_ns","mapped_ns","inferred")))
+        audio=[v for v in am if v[:2]==(2,0)]
+        if len(raw)!=1 or len(audio)!=1 or len(maps)!=200:
+            raise ValueError("audio marker coverage")
+        i,j,t=raw[0]
+        if not 0<=i<200 or not 0<=j<320 or len([v for v in maps if v[0]==2 and v[1]==i and v[4]+j*125000==t])!=1:
+            raise ValueError("audio marker mapping")
+        print(f"C545D_PRIVATE_AUDIO_ONSET,input_ns={t},single_ns={audio[0][2]},delta_ns={audio[0][2]-t},physical_sync_proof=0,publication=0")
     print("C545D_PRIVATE_SPLIT_COMPARE_PASS,publication=0")
 
+class Tests(unittest.TestCase):
+    def test_pcm(self):
+        a=["C545D_FULL_PCM,samples=10,sha256="+"a"*64]
+        self.assertEqual(pcm(a),(10,"a"*64))
+        for bad in ([],a+a,["C545D_FULL_PCM,samples=10,sha256=wrong"]):
+            with self.assertRaises(ValueError):pcm(bad)
+    def test_compare(self):
+        a=["C545D_FULL_VIDEO,pts_ns=0,left_valid=1,left=0,right_valid=1,right=0,left_bright=1,right_bright=1"]
+        for k in range(3):
+            a.append(f"C545D_FULL_CONTENT,track={k},buffers=1,valid=1,invalid=0,duplicates=0,skips=0,reverse=0,wraps=0,edges=1,end_ns=0")
+            a.append(f"C545D_FULL_MARK,track={k},index=0,pts_ns=0")
+        a.append("C545D_FULL_PCM,samples=1,sha256="+"a"*64)
+        audit(a,a)
+        for bad in (a[:-1],a[:-1]+[a[-1].replace("a"*64,"b"*64)],a[:1]+a):
+            with self.assertRaises(ValueError):audit(a,bad)
+
 if __name__=="__main__":
-    with open(sys.argv[1],encoding="utf-8-sig") as f:a=f.readlines()
-    with open(sys.argv[2],encoding="utf-8-sig") as f:b=f.readlines()
-    audit(a,b)
+    if sys.argv[1:]==["--selftest"]:
+        unittest.main(argv=[sys.argv[0]])
+    else:
+        with open(sys.argv[1],encoding="utf-8-sig") as f:a=f.readlines()
+        with open(sys.argv[2],encoding="utf-8-sig") as f:b=f.readlines()
+        with open(sys.argv[3],encoding="utf-8-sig") as f:w=f.readlines()
+        audit(a,b,w)
