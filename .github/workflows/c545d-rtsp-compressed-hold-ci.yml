@@ -126,6 +126,7 @@ jobs:
             Get-Content $out
             Get-Content $err
             if($worker.ExitCode -ne 0){throw 'HOLD_WORKER_FAIL'}
+            if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_RECOVERY_PTS_SELFTEST_PASS,cases=7,accepted=1,rejected=6,wire_live=0'}).Count -ne 1){throw 'RECOVERY_PTS_SELFTEST_MARKER'}
             if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_LEFT_SMALL_SELFTEST_PASS,cases=7,accepted=1,rejected=6,saved_span_ns=144223,wire_live=0'}).Count -ne 1){throw 'LEFT_SMALL_SELFTEST_MARKER'}
             if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_RTSP_HOLD_PASS,tracks=3,video_frames=240,audio_buffers=200,hash_match=440,pts_match=440,duration_match=440,live_rtsp=1,sr_repair=0'}).Count -ne 1){throw 'HOLD_MARKER'}
           }finally{
@@ -153,7 +154,7 @@ jobs:
             if(!$worker.WaitForExit(180000)){throw 'FAULT_WORKER_DEADLINE'}
             Get-Content $out
             Get-Content $err
-            if(Test-Path $source){Get-Content $source|Where-Object {$_ -match '^C545D_(SOURCE_SR,|SOURCE_SR_TAP,|SOURCE_LATENCY_EVENT,|SOURCE_CLOCK_SETTINGS,|SR_FAULT)' }}
+            if(Test-Path $source){Get-Content $source|Where-Object {$_ -match '^C545D_(SOURCE_SR,|SOURCE_SR_TAP,|SOURCE_LATENCY_EVENT,|SOURCE_CLOCK_SETTINGS,|SR_RECOVERY_|SR_FAULT)' }}
             if($worker.ExitCode -ne 0){
               # Independent right-row oracle can still qualify the earlier
               # private decode stage when full epoch rejects; never mask failure.

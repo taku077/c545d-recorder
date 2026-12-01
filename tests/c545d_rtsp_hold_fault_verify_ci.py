@@ -51,8 +51,17 @@ def verify(source, receiver, output):
     boundary=set()
     if len(sr_order)==len(set(sr_order)) and injected in sr_order and sr_order.index(injected)>0:
         earlier=sr_order[sr_order.index(injected)-1]
-        markers=sorted(((key,v) for key,v in detail.items() if key[:2]==(k,ssrc)),key=lambda item:item[1][0][0])
+        # Receiver marker log order follows packet observation, not raw
+        # PTS sorting (which can reverse across SR updates).
+        marker_keys=[r[:4] for r in rows(receiver,"C545D_RECEIVER_CLOCK_MARKER",
+                     KEY+("ref_ns","pts_ns")) if r[:2]==(k,ssrc)]
+        if len(marker_keys)!=len(set(marker_keys)):
+            return (0,0)
+        markers=[(key,detail.get(key)) for key in marker_keys]
+
         for (pk,pv),(key,v) in zip(markers,markers[1:]):
+            if v is None or pv is None:
+                continue
             entry,_,_,ref,_,_=v
             prev_entry,_,_,prev_ref,_,_=pv
             pts=entry[0]

@@ -65,6 +65,7 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault,Inp
   SrState sr[2]={0};Attr attr[2]={0};HoldTap taps[2][2]={0};
   GstElement *src[2]={0};GstPad *pads[2][2]={0};gulong tokens[2][2]={0};
   guint large_held=0;guint64 raw_video[2][N]={0},raw_audio[N]={0};
+  gboolean recovery_trial=fault&&!g_strcmp0(g_getenv("C545D_CI_SR_RECOVERY"),"window-60-90");
   AudioEvidence *audio=g_new0(AudioEvidence,1);g_mutex_init(&audio->lock);
   GstPad *audio_pad=NULL;gulong audio_token=0;
   for(guint k=0;k<2;k++){g_mutex_init(&sr[k].lock);g_mutex_init(&attr[k].lock);attr[k].sr=&sr[k];}
@@ -111,7 +112,20 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault,Inp
       GstCaps *caps=gst_sample_get_caps(sample);
       const GstSegment *seg=gst_sample_get_segment(sample);
       guint64 pts=b&&seg?gst_segment_to_running_time(seg,GST_FORMAT_TIME,GST_BUFFER_PTS(b)):GST_CLOCK_TIME_NONE;
-      guint64 bytes=0;
+      guint64 bytes=0,raw_run=pts;
+      /* Do not send backwards compressed PTS to a decoder. In this
+       * explicitly isolated no-B-frame fixture, build a provisional
+       * continuous private schedule from complete RTP group evidence.
+       * Raw identities remain available for the independent oracle. */
+      if(recovery_trial&&k==1&&x[k].n>=prefix(k)&&b&&GST_CLOCK_TIME_IS_VALID(pts)){
+        guint i=x[k].n;
+        if(!recovery_pts(&attr[k],raw_video[k][i-1],GST_BUFFER_PTS(b),pts,
+             GST_BUFFER_PTS(x[k].b[prefix(k)-1]),i-prefix(k)+1,&pts)){
+          g_printerr("RECOVERY_PTS_EVIDENCE_REJECT row=%u\n",i);
+          gst_sample_unref(sample);goto done;
+        }
+        g_print("C545D_RECOVERY_PTS_ROW,row=%u,original_run_ns=%" G_GUINT64_FORMAT ",private_run_ns=%" G_GUINT64_FORMAT ",publication=0\n",i,raw_run,pts);
+      }
       if(!b||!caps||!GST_CLOCK_TIME_IS_VALID(pts)||
          GST_BUFFER_FLAG_IS_SET(b,GST_BUFFER_FLAG_CORRUPTED)||GST_BUFFER_FLAG_IS_SET(b,GST_BUFFER_FLAG_GAP)||
          (x[k].n&&GST_BUFFER_FLAG_IS_SET(b,GST_BUFFER_FLAG_DISCONT))||
@@ -121,6 +135,7 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault,Inp
          (x[k].n&&pts<=GST_BUFFER_PTS(x[k].b[x[k].n-1]))||
          !charge_buffer(b,LIMIT-total,&bytes)){
         g_printerr("LIVE_SAMPLE_REJECT track=%u row=%u size=%" G_GSIZE_FORMAT " pts=%" G_GUINT64_FORMAT " flags=%u\n",k,x[k].n,b?gst_buffer_get_size(b):0,pts,b?(guint)GST_BUFFER_FLAGS(b):0);
+        if(b)g_printerr("LIVE_SAMPLE_FLAGS,corrupt=%u,gap=%u,discont=%u,raw_order=%u\n",GST_BUFFER_FLAG_IS_SET(b,GST_BUFFER_FLAG_CORRUPTED)?1u:0u,GST_BUFFER_FLAG_IS_SET(b,GST_BUFFER_FLAG_GAP)?1u:0u,GST_BUFFER_FLAG_IS_SET(b,GST_BUFFER_FLAG_DISCONT)?1u:0u,x[k].n&&raw_run<=GST_BUFFER_PTS(x[k].b[x[k].n-1])?1u:0u);
         gst_sample_unref(sample);goto done;
       }
       if(fault&&k<2){
@@ -519,7 +534,7 @@ int main(int argc,char **argv){
   gboolean fault=argc==2&&!strcmp(argv[1],"fault");
   if(argc!=1&&!fault)return 3;
   gst_init(&argc,&argv);
-  if(!fault&&(!start_edge_selftest()||!shadow_left_selftest())){gst_deinit();return 4;}
+  if(!fault&&(!start_edge_selftest()||!shadow_left_selftest()||!recovery_pts_selftest())){gst_deinit();return 4;}
   Input x[TRACKS]={0},shadow[TRACKS]={0};Output *live=g_new0(Output,TRACKS),*base=g_new0(Output,TRACKS);
   gboolean ok=FALSE;
   for(guint k=0;k<TRACKS;k++){

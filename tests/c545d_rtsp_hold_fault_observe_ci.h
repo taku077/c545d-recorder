@@ -136,3 +136,75 @@ static GstPadProbeReturn hold_probe(GstPad *pad,GstPadProbeInfo *info,gpointer d
   }
   return GST_PAD_PROBE_OK;
 }
+
+/* Provisional PTS schedule only for the owned no-B-frame CI fixture.
+ * Require exact complete packet group between adjacent marker endpoints;
+ * never use raw PTS order as a proxy for RTP sequence order. */
+static gboolean recovery_edge(Attr *a,guint64 prior,guint64 current){
+  if(prior==current||!GST_CLOCK_TIME_IS_VALID(prior)||!GST_CLOCK_TIME_IS_VALID(current))return FALSE;
+  gboolean ok=FALSE;
+  g_mutex_lock(&a->lock);
+  if(a->all_bad)goto done;
+  guint pi=0,ci=0,np=0,nc=0;
+  for(guint i=0;i<a->all_count;i++){
+    if(a->all_markers[i].pts==prior){pi=i;np++;}
+    if(a->all_markers[i].pts==current){ci=i;nc++;}
+  }
+  if(np!=1||nc!=1||ci!=pi+1)goto done;
+  StartMarker *p=&a->all_markers[pi],*c=&a->all_markers[ci];
+  if(p->ssrc!=c->ssrc||(guint32)(c->tick-p->tick)!=6000u)goto done;
+  guint64 begin=a->total>ATTR_CAP?a->total-ATTR_CAP:0,first=0,last=0;
+  guint hits1=0,hits2=0;
+  for(guint64 i=begin;i<a->total;i++){
+    AttrRow *v=&a->rows[i%ATTR_CAP];
+    if(v->marker&&v->pts==p->pts&&v->ssrc==p->ssrc&&v->tick==p->tick&&v->seq==p->seq){first=i;hits1++;}
+    if(v->marker&&v->pts==c->pts&&v->ssrc==c->ssrc&&v->tick==c->tick&&v->seq==c->seq){last=i;hits2++;}
+  }
+  if(hits1!=1||hits2!=1||last<=first||last-first>128)goto done;
+  guint16 seq=p->seq;
+  for(guint64 i=first+1;i<=last;i++){
+    AttrRow *v=&a->rows[i%ATTR_CAP];
+    if(!v->valid||v->ssrc!=c->ssrc||v->tick!=c->tick||v->pts!=current||
+       (guint16)(v->seq-seq)!=1||v->marker!=(i==last))goto done;
+    seq=v->seq;
+  }
+  ok=TRUE;
+done:g_mutex_unlock(&a->lock);return ok;
+}
+static gboolean recovery_pts(Attr *a,guint64 prior,guint64 current,guint64 raw_run,
+                             guint64 anchor,guint steps,guint64 *mapped){
+  if(!steps||steps>75||!GST_CLOCK_TIME_IS_VALID(raw_run)||!GST_CLOCK_TIME_IS_VALID(anchor)||
+     !recovery_edge(a,prior,current))return FALSE;
+  guint64 delta=gst_util_uint64_scale(steps,GST_SECOND,15);
+  if(delta>=GST_CLOCK_TIME_NONE-anchor)return FALSE;
+  guint64 candidate=anchor+delta;
+  /* Separate bound for receiver PTS correction in private replay.
+   * Sender reference accuracy remains independently gated at 500us. */
+  if(rt_distance(candidate,raw_run)>500*GST_MSECOND)return FALSE;
+  *mapped=candidate;return TRUE;
+}
+static gboolean recovery_pts_selftest(void){
+  /* Saved failed row68/69 identities, synthetic complete packet group.
+   * No claim that missing historical packet-level evidence was observed. */
+  for(guint fault=0;fault<7;fault++){
+    Attr *a=g_new0(Attr,1);g_mutex_init(&a->lock);
+    const guint64 prior=4879644033ULL,current=4860298167ULL;
+    a->all_count=2;a->total=6;
+    a->all_markers[0]=(StartMarker){prior,2107644274u,3440230697u,31609};
+    a->all_markers[1]=(StartMarker){current,2107644274u,3440236697u,31614};
+    a->rows[0]=(AttrRow){.pts=prior,.ssrc=2107644274u,.tick=3440230697u,.seq=31609,.marker=TRUE,.valid=TRUE};
+    for(guint j=1;j<=5;j++)
+      a->rows[j]=(AttrRow){.pts=current,.ssrc=2107644274u,.tick=3440236697u,.seq=(guint16)(31609+j),.marker=j==5,.valid=TRUE};
+    if(fault==1)a->rows[2].seq++;
+    if(fault==2)a->rows[2].ssrc++;
+    if(fault==3)a->rows[2].tick++;
+    if(fault==4)a->rows[2].marker=TRUE;
+    if(fault==5)a->all_bad=TRUE;
+    guint64 out=GST_CLOCK_TIME_NONE;
+    gboolean ok=recovery_pts(a,prior,current,current+(fault==6?GST_SECOND:0),4609084500ULL,2,&out);
+    g_mutex_clear(&a->lock);g_free(a);
+    if(ok!=(fault==0)||(!fault&&out!=4742417833ULL))return FALSE;
+  }
+  g_print("C545D_RECOVERY_PTS_SELFTEST_PASS,cases=7,accepted=1,rejected=6,wire_live=0\n");
+  return TRUE;
+}
