@@ -3,9 +3,9 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `82977628ff37fb1508e8ec2e031862d2c69226ac`
-- **PR updated at (UTC):** `2026-12-01T12:56:44Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/82977628ff37fb1508e8ec2e031862d2c69226ac/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `370d3d7c2e32e481d38038dcb2778817c20925ce`
+- **PR updated at (UTC):** `2026-12-01T12:57:11Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/370d3d7c2e32e481d38038dcb2778817c20925ce/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
@@ -13,11 +13,13 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 | Workflow | Event | Outcome | Evidence |
 |---|---|---|---|
-| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46651231261](https://github.com/taku077/c545d-recorder/actions/runs/46651231261) (attempt 1) |
+| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46651306365](https://github.com/taku077/c545d-recorder/actions/runs/46651306365) (attempt 1) |
 
 ## Current development findings from the active PR
 
 ### UPDATE 2026-12-01 JST — first early-output Windows auto CI SUCCESS, video 240/240 independent; pre-fault normal mixed candidate
+
+- Later completed lookup in same turn: exact 50241d9b none [job142652495383](https://github.com/taku077/c545d-recorder/actions/runs/46650340594/job/142652495383) FAILURE, saved normal mixed8/8 and double suspect6/6 PASS, early drain captured171 L2/R3/A76, capture440, poll gap62832us, shadow rejected, output NULL timeout180s. Matrix overall not green. New a43ebf75 [run46651101552](https://github.com/taku077/c545d-recorder/actions/runs/46651101552) both jobs in_progress (none142655200520, auto142655200941).
 
 - Resumed PR62 9e816c24, main ACTIVE_HANDOFF exact matched. Exact 50241d9b [run46650340594 auto job142652496057](https://github.com/taku077/c545d-recorder/actions/runs/46650340594/job/142652496057) completed SUCCESS, read actual log. Saved normal mixed8/8 and consecutive suspect6/6 native PASS (46 repairs,24 recovered in saved fixture only). Normal hold440/440 PASS. Early private drain captured172 L6/R6/A76, capture440/440 max poll gap21282us, same decoder continuation440 no restarts, common epoch440 PASS, MP4 split4 opened/closed EOS, grid240/240, independent video L120/120 max95396ns R120/120 max81215ns zero missing/outside/ambiguous. Audio payload200/200, independent199/200 max205067ns, no outside; first audio row0 ssrc2100264418 tick2948275035 seq3085 precise bracket available, latency join events0 valid0 latency_ns=GST_CLOCK_TIME_NONE, so missing independent latency evidence, not lost audio. Do not retrospectively borrow later latency. Fault oracle repaired24/24, recovery17/17, injected boundary1, no consecutive fault live coverage claimed. CI success permits audio evidence incomplete by current workflow, not release authority. None job142652495383 still in_progress at last direct lookup. 
 - Earlier 6ed907c7 run46649777875 both FAILURE, saved normal mixed8/8 normal440/440 PASS. Auto142650532779 right row50 raw3621216266 candidate3463460733 diff157755533ns within500ms but edge_recheck0; capture184 and fault timeout180s. None142650533342 early drain captured200 L45/R45/A76, capture440, shadow rejected, timeout180s. Intermittent failure not resolved; do not infer auto universally stable.
