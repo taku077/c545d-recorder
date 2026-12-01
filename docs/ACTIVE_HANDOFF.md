@@ -3,15 +3,16 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `251654683a2614dabe8ebbca9b85e184f0d9489f`
-- **PR updated at (UTC):** `2026-12-01T06:36:30Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/251654683a2614dabe8ebbca9b85e184f0d9489f/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `f5fee9d080a21ec6e865754d553cf1e20bd475e6`
+- **PR updated at (UTC):** `2026-12-01T06:36:49Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/f5fee9d080a21ec6e865754d553cf1e20bd475e6/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46591764530](https://github.com/taku077/c545d-recorder/actions/runs/46591764530) |
+| C545D active development handoff auto-refresh | in_progress | [#46591805058](https://github.com/taku077/c545d-recorder/actions/runs/46591805058) |
+| C545D native H264 large SR span fixture (CI ONLY) | in_progress | [#46591801239](https://github.com/taku077/c545d-recorder/actions/runs/46591801239) |
 
 ## Current development findings from the active PR
 
