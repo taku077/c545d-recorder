@@ -8,6 +8,8 @@ on:
       - 'tests/c545d_timed_packet_audit_ci.py'
       - 'tests/c545d_timed_packet_replay_ci.py'
       - 'tests/c545d_timed_packet_atomic_ci.py'
+      - 'tests/c545d_native_packet_decode_ci.c'
+      - 'tests/c545d_native_packet_compare_ci.py'
   workflow_dispatch:
 permissions:
   contents: read
@@ -83,6 +85,11 @@ jobs:
             if($LASTEXITCODE -ne 0){throw 'ATOMIC_SELFTEST'}
             python tests/c545d_timed_packet_atomic_ci.py $packet $log
             if($LASTEXITCODE -ne 0){throw 'ATOMIC_REPLAY'}
+            $decode=Join-Path $root 'decode.exe'
+            & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_packet_decode_ci.c "/Fe:$decode" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+            if($LASTEXITCODE -ne 0){throw 'NATIVE_DECODE_COMPILE'}
+            python tests/c545d_native_packet_compare_ci.py $packet $decode $root
+            if($LASTEXITCODE -ne 0){throw 'NATIVE_PACKET_COMPARE'}
           }finally{
             foreach($p in @($worker,$server)){if($p -and !$p.HasExited){$p.Kill();$p.WaitForExit(5000)|Out-Null}}
             Remove-Item -LiteralPath $root -Recurse -Force

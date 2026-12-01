@@ -41,7 +41,7 @@ def boundary(sr,tick,rate,horizon):
     if max(abs(v1-v2),abs(v1-nominal),abs(v2-nominal))>250000:return None
     return (v1+v2)//2,kind
 
-def run(selected,timeline,end,score,seconds,horizon,cap=CAP,count=COUNT):
+def run(selected,timeline,end,score,seconds,horizon,cap=CAP,count=COUNT,on_unit=None):
     pending={k:collections.deque() for k in selected}
     building={}
     sr={k:[] for k in selected}
@@ -67,6 +67,7 @@ def run(selected,timeline,end,score,seconds,horizon,cap=CAP,count=COUNT):
             if prior and (signed(g["tick"],prior[0])<=0 or v<=prior[1]):
                 choice=None;reason="nonmonotonic"
             else:last_map[k]=(g["tick"],v)
+        if on_unit is not None:on_unit(k,g["tick"],choice)
         if choice is None:
             c[reason]+=1
             return
