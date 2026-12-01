@@ -7,6 +7,7 @@ on:
       - 'tests/c545d_timed_packet_ci.c'
       - 'tests/c545d_timed_packet_audit_ci.py'
       - 'tests/c545d_timed_packet_replay_ci.py'
+      - 'tests/c545d_timed_packet_atomic_ci.py'
   workflow_dispatch:
 permissions:
   contents: read
@@ -78,6 +79,10 @@ jobs:
             if($LASTEXITCODE -ne 0){throw 'PACKET_REPLAY_SELFTEST'}
             python tests/c545d_timed_packet_replay_ci.py $packet $log
             if($LASTEXITCODE -ne 0){throw 'PACKET_REPLAY'}
+            python tests/c545d_timed_packet_atomic_ci.py --selftest
+            if($LASTEXITCODE -ne 0){throw 'ATOMIC_SELFTEST'}
+            python tests/c545d_timed_packet_atomic_ci.py $packet $log
+            if($LASTEXITCODE -ne 0){throw 'ATOMIC_REPLAY'}
           }finally{
             foreach($p in @($worker,$server)){if($p -and !$p.HasExited){$p.Kill();$p.WaitForExit(5000)|Out-Null}}
             Remove-Item -LiteralPath $root -Recurse -Force
