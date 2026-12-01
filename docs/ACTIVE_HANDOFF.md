@@ -3,16 +3,16 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `05a97fbbbdd71d41f56d6fb505b0caf4712a87b1`
-- **PR updated at (UTC):** `2026-12-01T06:20:42Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/05a97fbbbdd71d41f56d6fb505b0caf4712a87b1/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `c5142a16a367f8e52785ff2e11a725fa447e17f4`
+- **PR updated at (UTC):** `2026-12-01T06:20:57Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/c5142a16a367f8e52785ff2e11a725fa447e17f4/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46589704351](https://github.com/taku077/c545d-recorder/actions/runs/46589704351) |
-| C545D native SR latch operator stop (CI ONLY) | in_progress | [#46589702011](https://github.com/taku077/c545d-recorder/actions/runs/46589702011) |
+| C545D active development handoff auto-refresh | in_progress | [#46589736720](https://github.com/taku077/c545d-recorder/actions/runs/46589736720) |
+| C545D native SR latch operator stop (CI ONLY) | in_progress | [#46589733711](https://github.com/taku077/c545d-recorder/actions/runs/46589733711) |
 
 ## Current development findings from the active PR
 
