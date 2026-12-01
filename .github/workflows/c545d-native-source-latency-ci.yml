@@ -136,7 +136,8 @@ jobs:
           $serverLog=Join-Path $root 'server.stdout'
           $worker=$null;$server=$null
           try{
-            $server=Start-Process -FilePath $serverExe -ArgumentList 'server' -PassThru -RedirectStandardOutput $serverLog -RedirectStandardError "$serverLog.err"
+            $env:C545D_CI_SR_FAULT='right-second-plus-1389890ns'
+            try{$server=Start-Process -FilePath $serverExe -ArgumentList 'server' -PassThru -RedirectStandardOutput $serverLog -RedirectStandardError "$serverLog.err"}finally{Remove-Item Env:C545D_CI_SR_FAULT -ErrorAction SilentlyContinue}
             $deadline=[DateTime]::UtcNow.AddSeconds(60)
             $ready=$false
             while([DateTime]::UtcNow -lt $deadline){
@@ -259,8 +260,8 @@ jobs:
             }
             if($joined+$missing -ne $conflicts.Count){throw 'SOURCE_CLOCK_JOIN_CENSUS'}
             Write-Output "C545D_SOURCE_CLOCK_SUMMARY,left=$($counts[0]),right=$($counts[1]),conflicts=$($conflicts.Count),joined=$joined,missing=$missing,certified_bound=0,mutation=0"
-            Get-Content -LiteralPath $serverLog|Where-Object {$_.StartsWith('C545D_SOURCE_CLOCK_SETTINGS,') -or $_.StartsWith('C545D_SOURCE_LATENCY_EVENT,') -or $_.StartsWith('C545D_SOURCE_SR,') -or $_.StartsWith('C545D_SOURCE_SR_TAP,')}
-            & python tests/c545d_source_latency_correlation_ci.py $serverLog $stderr
+            Get-Content -LiteralPath $serverLog|Where-Object {$_.StartsWith('C545D_SOURCE_CLOCK_SETTINGS,') -or $_.StartsWith('C545D_SOURCE_LATENCY_EVENT,') -or $_.StartsWith('C545D_SOURCE_SR,') -or $_.StartsWith('C545D_SOURCE_SR_TAP,') -or $_.StartsWith('C545D_SR_FAULT')}
+            & python tests/c545d_source_latency_correlation_ci.py --expect-sr-fault $serverLog $stderr
             if($LASTEXITCODE -ne 0){throw 'LATENCY_CORRELATION'}
             $files=@(Get-ChildItem -LiteralPath $root -Filter '*.mp4' -File|Sort-Object Name)
             if($files.Count -ne 1){throw 'HOUR_FILE_COUNT'}

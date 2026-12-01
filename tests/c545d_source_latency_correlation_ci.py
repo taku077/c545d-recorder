@@ -224,6 +224,35 @@ def report_conflicts(source,receiver,detail,wire):
         print(prefix+f",joined=1,span_ns={span},bracket_ns={b},low_residual_min_ns={low[0]},low_residual_max_ns={low[1]},low_status={low[2]},low_sr_matches={low[3]},high_residual_min_ns={high[0]},high_residual_max_ns={high[1]},high_status={high[2]},high_sr_matches={high[3]},certified_bound=0,generation_proof=0,mutation=0")
     print(f"C545D_PRECISE_CONFLICT_CENSUS,conflicts={len(results)},joined={qualified},missing={len(results)-qualified},mutation=0")
 
+def fault_evidence(source,receiver,detail,wire):
+    fields=("track","ssrc","tick","ntp","session")
+    received={r[:4] for r in rows(receiver,"C545D_RECEIVER_SR",fields) if r[4]==0}
+    faults=list(rows(source,"C545D_SR_FAULT",
+        ("track","ssrc","tick","original_ntp","shifted_ntp","delta_fixed")))
+    if len(faults)!=1 or any(x.startswith("C545D_SR_FAULT_ERROR,") for x in source):
+        return (len(faults),0,0,0,0)
+    k,ssrc,tick,old,new,delta=faults[0]
+    key=(k,ssrc,tick,new)
+    if k!=1 or new-old!=delta or delta!=5969532 or key not in wire or key not in received:
+        return (1,0,0,0,0)
+    precise=unique([(*r[:4],r[4:]) for r in rows(source,"C545D_SOURCE_PRECISE_ROW",
+        KEY+("low_ns","high_ns","bracket_ns"))])
+    matches=0; outside=0; original_inside=0
+    for marker,(entry,event,width,ref,_,_) in detail.items():
+        if marker[:2]!=(k,ssrc) or marker not in precise:
+            continue
+        new_ref=project_sr(new,marker[2],tick)
+        old_ref=project_sr(old,marker[2],tick)
+        if new_ref is None or old_ref is None or ref!=new_ref:
+            continue
+        p,q,b=precise[marker]
+        if not (0<p<=q<2**63 and q-p==b and 0<=b<=1000000):
+            raise ValueError("fault precise bracket")
+        matches+=1
+        outside+=interval_status(new_ref-q-entry[3],new_ref-p-entry[3])==-1
+        original_inside+=interval_status(old_ref-q-entry[3],old_ref-p-entry[3])==1
+    return (1,1,matches,outside,original_inside)
+
 class Test(unittest.TestCase):
     def setUp(self):
         self.s=[];self.r=[]
@@ -301,6 +330,20 @@ class Test(unittest.TestCase):
             self.assertEqual((left[2],right[2]),(1,1) if offset==45667 else (1,-1) if offset>0 else (-1,1))
             self.assertEqual((left[3],right[3]),(0,0))
             self.assertIsNone(list(conflict_evidence(self.s+[precise,precise],self.r+[conflict],detail,{}))[0][1])
+    def test_controlled_fault_wire(self):
+        # Construct exact NTP projection and paired precise observation.
+        old=4000000000*2**32
+        new=old+5969532
+        projected=project_sr(new,6,6)
+        original=project_sr(old,6,6)
+        key=(1,7,6,1)
+        detail={key:((0,0,0,0,0,0),1,0,projected,original,original)}
+        source=[f"C545D_SR_FAULT,track=1,ssrc=7,tick=6,original_ntp={old},shifted_ntp={new},delta_fixed=5969532",
+                f"C545D_SOURCE_PRECISE_ROW,track=1,ssrc=7,tick=6,seq=1,low_ns={original},high_ns={original},bracket_ns=0"]
+        wire={(1,7,6,new):(1,1,0)}
+        receiver=[f"C545D_RECEIVER_SR,track=1,ssrc=7,tick=6,ntp={new},session=0"]
+        self.assertEqual(fault_evidence(source,receiver,detail,wire),(1,1,1,1,1))
+        self.assertEqual(fault_evidence(source,[],detail,wire),(1,0,0,0,0))
     def test_capture_mode(self):
         s=[x.replace("bin_send=1","bin_send=0").replace("session_send=1","session_send=0") for x in self.s]
         self.assertEqual(correlate(s,self.r)[0][1][0][3],0)
@@ -308,6 +351,7 @@ class Test(unittest.TestCase):
 if __name__=="__main__":
     p=argparse.ArgumentParser()
     p.add_argument("--selftest",action="store_true")
+    p.add_argument("--expect-sr-fault",action="store_true")
     p.add_argument("source",nargs="?");p.add_argument("receiver",nargs="?")
     a=p.parse_args()
     if a.selftest:
@@ -321,5 +365,10 @@ if __name__=="__main__":
             report_precise(source,detail)
             wire=report_sr(source,receiver)
             report_conflicts(source,receiver,detail,wire)
+            if a.expect_sr_fault:
+                faults,joined,markers,outside,original_inside=fault_evidence(source,receiver,detail,wire)
+                print(f"C545D_SR_FAULT_CENSUS,faults={faults},wire_joined={joined},marker_matches={markers},outside={outside},original_inside={original_inside},mutation=0,certified_bound=0")
+                if not (faults==joined==1 and markers>0 and outside>0 and original_inside>0):
+                    raise SystemExit("SR_FAULT_COVERAGE_UNQUALIFIED")
         if not summarize(result):
             raise SystemExit("LATENCY_UNQUALIFIED_COVERAGE")

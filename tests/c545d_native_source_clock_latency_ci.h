@@ -169,6 +169,38 @@ static GstPadProbeReturn latency_event(GstPad *pad,GstPadProbeInfo *info,gpointe
 /* Observe actual wire SR and latest propagated event at the outgoing
  * session pad. This does NOT measure the private generation-time state. */
 static gint sr_wire_count[2];
+/* CI-only controlled fault, opt-in on the owned loopback sender.
+ * Modify only right-video second SR NTP field, not RTP/media/PTS.
+ * Do not change the real recording pipeline or system clock. */
+static gint fault_sr_count;
+static gboolean sr_fault_enabled(void){
+  return !g_strcmp0(g_getenv("C545D_CI_SR_FAULT"),"right-second-plus-1389890ns")&&
+    !g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")&&
+    !g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted");
+}
+static void source_sr_fault(GstBuffer *buf){
+  GstRTCPBuffer r=GST_RTCP_BUFFER_INIT;GstRTCPPacket p;
+  if(!buf||!gst_rtcp_buffer_validate(buf)||!gst_rtcp_buffer_map(buf,GST_MAP_READWRITE,&r)){
+    g_print("C545D_SR_FAULT_ERROR,map=0\n");fflush(stdout);return;
+  }
+  if(gst_rtcp_buffer_get_first_packet(&r,&p))do{
+    if(gst_rtcp_packet_get_type(&p)!=GST_RTCP_TYPE_SR)continue;
+    guint32 ssrc,tick,packets,octets;guint64 ntp;
+    gst_rtcp_packet_sr_get_sender_info(&p,&ssrc,&ntp,&tick,&packets,&octets);
+    if(!ntp||g_atomic_int_add(&fault_sr_count,1)!=1)continue;
+    const guint64 shift=G_GUINT64_CONSTANT(5969532);
+    if(ntp>G_MAXUINT64-shift){g_print("C545D_SR_FAULT_ERROR,overflow=1\n");break;}
+    gst_rtcp_packet_sr_set_sender_info(&p,ssrc,ntp+shift,tick,packets,octets);
+    guint64 actual;guint32 a,b,c,d;
+    gst_rtcp_packet_sr_get_sender_info(&p,&a,&actual,&b,&c,&d);
+    if(a!=ssrc||b!=tick||c!=packets||d!=octets||actual!=ntp+shift){
+      g_print("C545D_SR_FAULT_ERROR,readback=0\n");break;
+    }
+    g_print("C545D_SR_FAULT,track=1,ssrc=%u,tick=%u,original_ntp=%llu,shifted_ntp=%llu,delta_fixed=%llu\n",
+      ssrc,tick,(unsigned long long)ntp,(unsigned long long)actual,(unsigned long long)shift);
+  }while(gst_rtcp_packet_move_to_next(&p));
+  gst_rtcp_buffer_unmap(&r);fflush(stdout);
+}
 static void source_sr_packet(GstBuffer *buf,guint track){
   GstRTCPBuffer r=GST_RTCP_BUFFER_INIT;GstRTCPPacket p;
   if(track>=2||!buf||!gst_rtcp_buffer_validate(buf)||!gst_rtcp_buffer_map(buf,GST_MAP_READ,&r))return;
@@ -190,11 +222,22 @@ static void source_sr_packet(GstBuffer *buf,guint track){
 }
 static GstPadProbeReturn source_sr_probe(GstPad *pad,GstPadProbeInfo *info,gpointer data){
   (void)pad;guint track=GPOINTER_TO_UINT(data);
-  if(GST_PAD_PROBE_INFO_TYPE(info)&GST_PAD_PROBE_TYPE_BUFFER)
-    source_sr_packet(GST_PAD_PROBE_INFO_BUFFER(info),track);
-  else if(GST_PAD_PROBE_INFO_TYPE(info)&GST_PAD_PROBE_TYPE_BUFFER_LIST){
+  gboolean fault=track==1&&sr_fault_enabled()&&g_atomic_int_get(&fault_sr_count)<2;
+  if(GST_PAD_PROBE_INFO_TYPE(info)&GST_PAD_PROBE_TYPE_BUFFER){
+    GstBuffer *b=GST_PAD_PROBE_INFO_BUFFER(info);
+    if(fault&&b){
+      b=gst_buffer_make_writable(b);GST_PAD_PROBE_INFO_DATA(info)=b;
+      source_sr_fault(b);
+    }
+    source_sr_packet(b,track);
+  }else if(GST_PAD_PROBE_INFO_TYPE(info)&GST_PAD_PROBE_TYPE_BUFFER_LIST){
     GstBufferList *l=GST_PAD_PROBE_INFO_BUFFER_LIST(info);
-    if(l)for(guint i=0;i<gst_buffer_list_length(l);i++)source_sr_packet(gst_buffer_list_get(l,i),track);
+    if(fault&&l){l=gst_buffer_list_make_writable(l);GST_PAD_PROBE_INFO_DATA(info)=l;}
+    if(l)for(guint i=0;i<gst_buffer_list_length(l);i++){
+      GstBuffer *b=fault?gst_buffer_list_get_writable(l,i):gst_buffer_list_get(l,i);
+      if(fault&&g_atomic_int_get(&fault_sr_count)<2)source_sr_fault(b);
+      source_sr_packet(b,track);
+    }
   }
   return GST_PAD_PROBE_OK;
 }
