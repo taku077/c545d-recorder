@@ -55,6 +55,7 @@ class Tail:
     ref:int
     version:int
     domain:str
+    mapping:Mapping
 
 def plan(group, previous, *, trusted, parsed_au, correction_bound):
     """Atomic complete-AU transaction, retain original packet order/payload.
@@ -83,7 +84,9 @@ def plan(group, previous, *, trusted, parsed_au, correction_bound):
     if abs((latched-previous.ref)-step*10**9//RATE)>correction_bound:
         return None
     last_version=previous.version
-    last_mapping=None
+    last_mapping=previous.mapping
+    if (last_mapping.epoch,last_mapping.ssrc,last_mapping.domain,last_mapping.version)!=(previous.epoch,previous.ssrc,previous.domain,previous.version):
+        return None
     for i,p in enumerate(group):
         m=p.mapping
         if ((p.epoch,p.ssrc,p.tick,p.pts,p.domain)!=key or
@@ -101,14 +104,14 @@ def plan(group, previous, *, trusted, parsed_au, correction_bound):
         last_mapping=m
         last_version=m.version
     tail=Tail(first.epoch,first.ssrc,group[-1].seq,first.tick,first.pts,
-              latched,last_version,first.domain)
+              latched,last_version,first.domain,last_mapping)
     return tuple(latched for _ in group),tail
 
 class TestPlan(unittest.TestCase):
     def setUp(self):
         self.a=Mapping(1,7,10,0,10_000_000_000,"fixture")
         self.b=replace(self.a,version=11,ref=self.a.ref+225890)
-        self.prev=Tail(1,7,65533,MOD-6000,1,self.a.ref-66_666_667,10,"fixture")
+        self.prev=Tail(1,7,65533,MOD-6000,1,self.a.ref-66_666_667,10,"fixture",self.a)
         self.g=[Packet(1,7,(65534+i)%65536,0,66_666_668,i==4,
                        (self.a if i<2 else self.b).ref,NONE,"fixture",
                        self.a if i<2 else self.b) for i in range(5)]
@@ -125,6 +128,8 @@ class TestPlan(unittest.TestCase):
         p=replace(self.g[-1],seq=3,tick=6000,pts=133333335,
                   ref=project(self.b,6000),marker=True)
         self.assertEqual(self.calc(group=[p],previous=tail)[0],(p.ref,))
+        forged=replace(self.b,ref=self.b.ref+1)
+        self.assertIsNone(self.calc(group=[replace(p,mapping=forged,ref=project(forged,6000))],previous=tail))
         # Mapping is allowed to update again at a complete next AU.
         c=replace(self.b,version=12,ref=self.b.ref-300000)
         p=replace(p,mapping=c,ref=project(c,6000))
