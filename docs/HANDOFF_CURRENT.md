@@ -2,6 +2,14 @@
 
 <!-- CURRENT_HANDOFF_START: update this block, not only append to the archive -->
 
+### UPDATE 2026-12-01 JST — shared clock PASS; loaded RTP identity projection candidate
+
+- Resumed PR62 20d1e79d, main ACTIVE_HANDOFF exact matched. [run46672017469](https://github.com/taku077/c545d-recorder/actions/runs/46672017469) job142729518936 SUCCESS: all8 paired GstSystemClock observations, worst ns17400/20200/22500/24200 and12000/13400/30100/37800; calibration unchanged each pair. No external UTC proof or loaded media yet.
+- [run46671265414](https://github.com/taku077/c545d-recorder/actions/runs/46671265414) prior30/120 accelerated and120 paced PASS, 300 paced still running at lookup. Do not infer identity outcome.
+- New CI-only loaded projection in same pinned SDK job: live two1280x720 H264 RTP branches (150 marker AUs each) and PCMA audio250 packets, shared clock and per-sample segment/base identity. Appsink sync=true, bounded8 buffers, select four scalar RTP identities per track with early projection <=1s, compare after1.2/1.5/1.9/2.5s while pipeline runs, <=3s lag and <=500us worst pairwise, unchanged calibration/clock/base, full census and EOS mandatory. No sleeping on streaming threads, no retained buffers. No network, RTCP, true RTSP server or receiver; synchronized sink observation is NOT original sender payloader probe. Positive result is only necessary exploratory evidence, not sufficient to extend original source observation gate. Build/runtime pending. Existing independent idle tests retained. No production changes/host action/release.
+- Next inspect five-minute result and exact new clock run, then loaded comparison in actual RTSP sender before considering any change to 1s observation window. Keep 500us and 500ms gates. Frozen recorder2dc42121/GIO HOLD, physical sync and long-duration qualification unresolved.
+
+
 ### UPDATE 2026-12-01 JST — Windows clock projection PASS, shared GstClock comparison
 
 - Resumed PR62 883e652f, main ACTIVE_HANDOFF matched. [Windows clock run46671495452](https://github.com/taku077/c545d-recorder/actions/runs/46671495452) job142727639998 SUCCESS actual logs, selftest6/6, delays1200473400/1500301700/1900488300/2500503400ns, worst pairwise24400/24700/27400/28800ns all <=500000. Raw QPC/FILETIME only. Does not certify external UTC or actual media timestamp.
