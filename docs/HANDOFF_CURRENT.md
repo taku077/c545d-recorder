@@ -2,6 +2,11 @@
 
 <!-- CURRENT_HANDOFF_START: update this block, not only append to the archive -->
 
+### UPDATE 2026-12-02 JST — second five-minute identity PASS, steady interval measured
+
+- [recording run46673505158](https://github.com/taku077/c545d-recorder/actions/runs/46673505158) 300s paced job142734893985 SUCCESS actual logs: frame identity4500 each, 10/10 files/decode, wall300004538us max lateness89536us. Postwarm private delta -757760B span3334144B handles -43. Steady interval excluding final cleanup row900..4425, 48 samples, elapsed234998323us, private delta -118784B span122880B handles -11, average CPU cores by quarter0.0529/0.0081/0.0083/0.0105. No monotonic growth in this short low-complexity fixture; not real camera or long-term proof. 600s moving job142734894425 still running.
+- Code HEAD4a9bcf74 starts [sender projection46675271450](https://github.com/taku077/c545d-recorder/actions/runs/46675271450) and [RTSP regression46675271420](https://github.com/taku077/c545d-recorder/actions/runs/46675271420). Verify exact code-commit runs despite documentation-only HEAD. No production change, host operation or release.
+
 ### UPDATE 2026-12-02 JST — actual RTSP video projection PASS; audio probe configuration fix and natural-late comparison
 
 - Resumed PR62 f88b6873, main ACTIVE_HANDOFF exact matched. [sender run46674310696](https://github.com/taku077/c545d-recorder/actions/runs/46674310696) job142737777892 FAILURE only at PAY_PROJECTION_COVERAGE: worker elapsed26.8085661s EOS/1 part PASS, video early/late 4+4 each, worst per case L3100/3400/4100/5200ns R3000/3600/4600/5200ns, audio0. Source inspection sync_media attaches audio payloader only under C545D_CI_AUDIO_EPOCH_OBSERVE; the sender latency workflow omitted that define. Added it, keeping mandatory12 exact unique pairs and all original gates. Build/runtime pending.
