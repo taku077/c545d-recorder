@@ -3,9 +3,9 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `a5b261a358d666cc66b3604895e9039fe4022479`
-- **PR updated at (UTC):** `2026-12-01T09:48:46Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/a5b261a358d666cc66b3604895e9039fe4022479/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `e36f22d1b6606e1ca1645478b316e2999c096ca7`
+- **PR updated at (UTC):** `2026-12-01T09:49:08Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/e36f22d1b6606e1ca1645478b316e2999c096ca7/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
@@ -13,12 +13,13 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 | Workflow | Event | Outcome | Evidence |
 |---|---|---|---|
-| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46620261478](https://github.com/taku077/c545d-recorder/actions/runs/46620261478) (attempt 1) |
-| C545D Windows RTSP compressed hold (CI ONLY) | push | in_progress | [#46620257067](https://github.com/taku077/c545d-recorder/actions/runs/46620257067) (attempt 1) |
+| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46620325203](https://github.com/taku077/c545d-recorder/actions/runs/46620325203) (attempt 1) |
 
 ## Current development findings from the active PR
 
 ### UPDATE 2026-12-01 JST — native shadow repair PASS; same-decoder private resume integrated
+
+- CI correction at end of turn: b065e617 [#46620097226](https://github.com/taku077/c545d-recorder/actions/runs/46620097226) completed FAILURE with zero jobs. Verified malformed YAML/script caused by JavaScript replacement-string dollar-apostrophe expansion duplicating the workflow tail; not a recorder build/runtime failure or evidence of GitHub restrictions. [a5b261a3](https://github.com/taku077/c545d-recorder/commit/a5b261a358d666cc66b3604895e9039fe4022479) rebuilt workflow from known-good b2d56aa9 with literal callback replacement, checked single marker/tail and fetched exact file back; native code unchanged. Exact corrected SHA runs: 46620261478 C545D active development handoff auto-refresh in_progress ; 46620257067 C545D Windows RTSP compressed hold (CI ONLY) in_progress . Next verify corrected CI, not failed zero-job run. No corrected runtime PASS claimed. Use literal replacement callbacks for PowerShell regex edits and verify resulting file before push.
 
 - Resumed PR62 b2d56aa9; main ACTIVE_HANDOFF exact matched. Exact 564c1daa [#46619477866 job142545128152](https://github.com/taku077/c545d-recorder/actions/runs/46619477866/job/142545128152) SUCCESS. Normal trial440/440 hashes/PTS/durations, held275 charge1351449B total2259094B span4961844us. Fault trial held275 charge106720B total197315B span4974220us, boundary1 mixed0, repaired right rows116..119 (4/4), exact correction1348779ns each, first old residual -8856..-7556ns vs suspect1339923..1341223ns; independent precise oracle4/4 inside500us and suspect outside. Original buffer metadata, flags, offsets, PTS/DTS/duration and shared memory checks passed. Shadow decoded all440 identical, original prefix EOS and suffix withheld; new graphs used for shadow and baseline in that version. No actual live resume or common-clock PTS repair, no later right recovery SR, no audio independent clock proof, no publication.
 - [b065e617](https://github.com/taku077/c545d-recorder/commit/b065e6173fa292ba54b49730560a1639dcec1edc) changes same Windows integration test to build provisional shadow plan before draining held suffix, then feed all275 held rows to SAME three decoder graphs that received prefix, test-only appsinks (no mux/MP4/output/publication); EOS and all440 content/PTS/duration compared with original input replay; independent offline changed-row oracle remains required. Captures decoded reference metadata count/range and reports per-track suffix present/exact/missing/ambiguous/input_missing, exact input-output PTS/ref comparison. Coverage telemetry only, not a qualification gate or physical sync proof. Decoder restart0 for private prefix/suffix path, baseline still separate. Provisional copies may be privately decoded before independent oracle check, never published; no recovery SR required in this test, no atomic downstream commit, no PTS retiming, no proof of complete affected-row scope beyond candidate algorithm. Unchanged 500us, fixture6s capture +5s drain, cap excludes headers/internal queues. [GStreamer synchronization](https://gstreamer.freedesktop.org/documentation/additional/design/synchronisation.html), [reference meta](https://gstreamer.freedesktop.org/documentation/gstreamer/gstbuffer.html). Exact HEAD CI: 46620101624 C545D active development handoff auto-refresh completed success; 46620097226 .github/workflows/c545d-rtsp-compressed-hold-ci.yml completed failure. No new build/runtime PASS claimed.
