@@ -5,7 +5,7 @@ import pathlib
 import struct
 import sys
 
-def assess(path):
+def load_capture(path):
     raw=pathlib.Path(path).read_bytes()
     if len(raw)>32*1024*1024+32768*16+8 or raw[:8]!=b"C54PKT01":
         raise ValueError("capture framing")
@@ -21,6 +21,10 @@ def assess(path):
         rows.append((ns,track,session,rtcp,b))
     if not rows or len(rows)>32768: raise ValueError("row count")
     rows.sort(key=lambda r:r[0])
+    return raw, rows
+
+def assess(path):
+    raw, rows=load_capture(path)
     streams=collections.defaultdict(list)
     reports=collections.defaultdict(list)
     for ns,t,s,r,b in rows:

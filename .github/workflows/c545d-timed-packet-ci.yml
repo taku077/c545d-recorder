@@ -6,6 +6,7 @@ on:
       - '.github/workflows/c545d-timed-packet-ci.yml'
       - 'tests/c545d_timed_packet_ci.c'
       - 'tests/c545d_timed_packet_audit_ci.py'
+      - 'tests/c545d_timed_packet_replay_ci.py'
   workflow_dispatch:
 permissions:
   contents: read
@@ -73,6 +74,10 @@ jobs:
             $fault=@(Get-Content $log|Where-Object {$_ -match '^C545D_SR_FAULT,track=1,'})
             Write-Output "C545D_PACKET_FAULT_COVERAGE,count=$($fault.Count),publication=0"
             if($fault.Count -ne 1){throw 'FAULT_COVERAGE'}
+            python tests/c545d_timed_packet_replay_ci.py --selftest
+            if($LASTEXITCODE -ne 0){throw 'PACKET_REPLAY_SELFTEST'}
+            python tests/c545d_timed_packet_replay_ci.py $packet $log
+            if($LASTEXITCODE -ne 0){throw 'PACKET_REPLAY'}
           }finally{
             foreach($p in @($worker,$server)){if($p -and !$p.HasExited){$p.Kill();$p.WaitForExit(5000)|Out-Null}}
             Remove-Item -LiteralPath $root -Recurse -Force
