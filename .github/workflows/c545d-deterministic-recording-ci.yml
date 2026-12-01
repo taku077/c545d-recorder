@@ -16,7 +16,7 @@ permissions:
 jobs:
   graph:
     runs-on: windows-2022
-    timeout-minutes: 40
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -30,6 +30,8 @@ jobs:
           - seconds: 300
             pace: 1
           - seconds: 600
+            pace: 1
+          - seconds: 1800
             pace: 1
     env:
       C545D_CI_MEDIA_SECONDS: ${{ matrix.seconds }}
@@ -115,7 +117,9 @@ jobs:
             $stdout=Join-Path $root 'worker.stdout'
             $stderr=Join-Path $root 'worker.stderr'
             $worker=Start-Process -FilePath $exe -ArgumentList ('"'+$pattern+'"') -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
-            if(!$worker.WaitForExit(840000)){throw 'DETERMINISTIC_DEADLINE'}
+            $fixtureSeconds=[int]$env:C545D_CI_MEDIA_SECONDS
+            if($fixtureSeconds -cnotin 30,120,300,600,1800){throw 'DETERMINISTIC_DURATION'}
+            if(!$worker.WaitForExit([int](($fixtureSeconds+240)*1000))){throw 'DETERMINISTIC_DEADLINE'}
             if($worker.ExitCode -ne 0){throw 'DETERMINISTIC_WORKER'}
             $rows=@(Get-Content -LiteralPath $stdout)
             $seconds=[int]$env:C545D_CI_MEDIA_SECONDS
@@ -150,7 +154,7 @@ jobs:
                 Write-Output ('C545D_STEADY_CPU,seconds='+$seconds+',quarter='+$q+',avg_cores='+$cores.ToString('F4',[Globalization.CultureInfo]::InvariantCulture)+',publication=0')
               }
             }
-            $expectedParts=if($seconds -eq 30){15}elseif($seconds -eq 120){12}else{10}
+            $expectedParts=if($seconds -eq 30){15}elseif($seconds -eq 120){12}elseif($seconds -eq 1800){30}else{10}
             $pattern='^C545D_DETERMINISTIC_RECORD_PASS,video_left='+$video+',video_right='+$video+',audio='+$audio+',parts=[1-9][0-9]*,eos=1,graph_restarts=0,rtsp=0,publication=0$'
             $markers=@($rows|Where-Object {$_ -cmatch $pattern})
             if($markers.Count -ne 1 -or $markers[0] -cnotmatch ',parts=([1-9][0-9]*),'){throw 'DETERMINISTIC_MARKER'}

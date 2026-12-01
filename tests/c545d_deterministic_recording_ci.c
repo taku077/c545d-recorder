@@ -112,7 +112,7 @@ static GstPadProbeReturn finite_segment(GstPad *pad,GstPadProbeInfo *info,gpoint
 /* Absolute frame ordinal, track bit and two sentinels.
  * Mark the 300/600-second fixtures before their first H264 encoding.
  * Patches are outside the independently checked center image. */
-typedef struct {guint track,rows,limit;gboolean bad,moving;} Identity;
+typedef struct {guint track,rows,limit,bits,spacing;gboolean bad,moving;} Identity;
 static GstPadProbeReturn frame_identity(GstPad *pad,GstPadProbeInfo *info,gpointer data){
   Identity *id=data;
   GstBuffer *b=GST_PAD_PROBE_INFO_BUFFER(info);
@@ -129,10 +129,10 @@ static GstPadProbeReturn frame_identity(GstPad *pad,GstPadProbeInfo *info,gpoint
   guint8 *y=GST_VIDEO_FRAME_COMP_DATA(&vf,0);gint stride=GST_VIDEO_FRAME_COMP_STRIDE(&vf,0);
   if(stride<1280)id->bad=TRUE;
   else{
-    guint bits=id->moving?14:13;
+    guint bits=id->bits;
     for(guint bit=0;bit<bits+3;bit++){
       guint value=bit==0?1:bit==bits+2?0:bit==bits+1?id->track:(id->rows>>(bit-1))&1u;
-      guint x=64+bit*(id->moving?68:72);
+      guint x=64+bit*id->spacing;
       for(guint yy=48;yy<88;yy++)memset(y+yy*stride+x-20,value?235:16,40);
     }
     /* Keep a separate left/right placement sentinel on moving backgrounds. */
@@ -173,7 +173,10 @@ static gboolean record(const gchar *path,guint seconds,gboolean paced){
     GstElement *source=gst_bin_get_by_name(GST_BIN(in),name);CHECK(source);
     g_object_set(source,"num-buffers",(gint)limit[k],NULL);
     if(seconds>=300&&k<2){
-      identity[k].track=k;identity[k].limit=limit[k];identity[k].moving=seconds==600;
+      identity[k].track=k;identity[k].limit=limit[k];identity[k].moving=seconds>=600;
+      identity[k].bits=seconds==1800?15:seconds==600?14:13;
+      identity[k].spacing=seconds==1800?64:seconds==600?68:72;
+      if(identity[k].limit>(1u<<identity[k].bits)){gst_object_unref(source);goto done;}
       if(identity[k].moving)gst_util_set_object_arg(G_OBJECT(source),"pattern",k==0?"ball":"smpte");
       GstPad *pad=gst_element_get_static_pad(source,"src");
       gulong token=pad?gst_pad_add_probe(pad,GST_PAD_PROBE_TYPE_BUFFER,frame_identity,&identity[k],NULL):0;
