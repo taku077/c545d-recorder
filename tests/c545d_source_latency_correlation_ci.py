@@ -102,6 +102,30 @@ def report_detail(detail):
             dr,sl,sh,dl=step or (0,0,0,0)
             print(f"C545D_LATENCY_OUTLIER,track={track},ssrc={ssrc},tick={tick},seq={seq},pts_ns={entry[0]},event={event},bracket_ns={width},adjusted_low_ns={entry[4]},adjusted_high_ns={entry[5]},step_valid={valid},receiver_step_ns={dr},sender_step_low_ns={sl},sender_step_high_ns={sh},latency_step_ns={dl}")
 
+def report_precise(source,detail):
+    # Compare the same marker using the two wall-clock APIs; do not replace
+    # the old observation or modify the 500us admission gate.
+    precise=unique([(*r[:4],r[4:]) for r in rows(source,"C545D_SOURCE_PRECISE_ROW",
+        KEY+("low_ns","high_ns","bracket_ns"))])
+    for track in (0,1):
+        data=[]
+        for key,(entry,event,width,ref,lo,hi) in detail.items():
+            if key[0]!=track or key not in precise:
+                continue
+            p,q,b=precise[key]
+            if not (0<p<=q<2**63 and q-p==b and 0<=b<=1000000):
+                raise ValueError("precise bracket")
+            pl,ph=ref-q-entry[3],ref-p-entry[3]
+            data.append((key,entry,pl,ph,p-hi,q-lo,b))
+        if not data:
+            print(f"C545D_PRECISE_COMPARE,track={track},rows=0,certified_bound=0")
+            continue
+        outside=lambda lo,hi:lo>500000 or hi< -500000
+        print(f"C545D_PRECISE_COMPARE,track={track},rows={len(data)},missing={sum(k[0]==track for k in detail)-len(data)},old_gt500us={sum(outside(e[4],e[5]) for _,e,*_ in data)},precise_gt500us={sum(outside(pl,ph) for _,_,pl,ph,*_ in data)},precise_min_ns={min(x[2] for x in data)},precise_max_ns={max(x[3] for x in data)},precise_median_low_ns={statistics.median_low([x[2] for x in data])},precise_median_high_ns={statistics.median_low([x[3] for x in data])},certified_bound=0")
+        for key,e,pl,ph,dl,dh,b in sorted(data,key=lambda x:max(abs(x[1][4]),abs(x[1][5])),reverse=True)[:8]:
+            _,ssrc,tick,seq=key
+            print(f"C545D_PRECISE_OUTLIER,track={track},ssrc={ssrc},tick={tick},seq={seq},old_low_ns={e[4]},old_high_ns={e[5]},precise_low_ns={pl},precise_high_ns={ph},clock_delta_low_ns={dl},clock_delta_high_ns={dh},bracket_ns={b}")
+
 def report_sr(source,receiver):
     # Exact wire tuple, not generation-time internals. Match only unique
     # sender observations; count missing and duplicate tuples explicitly.
@@ -148,6 +172,19 @@ class Test(unittest.TestCase):
         self.assertIn("joined=1,valid_latency_snapshot=1,missing=0",out.getvalue())
         self.assertIn("joined=0,valid_latency_snapshot=0,missing=1",out.getvalue())
         self.assertIn("adjusted_low_ns=-200,adjusted_high_ns=100",out.getvalue())
+    def test_precise_pair(self):
+        import contextlib
+        import io
+        detail={}
+        correlate(self.s,self.r,detail)
+        src=["C545D_SOURCE_PRECISE_ROW,track=0,ssrc=7,tick=6,seq=1,low_ns=4000000000000000100,high_ns=4000000000000000200,bracket_ns=100"]
+        out=io.StringIO()
+        with contextlib.redirect_stdout(out):
+            report_precise(src,detail)
+        self.assertIn("precise_min_ns=-100,precise_max_ns=0",out.getvalue())
+        self.assertIn("clock_delta_low_ns=-200,clock_delta_high_ns=200",out.getvalue())
+        with self.assertRaises(ValueError):
+            report_precise([src[0].replace("bracket_ns=100","bracket_ns=99")],detail)
     def test_capture_mode(self):
         s=[x.replace("bin_send=1","bin_send=0").replace("session_send=1","session_send=0") for x in self.s]
         self.assertEqual(correlate(s,self.r)[0][1][0][3],0)
@@ -165,6 +202,7 @@ if __name__=="__main__":
             detail={}
             result=correlate(source,receiver,detail)
             report_detail(detail)
+            report_precise(source,detail)
             report_sr(source,receiver)
         if not summarize(result):
             raise SystemExit("LATENCY_UNQUALIFIED_COVERAGE")

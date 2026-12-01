@@ -3,6 +3,7 @@
 #include <gst/video/video.h>
 #include <gst/rtp/gstrtpbuffer.h>
 #include <gst/rtp/gstrtcpbuffer.h>
+#include <windows.h>
 static GstClock *sync_clock;
 static GMutex sync_lock;
 static guint sync_seen;
@@ -212,6 +213,25 @@ static void pay_packet(GstPad *pad,GstBuffer *buf,guint track){
     if(clock&&clock==sync_clock&&GST_CLOCK_TIME_IS_VALID(run)&&GST_CLOCK_TIME_IS_VALID(base)&&base>0&&run<GST_CLOCK_TIME_NONE-base){
       guint64 media=base+run;
       guint64 before=gst_clock_get_time(clock);gint64 real_us=g_get_real_time();guint64 after=gst_clock_get_time(clock);
+      /* Paired high-resolution UTC observation of the identical media time.
+       * FILETIME is 100ns since 1601; NTP era 0 starts in 1900.
+       * Separate brackets: neither API is a certified external clock. */
+      guint64 precise_before=gst_clock_get_time(clock);
+      FILETIME ft;GetSystemTimePreciseAsFileTime(&ft);
+      guint64 precise_after=gst_clock_get_time(clock);
+      guint64 ticks=((guint64)ft.dwHighDateTime<<32)|ft.dwLowDateTime;
+      const guint64 ntp_epoch=G_GUINT64_CONSTANT(94354848000000000);
+      if(ticks>=ntp_epoch&&ticks-ntp_epoch<(G_GUINT64_CONSTANT(1)<<32)*10000000u&&
+         precise_after>=precise_before&&precise_after-precise_before<=GST_MSECOND&&
+         media<=precise_after+GST_SECOND&&precise_before<=media+GST_SECOND){
+        guint64 ntp=(ticks-ntp_epoch)*100u;
+        gint64 low=(gint64)ntp+(gint64)media-(gint64)precise_after;
+        gint64 high=(gint64)ntp+(gint64)media-(gint64)precise_before;
+        if(low>0&&high>=low)
+          g_print("C545D_SOURCE_PRECISE_ROW,track=%u,ssrc=%u,tick=%u,seq=%u,low_ns=%llu,high_ns=%llu,bracket_ns=%llu\n",
+            track,gst_rtp_buffer_get_ssrc(&rtp),gst_rtp_buffer_get_timestamp(&rtp),gst_rtp_buffer_get_seq(&rtp),
+            (unsigned long long)low,(unsigned long long)high,(unsigned long long)(precise_after-precise_before));
+      }
       /* Limit arithmetic to the current NTP era and a local one-second bracket.
        * Wallclock resolution/steps and encoder scheduling errors are NOT
        * bounded by the bracket alone. Treat the resulting interval as diagnostic. */

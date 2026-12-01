@@ -2,13 +2,10 @@ name: C545D real 65-minute SR latch and rollover content (CI ONLY)
 on:
   push:
     branches: ['investigate/c545d-status-only-monitor-20261120']
+    # Deliberate request only; shared header or workflow edits do not
+    # start a 65-minute job. Commit a new request after short qualification.
     paths:
-      - 'tests/c545d_native_sr_latch_hour_ci.c'
-      - 'tests/c545d_native_hour_content_ci.c'
-      - 'tests/c545d_native_hour_late_source_ci.h'
-      - 'tests/c545d_native_hour_late_server_ci.c'
-      - 'tests/c545d_native_sr_observe_ci.h'
-      - '.github/workflows/c545d-native-sr-latch-hour-ci.yml'
+      - 'docs/ci-requests/SR_LATCH_HOUR_REQUEST.md'
   workflow_dispatch:
 permissions:
   contents: read
