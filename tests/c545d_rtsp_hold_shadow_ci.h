@@ -266,12 +266,15 @@ static gboolean shadow_start_small_case(guint fault){
   for(guint i=0;i<3;i++){
     GstBuffer *b=gst_buffer_new_allocate(NULL,4,NULL);
     if(!b)goto done;
-    x[1].b[x[1].n++]=b;view[1].b[view[1].n++]=gst_buffer_ref(b);
+    x[1].b[x[1].n++]=b;
     GST_BUFFER_PTS(b)=GST_BUFFER_DTS(b)=i==2?pts:i==1?prior:prior-66666667;
     GST_BUFFER_DURATION(b)=66666666;raw[i]=GST_BUFFER_PTS(b);
     if(i==1&&!gst_buffer_add_reference_timestamp_meta(b,caps,prev,66666666))goto done;
     if(i==2&&(!gst_buffer_add_reference_timestamp_meta(b,caps,lo,66666666)||
       !gst_buffer_add_reference_timestamp_meta(b,caps,hi,66666666)))goto done;
+    /* Add metadata while the header is exclusively owned; only then
+     * take the view reference, mirroring the actual capture path. */
+    view[1].b[view[1].n++]=gst_buffer_ref(b);
   }
   if(fault==1)a->proof_count=0;
   if(fault==2){a->proof[1]=a->proof[0];a->proof_count=2;}
