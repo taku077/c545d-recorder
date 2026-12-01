@@ -114,6 +114,36 @@ static gboolean shadow_plan_mode(Input x[TRACKS],Input shadow[TRACKS],Attr *a,Sr
       }
       continue;
     }
+    /* A normal small SR transition AFTER a proven recovery is distinct
+     * from recovery out of the injected report. Keep the previous normal
+     * projection for this AU; the next single-ref AU advances the report.
+     * Exact pair, unique wire projections and complete packet proof. */
+    if(nr==2&&recovery_gen!=G_MAXUINT){
+      guint g=recovery_gen;
+      if(g+1>=n||!projections[g]||!projections[g+1]||
+         MIN(projections[g],projections[g+1])!=lo||
+         MAX(projections[g],projections[g+1])!=hi||
+         hi<=lo||hi-lo>500000u) return FALSE;
+      guint hits=0,old_hits=0,new_hits=0;
+      for(guint j=0;j<np;j++)if(proof[j].pts==raw[i]&&proof[j].lo==lo&&proof[j].hi==hi&&
+        proof[j].ssrc==m->ssrc&&proof[j].tick==m->tick&&proof[j].seq==m->seq)hits++;
+      for(guint j=0;j<n;j++){
+        old_hits+=projections[j]==projections[g];
+        new_hits+=projections[j]==projections[g+1];
+      }
+      guint64 prior=0;
+      if(hits!=1||old_hits!=1||new_hits!=1||!idx||
+         !sr_project(&sr[g],markers[idx-1].tick,&prior)||prior!=markers[idx-1].ref||
+         rt_distance(projections[g],prior+gst_util_uint64_scale(6000,GST_SECOND,90000))>500000u)return FALSE;
+      GstBuffer *copy=shadow_ref(x[1].b[i],projections[g]);
+      if(!copy)return FALSE;
+      gst_buffer_unref(shadow[1].b[i]);shadow[1].b[i]=copy;recovered++;
+      if(emit){
+        g_print("C545D_SHADOW_NORMAL_MIXED,track=1,row=%u,ssrc=%u,tick=%u,seq=%u,pts_ns=%" G_GUINT64_FORMAT ",lo_ns=%" G_GUINT64_FORMAT ",hi_ns=%" G_GUINT64_FORMAT ",chosen_ns=%" G_GUINT64_FORMAT "\n",i,m->ssrc,m->tick,m->seq,raw[i],lo,hi,projections[g]);
+        g_print("C545D_SHADOW_RECOVERY_ROW,track=1,row=%u,ssrc=%u,tick=%u,seq=%u,pts_ns=%" G_GUINT64_FORMAT ",ref_ns=%" G_GUINT64_FORMAT ",sr_tick=%u,sr_ntp=%" G_GUINT64_FORMAT "\n",i,m->ssrc,m->tick,m->seq,raw[i],projections[g],sr[g].tick,sr[g].ntp);
+      }
+      continue;
+    }
     if(nr==2){
       if(active+1>=n||!projections[active]||!projections[active+1]||
          MIN(projections[active],projections[active+1])!=lo||

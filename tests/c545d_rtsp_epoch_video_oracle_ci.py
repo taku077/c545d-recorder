@@ -52,11 +52,14 @@ def assess(source, output, expected=120):
             if valid:
                 c["joined"]+=1
             if not valid or mode is None or key not in sent or key not in latency:
+                reason="identity" if not valid else "settings" if mode is None else "precise_missing" if key not in sent else "latency_missing"
+                print(f"C545D_EPOCH_VIDEO_MISSING,track={k},row={i},reason={reason},identity={ident}")
                 c["missing"]+=1;c["inferred_missing"]+=inf
                 continue
             p,q,b=sent[key]
             event,v,ns=latency[key]
             if not (0<p<=q<2**63 and q-p==b and 0<=b<=1000000) or (mode==1 and (v!=1 or not 0<=ns<=10**9 or events.get((k,event))!=(1,ns))):
+                print(f"C545D_EPOCH_VIDEO_MISSING,track={k},row={i},reason=bracket_or_latency_invalid,identity={ident},bracket_ns={b},event={event},valid={v},latency_ns={ns}")
                 c["missing"]+=1;c["inferred_missing"]+=inf
                 continue
             corr=ns if mode else 0

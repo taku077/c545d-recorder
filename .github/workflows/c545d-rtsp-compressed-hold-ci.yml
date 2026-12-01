@@ -232,11 +232,11 @@ jobs:
             $videoProof=@(& python tests/c545d_rtsp_epoch_video_oracle_ci.py $source $out)
             $videoExit=$LASTEXITCODE
             $videoProof|Write-Output
-            if($videoExit -ne 0 -or @($videoProof|Where-Object {$_ -ceq 'C545D_EPOCH_VIDEO_ORACLE_RESULT,all_video_inside=1,audio_qualified=0,physical_sync_proof=0,publication=0'}).Count -ne 1){throw 'EPOCH_VIDEO_ORACLE_ERROR'}
+            $videoOK=$videoExit -eq 0 -and @($videoProof|Where-Object {$_ -ceq 'C545D_EPOCH_VIDEO_ORACLE_RESULT,all_video_inside=1,audio_qualified=0,physical_sync_proof=0,publication=0'}).Count -eq 1
             & python tests/c545d_rtsp_epoch_audio_oracle_ci.py $source $out
-            if($LASTEXITCODE -ne 0){throw 'EPOCH_AUDIO_ORACLE_ERROR'}
+            $audioExit=$LASTEXITCODE
             Get-Content $source|Where-Object {$_ -match '^C545D_AUDIO_SOURCE_'}
-            Get-Content $source|Where-Object {$_ -match '^C545D_SOURCE_(PRECISE_ROW|CLOCK_LATENCY_JOIN),'}
+            Get-Content $source|Where-Object {$_ -match '^C545D_SOURCE_(PRECISE_ROW|CLOCK_LATENCY_JOIN|LATENCY_EVENT),'}
             if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_SHADOW_NO_FAULT_COVERAGE,video_reports=1,qualified_held_rows=75,changed=0,publication=0'}).Count -eq 1){
               Write-Output 'C545D_FULL_EPOCH_DIAGNOSTIC_ONLY,reason=SECOND_SR_NOT_IN_PLAN_SNAPSHOT,repair_qualified=0'
               throw 'FAULT_COVERAGE_MISSING'
@@ -248,6 +248,8 @@ jobs:
               Get-Content $source|Where-Object {$_ -match '^C545D_SOURCE_(PRECISE_ROW|CLOCK_ROW|CLOCK_LATENCY_JOIN),' }
               throw 'FAULT_EVIDENCE'
             }
+            if(!$videoOK){throw 'EPOCH_VIDEO_ORACLE_ERROR'}
+            if($audioExit -ne 0){throw 'EPOCH_AUDIO_ORACLE_ERROR'}
           }finally{
             foreach($p in @($worker,$server)){if($null -ne $p -and !$p.HasExited){$p.Kill();$p.WaitForExit(5000)|Out-Null}}
           }
