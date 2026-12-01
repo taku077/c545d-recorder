@@ -15,7 +15,7 @@ static guint count(guint k){return k==2?200u:120u;}
 static guint prefix(guint k){return k==2?75u:45u;}
 #define LIMIT (32u*1024u*1024u)
 typedef struct {GstBuffer *b[N];GstCaps *caps;guint n;guint64 charge;} Input;
-typedef struct {GMutex lock;RtClock clock;} PrivateRetime;
+typedef struct {GMutex lock;RtClock clock;gboolean full;guint64 ref[TRACKS][N];gboolean inferred[TRACKS][N];} PrivateRetime;
 typedef struct {PrivateRetime *retime;GMutex lock;GCond cond;guint n,track;gboolean bad;guint64 pts[N],duration[N],ref_lo[N],ref_hi[N];guint ref_count[N];guint64 mapped[N];guint mapped_count;gchar digest[N][65];} Output;
 static void input_clear(Input *x){
   for(guint i=0;i<x->n;i++)gst_buffer_unref(x->b[i]);
@@ -58,16 +58,38 @@ static GstFlowReturn receive(GstAppSink *sink,gpointer data){
     }
   }
   g_mutex_lock(&o->lock);
-  if(ok&&o->retime&&o->n>=prefix(o->track)&&o->n<count(o->track)){
+  if(ok&&o->retime&&(o->retime->full||o->n>=prefix(o->track))&&o->n<count(o->track)){
     PrivateRetime *rt=o->retime;
     GstBuffer *copy=NULL;
     const GstSegment *seg=gst_sample_get_segment(s);
     guint64 old=GST_BUFFER_PTS(b),expected=GST_CLOCK_TIME_NONE;
     g_mutex_lock(&rt->lock);
-    RtResult rc=rt_buffer(&rt->clock,o->track,1,seg,b,&copy);
+    RtResult rc=RT_OK;
+    guint64 reference=lo;
+    if(rt->full){
+      guint k=o->track,i=o->n;
+      reference=rt->ref[k][i];
+      gboolean inferred=rt->inferred[k][i];
+      guint64 pts;
+      RtClock next=rt->clock;
+      if((inferred?refs!=0:(refs!=1||lo!=hi||lo!=reference))||
+         GST_BUFFER_FLAG_IS_SET(b,GST_BUFFER_FLAG_CORRUPTED)||GST_BUFFER_FLAG_IS_SET(b,GST_BUFFER_FLAG_GAP)||
+         (i&&GST_BUFFER_FLAG_IS_SET(b,GST_BUFFER_FLAG_DISCONT))||
+         (GST_BUFFER_DTS_IS_VALID(b)&&GST_BUFFER_DTS(b)!=old))rc=RT_DOMAIN;
+      else rc=rt_map(&next,k,1,seg,old,reference,FALSE,&pts);
+      if(rc==RT_OK){
+        copy=gst_buffer_copy(b);
+        if(!copy)rc=RT_BUFFER;
+        else{
+          GST_BUFFER_PTS(copy)=pts;
+          if(GST_BUFFER_DTS_IS_VALID(copy))GST_BUFFER_DTS(copy)=pts;
+          rt->clock=next;
+        }
+      }
+    }else rc=rt_buffer(&rt->clock,o->track,1,seg,b,&copy);
     if(rc==RT_OK&&copy){
       guint64 mapped=gst_segment_to_running_time(seg,GST_FORMAT_TIME,GST_BUFFER_PTS(copy));
-      ok=refs==1&&lo==hi&&rt_translate(rt->clock.run_anchor,rt->clock.ref_anchor,lo,&expected)&&
+      ok=rt_translate(rt->clock.run_anchor,rt->clock.ref_anchor,reference,&expected)&&
         mapped==expected&&GST_BUFFER_PTS(b)==old&&
         GST_BUFFER_DURATION(copy)==GST_BUFFER_DURATION(b)&&GST_BUFFER_FLAGS(copy)==GST_BUFFER_FLAGS(b)&&
         GST_BUFFER_OFFSET(copy)==GST_BUFFER_OFFSET(b)&&GST_BUFFER_OFFSET_END(copy)==GST_BUFFER_OFFSET_END(b)&&

@@ -238,6 +238,88 @@ done:
   if(err)g_error_free(err);
   return ok;
 }
+
+/* Plan a single epoch across the entire private replay. Initial rows
+ * without NTP metadata are explicitly provisional duration backfill.
+ * No independent source-time evidence for that prefix: never publish.
+ * Later missing/ambiguous references and >500us mapped cadence fail. */
+static gboolean full_epoch_plan(Output o[TRACKS],PrivateRetime *rt){
+  guint64 anchors[TRACKS],runs[TRACKS],shift=0;
+  guint inferred_count[TRACKS]={0};
+  for(guint k=0;k<TRACKS;k++){
+    guint n=count(k),first=0;
+    while(first<n&&!o[k].ref_count[first])first++;
+    if(first>prefix(k)||first==n)return FALSE;
+    for(guint i=first;i<n;i++){
+      if(o[k].ref_count[i]!=1||!o[k].ref_lo[i]||o[k].ref_lo[i]!=o[k].ref_hi[i]||
+         !GST_CLOCK_TIME_IS_VALID(o[k].ref_lo[i]))return FALSE;
+      rt->ref[k][i]=o[k].ref_lo[i];
+    }
+    for(guint i=first;i>0;i--){
+      guint j=i-1;guint64 d=o[k].duration[j];
+      if(!d||d>=rt->ref[k][i]||o[k].pts[i]<=o[k].pts[j]||
+         rt_distance(o[k].pts[i]-o[k].pts[j],d)>5*GST_MSECOND)return FALSE;
+      rt->ref[k][j]=rt->ref[k][i]-d;
+      rt->inferred[k][j]=TRUE;inferred_count[k]++;
+    }
+    for(guint i=1;i<n;i++){
+      guint64 a=rt->ref[k][i-1],b=rt->ref[k][i],d=o[k].duration[i-1];
+      if(!d||b<=a||rt_distance(b-a,d)>500000u){
+        g_printerr("FULL_EPOCH_CADENCE track=%u row=%u error_ns=%" G_GUINT64_FORMAT "\n",k,i,b>a?rt_distance(b-a,d):G_MAXUINT64);
+        return FALSE;
+      }
+    }
+    anchors[k]=rt->ref[k][prefix(k)];runs[k]=o[k].pts[prefix(k)];
+    g_print("C545D_FULL_EPOCH_START,track=%u,first_observed=%u,inferred=%u,physical_sync_proof=0\n",k,first,inferred_count[k]);
+  }
+  /* Keep suffix anchor, add only ONE shared nonnegative epoch shift if
+   * necessary for earlier frames. Never independently zero tracks. */
+  for(guint k=0;k<TRACKS;k++){
+    guint64 first=rt->ref[k][0];
+    if(first<anchors[0]&&anchors[0]-first>runs[0])
+      shift=MAX(shift,anchors[0]-first-runs[0]);
+  }
+  for(guint k=0;k<TRACKS;k++){
+    if(shift>=GST_CLOCK_TIME_NONE-runs[k])return FALSE;
+    runs[k]+=shift;
+  }
+  if(rt_begin(&rt->clock,1,anchors,runs,TRUE)!=RT_OK)return FALSE;
+  rt->full=TRUE;
+  g_print("C545D_FULL_EPOCH_ANCHOR,ref_ns=%" G_GUINT64_FORMAT ",run_ns=%" G_GUINT64_FORMAT ",shared_shift_ns=%" G_GUINT64_FORMAT ",trusted_real_domain=0\n",anchors[0],runs[0],shift);
+  return TRUE;
+}
+static gboolean full_epoch_replay(Input shadow[TRACKS],Output original[TRACKS],Output replay[TRACKS]){
+  PrivateRetime *rt=g_new0(PrivateRetime,1);g_mutex_init(&rt->lock);
+  gboolean ok=FALSE;
+  if(!full_epoch_plan(original,rt)){g_printerr("FULL_EPOCH_PLAN_UNQUALIFIED\n");goto done;}
+  for(guint k=0;k<TRACKS;k++){
+    replay[k].n=0;replay[k].bad=FALSE;replay[k].mapped_count=0;replay[k].retime=rt;
+  }
+  if(!decode_all(shadow,replay,FALSE))goto done;
+  for(guint k=0;k<TRACKS;k++){
+    guint64 step=0,splice=0;
+    if(replay[k].mapped_count!=count(k))goto done;
+    for(guint i=0;i<count(k);i++){
+      guint64 expected;
+      if(!rt_translate(rt->clock.run_anchor,rt->clock.ref_anchor,rt->ref[k][i],&expected)||
+         replay[k].mapped[i]!=expected||replay[k].pts[i]!=original[k].pts[i]||
+         replay[k].duration[i]!=original[k].duration[i]||strcmp(replay[k].digest[i],original[k].digest[i]))goto done;
+      if(i){
+        if(expected<=replay[k].mapped[i-1])goto done;
+        guint64 e=rt_distance(expected-replay[k].mapped[i-1],replay[k].duration[i-1]);
+        if(e>500000u)goto done;
+        step=MAX(step,e);if(i==prefix(k))splice=e;
+      }
+    }
+    g_print("C545D_FULL_EPOCH_TRACK,track=%u,rows=%u,max_step_ns=%" G_GUINT64_FORMAT ",splice_ns=%" G_GUINT64_FORMAT ",publication=0\n",k,count(k),step,splice);
+  }
+  g_print("C545D_FULL_EPOCH_PASS,rows=440,common_anchor=1,gate_ns=500000,physical_sync_proof=0,publication=0\n");
+  ok=TRUE;
+done:
+  for(guint k=0;k<TRACKS;k++)replay[k].retime=NULL;
+  g_mutex_clear(&rt->lock);g_free(rt);return ok;
+}
+
 int main(int argc,char **argv){
   if(g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted")||g_strcmp0(g_getenv("RUNNER_OS"),"Windows"))return 3;
   gboolean fault=argc==2&&!strcmp(argv[1],"fault");
@@ -258,6 +340,7 @@ int main(int argc,char **argv){
       g_printerr("LIVE_COMPARE_FAIL track=%u row=%u\n",k,i);goto done;
     }
   }
+  if(fault&&!full_epoch_replay(shadow,live,base))goto done;
   if(fault)g_print("C545D_SHADOW_DECODE_PASS,hash_match=440,pts_match=440,duration_match=440,publication=0\n");
   else g_print("C545D_RTSP_HOLD_PASS,tracks=3,video_frames=240,audio_buffers=200,hash_match=440,pts_match=440,duration_match=440,live_rtsp=1,sr_repair=0\n");
   ok=TRUE;
