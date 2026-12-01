@@ -177,6 +177,23 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault,Inp
   if(fault){
     for(guint k=0;k<2;k++){
       g_mutex_lock(&attr[k].lock);
+      /* Exact parser-to-RTP marker identity for all captured video rows,
+       * even before reference metadata. Missing or ambiguous joins stay
+       * unqualified; do not infer a marker from row ordinal. */
+      guint joined=0;
+      if(!attr[k].all_bad)for(guint i=0;i<count(k);i++){
+        guint hits=0;StartMarker *match=NULL;
+        for(guint j=0;j<attr[k].all_count;j++)if(attr[k].all_markers[j].pts==raw_video[k][i]){
+          match=&attr[k].all_markers[j];hits++;
+        }
+        if(hits==1&&match&&o[k].pts[i]==GST_BUFFER_PTS(x[k].b[i])){
+          joined++;
+          g_print("C545D_EPOCH_VIDEO_JOIN,track=%u,row=%u,ssrc=%u,tick=%u,seq=%u,decoded_pts_ns=%" G_GUINT64_FORMAT "\n",
+            k,i,match->ssrc,match->tick,match->seq,o[k].pts[i]);
+        }
+      }
+      g_print("C545D_EPOCH_VIDEO_JOIN_CENSUS,track=%u,rows=%u,joined=%u,overflow_or_invalid=%u\n",
+        k,count(k),joined,attr[k].all_bad?1u:0u);
       StartEdge *e=&attr[k].startup;
       o[k].start_edge_verified=start_edge_ok(e,raw_video[k][0],raw_video[k][1])&&
         !GST_BUFFER_FLAG_IS_SET(x[k].b[0],GST_BUFFER_FLAG_DELTA_UNIT)&&
@@ -325,6 +342,8 @@ static gboolean full_epoch_replay(Input shadow[TRACKS],Output original[TRACKS],O
       if(!rt_translate(rt->clock.run_anchor,rt->clock.ref_anchor,rt->ref[k][i],&expected)||
          replay[k].mapped[i]!=expected||replay[k].pts[i]!=original[k].pts[i]||
          replay[k].duration[i]!=original[k].duration[i]||strcmp(replay[k].digest[i],original[k].digest[i]))goto done;
+      if(k<2)g_print("C545D_EPOCH_VIDEO_MAP,track=%u,row=%u,decoded_pts_ns=%" G_GUINT64_FORMAT ",reference_ns=%" G_GUINT64_FORMAT ",mapped_ns=%" G_GUINT64_FORMAT ",inferred=%u\n",
+        k,i,replay[k].pts[i],rt->ref[k][i],expected,rt->inferred[k][i]?1u:0u);
       if(i){
         if(expected<=replay[k].mapped[i-1])goto done;
         guint64 e=rt_distance(expected-replay[k].mapped[i-1],replay[k].duration[i-1]);

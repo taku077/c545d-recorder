@@ -37,7 +37,7 @@ static gboolean start_edge_selftest(void){
   g_print("C545D_START_EDGE_SELFTEST_PASS,cases=10,accepted=2,rejected=8,wire_live=0\n");
   return TRUE;
 }
-typedef struct {StartEdge startup;MixedProof proof[128];guint proof_count;gboolean proof_overflow;AttrRow rows[ATTR_CAP];guint64 total;GMutex lock;SrState *sr;guint clock_rows;AttrRow markers[256];guint marker_count;gboolean marker_overflow;} Attr;
+typedef struct {StartEdge startup;StartMarker all_markers[256];guint all_count;gboolean all_bad;MixedProof proof[128];guint proof_count;gboolean proof_overflow;AttrRow rows[ATTR_CAP];guint64 total;GMutex lock;SrState *sr;guint clock_rows;AttrRow markers[256];guint marker_count;gboolean marker_overflow;} Attr;
 static void attr_record(Attr *a,GstBuffer *b,guint track){
   GstRTPBuffer r=GST_RTP_BUFFER_INIT;AttrRow row={0};
   row.pts=GST_BUFFER_PTS(b);
@@ -58,6 +58,11 @@ static void attr_record(Attr *a,GstBuffer *b,guint track){
   start_edge_packet(&a->startup,mapped&&!GST_BUFFER_FLAG_IS_SET(b,GST_BUFFER_FLAG_CORRUPTED)&&
     !GST_BUFFER_FLAG_IS_SET(b,GST_BUFFER_FLAG_GAP)&&(!a->startup.seen||!GST_BUFFER_FLAG_IS_SET(b,GST_BUFFER_FLAG_DISCONT)),
     row.ssrc,row.tick,row.seq,row.pts,row.marker);
+  if(mapped&&row.marker&&GST_CLOCK_TIME_IS_VALID(row.pts)){
+    if(a->all_count<G_N_ELEMENTS(a->all_markers))
+      a->all_markers[a->all_count++]=(StartMarker){row.pts,row.ssrc,row.tick,row.seq};
+    else a->all_bad=TRUE;
+  }else if(!mapped)a->all_bad=TRUE;
   a->rows[a->total%ATTR_CAP]=row;a->total++;
   if(row.valid&&row.marker){
     if(a->marker_count<G_N_ELEMENTS(a->markers))a->markers[a->marker_count++]=row;
