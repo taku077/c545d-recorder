@@ -855,7 +855,7 @@ int main(int argc,char **argv){
   gboolean fault=argc==2&&!strcmp(argv[1],"fault");
   if(argc!=1&&!fault)return 3;
   gst_init(&argc,&argv);
-  if(!fault&&(!start_edge_selftest()||!shadow_left_selftest()||!shadow_start_small_selftest()||!recovery_pts_selftest()||!saved_recovery_selftest())){gst_deinit();return 4;}
+  if(!fault&&(!input_retire_selftest()||!start_edge_selftest()||!shadow_left_selftest()||!shadow_start_small_selftest()||!recovery_pts_selftest()||!saved_recovery_selftest())){gst_deinit();return 4;}
   Input x[TRACKS]={0},shadow[TRACKS]={0};Output *live=g_new0(Output,TRACKS),*base=g_new0(Output,TRACKS);
   gboolean ok=FALSE;
   EarlyDrain early={0};

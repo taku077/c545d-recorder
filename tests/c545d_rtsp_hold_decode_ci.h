@@ -35,6 +35,50 @@ static gboolean input_retire(Input *x,guint i,guint *rows,guint64 *bytes){
   gst_buffer_unref(b);
   return TRUE;
 }
+/* Single-threaded, unpooled ownership fixture. A copied GstBuffer may
+ * retain the same GstMemory after the original buffer has been freed. */
+static void retire_gone(gpointer data,GstMiniObject *obj){
+  (void)obj;(*(guint *)data)++;
+}
+static gboolean input_retire_selftest(void){
+  Input x={0};GstBuffer *extra=NULL,*shared=NULL;
+  guint rows=0,gone0=0,gone1=0,gone2=0,mem_gone=0;
+  guint64 bytes=0;gboolean ok=FALSE;
+  x.n=3;x.charge=48;
+  x.b[0]=gst_buffer_new_allocate(NULL,32,NULL);
+  x.b[1]=gst_buffer_new_allocate(NULL,16,NULL);
+  x.b[2]=gst_buffer_new();
+  if(!x.b[0]||!x.b[1]||!x.b[2])goto done;
+  GstMemory *mem=gst_buffer_peek_memory(x.b[0],0);
+  if(!mem)goto done;
+  gst_mini_object_weak_ref(GST_MINI_OBJECT(x.b[0]),retire_gone,&gone0);
+  gst_mini_object_weak_ref(GST_MINI_OBJECT(x.b[1]),retire_gone,&gone1);
+  gst_mini_object_weak_ref(GST_MINI_OBJECT(x.b[2]),retire_gone,&gone2);
+  gst_mini_object_weak_ref(GST_MINI_OBJECT(mem),retire_gone,&mem_gone);
+  extra=gst_buffer_ref(x.b[0]);shared=gst_buffer_copy(x.b[0]);
+  if(!shared||gst_buffer_peek_memory(shared,0)!=mem)goto done;
+  if(input_retire(&x,3,&rows,&bytes)||rows||bytes)goto done;
+  if(!input_retire(&x,0,&rows,&bytes)||x.b[0]||rows!=1||bytes!=32||gone0||mem_gone)goto done;
+  if(input_retire(&x,0,&rows,&bytes)||rows!=1||bytes!=32)goto done;
+  gst_buffer_unref(extra);extra=NULL;
+  if(gone0!=1||mem_gone)goto done;
+  gst_buffer_unref(shared);shared=NULL;
+  if(mem_gone!=1)goto done;
+  bytes=G_MAXUINT64-15;
+  if(input_retire(&x,1,&rows,&bytes)||!x.b[1]||gone1||rows!=1||bytes!=G_MAXUINT64-15)goto done;
+  bytes=32;
+  if(!input_retire(&x,1,&rows,&bytes)||x.b[1]||rows!=2||bytes!=48||gone1!=1)goto done;
+  if(input_retire(&x,2,&rows,&bytes)||!x.b[2]||gone2||rows!=2||bytes!=48)goto done;
+  input_clear(&x);input_clear(&x);
+  if(gone0!=1||gone1!=1||gone2!=1||mem_gone!=1||x.n||x.charge||x.caps||x.b[0]||x.b[1]||x.b[2])goto done;
+  ok=TRUE;
+  g_print("C545D_RETIRE_LIFETIME_SELFTEST_PASS,accepted=2,rejected=4,buffer_finalized=3,memory_finalized=1,shared_delay=1,cleanup_twice=1,publication=0\n");
+done:
+  if(extra)gst_buffer_unref(extra);
+  if(shared)gst_buffer_unref(shared);
+  input_clear(&x);
+  return ok;
+}
 static GstFlowReturn receive(GstAppSink *sink,gpointer data){
   Output *o=data;GstSample *s=gst_app_sink_pull_sample(sink);
   if(!s)return GST_FLOW_ERROR;
