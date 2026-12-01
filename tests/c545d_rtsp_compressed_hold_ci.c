@@ -152,7 +152,9 @@ static gboolean early_open(EarlyDrain *e,Input x[TRACKS],const CompressedStart *
 static gboolean early_observe(EarlyDrain *e,guint captured){
   guint n[TRACKS]={0};
   for(guint k=0;k<TRACKS;k++){
-    g_mutex_lock(&e->out[k].lock);
+    /* receive() may be waiting for a bounded output queue while
+     * holding this lock. The capture thread must keep polling RTSP. */
+    if(!g_mutex_trylock(&e->out[k].lock))return TRUE;
     gboolean good=!e->out[k].bad;
     n[k]=e->out[k].mapped_count;
     g_mutex_unlock(&e->out[k].lock);
