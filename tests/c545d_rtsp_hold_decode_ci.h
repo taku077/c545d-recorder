@@ -14,7 +14,7 @@ static guint count(guint k){return k==2?200u:120u;}
 static guint prefix(guint k){return k==2?75u:45u;}
 #define LIMIT (32u*1024u*1024u)
 typedef struct {GstBuffer *b[N];GstCaps *caps;guint n;guint64 charge;} Input;
-typedef struct {GMutex lock;GCond cond;guint n,track;gboolean bad;guint64 pts[N],duration[N];gchar digest[N][65];} Output;
+typedef struct {GMutex lock;GCond cond;guint n,track;gboolean bad;guint64 pts[N],duration[N],ref_lo[N],ref_hi[N];guint ref_count[N];gchar digest[N][65];} Output;
 static void input_clear(Input *x){
   for(guint i=0;i<x->n;i++)gst_buffer_unref(x->b[i]);
   if(x->caps)gst_caps_unref(x->caps);
@@ -48,8 +48,16 @@ static GstFlowReturn receive(GstAppSink *sink,gpointer data){
       gst_video_frame_unmap(&f);
     }
   }
+  guint refs=0;guint64 lo=GST_CLOCK_TIME_NONE,hi=0;gpointer it=NULL;GstMeta *m;
+  if(ok)while((m=gst_buffer_iterate_meta_filtered(b,&it,GST_REFERENCE_TIMESTAMP_META_API_TYPE))){
+    GstReferenceTimestampMeta *v=(GstReferenceTimestampMeta*)m;
+    if(v->reference&&gst_caps_get_size(v->reference)==1&&gst_structure_has_name(gst_caps_get_structure(v->reference,0),"timestamp/x-ntp")){
+      refs++;lo=MIN(lo,v->timestamp);hi=MAX(hi,v->timestamp);
+    }
+  }
   g_mutex_lock(&o->lock);
   if(ok&&o->n<count(o->track)){
+    o->ref_count[o->n]=refs;o->ref_lo[o->n]=lo;o->ref_hi[o->n]=hi;
     o->pts[o->n]=GST_BUFFER_PTS(b);o->duration[o->n]=GST_BUFFER_DURATION(b);
     g_strlcpy(o->digest[o->n],g_checksum_get_string(hash),65);o->n++;
   }else{ok=FALSE;o->bad=TRUE;}

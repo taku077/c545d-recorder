@@ -129,31 +129,53 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault,Inp
   }
   if(held_rows!=275||last_hold-first_hold<4700000||
      g_get_monotonic_time()-first_hold>=6*G_TIME_SPAN_SECOND||total>LIMIT)goto done;
-  /* All three held suffixes must exist before any suffix push. This is
-   * a common barrier, not atomic downstream publication on push failure. */
-  /* Fault mode deliberately never publishes the held suffix. Numeric
-   * qualification is offline and cannot authorize a live repair. */
-  /* A wire SR update can take effect between AUs rather than inside one.
-   * Always withhold fault suffix. Offline evidence gate distinguishes cases. */
+  /* All three held suffixes must exist before any suffix push. Fault
+   * mode uses provisional private header copies in the SAME three decoder
+   * graphs that received the prefix. All sinks are test-only appsinks;
+   * no mux, real output, or publication. Independent evidence is offline.
+   * This is not atomic downstream publication on push failure. */
+  if(fault&&!shadow_plan(x,shadow,&attr[1],&sr[1],raw_right)){
+    g_printerr("SHADOW_PLAN_UNQUALIFIED\n");goto done;
+  }
+  Input *feed=fault?shadow:x;
   guint cursor[TRACKS];for(guint k=0;k<TRACKS;k++)cursor[k]=prefix(k);
   gint64 drain_deadline=g_get_monotonic_time()+5*G_TIME_SPAN_SECOND;
-  for(guint i=0;!fault&&i<held_rows;i++){
+  for(guint i=0;i<held_rows;i++){
     guint k=TRACKS;guint64 earliest=GST_CLOCK_TIME_NONE;
-    for(guint j=0;j<TRACKS;j++)if(cursor[j]<count(j)&&GST_BUFFER_PTS(x[j].b[cursor[j]])<earliest){
-      earliest=GST_BUFFER_PTS(x[j].b[cursor[j]]);k=j;
+    for(guint j=0;j<TRACKS;j++)if(cursor[j]<count(j)&&GST_BUFFER_PTS(feed[j].b[cursor[j]])<earliest){
+      earliest=GST_BUFFER_PTS(feed[j].b[cursor[j]]);k=j;
     }
-    if(k==TRACKS||bounded_feed(GST_APP_SRC(g[k].src),x[k].b[cursor[k]++],MIN(drain_deadline,g_get_monotonic_time()+G_TIME_SPAN_SECOND),NULL)!=FEED_OK)goto done;
+    if(k==TRACKS||bounded_feed(GST_APP_SRC(g[k].src),feed[k].b[cursor[k]++],MIN(drain_deadline,g_get_monotonic_time()+G_TIME_SPAN_SECOND),NULL)!=FEED_OK)goto done;
   }
   for(guint k=0;k<TRACKS;k++)if(gst_app_src_end_of_stream(GST_APP_SRC(g[k].src))!=GST_FLOW_OK)goto done;
   for(guint k=0;k<TRACKS;k++){
     GstMessage *m=gst_bus_timed_pop_filtered(g[k].bus,30*GST_SECOND,GST_MESSAGE_EOS|GST_MESSAGE_ERROR);
     gboolean good=m&&GST_MESSAGE_TYPE(m)==GST_MESSAGE_EOS;if(m)gst_message_unref(m);
-    if(!good||o[k].bad||o[k].n!=(fault?prefix(k):count(k)))goto done;
+    if(!good||o[k].bad||o[k].n!=count(k))goto done;
   }
   g_print("C545D_LIVE_HOLD_CAPTURE,rows=%u,held_rows=%u,total_charge=%" G_GUINT64_FORMAT ",held_charge=%" G_GUINT64_FORMAT ",span_us=%" G_GINT64_FORMAT ",cap=%u\n",rows,held_rows,total,held,last_hold-first_hold,LIMIT);
   g_print("C545D_RTSP_HOLD_DURATIONS,derived_video=%u,derived_audio=%u\n",derived_video,derived_audio);
-  if(fault&&!shadow_plan(x,shadow,&attr[1],&sr[1],raw_right)){g_printerr("SHADOW_PLAN_UNQUALIFIED\n");goto done;}
-  if(fault)g_print("C545D_HOLD_FAULT_WITHHELD,large=%u,held_rows=%u,suffix_pushed=0,eos=1\n",large_held,held_rows);
+  if(fault){
+    for(guint k=0;k<TRACKS;k++){
+      guint present=0,exact=0,missing=0,ambiguous=0,input_missing=0;
+      for(guint i=prefix(k);i<count(k);i++){
+        guint64 lo=0,hi=0;guint n=0;
+        gboolean valid=refs(shadow[k].b[i],&lo,&hi,&n);
+        if(!valid)input_missing++;
+        if(!o[k].ref_count[i])missing++;
+        else if(o[k].ref_count[i]!=1||o[k].ref_lo[i]!=o[k].ref_hi[i]||
+                !o[k].ref_lo[i]||!GST_CLOCK_TIME_IS_VALID(o[k].ref_hi[i]))ambiguous++;
+        else{
+          present++;
+          if(valid&&n==1&&lo==hi&&lo==o[k].ref_lo[i]&&
+             GST_BUFFER_PTS(shadow[k].b[i])==o[k].pts[i])exact++;
+        }
+      }
+      g_print("C545D_PRIVATE_RESUME_META,track=%u,rows=%u,present=%u,exact=%u,missing=%u,ambiguous=%u,input_missing=%u,physical_sync_proof=0\n",
+        k,count(k)-prefix(k),present,exact,missing,ambiguous,input_missing);
+    }
+    g_print("C545D_HOLD_FAULT_PRIVATE_RESUME,large=%u,held_rows=%u,private_suffix_pushed=%u,decoder_restarts=0,eos=1,publication=0\n",large_held,held_rows,held_rows);
+  }
   ok=TRUE;
 done:
   if(!ok)g_printerr("LIVE_CAPTURE_FAIL rows=%u held=%u charge=%" G_GUINT64_FORMAT "\n",rows,held_rows,total);
@@ -185,10 +207,6 @@ int main(int argc,char **argv){
     g_mutex_init(&base[k].lock);g_cond_init(&base[k].cond);
   }
   if(!live_capture(x,live,fault,shadow))goto done;
-  if(fault){
-    for(guint k=0;k<TRACKS;k++){live[k].n=0;live[k].bad=FALSE;}
-    if(!decode_all(shadow,live,FALSE))goto done;
-  }
   if(!decode_all(x,base,FALSE))goto done;
   for(guint k=0;k<TRACKS;k++)for(guint i=0;i<count(k);i++){
     if(live[k].pts[i]!=base[k].pts[i]||live[k].duration[i]!=base[k].duration[i]||
