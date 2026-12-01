@@ -9,9 +9,11 @@
 
 ## CI runs at exactly this HEAD
 
-| Workflow | Outcome | Evidence |
-|---|---|---|
-| C545D active development handoff auto-refresh | success | [#46601074394](https://github.com/taku077/c545d-recorder/actions/runs/46601074394) |
+Handoff refresh success is not recorder-test success. This is a snapshot; verify the live run status and latest attempt. Documentation-only HEADs may have no recorder CI.
+
+| Workflow | Event | Outcome | Evidence |
+|---|---|---|---|
+| C545D active development handoff auto-refresh | pull_request_target | success | [#46601074394](https://github.com/taku077/c545d-recorder/actions/runs/46601074394) (attempt 1) |
 
 ## Current development findings from the active PR
 
@@ -67,6 +69,8 @@ Older UPDATE sections remain at the exact-commit source link above; do not treat
 Protected evidence exists in the exact-commit full handoff but was omitted from this size-limited excerpt: core-only MSVC 64-cycle A/B measured. Read the verified snapshot source above.
 
 ## Resume rules (fail closed)
+
+[Handoff reliability protocol](https://github.com/taku077/c545d-recorder/blob/main/docs/HANDOFF_RELIABILITY.md).
 
 1. Compare the HEAD above against the current live PR HEAD; if different, re-read the live PR before using this snapshot.
 2. Verify both success and **latest failed** CI jobs; do not quietly regress to an earlier successful run.
