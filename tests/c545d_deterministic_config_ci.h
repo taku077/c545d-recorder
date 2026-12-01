@@ -5,6 +5,7 @@ static guint fixture_seconds(void){
   const gchar *v=g_getenv("C545D_CI_MEDIA_SECONDS");
   if(!v||!g_strcmp0(v,"30"))return 30;
   if(!g_strcmp0(v,"120"))return 120;
+  if(!g_strcmp0(v,"300"))return 300;
   return 0;
 }
 #endif
