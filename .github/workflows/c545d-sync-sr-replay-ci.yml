@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/c545d-sync-sr-replay-ci.yml'
       - 'tests/c545d_sync_sr_replay_saved_ci.js'
+      - 'tests/c545d_sync_sr_bridge_saved_ci.js'
       - 'tests/c545d_sync_sr_replay_saved_ci.json'
 permissions:
   contents: read
@@ -20,3 +21,7 @@ jobs:
           $rc=$LASTEXITCODE
           $rows|Write-Output
           if($rc -ne 0 -or @($rows|Where-Object {$_ -ceq 'C545D_SR_SAVED_REPLAY_PASS,actual_ci_numeric=1,packet_replay=0,streaming=0,publication=0'}).Count -ne 1){throw 'SAVED_REPLAY'}
+          $bridge=@(& node tests/c545d_sync_sr_bridge_saved_ci.js)
+          $rc=$LASTEXITCODE
+          $bridge|Write-Output
+          if($rc -ne 0 -or @($bridge|Where-Object {$_ -ceq 'C545D_SR_BRIDGE_SAVED_PASS,bridged=40,rejected_tests=6,arrival_bound_proven=0,packet_replay=0,publication=0'}).Count -ne 1){throw 'SAVED_BRIDGE'}

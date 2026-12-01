@@ -154,6 +154,7 @@ try {
   if($SharedFaultFixture){
     $sourceFile='tests/c545d_native_source_clock_latency_server_ci.c'
     $sourceDefine=@('/DC545D_CI_RTSP_STEADY','/DC545D_CI_RTSP_SYNC','/DC545D_CI_AUDIO_EPOCH_OBSERVE','/DC545D_CI_NATURAL_LATE_CLOCK','/DC545D_CI_NATURAL_LATE_ADMIT')
+    $sourceLibs+='gstrtp-1.0.lib'
     # The same source compilation as the compressed-hold fault workflow.
   }
   $args=@('/nologo','/W4','/MD','/O2','/TC')+@($sourceDefine)+@(
@@ -163,7 +164,10 @@ try {
     $sourceFile,('/Fe:'+$exe),
     '/link',('/LIBPATH:'+$lib))+ $sourceLibs
   $compileOutput=@(& cl.exe @args 2>&1)
-  if($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $exe)){
+  $compileRc=$LASTEXITCODE
+  if($compileRc -ne 0 -or -not (Test-Path -LiteralPath $exe)){
+    $codes=@([regex]::Matches(($compileOutput|Out-String),'(?i)\b(?:LNK|C)[0-9]{4}\b')|ForEach-Object {$_.Value.ToUpperInvariant()}|Sort-Object -Unique)
+    Write-Host "C545D_SHARED_SERVER_BUILD_ERROR,exit=$compileRc,codes=$($codes -join ':')"
     throw 'FINITE_RTSP_COMPILE_FAILED'
   }
   $phase='RTSP_BIND'
