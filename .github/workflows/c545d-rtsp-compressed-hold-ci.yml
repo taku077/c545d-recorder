@@ -5,6 +5,8 @@ on:
     paths:
       - 'tests/c545d_rtsp_compressed_hold_ci.c'
       - 'tests/c545d_rtsp_hold_decode_ci.h'
+      - 'tests/c545d_rtsp_hold_fault_observe_ci.h'
+      - 'tests/c545d_rtsp_hold_fault_verify_ci.py'
       - 'tests/c545d_bounded_appsrc_ci.h'
       - '.github/workflows/c545d-rtsp-compressed-hold-ci.yml'
 permissions:
@@ -88,7 +90,7 @@ jobs:
             if((Get-FileHash -LiteralPath (Join-Path $workerDir $entry.Name)).Hash -cne $entry.Value){throw 'STAGED_DLL_HASH'}
           }
           $exe=Join-Path $workerDir 'rtsp-hold.exe'
-          & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_rtsp_compressed_hold_ci.c "/Fe:$exe" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+          & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_rtsp_compressed_hold_ci.c "/Fe:$exe" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
           if($LASTEXITCODE -ne 0){throw 'HOLD_COMPILE'}
           $serverExe=Join-Path $env:RUNNER_TEMP 'rtsp-hold-server.exe'
           & cl.exe /nologo /W4 /MD /O2 /TC /DC545D_CI_RTSP_STEADY "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_source_clock_latency_server_ci.c "/Fe:$serverExe" /link "/LIBPATH:$sdk/lib" gstrtspserver-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
@@ -111,6 +113,33 @@ jobs:
             Get-Content $err
             if($worker.ExitCode -ne 0){throw 'HOLD_WORKER_FAIL'}
             if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_RTSP_HOLD_PASS,tracks=3,video_frames=240,audio_buffers=200,hash_match=440,pts_match=440,duration_match=440,live_rtsp=1,sr_repair=0'}).Count -ne 1){throw 'HOLD_MARKER'}
+          }finally{
+            foreach($p in @($worker,$server)){if($null -ne $p -and !$p.HasExited){$p.Kill();$p.WaitForExit(5000)|Out-Null}}
+          }
+          # Same SDK/job; separate owned server with controlled SR injection.
+          $faultExe=Join-Path $env:RUNNER_TEMP 'rtsp-hold-fault-server.exe'
+          & cl.exe /nologo /W4 /MD /O2 /TC /DC545D_CI_RTSP_STEADY /DC545D_CI_RTSP_SYNC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_source_clock_latency_server_ci.c "/Fe:$faultExe" /link "/LIBPATH:$sdk/lib" gstrtspserver-1.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+          if($LASTEXITCODE -ne 0){throw 'FAULT_SERVER_COMPILE'}
+          $server=$null;$worker=$null
+          try{
+            $source=Join-Path $root 'fault-source.stdout'
+            $env:C545D_CI_SR_FAULT='right-second-plus-1389890ns'
+            try{$server=Start-Process -FilePath $faultExe -ArgumentList 'server' -PassThru -RedirectStandardOutput $source -RedirectStandardError "$source.err"}finally{Remove-Item Env:C545D_CI_SR_FAULT -ErrorAction SilentlyContinue}
+            $deadline=[DateTime]::UtcNow.AddSeconds(30)
+            while(!(Test-Path $source) -or !(Select-String -Path $source -SimpleMatch 'C545D_FINITE_RTSP_SERVER,ready=1,loopback_only=1,port=554,streams=2' -Quiet)){
+              if($server.HasExited -or [DateTime]::UtcNow -ge $deadline){throw 'FAULT_SERVER_READY'}
+              Start-Sleep -Milliseconds 100
+            }
+            $out=Join-Path $root 'fault-worker.stdout';$err=Join-Path $root 'fault-worker.stderr'
+            $worker=Start-Process -FilePath $exe -ArgumentList 'fault' -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+            if(!$worker.WaitForExit(90000)){throw 'FAULT_WORKER_DEADLINE'}
+            Get-Content $out
+            Get-Content $err
+            if($worker.ExitCode -ne 0){throw 'FAULT_WORKER_FAIL'}
+            if(@(Get-Content $out|Where-Object {$_ -cmatch '^C545D_HOLD_FAULT_WITHHELD,large=[1-9][0-9]*,held_rows=275,suffix_pushed=0,eos=1$'}).Count -ne 1){throw 'FAULT_HOLD_MARKER'}
+            if(!$server.HasExited){$server.Kill();if(!$server.WaitForExit(5000)){throw 'FAULT_SERVER_CLEANUP'}}
+            & python tests/c545d_rtsp_hold_fault_verify_ci.py $source $err $out
+            if($LASTEXITCODE -ne 0){throw 'FAULT_EVIDENCE'}
           }finally{
             foreach($p in @($worker,$server)){if($null -ne $p -and !$p.HasExited){$p.Kill();$p.WaitForExit(5000)|Out-Null}}
           }

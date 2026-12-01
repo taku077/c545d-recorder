@@ -3,6 +3,7 @@
  * under a shared pre-insertion cap. Compare with replay of identical
  * captured AUs. No SR repair or physical clock qualification. */
 #include "c545d_rtsp_hold_decode_ci.h"
+#include "c545d_rtsp_hold_fault_observe_ci.h"
 
 static gboolean charge_buffer(GstBuffer *b,guint64 remaining,guint64 *out){
   guint64 total=0;
@@ -14,13 +15,13 @@ static gboolean charge_buffer(GstBuffer *b,guint64 remaining,guint64 *out){
   if(!total||total<gst_buffer_get_size(b))return FALSE;
   *out=total;return TRUE;
 }
-static gboolean live_capture(Input x[TRACKS],Output o[TRACKS]){
+static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault){
   const gchar *desc=
-    "rtspsrc location=rtsp://127.0.0.1:554/stream1 protocols=tcp latency=200 name=wide "
-    "wide. ! application/x-rtp,media=video,encoding-name=H264 ! rtph264depay ! h264parse ! video/x-h264,stream-format=byte-stream,alignment=au ! appsink name=l sync=false max-buffers=8 max-bytes=2097152 drop=false "
+    "rtspsrc location=rtsp://127.0.0.1:554/stream1 protocols=tcp latency=200 add-reference-timestamp-meta=true name=wide "
+    "wide. ! application/x-rtp,media=video,encoding-name=H264 ! rtph264depay name=vd0 ! h264parse ! video/x-h264,stream-format=byte-stream,alignment=au ! appsink name=l sync=false max-buffers=8 max-bytes=2097152 drop=false "
     "wide. ! application/x-rtp,media=audio,encoding-name=PCMA ! rtppcmadepay ! appsink name=u sync=false max-buffers=8 max-bytes=2097152 drop=false "
-    "rtspsrc location=rtsp://127.0.0.1:554/stream6 protocols=tcp latency=200 name=tele "
-    "tele. ! application/x-rtp,media=video,encoding-name=H264 ! rtph264depay ! h264parse ! video/x-h264,stream-format=byte-stream,alignment=au ! appsink name=r sync=false max-buffers=8 max-bytes=2097152 drop=false "
+    "rtspsrc location=rtsp://127.0.0.1:554/stream6 protocols=tcp latency=200 add-reference-timestamp-meta=true name=tele "
+    "tele. ! application/x-rtp,media=video,encoding-name=H264 ! rtph264depay name=vd1 ! h264parse ! video/x-h264,stream-format=byte-stream,alignment=au ! appsink name=r sync=false max-buffers=8 max-bytes=2097152 drop=false "
     "tele. ! application/x-rtp,media=audio,encoding-name=PCMA ! rtppcmadepay ! fakesink sync=false async=false";
   const gchar *names[]={"l","r","u"};
   GError *err=NULL;GstElement *p=gst_parse_launch(desc,&err),*sink[TRACKS]={0};
@@ -28,9 +29,27 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS]){
   guint64 total=0,held=0;guint rows=0,held_rows=0,derived_audio=0,derived_video=0;
   gint64 first_hold=0,last_hold=0,start=g_get_monotonic_time();
   gboolean ok=FALSE;
+  SrState sr[2]={0};Attr attr[2]={0};HoldTap taps[2][2]={0};
+  GstElement *src[2]={0};GstPad *pads[2][2]={0};gulong tokens[2][2]={0};
+  guint large_held=0;
+  for(guint k=0;k<2;k++){g_mutex_init(&sr[k].lock);g_mutex_init(&attr[k].lock);attr[k].sr=&sr[k];}
   if(err||!p){g_printerr("LIVE_PARSE %s\n",err?err->message:"null");goto done;}
   for(guint k=0;k<TRACKS;k++){
     sink[k]=gst_bin_get_by_name(GST_BIN(p),names[k]);if(!sink[k])goto done;
+  }
+  if(fault)for(guint k=0;k<2;k++){
+    src[k]=gst_bin_get_by_name(GST_BIN(p),k?"tele":"wide");
+    GstElement *depay=gst_bin_get_by_name(GST_BIN(p),k?"vd1":"vd0");
+    if(!src[k]||!depay){if(depay)gst_object_unref(depay);goto done;}
+    sr[k].new_manager=g_signal_connect(src[k],"new-manager",G_CALLBACK(sr_manager),&sr[k]);
+    for(guint t=0;t<2;t++)pads[k][t]=gst_element_get_static_pad(depay,t?"src":"sink");
+    gst_object_unref(depay);
+    for(guint t=0;t<2;t++){
+      if(!pads[k][t])goto done;
+      taps[k][t]=(HoldTap){&attr[k],k,t==0};
+      tokens[k][t]=gst_pad_add_probe(pads[k][t],GST_PAD_PROBE_TYPE_BUFFER|GST_PAD_PROBE_TYPE_BUFFER_LIST,hold_probe,&taps[k][t],NULL);
+      if(!tokens[k][t])goto done;
+    }
   }
   bus=gst_element_get_bus(p);
   if(gst_element_set_state(p,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;
@@ -39,7 +58,8 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS]){
     if(g_get_monotonic_time()-start>30*G_TIME_SPAN_SECOND)goto done;
     if(first_hold&&g_get_monotonic_time()-first_hold>=6*G_TIME_SPAN_SECOND)goto done;
     GstMessage *m=gst_bus_pop_filtered(bus,GST_MESSAGE_ERROR);
-    if(m){gst_message_unref(m);goto done;}
+    if(m){GError *error=NULL;gchar *debug=NULL;gst_message_parse_error(m,&error,&debug);
+      g_printerr("LIVE_BUS_ERROR %s\n",error?error->message:"unknown");if(error)g_error_free(error);g_free(debug);gst_message_unref(m);goto done;}
     for(guint k=0;k<TRACKS;k++){
       if(x[k].n==count(k))continue;
       GstSample *sample=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),0);
@@ -57,7 +77,18 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS]){
          (x[k].caps&&!gst_caps_is_equal(x[k].caps,caps))||
          (x[k].n&&pts<=GST_BUFFER_PTS(x[k].b[x[k].n-1]))||
          !charge_buffer(b,LIMIT-total,&bytes)){
-        gst_sample_unref(sample);g_printerr("LIVE_SAMPLE_REJECT track=%u row=%u\n",k,x[k].n);goto done;
+        g_printerr("LIVE_SAMPLE_REJECT track=%u row=%u size=%" G_GSIZE_FORMAT " pts=%" G_GUINT64_FORMAT " flags=%u\n",k,x[k].n,b?gst_buffer_get_size(b):0,pts,b?(guint)GST_BUFFER_FLAGS(b):0);
+        gst_sample_unref(sample);goto done;
+      }
+      if(fault&&k<2){
+        NtpAudit a;RtResult rc=audit_ntp(b,&a);
+        if(rc!=RT_OK&&a.span>500000u){
+          if(x[k].n<prefix(k)||a.count<2||a.invalid||a.caps_diff||a.duration_diff){
+            gst_sample_unref(sample);goto done;
+          }
+          large_held++;
+          g_print("C545D_HOLD_LARGE,track=%u,row=%u,pts_ns=%" G_GUINT64_FORMAT ",span_ns=%" G_GUINT64_FORMAT "\n",k,x[k].n,GST_BUFFER_PTS(b),a.span);
+        }
       }
       GstBuffer *copy=gst_buffer_copy(b);
       if(!copy){gst_sample_unref(sample);goto done;}
@@ -74,7 +105,9 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS]){
       x[k].b[i]=copy;total+=bytes;rows++;progress=TRUE;
       if(i==0&&!open_graph(&g[k],&x[k],&o[k]))goto done;
       if(i<prefix(k)){
-        if(bounded_feed(GST_APP_SRC(g[k].src),copy,g_get_monotonic_time()+G_TIME_SPAN_SECOND,NULL)!=FEED_OK)goto done;
+        gint64 deadline=MIN(start+30*G_TIME_SPAN_SECOND,g_get_monotonic_time()+G_TIME_SPAN_SECOND);
+        if(first_hold)deadline=MIN(deadline,first_hold+6*G_TIME_SPAN_SECOND);
+        if(bounded_feed(GST_APP_SRC(g[k].src),copy,deadline,NULL)!=FEED_OK)goto done;
       }else{
         if(i==prefix(k)&&k<2&&!GST_BUFFER_FLAG_IS_SET(copy,GST_BUFFER_FLAG_DELTA_UNIT))goto done;
         gint64 now=g_get_monotonic_time();
@@ -88,26 +121,39 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS]){
      g_get_monotonic_time()-first_hold>=6*G_TIME_SPAN_SECOND||total>LIMIT)goto done;
   /* All three held suffixes must exist before any suffix push. This is
    * a common barrier, not atomic downstream publication on push failure. */
+  /* Fault mode deliberately never publishes the held suffix. Numeric
+   * qualification is offline and cannot authorize a live repair. */
+  if(fault&&!large_held)goto done;
   guint cursor[TRACKS];for(guint k=0;k<TRACKS;k++)cursor[k]=prefix(k);
-  for(guint i=0;i<held_rows;i++){
+  gint64 drain_deadline=g_get_monotonic_time()+5*G_TIME_SPAN_SECOND;
+  for(guint i=0;!fault&&i<held_rows;i++){
     guint k=TRACKS;guint64 earliest=GST_CLOCK_TIME_NONE;
     for(guint j=0;j<TRACKS;j++)if(cursor[j]<count(j)&&GST_BUFFER_PTS(x[j].b[cursor[j]])<earliest){
       earliest=GST_BUFFER_PTS(x[j].b[cursor[j]]);k=j;
     }
-    if(k==TRACKS||bounded_feed(GST_APP_SRC(g[k].src),x[k].b[cursor[k]++],g_get_monotonic_time()+G_TIME_SPAN_SECOND,NULL)!=FEED_OK)goto done;
+    if(k==TRACKS||bounded_feed(GST_APP_SRC(g[k].src),x[k].b[cursor[k]++],MIN(drain_deadline,g_get_monotonic_time()+G_TIME_SPAN_SECOND),NULL)!=FEED_OK)goto done;
   }
   for(guint k=0;k<TRACKS;k++)if(gst_app_src_end_of_stream(GST_APP_SRC(g[k].src))!=GST_FLOW_OK)goto done;
   for(guint k=0;k<TRACKS;k++){
     GstMessage *m=gst_bus_timed_pop_filtered(g[k].bus,30*GST_SECOND,GST_MESSAGE_EOS|GST_MESSAGE_ERROR);
     gboolean good=m&&GST_MESSAGE_TYPE(m)==GST_MESSAGE_EOS;if(m)gst_message_unref(m);
-    if(!good||o[k].bad||o[k].n!=count(k))goto done;
+    if(!good||o[k].bad||o[k].n!=(fault?prefix(k):count(k)))goto done;
   }
   g_print("C545D_LIVE_HOLD_CAPTURE,rows=%u,held_rows=%u,total_charge=%" G_GUINT64_FORMAT ",held_charge=%" G_GUINT64_FORMAT ",span_us=%" G_GINT64_FORMAT ",cap=%u\n",rows,held_rows,total,held,last_hold-first_hold,LIMIT);
   g_print("C545D_RTSP_HOLD_DURATIONS,derived_video=%u,derived_audio=%u\n",derived_video,derived_audio);
+  if(fault)g_print("C545D_HOLD_FAULT_WITHHELD,large=%u,held_rows=%u,suffix_pushed=0,eos=1\n",large_held,held_rows);
   ok=TRUE;
 done:
   if(!ok)g_printerr("LIVE_CAPTURE_FAIL rows=%u held=%u charge=%" G_GUINT64_FORMAT "\n",rows,held_rows,total);
   if(p)gst_element_set_state(p,GST_STATE_NULL);
+  for(guint k=0;k<2;k++){
+    for(guint t=0;t<2;t++)if(pads[k][t]){
+      if(tokens[k][t])gst_pad_remove_probe(pads[k][t],tokens[k][t]);gst_object_unref(pads[k][t]);
+    }
+    sr_close(&sr[k],src[k],k);
+    if(src[k])gst_object_unref(src[k]);
+    g_mutex_clear(&attr[k].lock);
+  }
   for(guint k=0;k<TRACKS;k++){close_graph(&g[k]);if(sink[k])gst_object_unref(sink[k]);}
   if(bus)gst_object_unref(bus);
   if(p)gst_object_unref(p);
@@ -116,6 +162,8 @@ done:
 }
 int main(int argc,char **argv){
   if(g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted")||g_strcmp0(g_getenv("RUNNER_OS"),"Windows"))return 3;
+  gboolean fault=argc==2&&!strcmp(argv[1],"fault");
+  if(argc!=1&&!fault)return 3;
   gst_init(&argc,&argv);
   Input x[TRACKS]={0};Output *live=g_new0(Output,TRACKS),*base=g_new0(Output,TRACKS);
   gboolean ok=FALSE;
@@ -124,7 +172,9 @@ int main(int argc,char **argv){
     g_mutex_init(&live[k].lock);g_cond_init(&live[k].cond);
     g_mutex_init(&base[k].lock);g_cond_init(&base[k].cond);
   }
-  if(!live_capture(x,live)||!decode_all(x,base,FALSE))goto done;
+  if(!live_capture(x,live,fault))goto done;
+  if(fault){ok=TRUE;goto done;}
+  if(!decode_all(x,base,FALSE))goto done;
   for(guint k=0;k<TRACKS;k++)for(guint i=0;i<count(k);i++){
     if(live[k].pts[i]!=base[k].pts[i]||live[k].duration[i]!=base[k].duration[i]||
        strcmp(live[k].digest[i],base[k].digest[i])){
