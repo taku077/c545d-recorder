@@ -3,9 +3,9 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `a6d0c6a963537edf3bec1dc8eff15a75152c1786`
-- **PR updated at (UTC):** `2026-12-01T13:05:21Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/a6d0c6a963537edf3bec1dc8eff15a75152c1786/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `014b5dcad37cae5ef5772e0692c7c58289c16e4f`
+- **PR updated at (UTC):** `2026-12-01T13:09:08Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/014b5dcad37cae5ef5772e0692c7c58289c16e4f/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
@@ -13,9 +13,16 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 | Workflow | Event | Outcome | Evidence |
 |---|---|---|---|
-| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46652699975](https://github.com/taku077/c545d-recorder/actions/runs/46652699975) (attempt 1) |
+| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46653347538](https://github.com/taku077/c545d-recorder/actions/runs/46653347538) (attempt 1) |
+| C545D Windows RTSP compressed hold (CI ONLY) | push | in_progress | [#46653340758](https://github.com/taku077/c545d-recorder/actions/runs/46653340758) (attempt 1) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-12-01 JST — third green matrix; native retirement lifetime preflight
+
+- Resumed live PR62 a6d0c6a9, main ACTIVE_HANDOFF exact matched. Exact1191a702 push [run46652605832](https://github.com/taku077/c545d-recorder/actions/runs/46652605832) both jobs completed SUCCESS; retrieved via approved Actions runs REST collection filtered by head_sha (PR-only wrapper returns empty, not evidence of quota). Actual logs read. Both modes CAPTURE_RETIRE_ALL440/194915 bytes/owned_slots0, SHADOW_RETIRE_PREFIX168/90643 bytes, SHADOW_RETIRE_ALL440/194915 bytes/owned_slots0, same decoder continuation440, full epoch440, split4/4 EOS, split vs single audio385024/385024 samples exact PCM. Auto job142660497446 video L120/120 max85849ns R120/120 max113283ns, audio payload200/200 independent199/200 max143067ns, fault19/19 recovery39/39; None142660498254 L120/120 max110190ns R120/120 max110556ns, audio payload200/200 independent199/200 max43967ns, fault23/23 recovery25/25. Both no outside/missing video; audio row0 no_latency_event_yet. Third consecutive green matrix, no physical sync or release authority. Logical bytes counted twice for owning references, not physical freed bytes.
+- This commit adds CI-only input_retire_selftest before normal capture, mandatory exact marker: two successful retirements, four rejected (out-of-range, duplicate, byte overflow, zero size), three GstBuffer weak notifications and one selected GstMemory weak notification; original buffer remains alive with explicit external ref, then is finalized while shared copy keeps payload memory alive, then memory notification on copy unref. Idempotent cleanup checked twice. Unpooled single-thread fixture only, not live appsrc or process memory proof. No thresholds/production changes. Build/runtime pending. Official https://gstreamer.freedesktop.org/documentation/gstreamer/gstminiobject.html and https://gstreamer.freedesktop.org/documentation/gstreamer/gstbuffer.html .
+- Next verify exact new commit push matrix (using Actions runs REST collection and actual job logs). Then add live queue/lifetime census and incremental suffix admission with bounded evidence history and independent baseline. Existing Input.charge is cumulative historical charge, not live retained bytes; don't interpret it as memory freed. Force controlled abort fixture; first audio timing still incomplete. Recorder frozen2dc42121/GIO HOLD; prior65min FAIL57m31s/startup RT_GAP, physical sync and continuous memory unresolved. No user action, no release.
 
 ### UPDATE 2026-12-01 JST — second green two-mode matrix; retire finite capture and shadow references
 
