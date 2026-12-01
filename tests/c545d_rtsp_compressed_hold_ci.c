@@ -110,7 +110,66 @@ static gboolean compressed_start_plan(Input x[TRACKS],Attr attr[2],const guint64
   next.ready=TRUE;*out=next;return TRUE;
 }
 
-static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault,Input shadow[TRACKS],CompressedStart *startup){
+typedef struct {GstElement *p;GstBus *bus;} PrivateMp4;
+static gboolean private_mp4_open(PrivateMp4 *m,PrivateRetime *rt,const gchar *path);
+static gboolean private_mp4_finish(PrivateMp4 *m,PrivateRetime *rt);
+static void private_mp4_close(PrivateMp4 *m,PrivateRetime *rt);
+typedef struct {
+  PrivateRetime *rt;
+  PrivateMp4 mp4;
+  Graph graph[TRACKS];
+  Output *out;
+  guint cursor[TRACKS];
+  gboolean early_decoded;
+} EarlyDrain;
+
+/* Retain the full compressed input only for the independent baseline
+ * in this finite CI trial. The early output graph owns no additional
+ * capture history, and the same decoder survives the later suffix. */
+static gboolean early_feed(EarlyDrain *e,Input x[TRACKS],const guint end[TRACKS],gint64 deadline){
+  for(;;){
+    guint k=TRACKS;guint64 earliest=GST_CLOCK_TIME_NONE;
+    for(guint j=0;j<TRACKS;j++)if(e->cursor[j]<end[j]&&GST_BUFFER_PTS(x[j].b[e->cursor[j]])<earliest){
+      k=j;earliest=GST_BUFFER_PTS(x[j].b[e->cursor[j]]);
+    }
+    if(k==TRACKS)return TRUE;
+    if(bounded_feed(GST_APP_SRC(e->graph[k].src),x[k].b[e->cursor[k]],deadline,NULL)!=FEED_OK)return FALSE;
+    e->cursor[k]++;
+  }
+}
+static gboolean early_open(EarlyDrain *e,Input x[TRACKS],const CompressedStart *startup){
+  e->rt->clock=startup->clock;e->rt->full=TRUE;
+  memcpy(e->rt->ref,startup->ref,sizeof e->rt->ref);
+  memcpy(e->rt->inferred,startup->inferred,sizeof e->rt->inferred);
+  const gchar *path=g_getenv("C545D_CI_PRIVATE_MP4_PATH");
+  if(path&&(!g_path_is_absolute(path)||g_file_test(path,G_FILE_TEST_EXISTS)||!private_mp4_open(&e->mp4,e->rt,path)))return FALSE;
+  for(guint k=0;k<TRACKS;k++){
+    e->out[k].retime=e->rt;
+    if(!open_graph(&e->graph[k],&x[k],&e->out[k]))return FALSE;
+  }
+  return early_feed(e,x,startup->n,g_get_monotonic_time()+G_TIME_SPAN_SECOND);
+}
+static gboolean early_observe(EarlyDrain *e,guint captured){
+  guint n[TRACKS]={0};
+  for(guint k=0;k<TRACKS;k++){
+    g_mutex_lock(&e->out[k].lock);
+    gboolean good=!e->out[k].bad;
+    n[k]=e->out[k].mapped_count;
+    g_mutex_unlock(&e->out[k].lock);
+    if(!good)return FALSE;
+  }
+  if(!e->early_decoded&&captured<440&&n[0]&&n[1]&&n[2]){
+    e->early_decoded=TRUE;
+    g_print("C545D_EARLY_PRIVATE_DRAIN,captured=%u,mapped_left=%u,mapped_right=%u,mapped_audio=%u,publication=0\n",captured,n[0],n[1],n[2]);
+  }
+  return TRUE;
+}
+static void early_close(EarlyDrain *e){
+  for(guint k=0;k<TRACKS;k++){close_graph(&e->graph[k]);e->out[k].retime=NULL;}
+  private_mp4_close(&e->mp4,e->rt);
+}
+
+static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault,Input shadow[TRACKS],CompressedStart *startup,EarlyDrain *early){
   const gchar *desc=
     "rtspsrc location=rtsp://127.0.0.1:554/stream1 protocols=tcp latency=200 add-reference-timestamp-meta=true name=wide "
     "wide. ! application/x-rtp,media=video,encoding-name=H264 ! rtph264depay name=vd0 ! h264parse ! video/x-h264,stream-format=byte-stream,alignment=au ! appsink name=l sync=false max-buffers=8 max-bytes=2097152 drop=false "
@@ -253,10 +312,12 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault,Inp
       }
       g_print("C545D_COMPRESSED_START_READY,rows=%u,planned=168,total_charge=%" G_GUINT64_FORMAT ",elapsed_us=%" G_GINT64_FORMAT ",ref_ns=%" G_GUINT64_FORMAT ",run_ns=%" G_GUINT64_FORMAT ",publication=0\n",
         rows,total,g_get_monotonic_time()-start,startup->clock.ref_anchor,startup->clock.run_anchor);
+      if(!early_open(early,x,startup)){g_printerr("EARLY_OPEN_FAIL\n");goto done;}
     }
+    if(fault&&startup->ready&&!early_observe(early,rows))goto done;
     if(!progress)g_usleep(1000);
   }
-  if(fault&&!startup->ready)goto done;
+  if(fault&&(!startup->ready||!early->early_decoded)){g_printerr("EARLY_DRAIN_NOT_OBSERVED\n");goto done;}
   if(held_rows!=275||last_hold-first_hold<4700000||
      g_get_monotonic_time()-first_hold>=6*G_TIME_SPAN_SECOND||total>LIMIT)goto done;
   /* All three held suffixes must exist before any suffix push. Fault
@@ -477,7 +538,7 @@ static gboolean full_epoch_plan(Output o[TRACKS],PrivateRetime *rt){
 /* Isolated short output experiment. No file is published, installed or
  * used for real recording. Raw appsrc payload caps are separate from
  * compressed capture cap, not a bound on total process memory. */
-typedef struct {GstElement *p;GstBus *bus;} PrivateMp4;
+
 static gboolean private_mp4_open(PrivateMp4 *m,PrivateRetime *rt,const gchar *path){
   GError *err=NULL;
   m->p=gst_parse_launch(
@@ -559,10 +620,10 @@ static void private_mp4_close(PrivateMp4 *m,PrivateRetime *rt){
   if(m->p)gst_object_unref(m->p);
 }
 
-static gboolean full_epoch_replay(Input shadow[TRACKS],Output original[TRACKS],Output replay[TRACKS],const CompressedStart *startup){
-  PrivateRetime *rt=g_new0(PrivateRetime,1);g_mutex_init(&rt->lock);
+static gboolean full_epoch_replay(Input shadow[TRACKS],Output original[TRACKS],EarlyDrain *early,const CompressedStart *startup){
+  PrivateRetime *rt=g_new0(PrivateRetime,1);
+  Output *replay=early->out;
   gboolean ok=FALSE;
-  PrivateMp4 mp4={0};
   const gchar *path=g_getenv("C545D_CI_PRIVATE_MP4_PATH");
   if(!full_epoch_plan(original,rt)){g_printerr("FULL_EPOCH_PLAN_UNQUALIFIED\n");goto done;}
   if(!startup->ready||startup->clock.ref_anchor!=rt->clock.ref_anchor||
@@ -584,15 +645,27 @@ static gboolean full_epoch_replay(Input shadow[TRACKS],Output original[TRACKS],O
   /* Actually use the earlier fixed clock for the output trial. The
    * decoded schedule must agree; inferred rows retain the early plan.
    * No re-anchoring after learning the suffix. */
-  rt->clock=startup->clock;
+  /* The early graph has already mapped actual prefix buffers. Never
+   * reset its per-track last-ref/last-run state; extend only the suffix
+   * schedule under the same mutex used by the decoder callbacks. */
+  g_mutex_lock(&early->rt->lock);
+  for(guint k=0;k<TRACKS;k++)for(guint i=startup->n[k];i<count(k);i++){
+    early->rt->ref[k][i]=rt->ref[k][i];
+    early->rt->inferred[k][i]=rt->inferred[k][i];
+  }
+  g_mutex_unlock(&early->rt->lock);
   for(guint k=0;k<TRACKS;k++)for(guint i=0;i<startup->n[k];i++)
     rt->ref[k][i]=startup->ref[k][i];
   g_print("C545D_COMPRESSED_START_FIXED,rows=168,anchor_unchanged=1,publication=0\n");
-  if(path&&(!g_path_is_absolute(path)||g_file_test(path,G_FILE_TEST_EXISTS)||!private_mp4_open(&mp4,rt,path)))goto done;
+  guint end[TRACKS];for(guint k=0;k<TRACKS;k++)end[k]=count(k);
+  if(!early_feed(early,shadow,end,g_get_monotonic_time()+5*G_TIME_SPAN_SECOND))goto done;
+  for(guint k=0;k<TRACKS;k++)if(gst_app_src_end_of_stream(GST_APP_SRC(early->graph[k].src))!=GST_FLOW_OK)goto done;
   for(guint k=0;k<TRACKS;k++){
-    replay[k].n=0;replay[k].bad=FALSE;replay[k].mapped_count=0;replay[k].retime=rt;
+    GstMessage *m=gst_bus_timed_pop_filtered(early->graph[k].bus,30*GST_SECOND,GST_MESSAGE_EOS|GST_MESSAGE_ERROR);
+    gboolean good=m&&GST_MESSAGE_TYPE(m)==GST_MESSAGE_EOS;if(m)gst_message_unref(m);
+    if(!good||replay[k].bad||replay[k].n!=count(k))goto done;
   }
-  if(!decode_all(shadow,replay,FALSE))goto done;
+  g_print("C545D_EARLY_PRIVATE_DRAIN_CONTINUED,rows=440,decoder_restarts=0,publication=0\n");
   for(guint k=0;k<TRACKS;k++){
     guint64 step=0,splice=0;
     if(replay[k].mapped_count!=count(k))goto done;
@@ -614,14 +687,12 @@ static gboolean full_epoch_replay(Input shadow[TRACKS],Output original[TRACKS],O
   }
   g_print("C545D_FULL_EPOCH_PASS,rows=440,common_anchor=1,gate_ns=500000,physical_sync_proof=0,publication=0\n");
   if(path){
-    if(!private_mp4_finish(&mp4,rt))goto done;
+    if(!private_mp4_finish(&early->mp4,early->rt))goto done;
     g_print("C545D_PRIVATE_MP4_EOS,rows=440,publication=0\n");
   }
   ok=TRUE;
 done:
-  for(guint k=0;k<TRACKS;k++)replay[k].retime=NULL;
-  private_mp4_close(&mp4,rt);
-  g_mutex_clear(&rt->lock);g_free(rt);return ok;
+  g_free(rt);return ok;
 }
 
 int main(int argc,char **argv){
@@ -632,13 +703,17 @@ int main(int argc,char **argv){
   if(!fault&&(!start_edge_selftest()||!shadow_left_selftest()||!recovery_pts_selftest()||!saved_recovery_selftest())){gst_deinit();return 4;}
   Input x[TRACKS]={0},shadow[TRACKS]={0};Output *live=g_new0(Output,TRACKS),*base=g_new0(Output,TRACKS);
   gboolean ok=FALSE;
+  EarlyDrain early={0};
+  early.rt=g_new0(PrivateRetime,1);g_mutex_init(&early.rt->lock);
+  early.out=g_new0(Output,TRACKS);
   for(guint k=0;k<TRACKS;k++){
+    early.out[k].track=k;g_mutex_init(&early.out[k].lock);g_cond_init(&early.out[k].cond);
     live[k].track=base[k].track=k;
     g_mutex_init(&live[k].lock);g_cond_init(&live[k].cond);
     g_mutex_init(&base[k].lock);g_cond_init(&base[k].cond);
   }
   CompressedStart startup={0};
-  if(!live_capture(x,live,fault,shadow,&startup))goto done;
+  if(!live_capture(x,live,fault,shadow,&startup,&early))goto done;
   if(!decode_all(x,base,FALSE))goto done;
   for(guint k=0;k<TRACKS;k++)for(guint i=0;i<count(k);i++){
     if(live[k].pts[i]!=base[k].pts[i]||live[k].duration[i]!=base[k].duration[i]||
@@ -648,14 +723,17 @@ int main(int argc,char **argv){
   }
   if(fault){
     g_print("C545D_SHADOW_DECODE_PASS,hash_match=440,pts_match=440,duration_match=440,publication=0\n");
-    if(!full_epoch_replay(shadow,live,base,&startup))goto done;
+    if(!full_epoch_replay(shadow,live,&early,&startup))goto done;
   }
   else g_print("C545D_RTSP_HOLD_PASS,tracks=3,video_frames=240,audio_buffers=200,hash_match=440,pts_match=440,duration_match=440,live_rtsp=1,sr_repair=0\n");
   ok=TRUE;
 done:
+  early_close(&early);
   for(guint k=0;k<TRACKS;k++){
+    g_cond_clear(&early.out[k].cond);g_mutex_clear(&early.out[k].lock);
     input_clear(&shadow[k]);input_clear(&x[k]);g_cond_clear(&live[k].cond);g_mutex_clear(&live[k].lock);
     g_cond_clear(&base[k].cond);g_mutex_clear(&base[k].lock);
   }
+  g_free(early.out);g_mutex_clear(&early.rt->lock);g_free(early.rt);
   g_free(live);g_free(base);gst_deinit();return ok?0:1;
 }
