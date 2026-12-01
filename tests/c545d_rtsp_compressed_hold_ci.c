@@ -120,6 +120,7 @@ typedef struct {
   Graph graph[TRACKS];
   Output *out;
   guint cursor[TRACKS];
+  FeedCensus queue[TRACKS];
   guint retired_rows;
   guint64 retired_bytes;
   gboolean early_decoded;
@@ -141,7 +142,7 @@ static gboolean early_feed(EarlyDrain *e,Input x[TRACKS],const guint end[TRACKS]
       if(GST_BUFFER_PTS(b)<earliest){k=j;earliest=GST_BUFFER_PTS(b);}
     }
     if(k==TRACKS)return TRUE;
-    if(bounded_feed(GST_APP_SRC(e->graph[k].src),x[k].b[e->cursor[k]],deadline,&e->rt->cancel)!=FEED_OK)return FALSE;
+    if(bounded_feed_census(GST_APP_SRC(e->graph[k].src),x[k].b[e->cursor[k]],deadline,&e->rt->cancel,&e->queue[k])!=FEED_OK)return FALSE;
     /* bounded_feed takes a new reference for appsrc. Retire the owning
      * shadow slot only after acceptance, never on timeout/flow failure. */
     if(retire&&!input_retire(&x[k],e->cursor[k],&e->retired_rows,&e->retired_bytes))return FALSE;
@@ -828,6 +829,7 @@ static gboolean full_epoch_replay(Input shadow[TRACKS],Output original[TRACKS],E
     GstMessage *m=gst_bus_timed_pop_filtered(early->graph[k].bus,30*GST_SECOND,GST_MESSAGE_EOS|GST_MESSAGE_ERROR);
     gboolean good=m&&GST_MESSAGE_TYPE(m)==GST_MESSAGE_EOS;if(m)gst_message_unref(m);
     if(!good||replay[k].bad||replay[k].n!=count(k))goto done;
+    if(!feed_census_done(GST_APP_SRC(early->graph[k].src),&early->queue[k],count(k),0,k))goto done;
   }
   g_print("C545D_EARLY_PRIVATE_DRAIN_CONTINUED,rows=440,decoder_restarts=0,publication=0\n");
   for(guint k=0;k<TRACKS;k++){
@@ -852,6 +854,7 @@ static gboolean full_epoch_replay(Input shadow[TRACKS],Output original[TRACKS],E
   g_print("C545D_FULL_EPOCH_PASS,rows=440,common_anchor=1,gate_ns=500000,physical_sync_proof=0,publication=0\n");
   if(path){
     if(!private_mp4_finish(&early->mp4,early->rt))goto done;
+    for(guint k=0;k<TRACKS;k++)if(!feed_census_done(early->rt->out[k],&early->rt->queue[k],count(k),1,k))goto done;
     g_print("C545D_PRIVATE_MP4_EOS,rows=440,publication=0\n");
   }
   ok=TRUE;

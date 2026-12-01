@@ -15,7 +15,7 @@ static guint count(guint k){return k==2?200u:120u;}
 static guint prefix(guint k){return k==2?75u:45u;}
 #define LIMIT (32u*1024u*1024u)
 typedef struct {GstBuffer *b[N];GstCaps *caps;guint n;guint64 charge;} Input;
-typedef struct {GMutex lock;RtClock clock;gboolean full;guint64 ref[TRACKS][N];gboolean inferred[TRACKS][N];GstAppSrc *out[TRACKS];gint64 out_deadline;gint cancel;} PrivateRetime;
+typedef struct {GMutex lock;RtClock clock;gboolean full;guint64 ref[TRACKS][N];gboolean inferred[TRACKS][N];GstAppSrc *out[TRACKS];FeedCensus queue[TRACKS];gint64 out_deadline;gint cancel;} PrivateRetime;
 typedef struct {PrivateRetime *retime;GMutex lock;GCond cond;guint n,track;gboolean bad,start_edge_verified,input_mark_seen;guint64 pts[N],duration[N],ref_lo[N],ref_hi[N];guint ref_count[N];guint64 mapped[N];guint mapped_count;guint64 last_slot;gchar digest[N][65];} Output;
 /* A NULL slot means its owning reference has already been retired.
  * Keep the original row index for the finite independent comparison. */
@@ -212,8 +212,8 @@ static GstFlowReturn receive(GstAppSink *sink,gpointer data){
         g_print("C545D_PRIVATE_INPUT_AUDIO_MARK,row=%u,sample=%u,pts_ns=%" G_GUINT64_FORMAT "\n",
           o->n,mark_sample,expected+gst_util_uint64_scale(mark_sample,GST_SECOND,8000));
       }
-      FeedResult feed=ok?bounded_feed(rt->out[o->track],copy,
-        MIN(rt->out_deadline,g_get_monotonic_time()+5*G_TIME_SPAN_SECOND),&rt->cancel):FEED_CONFIG;
+      FeedResult feed=ok?bounded_feed_census(rt->out[o->track],copy,
+        MIN(rt->out_deadline,g_get_monotonic_time()+5*G_TIME_SPAN_SECOND),&rt->cancel,&rt->queue[o->track]):FEED_CONFIG;
       if(feed!=FEED_OK){
         g_printerr("PRIVATE_MP4_FEED_FAIL track=%u row=%u reason=%u\n",o->track,o->n,(guint)feed);
         ok=FALSE;
