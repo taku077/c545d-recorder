@@ -2,6 +2,15 @@
 
 <!-- CURRENT_HANDOFF_START: update this block, not only append to the archive -->
 
+### UPDATE 2026-12-01 JST — saved ordinary mixed replay; latest None green, Auto PTS gate still rejects
+
+- Resumed PR62 34cd4d84, main ACTIVE_HANDOFF exact matched, refresh SUCCESS. Exact [run46654903852](https://github.com/taku077/c545d-recorder/actions/runs/46654903852) jobs completed, actual logs read. None142668612960 SUCCESS: capture440, poll gap47131us, capture/shadow retire440/194915B/slots0, prefix168, same decoder continued440, full epoch440, split4/4 EOS, exact split PCM385024, independent L120/120 max87312ns R120/120 max246804ns, audio payload200/200 independent199/200 max136267ns row0 no_latency_event_yet, repair11/11 recovery43/43. No ordinary mixed marker in this run; no proof of the new ordinary mixed path live.
+- Auto142668613584 FAILURE: lifetime selftest and normal440/440 PASS. Early drain172, capture176, poll gap78441us. Right row48 raw3500093300 candidate3336705332 correction163387968ns <=500ms but edge_recheck0, refused. Abort EOS3/3 accepted, bus EOS1, output and all decoder NULL complete; no timeout this run. Not same left row119 failure, no evidence retirement caused it.
+- Rechecked all39 repair rows of saved previous None job142663086095 with exact integer SR projection and precise sender brackets: unique good/bad projection and marker identity, all chosen inside500us and suspect outside; no failures on those checks. This is narrower than full Python oracle.
+- This commit adds CI-only saved numeric JSON replay (right-track only, source job142663086095, identical repeated log dumps collapsed during extraction only), calls actual offline verify for 39 repairs/31 recovery and exact ordinary mixed row50 marker, expected ordinary28/injected11, 8 negative mutations (missing/duplicate packet proof, invalid count, missing boundary, missing/duplicate attribution, missing predecessor, wrong parsed ref count). Mandatory new workflow preflight before SDK staging. No live wire replay, production change, thresholds changed or additional manual measurement. Python replay not yet executed/qualified; if it fails, diagnose actual failing predicate, do not weaken gate.
+- Next check exact new matrix including saved replay. Inspect Auto edge_recheck0 saved row48 evidence and left row119 raw order separately; bounded queue/lifetime and rolling suffix still needed. First audio time evidence incomplete; recorder frozen2dc42121/GIO HOLD, prior65min FAIL57m31s/startup RT_GAP, physical sync and continuous memory unresolved. No host action/release.
+
+
 ### UPDATE 2026-12-01 JST — lifetime selftest PASS both; ordinary mixed suspect evidence and left PTS rejection
 
 - Resumed PR62 014b5dca; connector main ACTIVE_HANDOFF exact matched (public web cache older808a4eb8). Exact [run46653340758](https://github.com/taku077/c545d-recorder/actions/runs/46653340758) both jobs FAILURE; actual logs read. Both native RETIRE_LIFETIME_SELFTEST accepted2/rejected4, buffer_finalized3/memory_finalized1/shared_delay1/cleanup_twice1, all saved selftests and normal440/440 PASS.

@@ -16,6 +16,8 @@ on:
       - 'tests/c545d_rtsp_hold_shadow_ci.h'
       - 'tests/c545d_rtsp_recovery_saved_ci.h'
       - 'tests/c545d_rtsp_hold_fault_verify_ci.py'
+      - 'tests/c545d_rtsp_ordinary_mixed_saved_ci.py'
+      - 'tests/c545d_rtsp_ordinary_mixed_saved_ci.json'
       - 'tests/c545d_bounded_appsrc_ci.h'
       - '.github/workflows/c545d-rtsp-compressed-hold-ci.yml'
 permissions:
@@ -40,6 +42,13 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
+      - name: Replay saved ordinary mixed suspect numeric evidence
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $result=@(& python tests/c545d_rtsp_ordinary_mixed_saved_ci.py)
+          $result|Write-Host
+          if($LASTEXITCODE -ne 0 -or @($result|Where-Object {$_ -ceq 'C545D_ORDINARY_MIXED_SAVED_SELFTEST_PASS,cases=9,accepted=1,rejected=8,repaired=39,recovered=31,wire_live=0,publication=0'}).Count -ne 1){throw 'ORDINARY_MIXED_SAVED_SELFTEST'}
       - name: Verify original run and frozen artifact before extracting
         shell: pwsh
         env:
