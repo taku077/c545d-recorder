@@ -3,9 +3,9 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `6b4c685037330f7431622666efc723dc2e0015e8`
-- **PR updated at (UTC):** `2026-12-01T08:51:29Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/6b4c685037330f7431622666efc723dc2e0015e8/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `5b9cc9a45b11a43baa8a28e5db2f2c086f9f22a0`
+- **PR updated at (UTC):** `2026-12-01T08:52:03Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/5b9cc9a45b11a43baa8a28e5db2f2c086f9f22a0/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
@@ -13,10 +13,15 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 | Workflow | Event | Outcome | Evidence |
 |---|---|---|---|
-| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46610818690](https://github.com/taku077/c545d-recorder/actions/runs/46610818690) (attempt 1) |
-| C545D receiver SR continuity replay (CI ONLY) | push | success | [#46610814888](https://github.com/taku077/c545d-recorder/actions/runs/46610814888) (attempt 1) |
+| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46610905843](https://github.com/taku077/c545d-recorder/actions/runs/46610905843) (attempt 1) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-12-01 JST — bounded SR quarantine model, no live release approval
+
+- Resumed PR62 648945cc; main ACTIVE_HANDOFF exact matched. Previous receiver candidate [#46610359606 job142513715233](https://github.com/taku077/c545d-recorder/actions/runs/46610359606/job/142513715233) SUCCESS (3 tests, selected old, prediction error1ns vs1154003ns, admission0), as verified at previous turn. Existing unintended 65min #46602728000 remained in_progress at lookup; do not duplicate.
+- [6b4c6850](https://github.com/taku077/c545d-recorder/commit/6b4c685037330f7431622666efc723dc2e0015e8) adds isolated Python quarantine numeric model and extends Linux replay workflow. Saved mixed AU triggers holding, subsequent markers must match suspect SR, preserve same SSRC/sequence/6000tick cadence and caller-provided integrity; old projection limited by project_sr 10s RTP distance plus tentative5s/75rows/32MiB caps. No actual buffer allocation or media mutation, no live admission, no real cross-track atomic transaction. Later distinct SR agreeing with old projection produces relative_only, not release; independent per-pending-row interval wholly within500us required for externally_qualified_model (still not deployment approval). Persistent shift, invalid SR/session, missing/overwide independent evidence, cap/time reversal or integrity failure stop and clear numeric queue. 5 new unittest methods with subcases; recovery SR and following frames simulated, initial saved actual wire. Caps are diagnostic model choices, not production defaults. No assumption camera provides independent evidence. Need verify model results, then decide whether a viable receiver-only repair can be qualified with independently decoded common-clock content; real physical clock transition is intrinsically ambiguous without additional evidence. Preserve strict production safety. Sources RFC3550 https://www.rfc-editor.org/rfc/rfc3550 and GStreamer https://gstreamer.freedesktop.org/documentation/rtpmanager/rtpjitterbuffer.html .
+- Exact HEAD runs at lookup: 46610818690 C545D active development handoff auto-refresh completed success; 46610814888 C545D receiver SR continuity replay (CI ONLY) completed success. No new Windows/hour run. Next verify Linux CI and existing hour result once; plan actual controlled short live test of bounded repair with independent content oracle and cross-track buffering; if no credible common-clock evidence for real device, do not label continuity heuristic as proven sync repair. Earlier startup RT_GAP unresolved; joint fault analyzer counter still needs tightening for multiple rows. Recorder frozen2dc42121/GIO HOLD; user action none.
 
 ### UPDATE 2026-12-01 JST — controlled large mixed-AU fault PASS; receiver continuity candidate replay
 
