@@ -3,16 +3,15 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `6acef6e53b0357d2613e1105b2d00c1225d17ad1`
-- **PR updated at (UTC):** `2026-12-01T05:48:54Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/6acef6e53b0357d2613e1105b2d00c1225d17ad1/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `02acf3212a98c2ed7ea3c48842fe1efa078d48d9`
+- **PR updated at (UTC):** `2026-12-01T05:49:57Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/02acf3212a98c2ed7ea3c48842fe1efa078d48d9/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D active development handoff auto-refresh | in_progress | [#46585716535](https://github.com/taku077/c545d-recorder/actions/runs/46585716535) |
-| C545D AU mapping latch transaction (CI ONLY) | success | [#46585713224](https://github.com/taku077/c545d-recorder/actions/runs/46585713224) |
+| C545D active development handoff auto-refresh | in_progress | [#46585844515](https://github.com/taku077/c545d-recorder/actions/runs/46585844515) |
 
 ## Current development findings from the active PR
 
