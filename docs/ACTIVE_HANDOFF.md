@@ -3,9 +3,9 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `cd488f286dbf2bf32df57e26736f3ede047f4be0`
-- **PR updated at (UTC):** `2026-12-01T10:48:08Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/cd488f286dbf2bf32df57e26736f3ede047f4be0/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `05c7364a1dbaa46ff5e9213fec94df9d4b8cf5b4`
+- **PR updated at (UTC):** `2026-12-01T10:48:34Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/05c7364a1dbaa46ff5e9213fec94df9d4b8cf5b4/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
@@ -13,10 +13,15 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 | Workflow | Event | Outcome | Evidence |
 |---|---|---|---|
-| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46630203951](https://github.com/taku077/c545d-recorder/actions/runs/46630203951) (attempt 1) |
-| C545D Windows RTSP compressed hold (CI ONLY) | push | in_progress | [#46630199934](https://github.com/taku077/c545d-recorder/actions/runs/46630199934) (attempt 1) |
+| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46630274571](https://github.com/taku077/c545d-recorder/actions/runs/46630274571) (attempt 1) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-12-01 JST — full epoch startup PTS discontinuity identified; bounded RTP evidence gate
+
+- Resumed PR62 8684d2ec, main ACTIVE_HANDOFF exact matched. Exact d44f4483 [#46629590244 job142580286384](https://github.com/taku077/c545d-recorder/actions/runs/46629590244/job/142580286384) FAILURE overall. Left native regression7/7 PASS, normal440/440 PASS, one right SR only again, zero repaired rows, private suffix mapping275/275 PASS. Full epoch captured all440 timing rows; first observed refs L40/R33/A50. Rejected FULL_EPOCH_BACKFILL track0 row0: PTS62218500 ->204519655ns, duration66666666ns, excess75634489ns. Right row0 PTS60899500 ->196813744ns excess69247578ns. Audio first edge exact40ms; subsequent video PTS cadence errors <=1ns in this log. Missing early RTP evidence means no claim whether first edge is timestamp correction or missing frame. Suffix max step L50111/R1/A88000ns, splice L0/R9778089/A165556ns. Fault oracle correctly rejected missing injection. No full epoch PASS.
+- [cd488f28](https://github.com/taku077/c545d-recorder/commit/cd488f286dbf2bf32df57e26736f3ede047f4be0) adds bounded first-two-marker RTP packet evidence even without NTP meta, tracks same SSRC, contiguous 16-bit sequence (wrap supported), one timestamp/PTS per group, 6000 tick transition, flags, exact original parser PTS and decoded PTS joins, first input keyframe check. For PRIVATE full-epoch diagnostic only, permit first video edge to bypass original 5ms PTS cadence guard if this evidence passes; remaining guards unchanged including strict500us reconstructed cadence and 2s map bounds. This is a narrow alternative evidence path, NOT proof of first AU completeness or common-clock truth; no source join yet, no publication. Adds 10-case native gate selftest using saved PTS pairs and synthetic RTP IDs (2 accept/8 reject expected), executed by normal worker. Does not change original recorder or sender. Two consecutive coverage misses now observed; explicit isolated sender scheduling/coverage trial remains necessary rather than relying indefinitely on chance. Prior fault qualification still mandatory. Sources https://gstreamer.freedesktop.org/documentation/rtpmanager/rtpjitterbuffer.html and https://www.rfc-editor.org/rfc/rfc3550.html .
+- Exact HEAD runs: 46630203951 C545D active development handoff auto-refresh completed success; 46630199934 C545D Windows RTSP compressed hold (CI ONLY) in_progress . New compile/runtime PASS not established. Next check first-edge selftest and actual two-marker logs, correlate with sender marker/content identity before any activation; analyze remaining full epoch predicate from retained rows. Design deterministic second-SR coverage in isolated sender, keeping prior strict oracle and no production timing changes. Full LR/AV independent sync, MP4 output, subsequent recovery SR, earlier65min FAIL57m31s and startup RT_GAP unresolved. Recorder frozen2dc42121/GIO HOLD. No new hour run or host/user action.
 
 ### UPDATE 2026-12-01 JST — saved left regression 7/7 PASS; second-SR coverage miss isolated
 
