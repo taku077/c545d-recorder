@@ -91,7 +91,7 @@ jobs:
             $decode=Join-Path $root 'decode.exe'
             & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_packet_decode_ci.c "/Fe:$decode" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
             if($LASTEXITCODE -ne 0){throw 'NATIVE_DECODE_COMPILE'}
-            python tests/c545d_native_packet_compare_ci.py $packet $decode $root retain
+            python tests/c545d_native_packet_compare_ci.py $packet $decode $root retain $log
             if($LASTEXITCODE -ne 0){throw 'NATIVE_PACKET_COMPARE'}
             $mux=Join-Path $root 'mux.exe'
             $reader=Join-Path $root 'reader.exe'

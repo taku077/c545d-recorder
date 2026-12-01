@@ -8,10 +8,14 @@ import re
 import struct
 import subprocess
 import sys
-from c545d_timed_packet_replay_ci import events, NS, MOD
+from c545d_timed_packet_replay_ci import events, NS, MOD, Score
+from collections import Counter
 from c545d_timed_packet_atomic_ci import run
 
-def main(capture,exe,root,retain=None):
+def main(capture,exe,root,retain=None,source=None):
+    score=None
+    if source is not None:
+        with open(source,encoding='utf-8-sig') as f:score=Score(f.readlines())
     raw,selected,timeline,end=events(capture)
     decisions={}
     def unit(k,tick,choice):
@@ -30,18 +34,38 @@ def main(capture,exe,root,retain=None):
         anchor=qualified[0][1];anchor_ns=decisions[k,anchor][0]
         first_ns=anchor_ns+( (first-anchor+MOD//2)%MOD-MOD//2)*NS//rate
         schedule={}
+        evidence=Counter()
         for p in units:
             tick=p[1];choice=decisions[k,tick]
             value=choice[0] if choice else anchor_ns+((tick-anchor+MOD//2)%MOD-MOD//2)*NS//rate
             schedule[tick]=value
+            if score is not None:
+                interval=score.interval(t,k[2],p[0],tick,p[4])
+                nominal=anchor_ns+((tick-anchor+MOD//2)%MOD-MOD//2)*NS//rate
+                group='qualified' if choice is not None else 'fallback'
+                evidence[group+'_units']+=1
+                if interval is None:evidence[group+'_missing']+=1
+                else:
+                    lo,hi=interval
+                    for name,v in (('candidate',value),('aligned',nominal)):
+                        err=max(abs(v-lo),abs(v-hi))
+                        label=group+'_'+name
+                        evidence[label+'_joined']+=1
+                        evidence[label+'_outside']+=int(err>500000)
+                        evidence[label+'_max_ns']=max(evidence[label+'_max_ns'],err)
+        if score is not None:
+            print(f'C545D_PACKET_SCHEDULE_SCORE,track={t},'+','.join(f'{k}={v}' for k,v in sorted(evidence.items()))+',offline=1,publication=0')
         if any(b<=a for a,b in zip(schedule.values(),list(schedule.values())[1:])):raise ValueError("diagnostic fallback nonmonotonic")
         tracks[t]=(packets,units,rate,first,schedule,len(qualified),first_ns)
-    origin=min(min(x[4].values()) for x in tracks.values())
-    for t,(packets,units,rate,first,schedule,qualified,_) in sorted(tracks.items()):
+    origin=min(min(min(x[4].values()),x[6]) for x in tracks.values())
+    for t,(packets,units,rate,first,schedule,qualified,first_ns) in sorted(tracks.items()):
         results=[]
-        for arm in ("nominal","candidate_diagnostic"):
+        for arm in ("nominal","candidate_diagnostic","aligned_nominal"):
             def stamp(p):
-                return ((p[1]-first)%MOD)*NS//rate if arm=="nominal" else schedule[p[1]]-origin
+                relative=((p[1]-first)%MOD)*NS//rate
+                if arm=="nominal":return relative
+                if arm=="aligned_nominal":return first_ns+relative-origin
+                return schedule[p[1]]-origin
             path=pathlib.Path(root)/f"decode-{t}-{arm}.bin"
             digest=hashlib.sha256()
             with path.open("wb") as f:
@@ -66,7 +90,7 @@ def main(capture,exe,root,retain=None):
             if maxerr>1000:raise ValueError("native timestamp propagation")
             results.append(values)
             if retain is None:path.unlink()
-        if results[0]["content_sha256"]!=results[1]["content_sha256"]:raise ValueError("decoded content changed")
+        if len({x["content_sha256"] for x in results})!=1:raise ValueError("decoded content changed")
         print(f"C545D_NATIVE_PACKET_COMPARE,track={t},units={len(units)},qualified={qualified},offline_fallback={len(units)-qualified},same_decoded_content=1,eos=1,publication=0")
     print(f"C545D_NATIVE_PACKET_COMPARE_PASS,sha256={hashlib.sha256(raw).hexdigest()},tracks=3,decoder=1,offline_fallback=1,live_policy=0,mp4=0,publication=0")
 
