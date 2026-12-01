@@ -387,10 +387,68 @@ static gboolean full_epoch_plan(Output o[TRACKS],PrivateRetime *rt){
   g_print("C545D_FULL_EPOCH_ANCHOR,ref_ns=%" G_GUINT64_FORMAT ",run_ns=%" G_GUINT64_FORMAT ",shared_shift_ns=%" G_GUINT64_FORMAT ",trusted_real_domain=0\n",anchors[0],runs[0],shift);
   return TRUE;
 }
+/* Isolated short output experiment. No file is published, installed or
+ * used for real recording. Raw appsrc payload caps are separate from
+ * compressed capture cap, not a bound on total process memory. */
+typedef struct {GstElement *p;GstBus *bus;} PrivateMp4;
+static gboolean private_mp4_open(PrivateMp4 *m,PrivateRetime *rt,const gchar *path){
+  GError *err=NULL;
+  m->p=gst_parse_launch(
+    "compositor name=m background=black sink_0::xpos=0 sink_1::xpos=1280 ! "
+    "video/x-raw,format=I420,width=2560,height=720,framerate=15/1 ! "
+    "queue max-size-buffers=12 max-size-bytes=0 max-size-time=0 ! "
+    "x264enc pass=qual quantizer=24 bitrate=15000 speed-preset=medium key-int-max=30 bframes=3 rc-lookahead=10 ! "
+    "video/x-h264,profile=high ! h264parse ! mux.video_0 "
+    "mp4mux name=mux ! filesink name=dest sync=false "
+    "appsrc name=o0 format=time is-live=false block=false max-bytes=33554432 leaky-type=none caps=\"video/x-raw,format=I420,width=1280,height=720,framerate=15/1\" ! "
+    "videorate max-duplication-time=300000000 skip-to-first=true ! m.sink_0 "
+    "appsrc name=o1 format=time is-live=false block=false max-bytes=33554432 leaky-type=none caps=\"video/x-raw,format=I420,width=1280,height=720,framerate=15/1\" ! "
+    "videorate max-duplication-time=300000000 skip-to-first=true ! m.sink_1 "
+    "appsrc name=o2 format=time is-live=false block=false max-bytes=1048576 leaky-type=none caps=\"audio/x-raw,format=S16LE,layout=interleaved,rate=8000,channels=1\" ! "
+    "audioresample ! audio/x-raw,format=S16LE,layout=interleaved,rate=48000,channels=1 ! audioconvert ! avenc_aac bitrate=192000 aac-coder=twoloop ! aacparse ! "
+    "queue max-size-buffers=0 max-size-bytes=4194304 max-size-time=0 ! mux.audio_0",&err);
+  if(err){g_printerr("PRIVATE_MP4_PARSE %s\n",err->message);g_error_free(err);return FALSE;}
+  if(!m->p)return FALSE;
+  GstElement *dest=gst_bin_get_by_name(GST_BIN(m->p),"dest");
+  if(!dest)return FALSE;
+  g_object_set(dest,"location",path,NULL);gst_object_unref(dest);
+  for(guint k=0;k<TRACKS;k++){
+    gchar name[8];g_snprintf(name,sizeof name,"o%u",k);
+    GstElement *e=gst_bin_get_by_name(GST_BIN(m->p),name);
+    if(!e)return FALSE;
+    rt->out[k]=GST_APP_SRC(e);
+  }
+  m->bus=gst_element_get_bus(m->p);
+  rt->out_deadline=g_get_monotonic_time()+60*G_TIME_SPAN_SECOND;
+  return gst_element_set_state(m->p,GST_STATE_PLAYING)!=GST_STATE_CHANGE_FAILURE;
+}
+static gboolean private_mp4_finish(PrivateMp4 *m,PrivateRetime *rt){
+  for(guint k=0;k<TRACKS;k++)
+    if(gst_app_src_end_of_stream(rt->out[k])!=GST_FLOW_OK)return FALSE;
+  GstMessage *msg=gst_bus_timed_pop_filtered(m->bus,45*GST_SECOND,GST_MESSAGE_EOS|GST_MESSAGE_ERROR);
+  gboolean ok=msg&&GST_MESSAGE_TYPE(msg)==GST_MESSAGE_EOS;
+  if(msg&&GST_MESSAGE_TYPE(msg)==GST_MESSAGE_ERROR){
+    GError *err=NULL;gchar *debug=NULL;gst_message_parse_error(msg,&err,&debug);
+    g_printerr("PRIVATE_MP4_ERROR %s\n",err?err->message:"unknown");
+    if(err)g_error_free(err);g_free(debug);
+  }
+  if(msg)gst_message_unref(msg);
+  return ok;
+}
+static void private_mp4_close(PrivateMp4 *m,PrivateRetime *rt){
+  if(m->p)gst_element_set_state(m->p,GST_STATE_NULL);
+  for(guint k=0;k<TRACKS;k++)if(rt->out[k])gst_object_unref(rt->out[k]);
+  if(m->bus)gst_object_unref(m->bus);
+  if(m->p)gst_object_unref(m->p);
+}
+
 static gboolean full_epoch_replay(Input shadow[TRACKS],Output original[TRACKS],Output replay[TRACKS]){
   PrivateRetime *rt=g_new0(PrivateRetime,1);g_mutex_init(&rt->lock);
   gboolean ok=FALSE;
+  PrivateMp4 mp4={0};
+  const gchar *path=g_getenv("C545D_CI_PRIVATE_MP4_PATH");
   if(!full_epoch_plan(original,rt)){g_printerr("FULL_EPOCH_PLAN_UNQUALIFIED\n");goto done;}
+  if(path&&(!g_path_is_absolute(path)||g_file_test(path,G_FILE_TEST_EXISTS)||!private_mp4_open(&mp4,rt,path)))goto done;
   for(guint k=0;k<TRACKS;k++){
     replay[k].n=0;replay[k].bad=FALSE;replay[k].mapped_count=0;replay[k].retime=rt;
   }
@@ -415,9 +473,14 @@ static gboolean full_epoch_replay(Input shadow[TRACKS],Output original[TRACKS],O
     g_print("C545D_FULL_EPOCH_TRACK,track=%u,rows=%u,max_step_ns=%" G_GUINT64_FORMAT ",splice_ns=%" G_GUINT64_FORMAT ",publication=0\n",k,count(k),step,splice);
   }
   g_print("C545D_FULL_EPOCH_PASS,rows=440,common_anchor=1,gate_ns=500000,physical_sync_proof=0,publication=0\n");
+  if(path){
+    if(!private_mp4_finish(&mp4,rt))goto done;
+    g_print("C545D_PRIVATE_MP4_EOS,rows=440,publication=0\n");
+  }
   ok=TRUE;
 done:
   for(guint k=0;k<TRACKS;k++)replay[k].retime=NULL;
+  private_mp4_close(&mp4,rt);
   g_mutex_clear(&rt->lock);g_free(rt);return ok;
 }
 
