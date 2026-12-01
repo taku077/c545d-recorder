@@ -118,12 +118,21 @@ static GstBuffer *packet(GstCaps *domain,GstCaps *other,guint16 seq,guint32 tick
 static gboolean preserved(GstBuffer *a,GstBuffer *b,GstCaps *other,guint64 source,guint64 chosen){
   guint8 x[28],y[28];GstReferenceTimestampMeta *ra=one_ntp(a),*rb=one_ntp(b);
   GstReferenceTimestampMeta *oa=gst_buffer_get_reference_timestamp_meta(a,other),*ob=gst_buffer_get_reference_timestamp_meta(b,other);
-  return a!=b&&gst_buffer_get_size(a)==sizeof x&&gst_buffer_get_size(b)==sizeof y&&
-    gst_buffer_extract(a,0,x,sizeof x)==sizeof x&&gst_buffer_extract(b,0,y,sizeof y)==sizeof y&&!memcmp(x,y,sizeof x)&&
-    ra&&rb&&ra->timestamp==source&&rb->timestamp==chosen&&ra->duration==rb->duration&&gst_caps_is_equal(ra->reference,rb->reference)&&
-    oa&&ob&&oa->timestamp==ob->timestamp&&oa->duration==ob->duration&&
-    GST_BUFFER_PTS(a)==GST_BUFFER_PTS(b)&&GST_BUFFER_DTS(a)==GST_BUFFER_DTS(b)&&
-    GST_BUFFER_DURATION(a)==GST_BUFFER_DURATION(b)&&GST_BUFFER_OFFSET(a)==GST_BUFFER_OFFSET(b)&&GST_BUFFER_FLAGS(a)==GST_BUFFER_FLAGS(b);
+  guint af=GST_BUFFER_FLAGS(a),bf=GST_BUFFER_FLAGS(b),diff=af^bf;
+  guint bad=0;
+  if(a==b)bad|=1u;
+  if(gst_buffer_get_size(a)!=sizeof x||gst_buffer_get_size(b)!=sizeof y||
+     gst_buffer_extract(a,0,x,sizeof x)!=sizeof x||gst_buffer_extract(b,0,y,sizeof y)!=sizeof y||memcmp(x,y,sizeof x))bad|=2u;
+  if(!ra||!rb||ra->timestamp!=source||rb->timestamp!=chosen||ra->duration!=rb->duration||!gst_caps_is_equal(ra->reference,rb->reference))bad|=4u;
+  if(!oa||!ob||oa->timestamp!=ob->timestamp||oa->duration!=ob->duration||!gst_caps_is_equal(oa->reference,ob->reference))bad|=8u;
+  if(GST_BUFFER_PTS(a)!=GST_BUFFER_PTS(b)||GST_BUFFER_DTS(a)!=GST_BUFFER_DTS(b)||
+     GST_BUFFER_DURATION(a)!=GST_BUFFER_DURATION(b)||GST_BUFFER_OFFSET(a)!=GST_BUFFER_OFFSET(b)||
+     GST_BUFFER_OFFSET_END(a)!=GST_BUFFER_OFFSET_END(b))bad|=16u;
+  /* GstBuffer memory bookkeeping is not a media flag: copy may clear TAG_MEMORY.
+   * Preserve all other flag bits, and report the exact difference even on pass. */
+  if(diff&~(guint)GST_BUFFER_FLAG_TAG_MEMORY)bad|=32u;
+  printf("C545D_AU_PRESERVE_DETAIL,bad=%u,flags_before=%u,flags_after=%u,flags_xor=%u\n",bad,af,bf,diff);
+  return bad==0;
 }
 #define CHECK(expr) do{if(!(expr)){fprintf(stderr,"C545D_AU_NATIVE_FAIL,line=%d\n",__LINE__);goto done;}}while(0)
 int main(void){
