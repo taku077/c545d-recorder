@@ -108,8 +108,12 @@ done:
  * This fixture does not infer that budget from competing references. */
 #define FIXTURE_ERROR_NS G_GUINT64_CONSTANT(1400000)
 #define INJECTED_DELTA_NS G_GUINT64_CONSTANT(1389890)
+/* One 90kHz tick rounded upward, plus one ns for integer conversions.
+ * This is separate from the injected sender mapping error budget. */
+#define RTP_QUANT_NS G_GUINT64_CONSTANT(11113)
+#define FIXTURE_ORACLE_NS (FIXTURE_ERROR_NS+RTP_QUANT_NS)
 static gboolean truth_ok(guint64 reference,guint64 truth,gboolean qualified){
-  return qualified&&GST_CLOCK_TIME_IS_VALID(reference)&&GST_CLOCK_TIME_IS_VALID(truth)&&dist(reference,truth)<=FIXTURE_ERROR_NS;
+  return qualified&&GST_CLOCK_TIME_IS_VALID(reference)&&GST_CLOCK_TIME_IS_VALID(truth)&&dist(reference,truth)<=FIXTURE_ORACLE_NS;
 }
 static gboolean trial(gint direction){
   guint major,minor,micro,nano;gst_version(&major,&minor,&micro,&nano);
@@ -117,13 +121,13 @@ static gboolean trial(gint direction){
   GstCaps *domain=gst_caps_from_string("timestamp/x-ntp,host=(string)fixture");
   Mapping old={1,7,10,0,10000000000ULL},newer=old;
   newer.version=11;newer.ref=direction>0?old.ref+INJECTED_DELTA_NS:old.ref-INJECTED_DELTA_NS;
-  Tail tail={0};guint created=0,freed=0,changed=0,groups=0,group_max=0,old_rejected=0;gboolean ok=FALSE;guint64 max_error=0;
+  Tail tail={0};guint created=0,freed=0,changed=0,groups=0,group_max=0,old_rejected=0;gboolean ok=FALSE;guint64 max_error=0,max_quant=0;
   CHECK(major==1&&minor==28&&micro==8&&domain);
   CHECK(capture(&raw)&&raw.n>FRAMES&&raw.caps);
   base.caps=gst_caps_ref(raw.caps);fixed.caps=gst_caps_ref(raw.caps);
   Id initial;CHECK(id_read(raw.p[0],&initial));old.tick=initial.tick;newer.tick=initial.tick;
   guint64 origin=GST_BUFFER_PTS(raw.p[0]);CHECK(GST_CLOCK_TIME_IS_VALID(origin));
-  CHECK(!truth_ok(old.ref,old.ref,FALSE)&&!truth_ok(old.ref+FIXTURE_ERROR_NS+1,old.ref,TRUE));
+  CHECK(!truth_ok(old.ref,old.ref,FALSE)&&!truth_ok(old.ref+FIXTURE_ORACLE_NS+1,old.ref,TRUE));
   for(guint pos=0;pos<raw.n;){
     guint start=pos;Id id,first;CHECK(id_read(raw.p[pos],&first));guint64 pts=GST_BUFFER_PTS(raw.p[pos]);
     do{CHECK(id_read(raw.p[pos],&id)&&id.tick==first.tick&&id.ssrc==first.ssrc&&GST_BUFFER_PTS(raw.p[pos])==pts);
@@ -133,11 +137,20 @@ static gboolean trial(gint direction){
     guint count=pos-start;group_max=MAX(group_max,count);
     if(groups==1)CHECK(count>=2);
     CHECK(GST_CLOCK_TIME_IS_VALID(pts)&&pts>=origin&&pts-origin<10*GST_SECOND);
-    guint64 truth=old.ref+(pts-origin);
+    guint64 truth=old.ref+(pts-origin),unshifted;
+    CHECK(project(&old,first.tick,&unshifted));
+    guint64 quant=dist(unshifted,truth);max_quant=MAX(max_quant,quant);
+    fprintf(stderr,"C545D_AU_LARGE_QUANT,direction=%d,au=%u,pts_delta_ns=%llu,rtp_delta=%u,quant_ns=%llu\n",direction,groups,(unsigned long long)(pts-origin),(guint32)(first.tick-initial.tick),(unsigned long long)quant);
+    CHECK(quant<=RTP_QUANT_NS);
     Mapping maps[CAP];guint64 refs[CAP];
     for(guint i=0;i<count;i++){
       maps[i]=(groups>1||(groups==1&&i>=count/2))?newer:old;
-      CHECK(project(&maps[i],first.tick,&refs[i])&&truth_ok(refs[i],truth,TRUE));
+      CHECK(project(&maps[i],first.tick,&refs[i]));
+      guint64 expected=maps[i].version==old.version?unshifted:(direction>0?unshifted+INJECTED_DELTA_NS:unshifted-INJECTED_DELTA_NS);
+      if(!truth_ok(refs[i],truth,TRUE)||refs[i]!=expected){
+        fprintf(stderr,"C545D_AU_LARGE_ORACLE_FAIL,direction=%d,au=%u,packet=%u,raw_error_ns=%llu,quant_ns=%llu,projection_exact=%u\n",direction,groups,i,(unsigned long long)dist(refs[i],truth),(unsigned long long)quant,refs[i]==expected?1u:0u);
+        goto done;
+      }
       GstBuffer *b=gst_buffer_copy(raw.p[start+i]);CHECK(b);
       base.p[base.n++]=b;
       CHECK(!one_ntp(b)&&gst_buffer_add_reference_timestamp_meta(b,domain,refs[i],GST_CLOCK_TIME_NONE));
@@ -172,7 +185,7 @@ static gboolean trial(gint direction){
     if(i)CHECK(x.pts[i]>x.pts[i-1]&&dist(x.pts[i]-x.pts[i-1],66666667)<=1000);
   }
   stream_clear(&fixed);CHECK(created==freed);
-  printf("C545D_AU_LARGE_SPAN_PASS,direction=%d,span_ns=1389890,old_rejected=%u,frames=%u,packets=%u,changed=%u,base_conflicts=%u,fixed_conflicts=%u,copies=%u,freed=%u,max_truth_error_ns=%llu,pixels_equal=1,pts_equal=1,fixture_only=1\n",direction,old_rejected,x.n,base.n,changed,x.conflicts,y.conflicts,created,freed,(unsigned long long)max_error);
+  printf("C545D_AU_LARGE_SPAN_PASS,direction=%d,span_ns=1389890,old_rejected=%u,frames=%u,packets=%u,changed=%u,base_conflicts=%u,fixed_conflicts=%u,copies=%u,freed=%u,max_truth_error_ns=%llu,max_quant_ns=%llu,pixels_equal=1,pts_equal=1,fixture_only=1\n",direction,old_rejected,x.n,base.n,changed,x.conflicts,y.conflicts,created,freed,(unsigned long long)max_error,(unsigned long long)max_quant);
   ok=TRUE;
 done:
   clear(&batch);stream_clear(&fixed);stream_clear(&base);stream_clear(&raw);
