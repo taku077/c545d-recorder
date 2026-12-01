@@ -7,12 +7,43 @@
 #define ATTR_CAP 128u
 typedef struct {guint64 pts,ref,dur;guint32 ssrc,tick;guint16 seq;gboolean marker,valid;} AttrRow;
 typedef struct {guint64 pts,lo,hi;guint32 ssrc,tick;guint16 seq;} MixedProof;
-typedef struct {MixedProof proof[128];guint proof_count;gboolean proof_overflow;AttrRow rows[ATTR_CAP];guint64 total;GMutex lock;SrState *sr;guint clock_rows;AttrRow markers[256];guint marker_count;gboolean marker_overflow;} Attr;
+/* First two RTP marker groups even before an SR arrives. We can prove
+ * continuity BETWEEN observed markers, not completeness before first
+ * observed packet. This never certifies physical clock or first AU. */
+typedef struct {guint64 pts;guint32 ssrc,tick;guint16 seq;} StartMarker;
+typedef struct {StartMarker marker[2];guint n;gboolean bad,seen,in_group;guint32 ssrc,tick;guint16 seq;guint64 pts;} StartEdge;
+static void start_edge_packet(StartEdge *e,gboolean valid,guint32 ssrc,guint32 tick,guint16 seq,guint64 pts,gboolean marker){
+  if(e->n==2||e->bad)return;
+  if(!valid||!GST_CLOCK_TIME_IS_VALID(pts)||(e->seen&&(ssrc!=e->ssrc||(guint16)(seq-e->seq)!=1))||
+     (e->in_group&&(tick!=e->tick||pts!=e->pts))){e->bad=TRUE;return;}
+  if(e->seen&&!e->in_group&&((guint32)(tick-e->tick)!=6000u||pts<=e->pts)){e->bad=TRUE;return;}
+  e->seen=TRUE;e->ssrc=ssrc;e->tick=tick;e->seq=seq;e->pts=pts;e->in_group=!marker;
+  if(marker)e->marker[e->n++]=(StartMarker){pts,ssrc,tick,seq};
+}
+static gboolean start_edge_ok(const StartEdge *e,guint64 first,guint64 second){
+  return !e->bad&&e->n==2&&first<second&&e->marker[0].pts==first&&e->marker[1].pts==second&&
+    e->marker[0].ssrc==e->marker[1].ssrc&&(guint32)(e->marker[1].tick-e->marker[0].tick)==6000u;
+}
+static gboolean start_edge_selftest(void){
+  /* Saved PTS pairs; synthetic RTP identities test gate only. */
+  const guint64 first[]={62218500,60899500},second[]={204519655,196813744};
+  for(guint k=0;k<2;k++)for(guint fault=0;fault<5;fault++){
+    StartEdge e={0};
+    start_edge_packet(&e,TRUE,1,100,65535,first[k],TRUE);
+    start_edge_packet(&e,TRUE,fault==2?2:1,fault==3?12100:6100,fault==1?1:0,second[k],FALSE);
+    start_edge_packet(&e,TRUE,1,6100,1,second[k],TRUE);
+    if(start_edge_ok(&e,first[k],second[k]+(fault==4?1:0))!=(fault==0))return FALSE;
+  }
+  g_print("C545D_START_EDGE_SELFTEST_PASS,cases=10,accepted=2,rejected=8,wire_live=0\n");
+  return TRUE;
+}
+typedef struct {StartEdge startup;MixedProof proof[128];guint proof_count;gboolean proof_overflow;AttrRow rows[ATTR_CAP];guint64 total;GMutex lock;SrState *sr;guint clock_rows;AttrRow markers[256];guint marker_count;gboolean marker_overflow;} Attr;
 static void attr_record(Attr *a,GstBuffer *b,guint track){
   GstRTPBuffer r=GST_RTP_BUFFER_INIT;AttrRow row={0};
   row.pts=GST_BUFFER_PTS(b);
   NtpAudit n;RtResult rc=audit_ntp(b,&n);
-  if(gst_rtp_buffer_map(b,GST_MAP_READ,&r)){
+  gboolean mapped=gst_rtp_buffer_map(b,GST_MAP_READ,&r);
+  if(mapped){
     row.ssrc=gst_rtp_buffer_get_ssrc(&r);row.tick=gst_rtp_buffer_get_timestamp(&r);
     row.seq=gst_rtp_buffer_get_seq(&r);row.marker=gst_rtp_buffer_get_marker(&r);
     gst_rtp_buffer_unmap(&r);
@@ -23,7 +54,11 @@ static void attr_record(Attr *a,GstBuffer *b,guint track){
     }
     row.valid=rc==RT_OK&&n.count==1&&GST_CLOCK_TIME_IS_VALID(row.pts);
   }
-  g_mutex_lock(&a->lock);a->rows[a->total%ATTR_CAP]=row;a->total++;
+  g_mutex_lock(&a->lock);
+  start_edge_packet(&a->startup,mapped&&!GST_BUFFER_FLAG_IS_SET(b,GST_BUFFER_FLAG_CORRUPTED)&&
+    !GST_BUFFER_FLAG_IS_SET(b,GST_BUFFER_FLAG_GAP)&&(!a->startup.seen||!GST_BUFFER_FLAG_IS_SET(b,GST_BUFFER_FLAG_DISCONT)),
+    row.ssrc,row.tick,row.seq,row.pts,row.marker);
+  a->rows[a->total%ATTR_CAP]=row;a->total++;
   if(row.valid&&row.marker){
     if(a->marker_count<G_N_ELEMENTS(a->markers))a->markers[a->marker_count++]=row;
     else a->marker_overflow=TRUE;

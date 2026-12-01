@@ -16,7 +16,7 @@ static guint prefix(guint k){return k==2?75u:45u;}
 #define LIMIT (32u*1024u*1024u)
 typedef struct {GstBuffer *b[N];GstCaps *caps;guint n;guint64 charge;} Input;
 typedef struct {GMutex lock;RtClock clock;gboolean full;guint64 ref[TRACKS][N];gboolean inferred[TRACKS][N];} PrivateRetime;
-typedef struct {PrivateRetime *retime;GMutex lock;GCond cond;guint n,track;gboolean bad;guint64 pts[N],duration[N],ref_lo[N],ref_hi[N];guint ref_count[N];guint64 mapped[N];guint mapped_count;gchar digest[N][65];} Output;
+typedef struct {PrivateRetime *retime;GMutex lock;GCond cond;guint n,track;gboolean bad,start_edge_verified;guint64 pts[N],duration[N],ref_lo[N],ref_hi[N];guint ref_count[N];guint64 mapped[N];guint mapped_count;gchar digest[N][65];} Output;
 static void input_clear(Input *x){
   for(guint i=0;i<x->n;i++)gst_buffer_unref(x->b[i]);
   if(x->caps)gst_caps_unref(x->caps);

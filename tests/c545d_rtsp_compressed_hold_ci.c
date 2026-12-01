@@ -175,6 +175,16 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault,Inp
   g_print("C545D_LIVE_HOLD_CAPTURE,rows=%u,held_rows=%u,total_charge=%" G_GUINT64_FORMAT ",held_charge=%" G_GUINT64_FORMAT ",span_us=%" G_GINT64_FORMAT ",cap=%u\n",rows,held_rows,total,held,last_hold-first_hold,LIMIT);
   g_print("C545D_RTSP_HOLD_DURATIONS,derived_video=%u,derived_audio=%u\n",derived_video,derived_audio);
   if(fault){
+    for(guint k=0;k<2;k++){
+      g_mutex_lock(&attr[k].lock);
+      StartEdge *e=&attr[k].startup;
+      o[k].start_edge_verified=start_edge_ok(e,raw_video[k][0],raw_video[k][1])&&
+        !GST_BUFFER_FLAG_IS_SET(x[k].b[0],GST_BUFFER_FLAG_DELTA_UNIT)&&
+        o[k].pts[0]==GST_BUFFER_PTS(x[k].b[0])&&o[k].pts[1]==GST_BUFFER_PTS(x[k].b[1]);
+      g_print("C545D_START_EDGE,track=%u,verified=%u,markers=%u,bad=%u,ssrc=%u,tick0=%u,tick1=%u,seq0=%u,seq1=%u,physical_sync_proof=0\n",
+        k,o[k].start_edge_verified?1u:0u,e->n,e->bad?1u:0u,e->marker[0].ssrc,e->marker[0].tick,e->marker[1].tick,e->marker[0].seq,e->marker[1].seq);
+      g_mutex_unlock(&attr[k].lock);
+    }
     for(guint k=0;k<TRACKS;k++){
       guint present=0,exact=0,missing=0,ambiguous=0,input_missing=0;
       for(guint i=prefix(k);i<count(k);i++){
@@ -262,9 +272,13 @@ static gboolean full_epoch_plan(Output o[TRACKS],PrivateRetime *rt){
     }
     for(guint i=first;i>0;i--){
       guint j=i-1;guint64 d=o[k].duration[j];
+      gboolean startup_edge=k<2&&j==0&&o[k].start_edge_verified;
       if(!d||d>=rt->ref[k][i]||o[k].pts[i]<=o[k].pts[j]||
-         rt_distance(o[k].pts[i]-o[k].pts[j],d)>5*GST_MSECOND){
+         (!startup_edge&&rt_distance(o[k].pts[i]-o[k].pts[j],d)>5*GST_MSECOND)){
         g_printerr("FULL_EPOCH_BACKFILL track=%u row=%u pts_ns=%" G_GUINT64_FORMAT ",next_pts_ns=%" G_GUINT64_FORMAT ",duration_ns=%" G_GUINT64_FORMAT "\n",k,j,o[k].pts[j],o[k].pts[i],d);return FALSE;}
+      if(startup_edge&&rt_distance(o[k].pts[i]-o[k].pts[j],d)>5*GST_MSECOND)
+        g_print("C545D_START_EDGE_PROVISIONAL,track=%u,pts_error_ns=%" G_GUINT64_FORMAT ",rtp_step=6000,physical_sync_proof=0,publication=0\n",
+          k,rt_distance(o[k].pts[i]-o[k].pts[j],d));
       rt->ref[k][j]=rt->ref[k][i]-d;
       rt->inferred[k][j]=TRUE;inferred_count[k]++;
     }
@@ -332,7 +346,7 @@ int main(int argc,char **argv){
   gboolean fault=argc==2&&!strcmp(argv[1],"fault");
   if(argc!=1&&!fault)return 3;
   gst_init(&argc,&argv);
-  if(!fault&&!shadow_left_selftest()){gst_deinit();return 4;}
+  if(!fault&&(!start_edge_selftest()||!shadow_left_selftest())){gst_deinit();return 4;}
   Input x[TRACKS]={0},shadow[TRACKS]={0};Output *live=g_new0(Output,TRACKS),*base=g_new0(Output,TRACKS);
   gboolean ok=FALSE;
   for(guint k=0;k<TRACKS;k++){
