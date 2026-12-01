@@ -139,6 +139,7 @@ jobs:
           try{
             $source=Join-Path $root 'fault-source.stdout'
             $env:C545D_CI_SR_FAULT='right-second-plus-1389890ns'
+            $env:C545D_CI_SR_RECOVERY='window-60-90'
             try{$server=Start-Process -FilePath $faultExe -ArgumentList 'server' -PassThru -RedirectStandardOutput $source -RedirectStandardError "$source.err"}finally{Remove-Item Env:C545D_CI_SR_FAULT -ErrorAction SilentlyContinue}
             $deadline=[DateTime]::UtcNow.AddSeconds(30)
             while(!(Test-Path $source) -or !(Select-String -Path $source -SimpleMatch 'C545D_FINITE_RTSP_SERVER,ready=1,loopback_only=1,port=554,streams=2' -Quiet)){
@@ -148,7 +149,7 @@ jobs:
             $out=Join-Path $root 'fault-worker.stdout';$err=Join-Path $root 'fault-worker.stderr'
             $mp4=Join-Path $root 'private-epoch.mp4'
             $env:C545D_CI_PRIVATE_MP4_PATH=$mp4
-            try{$worker=Start-Process -FilePath $exe -ArgumentList 'fault' -PassThru -RedirectStandardOutput $out -RedirectStandardError $err}finally{Remove-Item Env:C545D_CI_PRIVATE_MP4_PATH -ErrorAction SilentlyContinue}
+            try{$worker=Start-Process -FilePath $exe -ArgumentList 'fault' -PassThru -RedirectStandardOutput $out -RedirectStandardError $err}finally{Remove-Item Env:C545D_CI_PRIVATE_MP4_PATH,Env:C545D_CI_SR_RECOVERY -ErrorAction SilentlyContinue}
             if(!$worker.WaitForExit(180000)){throw 'FAULT_WORKER_DEADLINE'}
             Get-Content $out
             Get-Content $err
@@ -206,8 +207,10 @@ jobs:
               Write-Output 'C545D_FULL_EPOCH_DIAGNOSTIC_ONLY,reason=SECOND_SR_NOT_IN_PLAN_SNAPSHOT,repair_qualified=0'
               throw 'FAULT_COVERAGE_MISSING'
             }
-            & python tests/c545d_rtsp_hold_fault_verify_ci.py $source $err $out
-            if($LASTEXITCODE -ne 0){
+            $recoveryProof=@(& python tests/c545d_rtsp_hold_fault_verify_ci.py $source $err $out)
+            $proofExit=$LASTEXITCODE
+            $recoveryProof|Write-Output
+            if($proofExit -ne 0 -or @($recoveryProof|Where-Object {$_ -cmatch '^C545D_SHADOW_RECOVERY_ORACLE,rows=[0-9]+,inside=[0-9]+,publication=0$'}).Count -ne 1){
               Get-Content $source|Where-Object {$_ -match '^C545D_SOURCE_(PRECISE_ROW|CLOCK_ROW|CLOCK_LATENCY_JOIN),' }
               throw 'FAULT_EVIDENCE'
             }

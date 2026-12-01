@@ -69,7 +69,8 @@ static gboolean shadow_plan(Input x[TRACKS],Input shadow[TRACKS],Attr *a,SrState
     shadow[k].caps=gst_caps_ref(x[k].caps);
     for(guint i=0;i<x[k].n;i++)shadow[k].b[shadow[k].n++]=gst_buffer_ref(x[k].b[i]);
   }
-  guint active=G_MAXUINT,suspect=G_MAXUINT,changed=0,prev=G_MAXUINT;
+  guint active=G_MAXUINT,suspect=G_MAXUINT,changed=0,prev=G_MAXUINT,recovered=0,recovery_gen=G_MAXUINT;
+  gboolean recovery_trial=!g_strcmp0(g_getenv("C545D_CI_SR_RECOVERY"),"window-60-90");
   for(guint i=prefix(1);i<count(1);i++){
     guint idx=G_MAXUINT,hits=0;guint64 lo,hi;guint nr;
     if(!refs(x[1].b[i],&lo,&hi,&nr))return FALSE;
@@ -94,6 +95,25 @@ static gboolean shadow_plan(Input x[TRACKS],Input shadow[TRACKS],Attr *a,SrState
          MIN(projections[active],projections[active+1])!=lo||
          MAX(projections[active],projections[active+1])!=hi)return FALSE;
       target=active+1;
+    }
+    if(recovery_gen!=G_MAXUINT){
+      /* Require each later AU to be an exact unique normal projection,
+       * and independently check these rows offline. No second fault,
+       * ambiguous mixed recovery, or generation skip is admitted. */
+      if(nr!=1||target<recovery_gen||target>recovery_gen+1||
+         !projections[recovery_gen]||
+         rt_distance(m->ref,projections[recovery_gen])>500000u)return FALSE;
+      recovery_gen=target;recovered++;
+      g_print("C545D_SHADOW_RECOVERY_ROW,track=1,row=%u,ssrc=%u,tick=%u,seq=%u,pts_ns=%" G_GUINT64_FORMAT ",ref_ns=%" G_GUINT64_FORMAT ",sr_tick=%u,sr_ntp=%" G_GUINT64_FORMAT "\n",i,m->ssrc,m->tick,m->seq,raw[i],m->ref,sr[target].tick,sr[target].ntp);
+      continue;
+    }
+    if(suspect!=G_MAXUINT&&recovery_trial&&target==suspect+1){
+      if(nr!=1||!projections[active]||!projections[target]||
+         rt_distance(m->ref,projections[active])>500000u||
+         rt_distance(m->ref,projections[suspect])<=500000u)return FALSE;
+      recovery_gen=target;recovered++;
+      g_print("C545D_SHADOW_RECOVERY_ROW,track=1,row=%u,ssrc=%u,tick=%u,seq=%u,pts_ns=%" G_GUINT64_FORMAT ",ref_ns=%" G_GUINT64_FORMAT ",sr_tick=%u,sr_ntp=%" G_GUINT64_FORMAT "\n",i,m->ssrc,m->tick,m->seq,raw[i],m->ref,sr[target].tick,sr[target].ntp);
+      continue;
     }
     if(suspect==G_MAXUINT&&target!=active){
       if(target!=active+1||idx<3||!projections[active])return FALSE;
@@ -128,6 +148,7 @@ static gboolean shadow_plan(Input x[TRACKS],Input shadow[TRACKS],Attr *a,SrState
     g_print("C545D_SHADOW_NO_FAULT_COVERAGE,video_reports=1,qualified_held_rows=75,changed=0,publication=0\n");
     return TRUE;
   }
+  g_print("C545D_SHADOW_RECOVERY_CENSUS,required=%u,recovered=%u,publication=0\n",recovery_trial?1u:0u,recovered);
   g_print("C545D_SHADOW_PLAN,changed=%u,rows=440,publication=0\n",changed);
   return TRUE;
 }

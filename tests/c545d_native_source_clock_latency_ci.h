@@ -178,6 +178,12 @@ static gboolean sr_fault_enabled(void){
     !g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")&&
     !g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted");
 }
+/* Separate hosted fixture mode. Regular RTCP remains scheduled by
+ * GStreamer; a marker-window gate never claims deterministic send time. */
+static gboolean sr_recovery_trial(void){
+  return sr_fault_enabled()&&!g_strcmp0(g_getenv("C545D_CI_SR_RECOVERY"),"window-60-90");
+}
+static gint window_injected;
 static void source_sr_fault(GstBuffer *buf){
   GstRTCPBuffer r=GST_RTCP_BUFFER_INIT;GstRTCPPacket p;
   if(!buf||!gst_rtcp_buffer_validate(buf)||!gst_rtcp_buffer_map(buf,GST_MAP_READWRITE,&r)){
@@ -187,7 +193,14 @@ static void source_sr_fault(GstBuffer *buf){
     if(gst_rtcp_packet_get_type(&p)!=GST_RTCP_TYPE_SR)continue;
     guint32 ssrc,tick,packets,octets;guint64 ntp;
     gst_rtcp_packet_sr_get_sender_info(&p,&ssrc,&ntp,&tick,&packets,&octets);
-    if(!ntp||g_atomic_int_add(&fault_sr_count,1)!=1)continue;
+    if(!ntp)continue;
+    gint ordinal=g_atomic_int_add(&fault_sr_count,1);
+    if(sr_recovery_trial()){
+      gint frames=g_atomic_int_get(&clock_rows[1]);
+      if(ordinal<1||frames<60||frames>90||
+         !g_atomic_int_compare_and_exchange(&window_injected,0,1))continue;
+      g_print("C545D_SR_RECOVERY_WINDOW,ordinal=%d,source_markers=%d\n",ordinal+1,frames);
+    }else if(ordinal!=1)continue;
     const guint64 shift=G_GUINT64_CONSTANT(5969532);
     if(ntp>G_MAXUINT64-shift){g_print("C545D_SR_FAULT_ERROR,overflow=1\n");break;}
     gst_rtcp_packet_sr_set_sender_info(&p,ssrc,ntp+shift,tick,packets,octets);
@@ -222,7 +235,7 @@ static void source_sr_packet(GstBuffer *buf,guint track){
 }
 static GstPadProbeReturn source_sr_probe(GstPad *pad,GstPadProbeInfo *info,gpointer data){
   (void)pad;guint track=GPOINTER_TO_UINT(data);
-  gboolean fault=track==1&&sr_fault_enabled()&&g_atomic_int_get(&fault_sr_count)<2;
+  gboolean fault=track==1&&sr_fault_enabled()&&(sr_recovery_trial()?g_atomic_int_get(&window_injected)==0:g_atomic_int_get(&fault_sr_count)<2);
   if(GST_PAD_PROBE_INFO_TYPE(info)&GST_PAD_PROBE_TYPE_BUFFER){
     GstBuffer *b=GST_PAD_PROBE_INFO_BUFFER(info);
     if(fault&&b){
@@ -235,7 +248,7 @@ static GstPadProbeReturn source_sr_probe(GstPad *pad,GstPadProbeInfo *info,gpoin
     if(fault&&l){l=gst_buffer_list_make_writable(l);GST_PAD_PROBE_INFO_DATA(info)=l;}
     if(l)for(guint i=0;i<gst_buffer_list_length(l);i++){
       GstBuffer *b=fault?gst_buffer_list_get_writable(l,i):gst_buffer_list_get(l,i);
-      if(fault&&g_atomic_int_get(&fault_sr_count)<2)source_sr_fault(b);
+      if(fault&&(sr_recovery_trial()?g_atomic_int_get(&window_injected)==0:g_atomic_int_get(&fault_sr_count)<2))source_sr_fault(b);
       source_sr_packet(b,track);
     }
   }
@@ -371,6 +384,16 @@ static void clock_settings_prepared(GstRTSPMedia *media,gpointer data){
       g_object_class_find_property(G_OBJECT_GET_CLASS(session),"rtcp-sync-send-time")&&g_object_class_find_property(G_OBJECT_GET_CLASS(session),"ntp-time-source");
     if(ok){
       g_object_get(session,"rtcp-sync-send-time",&session_send,"ntp-time-source",&session_ntp,NULL);
+      if(track==1&&sr_recovery_trial()){
+        guint64 old=0,actual=0;
+        if(g_object_class_find_property(G_OBJECT_GET_CLASS(session),"rtcp-min-interval")){
+          g_object_get(session,"rtcp-min-interval",&old,NULL);
+          g_object_set(session,"rtcp-min-interval",(guint64)1500000000,NULL);
+          g_object_get(session,"rtcp-min-interval",&actual,NULL);
+        }
+        g_print("C545D_SR_RECOVERY_SCHEDULE,old_ns=%llu,actual_ns=%llu,valid=%u\n",
+          (unsigned long long)old,(unsigned long long)actual,actual==1500000000u?1u:0u);
+      }
       GstPad *rtcp=track==2?NULL:gst_element_get_static_pad(session,"send_rtcp_src");
       gulong tap=rtcp?gst_pad_add_probe(rtcp,GST_PAD_PROBE_TYPE_BUFFER|GST_PAD_PROBE_TYPE_BUFFER_LIST,source_sr_probe,GUINT_TO_POINTER(track),NULL):0;
       g_print("C545D_SOURCE_SR_TAP,track=%u,attached=%u\n",track,tap?1u:0u);
