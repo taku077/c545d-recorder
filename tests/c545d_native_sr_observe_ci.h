@@ -126,6 +126,13 @@ static void sr_close(SrState *s,GstElement *src,guint track){
     gst_object_unref(t->pad);
   }
   if(s->manager)gst_object_unref(s->manager);
+  /* Finite wire evidence from the existing ring after probes quiesce. */
+  guint64 begin=s->total>SR_CAP?s->total-SR_CAP:0;
+  for(guint64 i=begin;i<s->total;i++){
+    SrRow *row=&s->rows[i%SR_CAP];
+    fprintf(stderr,"C545D_RECEIVER_SR,track=%u,ssrc=%u,tick=%u,ntp=%llu,session=%u\n",
+      track,row->ssrc,row->tick,(unsigned long long)row->ntp,row->session);
+  }
   fprintf(stderr,"C545D_NATIVE_SR_CENSUS,track=%u,pads=%u,sr=%llu,invalid=%u,failed=%u\n",
     track,s->n,(unsigned long long)s->total,s->invalid,s->failed);fflush(stderr);
   g_mutex_clear(&s->lock);

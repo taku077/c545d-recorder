@@ -2,6 +2,7 @@
  * epoch, not their independently negotiated RTSP running-time zero. */
 #include <gst/video/video.h>
 #include <gst/rtp/gstrtpbuffer.h>
+#include <gst/rtp/gstrtcpbuffer.h>
 static GstClock *sync_clock;
 static GMutex sync_lock;
 static guint sync_seen;
@@ -164,6 +165,38 @@ static GstPadProbeReturn latency_event(GstPad *pad,GstPadProbeInfo *info,gpointe
   }
   return GST_PAD_PROBE_OK;
 }
+/* Observe actual wire SR and latest propagated event at the outgoing
+ * session pad. This does NOT measure the private generation-time state. */
+static gint sr_wire_count[2];
+static void source_sr_packet(GstBuffer *buf,guint track){
+  GstRTCPBuffer r=GST_RTCP_BUFFER_INIT;GstRTCPPacket p;
+  if(track>=2||!buf||!gst_rtcp_buffer_validate(buf)||!gst_rtcp_buffer_map(buf,GST_MAP_READ,&r))return;
+  if(gst_rtcp_buffer_get_first_packet(&r,&p))do{
+    if(gst_rtcp_packet_get_type(&p)==GST_RTCP_TYPE_SR){
+      guint32 ssrc,tick,packets,octets;guint64 ntp;
+      gst_rtcp_packet_sr_get_sender_info(&p,&ssrc,&ntp,&tick,&packets,&octets);
+      if(ntp&&g_atomic_int_add(&sr_wire_count[track],1)<32){
+        g_mutex_lock(&latency_lock);
+        guint count=latency_count[track];guint64 latency=latency_last[track];
+        g_mutex_unlock(&latency_lock);
+        g_print("C545D_SOURCE_SR,track=%u,ssrc=%u,tick=%u,ntp=%llu,event=%u,valid=%u,latency_ns=%llu\n",
+          track,ssrc,tick,(unsigned long long)ntp,count,GST_CLOCK_TIME_IS_VALID(latency)?1u:0u,(unsigned long long)latency);
+        fflush(stdout);
+      }
+    }
+  }while(gst_rtcp_packet_move_to_next(&p));
+  gst_rtcp_buffer_unmap(&r);
+}
+static GstPadProbeReturn source_sr_probe(GstPad *pad,GstPadProbeInfo *info,gpointer data){
+  (void)pad;guint track=GPOINTER_TO_UINT(data);
+  if(GST_PAD_PROBE_INFO_TYPE(info)&GST_PAD_PROBE_TYPE_BUFFER)
+    source_sr_packet(GST_PAD_PROBE_INFO_BUFFER(info),track);
+  else if(GST_PAD_PROBE_INFO_TYPE(info)&GST_PAD_PROBE_TYPE_BUFFER_LIST){
+    GstBufferList *l=GST_PAD_PROBE_INFO_BUFFER_LIST(info);
+    if(l)for(guint i=0;i<gst_buffer_list_length(l);i++)source_sr_packet(gst_buffer_list_get(l,i),track);
+  }
+  return GST_PAD_PROBE_OK;
+}
 static void pay_packet(GstPad *pad,GstBuffer *buf,guint track){
   GstRTPBuffer rtp=GST_RTP_BUFFER_INIT;
   if(track>=2||!gst_rtp_buffer_map(buf,GST_MAP_READ,&rtp))return;
@@ -263,7 +296,13 @@ static void clock_settings_prepared(GstRTSPMedia *media,gpointer data){
     GstElementFactory *factory=session?gst_element_get_factory(session):NULL;
     ok=factory&&!g_strcmp0(gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)),"rtpsession")&&
       g_object_class_find_property(G_OBJECT_GET_CLASS(session),"rtcp-sync-send-time")&&g_object_class_find_property(G_OBJECT_GET_CLASS(session),"ntp-time-source");
-    if(ok)g_object_get(session,"rtcp-sync-send-time",&session_send,"ntp-time-source",&session_ntp,NULL);
+    if(ok){
+      g_object_get(session,"rtcp-sync-send-time",&session_send,"ntp-time-source",&session_ntp,NULL);
+      GstPad *rtcp=gst_element_get_static_pad(session,"send_rtcp_src");
+      gulong tap=rtcp?gst_pad_add_probe(rtcp,GST_PAD_PROBE_TYPE_BUFFER|GST_PAD_PROBE_TYPE_BUFFER_LIST,source_sr_probe,GUINT_TO_POINTER(track),NULL):0;
+      g_print("C545D_SOURCE_SR_TAP,track=%u,attached=%u\n",track,tap?1u:0u);
+      if(rtcp)gst_object_unref(rtcp);
+    }
     if(session)gst_object_unref(session);if(target)gst_object_unref(target);if(ghost)gst_object_unref(ghost);
   }
   g_print("C545D_SOURCE_CLOCK_SETTINGS,track=%u,valid=%u,managers=%u,bin_send=%u,bin_ntp=%d,session_send=%u,session_ntp=%d\n",

@@ -25,7 +25,7 @@ def unique(items):
         result[key] = value
     return {k:v for k,v in result.items() if k not in ambiguous}
 
-def correlate(source, receiver):
+def correlate(source, receiver, detail=None):
     settings = list(rows(source, "C545D_SOURCE_CLOCK_SETTINGS",
         ("track","valid","managers","bin_send","bin_ntp","session_send","session_ntp")))
     events = {}
@@ -58,7 +58,10 @@ def correlate(source, receiver):
             if mode==1 and (valid!=1 or events.get((k,i))!=(1,ns) or not 0<=ns<=10**9):
                 unknown+=1; continue
             correction=ns if mode==1 else 0
-            entries.append((pts,ref-hi,ref-lo,correction,ref-hi-correction,ref-lo-correction))
+            entry=(pts,ref-hi,ref-lo,correction,ref-hi-correction,ref-lo-correction)
+            entries.append(entry)
+            if detail is not None:
+                detail[key]=(entry,i,width,ref,lo,hi)
         entries.sort()
         result[k]=(mode,entries,missing,unknown)
     return result
@@ -71,6 +74,47 @@ def summarize(result):
                 return statistics.median_low([r[col] for r in entries])
             print(f"C545D_LATENCY_RESIDUAL,track={k},rows={len(entries)},latency_median_ns={median(3)},raw_min_ns={min(r[1] for r in entries)},raw_max_ns={max(r[2] for r in entries)},adjusted_min_ns={min(r[4] for r in entries)},adjusted_max_ns={max(r[5] for r in entries)},adjusted_median_low_ns={median(4)},adjusted_median_high_ns={median(5)},certified_bound=0")
     return all(mode is not None and len(entries)>0 for mode,entries,_,_ in result.values())
+
+def report_detail(detail):
+    # Preserve bounded per-marker outliers, distinguish sender observation
+    # changes from receiver nominal 90kHz steps. No admission decision.
+    for track in (0,1):
+        ordered=sorted(((key,*value) for key,value in detail.items() if key[0]==track),
+                       key=lambda x:x[1][0])
+        previous=None
+        evidence=[]
+        for key,entry,event,width,ref,lo,hi in ordered:
+            step=None
+            if previous is not None:
+                pk,pr,pl,ph,pc=previous
+                ticks=(key[2]-pk[2]) & 0xffffffff
+                if key[1]==pk[1] and 0<ticks<=90000:
+                    nominal=ticks*10**9//90000
+                    step=(ref-pr-nominal,lo-ph-nominal,hi-pl-nominal,entry[3]-pc)
+            previous=(key,ref,lo,hi,entry[3])
+            evidence.append((max(abs(entry[4]),abs(entry[5])),key,entry,event,width,step))
+        definite=sum(e[2][4]>500000 or e[2][5]<-500000 for e in evidence)
+        pairs=[e[5] for e in evidence if e[5] is not None]
+        print(f"C545D_LATENCY_OUTLIER_CENSUS,track={track},rows={len(evidence)},definite_gt500us={definite},pairs={len(pairs)},receiver_step_gt500us={sum(abs(p[0])>500000 for p in pairs)},certified_bound=0")
+        for _,key,entry,event,width,step in sorted(evidence,key=lambda e:(-e[0],e[1]))[:8]:
+            _,ssrc,tick,seq=key
+            valid=int(step is not None)
+            dr,sl,sh,dl=step or (0,0,0,0)
+            print(f"C545D_LATENCY_OUTLIER,track={track},ssrc={ssrc},tick={tick},seq={seq},pts_ns={entry[0]},event={event},bracket_ns={width},adjusted_low_ns={entry[4]},adjusted_high_ns={entry[5]},step_valid={valid},receiver_step_ns={dr},sender_step_low_ns={sl},sender_step_high_ns={sh},latency_step_ns={dl}")
+
+def report_sr(source,receiver):
+    # Exact wire tuple, not generation-time internals. Match only unique
+    # sender observations; count missing and duplicate tuples explicitly.
+    fields=("track","ssrc","tick","ntp")
+    sent=list(rows(source,"C545D_SOURCE_SR",fields+("event","valid","latency_ns")))
+    received=list(rows(receiver,"C545D_RECEIVER_SR",fields+("session",)))
+    table=unique([(*r[:4],r[4:]) for r in sent])
+    for track in (0,1):
+        keys={r[:4] for r in received if r[0]==track and r[4]==0}
+        matches=keys & table.keys()
+        valid=sum(table[k][1]==1 and 0<=table[k][2]<=10**9 for k in matches)
+        print(f"C545D_SR_WIRE_JOIN,track={track},sender={sum(r[0]==track for r in sent)},receiver_unique={len(keys)},joined={len(matches)},valid_latency_snapshot={valid},missing={len(keys-matches)},generation_proof=0")
+    return table
 
 class Test(unittest.TestCase):
     def setUp(self):
@@ -88,6 +132,22 @@ class Test(unittest.TestCase):
     def test_unknown(self):
         for s in (self.s+[self.s[0]],self.s+[self.s[2]],self.s+[self.s[3]], [x for x in self.s if x!=self.s[1]], [x.replace("session_ntp=0","session_ntp=2") for x in self.s]):
             self.assertFalse(correlate(s,self.r)[0][1])
+    def test_detail_and_wire(self):
+        import contextlib
+        import io
+        detail={}
+        correlate(self.s,self.r,detail)
+        self.assertEqual(len(detail),2)
+        source=["C545D_SOURCE_SR,track=0,ssrc=7,tick=6,ntp=10,event=1,valid=1,latency_ns=87000000"]
+        receiver=["C545D_RECEIVER_SR,track=0,ssrc=7,tick=6,ntp=10,session=0"]
+        out=io.StringIO()
+        with contextlib.redirect_stdout(out):
+            report_detail(detail)
+            self.assertEqual(len(report_sr(source,receiver)),1)
+            self.assertEqual(len(report_sr(source+source,receiver)),0)
+        self.assertIn("joined=1,valid_latency_snapshot=1,missing=0",out.getvalue())
+        self.assertIn("joined=0,valid_latency_snapshot=0,missing=1",out.getvalue())
+        self.assertIn("adjusted_low_ns=-200,adjusted_high_ns=100",out.getvalue())
     def test_capture_mode(self):
         s=[x.replace("bin_send=1","bin_send=0").replace("session_send=1","session_send=0") for x in self.s]
         self.assertEqual(correlate(s,self.r)[0][1][0][3],0)
@@ -101,6 +161,10 @@ if __name__=="__main__":
         unittest.main(argv=["selftest"])
     else:
         with open(a.source,encoding="utf-8-sig",errors="strict") as s,open(a.receiver,encoding="utf-8-sig",errors="strict") as r:
-            result=correlate(s.readlines(),r.readlines())
+            source,receiver=s.readlines(),r.readlines()
+            detail={}
+            result=correlate(source,receiver,detail)
+            report_detail(detail)
+            report_sr(source,receiver)
         if not summarize(result):
             raise SystemExit("LATENCY_UNQUALIFIED_COVERAGE")
