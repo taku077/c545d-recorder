@@ -276,6 +276,18 @@ static void pay_packet(GstPad *pad,GstBuffer *buf,guint track){
     if(seg&&seg->format==GST_FORMAT_TIME&&seg->rate==1.0&&seg->applied_rate==1.0&&GST_BUFFER_PTS_IS_VALID(buf))
       run=gst_segment_to_running_time(seg,GST_FORMAT_TIME,GST_BUFFER_PTS(buf));
     guint64 base=owner?gst_element_get_base_time(owner):GST_CLOCK_TIME_NONE;
+    /* Capture rejection reasons at the observation point. No retry,
+     * no substitute clock and no extension of the existing time gate. */
+    guint common=(!owner?1u:0u)|(!clock?2u:0u)|(clock&&clock!=sync_clock?4u:0u)|
+      (!e?8u:0u)|(!seg||seg->format!=GST_FORMAT_TIME?16u:0u)|
+      (seg&&(seg->rate!=1.0||seg->applied_rate!=1.0)?32u:0u)|
+      (!GST_BUFFER_PTS_IS_VALID(buf)?64u:0u)|(!GST_CLOCK_TIME_IS_VALID(run)?128u:0u)|
+      (!GST_CLOCK_TIME_IS_VALID(base)||!base?256u:0u)|
+      (GST_CLOCK_TIME_IS_VALID(base)&&GST_CLOCK_TIME_IS_VALID(run)&&run>=GST_CLOCK_TIME_NONE-base?512u:0u);
+    guint precise_reason=0,legacy_reason=0;
+    guint64 diag_media=GST_CLOCK_TIME_NONE,diag_pb=GST_CLOCK_TIME_NONE,diag_pa=GST_CLOCK_TIME_NONE;
+    guint64 diag_lb=GST_CLOCK_TIME_NONE,diag_la=GST_CLOCK_TIME_NONE;
+    gboolean precise_logged=FALSE,legacy_logged=FALSE;
     if(clock&&clock==sync_clock&&GST_CLOCK_TIME_IS_VALID(run)&&GST_CLOCK_TIME_IS_VALID(base)&&base>0&&run<GST_CLOCK_TIME_NONE-base){
       guint64 media=base+run;
       guint64 before=gst_clock_get_time(clock);gint64 real_us=g_get_real_time();guint64 after=gst_clock_get_time(clock);
@@ -287,22 +299,33 @@ static void pay_packet(GstPad *pad,GstBuffer *buf,guint track){
       guint64 precise_after=gst_clock_get_time(clock);
       guint64 ticks=((guint64)ft.dwHighDateTime<<32)|ft.dwLowDateTime;
       const guint64 ntp_epoch=G_GUINT64_CONSTANT(94354848000000000);
+      diag_media=media;diag_pb=precise_before;diag_pa=precise_after;diag_lb=before;diag_la=after;
+      precise_reason=(ticks<ntp_epoch||ticks-ntp_epoch>=(G_GUINT64_CONSTANT(1)<<32)*10000000u?1u:0u)|
+        (precise_after<precise_before?2u:0u)|
+        (precise_after>=precise_before&&precise_after-precise_before>GST_MSECOND?4u:0u)|
+        (media>precise_after+GST_SECOND?8u:0u)|(precise_before>media+GST_SECOND?16u:0u);
       if(ticks>=ntp_epoch&&ticks-ntp_epoch<(G_GUINT64_CONSTANT(1)<<32)*10000000u&&
          precise_after>=precise_before&&precise_after-precise_before<=GST_MSECOND&&
          media<=precise_after+GST_SECOND&&precise_before<=media+GST_SECOND){
         guint64 ntp=(ticks-ntp_epoch)*100u;
         gint64 low=(gint64)ntp+(gint64)media-(gint64)precise_after;
         gint64 high=(gint64)ntp+(gint64)media-(gint64)precise_before;
-        if(low>0&&high>=low)
+        if(low>0&&high>=low){
+          precise_logged=TRUE;
           g_print("%s,track=%u,ssrc=%u,tick=%u,seq=%u,low_ns=%llu,high_ns=%llu,bracket_ns=%llu\n",
             track==2?"C545D_AUDIO_SOURCE_PRECISE_ROW":"C545D_SOURCE_PRECISE_ROW",track,gst_rtp_buffer_get_ssrc(&rtp),gst_rtp_buffer_get_timestamp(&rtp),gst_rtp_buffer_get_seq(&rtp),
             (unsigned long long)low,(unsigned long long)high,(unsigned long long)(precise_after-precise_before));
+        }else precise_reason|=32u;
       }
       /* Limit arithmetic to the current NTP era and a local one-second bracket.
        * Wallclock resolution/steps and encoder scheduling errors are NOT
        * bounded by the bracket alone. Treat the resulting interval as diagnostic. */
+      legacy_reason=(real_us<=0||real_us>=2085978496000000LL?1u:0u)|(after<before?2u:0u)|
+        (after>=before&&after-before>GST_MSECOND?4u:0u)|
+        (media>after+GST_SECOND?8u:0u)|(before>media+GST_SECOND?16u:0u);
       if(real_us>0&&real_us<2085978496000000LL&&after>=before&&after-before<=GST_MSECOND&&
          media<=after+GST_SECOND&&before<=media+GST_SECOND){
+        legacy_logged=TRUE;
         guint64 ntp=(guint64)real_us*1000u+G_GUINT64_CONSTANT(2208988800000000000);
         gint64 dlo=(gint64)media-(gint64)after,dhi=(gint64)media-(gint64)before;
         guint64 low=(guint64)((gint64)ntp+dlo),high=(guint64)((gint64)ntp+dhi);
@@ -317,6 +340,14 @@ static void pay_packet(GstPad *pad,GstBuffer *buf,guint track){
           count,GST_CLOCK_TIME_IS_VALID(latency)?1u:0u,(unsigned long long)latency);
         fflush(stdout);
       }
+    }
+    if(!precise_logged||!legacy_logged){
+      g_print("C545D_SOURCE_OBSERVATION_REJECT,track=%u,ssrc=%u,tick=%u,seq=%u,common_mask=%u,precise_mask=%u,legacy_mask=%u,precise_logged=%u,legacy_logged=%u,media_ns=%llu,base_ns=%llu,run_ns=%llu,precise_before_ns=%llu,precise_after_ns=%llu,legacy_before_ns=%llu,legacy_after_ns=%llu,publication=0\n",
+        track,gst_rtp_buffer_get_ssrc(&rtp),gst_rtp_buffer_get_timestamp(&rtp),gst_rtp_buffer_get_seq(&rtp),
+        common,precise_reason,legacy_reason,precise_logged?1u:0u,legacy_logged?1u:0u,
+        (unsigned long long)diag_media,(unsigned long long)base,(unsigned long long)run,
+        (unsigned long long)diag_pb,(unsigned long long)diag_pa,(unsigned long long)diag_lb,(unsigned long long)diag_la);
+      fflush(stdout);
     }
     if(e)gst_event_unref(e);if(clock)gst_object_unref(clock);if(owner)gst_object_unref(owner);
   }
