@@ -100,9 +100,14 @@ jobs:
             if(!$worker.WaitForExit(420000)){throw 'DETERMINISTIC_DEADLINE'}
             if($worker.ExitCode -ne 0){throw 'DETERMINISTIC_WORKER'}
             $rows=@(Get-Content -LiteralPath $stdout)
-            if(@($rows|Where-Object {$_ -ceq 'C545D_DETERMINISTIC_RECORD_PASS,video_left=450,video_right=450,audio=750,parts=15,eos=1,graph_restarts=0,rtsp=0,publication=0'}).Count -ne 1){throw 'DETERMINISTIC_MARKER'}
+            $markers=@($rows|Where-Object {$_ -cmatch '^C545D_DETERMINISTIC_RECORD_PASS,video_left=450,video_right=450,audio=750,parts=[1-9][0-9]*,eos=1,graph_restarts=0,rtsp=0,publication=0$'})
+            if($markers.Count -ne 1 -or $markers[0] -cnotmatch ',parts=([1-9][0-9]*),'){throw 'DETERMINISTIC_MARKER'}
+            $partCount=[int]$Matches[1]
             $files=@(Get-ChildItem -LiteralPath $root -Filter 'part-*.mp4' -File|Sort-Object Name)
-            if($files.Count -ne 15){throw 'DETERMINISTIC_FILE_COUNT'}
+            if($files.Count -ne $partCount){throw 'DETERMINISTIC_FILE_COUNT'}
+            for($i=0;$i -lt $files.Count;$i++){
+              if($files[$i].Name -cne ('part-{0:D3}.mp4' -f $i)){throw 'DETERMINISTIC_FILE_SEQUENCE'}
+            }
             foreach($f in $files){
               if($f.Length -lt 1024){throw 'DETERMINISTIC_FILE_SIZE'}
               & "$sdk/bin/gst-launch-1.0.exe" -q filesrc "location=$($f.FullName.Replace('\','/'))" '!' qtdemux name=d d.video_0 '!' queue '!' h264parse '!' avdec_h264 '!' 'video/x-raw,width=2560,height=720,framerate=15/1' '!' fakesink sync=false d.audio_0 '!' queue '!' aacparse '!' avdec_aac '!' 'audio/x-raw,rate=48000,channels=1' '!' fakesink sync=false
@@ -118,6 +123,7 @@ jobs:
             $readbackExit=$LASTEXITCODE
             $readback|Write-Output
             if($readbackExit -ne 0 -or @($readback|Where-Object {$_ -cmatch '^C545D_DETERMINISTIC_READBACK,video=450,.*pass=1,publication=0$'}).Count -ne 1){throw 'DETERMINISTIC_READBACK'}
+            if($partCount -ne 15){throw 'DETERMINISTIC_EXPECTED_PART_COUNT'}
             Write-Output 'C545D_DETERMINISTIC_CI_PASS,files=15,decode=15,accelerated=1,physical_sync_proof=0,release_HOLD=1'
           }finally{
             if($worker){if(!$worker.HasExited){$worker.Kill();$null=$worker.WaitForExit(5000)};$worker.Dispose()}

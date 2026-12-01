@@ -2,6 +2,13 @@
 
 <!-- CURRENT_HANDOFF_START: update this block, not only append to the archive -->
 
+### UPDATE 2026-12-01 JST — initial codec lane resources plateau; split gate failed; preserve readback evidence
+
+- [run46664675196](https://github.com/taku077/c545d-recorder/actions/runs/46664675196) job142703239558 completed FAILURE after previous commit ff01c281 (which added independent reader). Actual logs: all input rows reached450/450/750; exact resource samples row0 private31080448 handles180,75 566116352/527,150 607285248/821,225 609730560/753,300 609906688/753,375 609906688/753,450 607854592/753. Short accelerated media run; plateau promising but no long-term inference. DETERMINISTIC_FAIL line96 = eos&&opened==15&&closed==15. Actual split counts/EOS not printed, no bus error found; cause not yet proven. No per-part decode or queue census reached.
+- This commit reports each split boundary and final counts/EOS. Worker still requires successful EOS, matching nonzero opened/closed counts and all queue checks; CI checks files correspond to actual count and contiguous names, runs per-part and continuous readback before exact15-part gate. Original final acceptance unchanged, but count mismatch alone no longer prevents independent evidence. If EOS fails no claim of readable output. No production or synchronization threshold changes. Build/runtime pending. GStreamer split is keyframe-driven (https://gstreamer.freedesktop.org/documentation/multifile/splitmuxsink.html).
+- Next inspect ff01c281 and latest exact CI, do not repeat without new evidence; use split census/readback to distinguish count assumption vs actual recording continuity. No user action or release; all earlier unresolved gates remain.
+
+
 ### UPDATE 2026-12-01 JST — deterministic readback added while initial recording CI runs
 
 - Resumed PR62 fd89a149, main ACTIVE_HANDOFF exact matched. [run46664675196](https://github.com/taku077/c545d-recorder/actions/runs/46664675196) job142703239558 fixed artifact verification SUCCESS, actual record/decode step in progress at last lookup; not a pass yet. Prior rolling8192 PASS remains unchanged.
