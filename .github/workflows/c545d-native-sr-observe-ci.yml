@@ -171,77 +171,13 @@ jobs:
             if($matchesSR.Count -ne $attr.Count){throw 'SR_CONFLICT_COVERAGE'}
             $projectionCount=0
             foreach($row in $matchesSR){
-              if($row -cnotmatch '^C545D_NATIVE_SR_MATCH,track=[01],attributed=[01],matching=[0-9]+,ambiguous_session=[01],projections=([0-2])
-              foreach($s in @(0,1,2,3)){
-                if(@($diag|Where-Object {$_.StartsWith("C545D_NATIVE_META_STAGE,track=$k,stage=$s,") -and $_ -cmatch ',seen=[1-9][0-9]*,'}).Count -ne 1){throw 'DOMAIN_STAGE_COVERAGE'}
-              }
-            }
-            foreach($k in @(0,1,2)){
-              if(@($diag|Where-Object {$_.StartsWith("C545D_NATIVE_LIVE_QUEUE,track=$k,") -and $_.EndsWith(',eos=1,level=0,bytes=0,pending=0')}).Count -ne 1){throw 'HOUR_EOS_QUEUE'}
-            }
-            if(!$server.HasExited){$server.Kill();if(!$server.WaitForExit(5000)){throw 'SERVER_CLEANUP'}}
-            if(Select-String -LiteralPath $serverLog -Pattern 'C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)' -Quiet){throw 'HOUR_SOURCE_ERROR'}
-            $files=@(Get-ChildItem -LiteralPath $root -Filter '*.mp4' -File|Sort-Object Name)
-            if($files.Count -ne 1){throw 'HOUR_FILE_COUNT'}
-            foreach($f in $files){
-              if($f.Length -lt 1024){throw 'HOUR_FILE_SIZE'}
-              & "$sdk/bin/gst-launch-1.0.exe" -q filesrc "location=$($f.FullName.Replace('\','/'))" '!' qtdemux name=d d.video_0 '!' queue '!' h264parse '!' avdec_h264 '!' 'video/x-raw,width=2560,height=720,framerate=15/1' '!' fakesink sync=false d.audio_0 '!' queue '!' aacparse '!' avdec_aac '!' 'audio/x-raw,rate=48000,channels=1' '!' fakesink sync=false
-              if($LASTEXITCODE -ne 0){throw 'HOUR_MP4_DECODE'}
-              Write-Output "C545D_NATIVE_HOUR_DECODE,bytes=$($f.Length),caps=1"
-            }
-            foreach($entry in $frozenIdentity.files.PSObject.Properties){
-              if((Get-FileHash -LiteralPath (Join-Path $workerDir $entry.Name)).Hash -cne $entry.Value){throw 'STAGED_DLL_CHANGED'}
-            }
-            foreach($entry in $ref.dll_sha256.PSObject.Properties){
-              if((Get-FileHash -LiteralPath (Join-Path "$sdk/bin" $entry.Name)).Hash -cne $entry.Value){throw 'STOCK_SDK_CHANGED'}
-            }
-            Write-Output "C545D_NATIVE_SR_OBSERVE_CI_PASS,observed=$observed,files=1,decode=1,strict_gate=1,real_camera=0,release_HOLD=1"
-          }finally{
-            if($worker){if(!$worker.HasExited){$worker.Kill();$null=$worker.WaitForExit(5000)};$worker.Dispose()}
-            if($server){if(!$server.HasExited){$server.Kill();$null=$server.WaitForExit(5000)};$server.Dispose()}
-            if(Test-Path -LiteralPath $stdout){Get-Content -LiteralPath $stdout}
-            if(Test-Path -LiteralPath $stderr){Get-Content -LiteralPath $stderr}
-            if(Test-Path -LiteralPath $root){Remove-Item -LiteralPath $root -Recurse -Force}
-          }
-){throw 'SR_MATCH_SHAPE'}
+              if($row -cnotmatch '^C545D_NATIVE_SR_MATCH,track=[01],attributed=[01],matching=[0-9]+,ambiguous_session=[01],projections=([0-2])$'){throw 'SR_MATCH_SHAPE'}
               $projectionCount += [int]$Matches[1]
             }
             $projections=@($diag|Where-Object {$_.StartsWith('C545D_NATIVE_SR_COMPARE,')})
             if($projections.Count -ne $projectionCount){throw 'SR_PROJECTION_COVERAGE'}
             foreach($row in $projections){
-              if($row -cnotmatch '^C545D_NATIVE_SR_COMPARE,track=[01],rank=[01],age_ns=[0-9]+,refs=[1-9][0-9]*,min_abs_ns=[0-9]+,max_abs_ns=[0-9]+,min_signed_ns=-?[0-9]+,max_signed_ns=-?[0-9]+,exact=[0-9]+
-              foreach($s in @(0,1,2,3)){
-                if(@($diag|Where-Object {$_.StartsWith("C545D_NATIVE_META_STAGE,track=$k,stage=$s,") -and $_ -cmatch ',seen=[1-9][0-9]*,'}).Count -ne 1){throw 'DOMAIN_STAGE_COVERAGE'}
-              }
-            }
-            foreach($k in @(0,1,2)){
-              if(@($diag|Where-Object {$_.StartsWith("C545D_NATIVE_LIVE_QUEUE,track=$k,") -and $_.EndsWith(',eos=1,level=0,bytes=0,pending=0')}).Count -ne 1){throw 'HOUR_EOS_QUEUE'}
-            }
-            if(!$server.HasExited){$server.Kill();if(!$server.WaitForExit(5000)){throw 'SERVER_CLEANUP'}}
-            if(Select-String -LiteralPath $serverLog -Pattern 'C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)' -Quiet){throw 'HOUR_SOURCE_ERROR'}
-            $files=@(Get-ChildItem -LiteralPath $root -Filter '*.mp4' -File|Sort-Object Name)
-            if($files.Count -ne 1){throw 'HOUR_FILE_COUNT'}
-            foreach($f in $files){
-              if($f.Length -lt 1024){throw 'HOUR_FILE_SIZE'}
-              & "$sdk/bin/gst-launch-1.0.exe" -q filesrc "location=$($f.FullName.Replace('\','/'))" '!' qtdemux name=d d.video_0 '!' queue '!' h264parse '!' avdec_h264 '!' 'video/x-raw,width=2560,height=720,framerate=15/1' '!' fakesink sync=false d.audio_0 '!' queue '!' aacparse '!' avdec_aac '!' 'audio/x-raw,rate=48000,channels=1' '!' fakesink sync=false
-              if($LASTEXITCODE -ne 0){throw 'HOUR_MP4_DECODE'}
-              Write-Output "C545D_NATIVE_HOUR_DECODE,bytes=$($f.Length),caps=1"
-            }
-            foreach($entry in $frozenIdentity.files.PSObject.Properties){
-              if((Get-FileHash -LiteralPath (Join-Path $workerDir $entry.Name)).Hash -cne $entry.Value){throw 'STAGED_DLL_CHANGED'}
-            }
-            foreach($entry in $ref.dll_sha256.PSObject.Properties){
-              if((Get-FileHash -LiteralPath (Join-Path "$sdk/bin" $entry.Name)).Hash -cne $entry.Value){throw 'STOCK_SDK_CHANGED'}
-            }
-            Write-Output "C545D_NATIVE_SR_OBSERVE_CI_PASS,observed=$observed,files=1,decode=1,strict_gate=1,real_camera=0,release_HOLD=1"
-          }finally{
-            if($worker){if(!$worker.HasExited){$worker.Kill();$null=$worker.WaitForExit(5000)};$worker.Dispose()}
-            if($server){if(!$server.HasExited){$server.Kill();$null=$server.WaitForExit(5000)};$server.Dispose()}
-            if(Test-Path -LiteralPath $stdout){Get-Content -LiteralPath $stdout}
-            if(Test-Path -LiteralPath $stderr){Get-Content -LiteralPath $stderr}
-            if(Test-Path -LiteralPath $root){Remove-Item -LiteralPath $root -Recurse -Force}
-          }
-){throw 'SR_COMPARE_SHAPE'}
+              if($row -cnotmatch '^C545D_NATIVE_SR_COMPARE,track=[01],rank=[01],age_ns=[0-9]+,refs=[1-9][0-9]*,min_abs_ns=[0-9]+,max_abs_ns=[0-9]+,min_signed_ns=-?[0-9]+,max_signed_ns=-?[0-9]+,exact=[0-9]+$'){throw 'SR_COMPARE_SHAPE'}
             }
             Write-Output "C545D_NATIVE_SR_OBSERVATION_SUMMARY,conflicts=$($attr.Count),projections=$projectionCount,clock_truth=0,mutation=0"
             foreach($k in @(0,1)){
