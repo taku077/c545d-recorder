@@ -1,8 +1,7 @@
 name: C545D sender latency residual correlation (CI ONLY)
 on:
-  pull_request:
-    types: [synchronize]
-    branches: [main]
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
     paths:
       - 'tests/c545d_native_source_clock_latency_ci.h'
       - 'tests/c545d_native_source_clock_latency_server_ci.c'
@@ -13,14 +12,13 @@ permissions:
   actions: read
 jobs:
   graph:
-    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'investigate/c545d-status-only-monitor-20261120'
     runs-on: windows-2022
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 2
       - name: Skip unrelated handoff-only commits
         id: guard
@@ -43,7 +41,7 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_HEAD: ${{ github.sha }}
         run: |
           $ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'
           $pin='4c44612b35080740d0da9aec9beecca19cb139bd'
