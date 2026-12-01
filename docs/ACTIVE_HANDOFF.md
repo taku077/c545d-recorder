@@ -3,9 +3,9 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `99f47cc66dba24901dceb5c2d2b8485fa28c44f4`
-- **PR updated at (UTC):** `2026-12-01T14:54:57Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/99f47cc66dba24901dceb5c2d2b8485fa28c44f4/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `10d7fd4f86295b671c67eaf49fd9dcb659e30a69`
+- **PR updated at (UTC):** `2026-12-01T14:58:09Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/10d7fd4f86295b671c67eaf49fd9dcb659e30a69/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
@@ -13,10 +13,16 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 | Workflow | Event | Outcome | Evidence |
 |---|---|---|---|
-| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46672891621](https://github.com/taku077/c545d-recorder/actions/runs/46672891621) (attempt 1) |
-| C545D GStreamer shared clock projection (CI ONLY) | push | in_progress | [#46672885097](https://github.com/taku077/c545d-recorder/actions/runs/46672885097) (attempt 1) |
+| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46673513421](https://github.com/taku077/c545d-recorder/actions/runs/46673513421) (attempt 1) |
+| C545D deterministic continuous recording (CI ONLY) | push | in_progress | [#46673505158](https://github.com/taku077/c545d-recorder/actions/runs/46673505158) (attempt 1) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-12-01 JST — five-minute frame identity PASS; ten-minute paced moving fixture
+
+- Resumed PR62 99f47cc6, main ACTIVE_HANDOFF exact matched. [run46671265414](https://github.com/taku077/c545d-recorder/actions/runs/46671265414) all4 SUCCESS. 300s paced job142726810779 actual logs: identity source/readback4500 each track, audio14401536 samples/end300031999997ns, grid2ns/gap1ns, 10/10 splits and decodes, 3 queues final0/0, wall300051760us max lateness119213us. Postwarm private delta -5033984B span5242880B handle delta -43 avg CPU0.0242 core. Private row225/900/1800/2700/3600/4500/EOS=499974144/499834880/499871744/499814400/499957760/494940160/495120384, handles751/719/716/714/712/708/708. Low-complexity marked synthetic content, not camera CPU or long-duration qualification.
+- New 600s paced CI leg uses moving ball and SMPTE patterns, independent central track sentinel and 14-bit ordinal (9000 unique frames per side; 300s retains 13-bit layout), 60s splits/10 files. Strict frame order, identity, grid, audio, EOS and queue criteria retained. Longer worker/reader deadlines accommodate real elapsed time and readback. Added resource summaries excluding terminal cleanup, steady interval from row900 and four CPU subintervals for >=300s; diagnostic only, no invented leak threshold. 600s workload not directly comparable to 300s black/white. No production changes. New build/runtime pending.
+- Loaded RTP clock run46672885097 still in progress at initial inspection; verify live result before any source observation gate change. No host action or release, prior physical sync/long-run unresolved gates remain.
 
 ### UPDATE 2026-12-01 JST — shared clock PASS; loaded RTP identity projection candidate
 
@@ -65,13 +71,6 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 - Total CI FAILURE because continuous reader line88 (video_check or audio_check): 450 valid video, max grid1ns, last29933333333ns; 450 audio buffers/460800 samples through9599999999ns, max gap1ns. Reader stopped at first rejected sample, so 9.6s audio count is incomplete observation, NOT evidence of truncated audio in files. Exact same counts of video/audio pull iterations suggest possible 451st video sample, not established. No track/PTS was logged. 
 - CI-only reader change: continue both branches after validation rejection within fixed observed limits, log first four rejected identities per track, separately report observed/rejected counts and EOS. Permit measuring up to480 valid video frames instead of abort at450, retain strict final450 and no-rejection criteria, unchanged audio and grid criteria. Preserve bus EOS when checking errors. No relaxation of total CI acceptance, no production change. GStreamer splitmuxsrc recombines elementary streams; official https://gstreamer.freedesktop.org/documentation/multifile/splitmuxsrc.html . Build/runtime pending.
 - Next verify exact CI: if actual451st video confirmed, inspect compositor/videorate end duration and compare per-part vs continuous before correction; if audio discontinuity confirm source location. Then scale independent recording lane after readback green. No user action, no release, all earlier physical-sync/long-run unresolved gates remain.
-
-### UPDATE 2026-12-01 JST — output bus event-loss defect confirmed from source and API
-
-- Resumed PR62 4e58f74c, main ACTIVE_HANDOFF exact matched. [run46665192067](https://github.com/taku077/c545d-recorder/actions/runs/46665192067) job142705111514 FAILURE same line96; private row225/300/375/450=613490688/613666816/613666816/608980992, handles753 throughout. [run46665470053](https://github.com/taku077/c545d-recorder/actions/runs/46665470053) job142706088883 FAILURE line102, all input fed, EOS1, observed opened3/closed4, close timestamps24/26/28/30s. Private row225/300/375/450=609632256/609636352/609636352/606994432, handles753 throughout. Three accelerated trials show plateau but not long-duration proof. Actual file count/readback not reached.
-- Source bug: feed loop gst_bus_pop_filtered(ob,GST_MESSAGE_ERROR) discards nonmatching output bus messages; GStreamer official gst_bus_pop_filtered documentation explicitly confirms https://gstreamer.freedesktop.org/documentation/gstreamer/gstbus.html#gst_bus_pop_filtered . Explains missing early fragment notifications; actual full fragment count still needs verification.
-- Replaced output bus handling in both feeding and EOS drain with same audit function and mask ERROR|ELEMENT|EOS. Added deterministic synthetic GstBus regression demonstrating old loss and preservation of open/close/EOS; must pass before recording. Exact15 final gate and continuous readback unchanged. No production, codec, or sync policy change. Compile/runtime pending.
-- Next verify exact new CI, all split notices, readback and queue census. If successful, scale controlled recording and memory/handle trends. Prior RTSP direct causes and physical sync remain separate; previous 65min FAIL, release HOLD, no user action.
 
 Older UPDATE sections remain at the exact-commit source link above; do not treat their omission here as forgotten validation.
 
