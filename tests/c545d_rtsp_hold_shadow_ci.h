@@ -162,12 +162,25 @@ static gboolean shadow_plan_mode(Input x[TRACKS],Input shadow[TRACKS],Attr *a,Sr
       continue;
     }
     if(suspect!=G_MAXUINT&&recovery_trial&&target==suspect+1){
-      if(nr!=1||!projections[active]||!projections[target]||
-         rt_distance(m->ref,projections[active])>500000u||
-         rt_distance(m->ref,projections[suspect])<=500000u)return FALSE;
+      if(nr!=1||!projections[active]||!projections[target])return FALSE;
+      if(rt_distance(m->ref,projections[active])>500000u){
+        /* Consecutive suspect SRs: permit only a single-ref AU and
+         * immediate report successor with a unique projection and
+         * continuous RTP identity (checked above). The prior accepted
+         * reference is retained, never re-anchor to a suspect report.
+         * Bound consecutive suspects to two in this finite experiment. */
+        if(suspect!=active+1||idx==0||!projections[suspect]||
+           rt_distance(m->ref,projections[suspect])<=500000u)return FALSE;
+        guint64 prior=0;
+        if(!sr_project(&sr[suspect],markers[idx-1].tick,&prior)||
+           prior!=markers[idx-1].ref)return FALSE;
+        suspect=target;
+      }else{
+      if(rt_distance(m->ref,projections[suspect])<=500000u)return FALSE;
       recovery_gen=target;recovered++;
       if(emit)g_print("C545D_SHADOW_RECOVERY_ROW,track=1,row=%u,ssrc=%u,tick=%u,seq=%u,pts_ns=%" G_GUINT64_FORMAT ",ref_ns=%" G_GUINT64_FORMAT ",sr_tick=%u,sr_ntp=%" G_GUINT64_FORMAT "\n",i,m->ssrc,m->tick,m->seq,raw[i],m->ref,sr[target].tick,sr[target].ntp);
       continue;
+      }
     }
     if(suspect==G_MAXUINT&&target!=active){
       if(target!=active+1||idx<3||!projections[active])return FALSE;

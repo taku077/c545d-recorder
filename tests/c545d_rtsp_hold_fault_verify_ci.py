@@ -97,6 +97,7 @@ def verify(source, receiver, output):
     shadow=list(rows(output,"C545D_SHADOW_ROW",("track","row","ssrc","tick","seq","pts_ns","old_ns","suspect_ns","chosen_ns")))
     if not shadow or len({(r[0],r[1]) for r in shadow})!=len(shadow):
         return (0,0)
+    repaired_sr={}
     for t,row,s,tk,q,pts,observed,suspect,chosen in shadow:
         key=(t,s,tk,q)
         if t!=k or s!=ssrc or not 45<=row<120 or key not in detail or key not in precise:
@@ -105,10 +106,35 @@ def verify(source, receiver, output):
         p,u,b=precise[key]
         if entry[0]!=pts or ref!=observed or not (0<p<=u<2**63 and u-p==b and 0<=b<=1000000):
             return (0,0)
-        if project_sr(new,tk,srtick)!=suspect or interval_status(chosen-u-entry[3],chosen-p-entry[3])!=1:
+        bad=[v for v in sr_order if project_sr(v[3],tk,v[2])==suspect]
+        good=[v for v in sr_order if project_sr(v[3],tk,v[2])==chosen]
+        if len(bad)!=1 or len(good)!=1 or sr_order.index(bad[0])<=sr_order.index(good[0]):
             return (0,0)
-        if interval_status(suspect-u-entry[3],suspect-p-entry[3])!=-1:
+        if any(v not in wire or wire[v][1]!=1 or wire[v][2]!=entry[3] or events.get((k,wire[v][0]))!=(1,wire[v][2]) for v in (bad[0],good[0])):
             return (0,0)
+        if interval_status(chosen-u-entry[3],chosen-p-entry[3])!=1 or interval_status(suspect-u-entry[3],suspect-p-entry[3])!=-1:
+            return (0,0)
+        if bad[0]!=injected:
+            # Only earlier ordinary suspect generation, not arbitrary
+            # later faults. Exact single-ref parser evidence mandatory.
+            if sr_order.index(bad[0])!=sr_order.index(injected)-1 or sr_order.index(good[0])!=sr_order.index(bad[0])-1 or parsed.get((k,pts))!=(row,1,suspect,suspect):
+                return (0,0)
+        repaired_sr[row]=(bad[0],good[0],key)
+    if not any(v[0]==injected for v in repaired_sr.values()):
+        return (0,0)
+    ordinary=[r for r,v in repaired_sr.items() if v[0]!=injected]
+    if ordinary:
+        start=min(r for r,v in repaired_sr.items() if v[0]==injected)
+        if sorted(ordinary)!=list(range(min(ordinary),start)) or sorted(repaired_sr)!=list(range(min(ordinary),max(repaired_sr)+1)):
+            return (0,0)
+        old,good,pk=repaired_sr[start-1]
+        inj,anchor,key=repaired_sr[start]
+        if good!=anchor or ((key[2]-pk[2])&0xffffffff)!=6000 or not 1<=((key[3]-pk[3])&65535)<=128:
+            return (0,0)
+        if parsed.get((k,detail[key][0][0]),(0,0,0,0))[1:]!=(1,detail[key][3],detail[key][3]):
+            return (0,0)
+        boundary.add(key)
+        print(f"C545D_CONSECUTIVE_SUSPECT_ORACLE,ordinary={len(ordinary)},injected={len(shadow)-len(ordinary)},publication=0")
     schedules=list(rows(source,"C545D_SR_RECOVERY_SCHEDULE",("old_ns","actual_ns","valid")))
     recovery=list(rows(output,"C545D_SHADOW_RECOVERY_ROW",("track","row","ssrc","tick","seq","pts_ns","ref_ns","sr_tick","sr_ntp")))
     mixed_recovery=list(rows(output,"C545D_SHADOW_RECOVERY_MIXED",("track","row","ssrc","tick","seq","pts_ns","lo_ns","hi_ns","chosen_ns")))
