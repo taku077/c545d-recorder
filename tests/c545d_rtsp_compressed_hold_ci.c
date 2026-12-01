@@ -121,6 +121,10 @@ typedef struct {
   Output *out;
   guint cursor[TRACKS];
   gboolean early_decoded;
+  GThread *starter;
+  Input *start_input;
+  const CompressedStart *start_plan;
+  gint start_state; /* atomic: 0 pending, 1 success, -1 failure */
 } EarlyDrain;
 
 /* Retain the full compressed input only for the independent baseline
@@ -149,7 +153,26 @@ static gboolean early_open(EarlyDrain *e,Input x[TRACKS],const CompressedStart *
   }
   return early_feed(e,x,startup->n,g_get_monotonic_time()+G_TIME_SPAN_SECOND);
 }
+/* Prefix entries and caps are immutable after startup readiness.
+ * The capture thread writes only later entries, never releases prefix
+ * ownership until the starter has been joined. No concurrent graph
+ * access until the atomic completion flag publishes initialization. */
+static gpointer early_start_worker(gpointer data){
+  EarlyDrain *e=data;
+  gint64 start=g_get_monotonic_time();
+  gboolean ok=early_open(e,e->start_input,e->start_plan);
+  g_print("C545D_EARLY_START_WORKER,success=%u,elapsed_us=%" G_GINT64_FORMAT ",publication=0\n",
+    ok?1u:0u,g_get_monotonic_time()-start);
+  g_atomic_int_set(&e->start_state,ok?1:-1);
+  return NULL;
+}
+static void early_join(EarlyDrain *e){
+  if(e->starter){g_thread_join(e->starter);e->starter=NULL;}
+}
 static gboolean early_observe(EarlyDrain *e,guint captured){
+  gint state=g_atomic_int_get(&e->start_state);
+  if(state<0)return FALSE;
+  if(!state)return TRUE;
   guint n[TRACKS]={0};
   for(guint k=0;k<TRACKS;k++){
     /* receive() may be waiting for a bounded output queue while
@@ -185,6 +208,7 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault,Inp
   guint64 total=0,held=0;guint rows=0,held_rows=0,derived_audio=0,derived_video=0;
   gint64 first_hold=0,last_hold=0,start=g_get_monotonic_time();
   gboolean ok=FALSE;
+  gint64 last_poll=0,max_poll_gap=0,after_start_gap=0;
   PrivateRetime rt={0};g_mutex_init(&rt.lock);
   if(fault)for(guint k=0;k<TRACKS;k++)o[k].retime=&rt;
   SrState sr[2]={0};Attr attr[2]={0};HoldTap taps[2][2]={0};
@@ -223,6 +247,12 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault,Inp
   bus=gst_element_get_bus(p);
   if(gst_element_set_state(p,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;
   while(rows<440){
+    gint64 now_poll=g_get_monotonic_time();
+    if(last_poll){
+      max_poll_gap=MAX(max_poll_gap,now_poll-last_poll);
+      if(fault&&startup->ready)after_start_gap=MAX(after_start_gap,now_poll-last_poll);
+    }
+    last_poll=now_poll;
     gboolean progress=FALSE;
     if(g_get_monotonic_time()-start>30*G_TIME_SPAN_SECOND)goto done;
     if(first_hold&&g_get_monotonic_time()-first_hold>=6*G_TIME_SPAN_SECOND)goto done;
@@ -327,12 +357,14 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault,Inp
       }
       g_print("C545D_COMPRESSED_START_READY,rows=%u,planned=168,total_charge=%" G_GUINT64_FORMAT ",elapsed_us=%" G_GINT64_FORMAT ",ref_ns=%" G_GUINT64_FORMAT ",run_ns=%" G_GUINT64_FORMAT ",publication=0\n",
         rows,total,g_get_monotonic_time()-start,startup->clock.ref_anchor,startup->clock.run_anchor);
-      if(!early_open(early,x,startup)){g_printerr("EARLY_OPEN_FAIL\n");goto done;}
+      early->start_input=x;early->start_plan=startup;
+      early->starter=g_thread_new("ci-early-start",early_start_worker,early);
     }
     if(fault&&startup->ready&&!early_observe(early,rows))goto done;
     if(!progress)g_usleep(1000);
   }
   if(fault&&(!startup->ready||!early->early_decoded)){g_printerr("EARLY_DRAIN_NOT_OBSERVED\n");goto done;}
+  if(fault){early_join(early);if(g_atomic_int_get(&early->start_state)!=1)goto done;}
   if(held_rows!=275||last_hold-first_hold<4700000||
      g_get_monotonic_time()-first_hold>=6*G_TIME_SPAN_SECOND||total>LIMIT)goto done;
   /* All three held suffixes must exist before any comparison suffix push.
@@ -489,7 +521,10 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault,Inp
   ok=TRUE;
 done:
   if(!ok)g_printerr("LIVE_CAPTURE_FAIL rows=%u held=%u charge=%" G_GUINT64_FORMAT "\n",rows,held_rows,total);
+  if(fault)g_print("C545D_CAPTURE_POLL_GAP,max_us=%" G_GINT64_FORMAT ",after_start_us=%" G_GINT64_FORMAT ",rows=%u,publication=0\n",
+    max_poll_gap,after_start_gap,rows);
   if(p)gst_element_set_state(p,GST_STATE_NULL);
+  early_join(early);
   if(audio_pad){if(audio_token)gst_pad_remove_probe(audio_pad,audio_token);gst_object_unref(audio_pad);}
   g_mutex_clear(&audio->lock);g_free(audio);
   for(guint k=0;k<2;k++){
