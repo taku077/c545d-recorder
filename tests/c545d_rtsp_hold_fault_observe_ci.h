@@ -140,47 +140,61 @@ static GstPadProbeReturn hold_probe(GstPad *pad,GstPadProbeInfo *info,gpointer d
 /* Provisional PTS schedule only for the owned no-B-frame CI fixture.
  * Require exact complete packet group between adjacent marker endpoints;
  * never use raw PTS order as a proxy for RTP sequence order. */
-static gboolean recovery_edge(Attr *a,guint64 prior,guint64 current){
-  if(prior==current||!GST_CLOCK_TIME_IS_VALID(prior)||!GST_CLOCK_TIME_IS_VALID(current))return FALSE;
-  gboolean ok=FALSE;
+/* First-failure snapshot under the same lock as the admission predicate.
+ * No buffer refs, no new history, no second observation after rejection. */
+typedef enum {EDGE_OK=0,EDGE_INVALID_PTS,EDGE_HISTORY_BAD,EDGE_MARKER_COUNT,EDGE_NOT_ADJACENT,
+  EDGE_RTP_STEP,EDGE_RING_ENDPOINT,EDGE_PACKET_INVALID,EDGE_PACKET_SSRC,EDGE_PACKET_TICK,
+  EDGE_PACKET_PTS,EDGE_PACKET_SEQ,EDGE_PACKET_MARKER,EDGE_ARGUMENT,EDGE_OVERFLOW,EDGE_CORRECTION} EdgeReason;
+typedef struct {
+  EdgeReason reason;guint np,nc,pi,ci,all_count,hits1,hits2;
+  guint64 total,begin,first,last,packet_index;
+  StartMarker prior,current;AttrRow packet;guint16 expected_seq;
+} EdgeEvidence;
+static gboolean recovery_edge(Attr *a,guint64 prior,guint64 current,EdgeEvidence *e){
+  *e=(EdgeEvidence){0};
+  if(prior==current||!GST_CLOCK_TIME_IS_VALID(prior)||!GST_CLOCK_TIME_IS_VALID(current)){e->reason=EDGE_INVALID_PTS;return FALSE;}
   g_mutex_lock(&a->lock);
-  if(a->all_bad)goto done;
-  guint pi=0,ci=0,np=0,nc=0;
+  e->all_count=a->all_count;e->total=a->total;e->begin=a->total>ATTR_CAP?a->total-ATTR_CAP:0;
+  if(a->all_bad){e->reason=EDGE_HISTORY_BAD;goto done;}
   for(guint i=0;i<a->all_count;i++){
-    if(a->all_markers[i].pts==prior){pi=i;np++;}
-    if(a->all_markers[i].pts==current){ci=i;nc++;}
+    if(a->all_markers[i].pts==prior){e->pi=i;e->np++;}
+    if(a->all_markers[i].pts==current){e->ci=i;e->nc++;}
   }
-  if(np!=1||nc!=1||ci!=pi+1)goto done;
-  StartMarker *p=&a->all_markers[pi],*c=&a->all_markers[ci];
-  if(p->ssrc!=c->ssrc||(guint32)(c->tick-p->tick)!=6000u)goto done;
-  guint64 begin=a->total>ATTR_CAP?a->total-ATTR_CAP:0,first=0,last=0;
-  guint hits1=0,hits2=0;
-  for(guint64 i=begin;i<a->total;i++){
+  if(e->np==1)e->prior=a->all_markers[e->pi];
+  if(e->nc==1)e->current=a->all_markers[e->ci];
+  if(e->np!=1||e->nc!=1){e->reason=EDGE_MARKER_COUNT;goto done;}
+  if(e->ci!=e->pi+1){e->reason=EDGE_NOT_ADJACENT;goto done;}
+  const StartMarker *p=&e->prior,*c=&e->current;
+  if(p->ssrc!=c->ssrc||(guint32)(c->tick-p->tick)!=6000u){e->reason=EDGE_RTP_STEP;goto done;}
+  for(guint64 i=e->begin;i<a->total;i++){
     AttrRow *v=&a->rows[i%ATTR_CAP];
-    if(v->marker&&v->pts==p->pts&&v->ssrc==p->ssrc&&v->tick==p->tick&&v->seq==p->seq){first=i;hits1++;}
-    if(v->marker&&v->pts==c->pts&&v->ssrc==c->ssrc&&v->tick==c->tick&&v->seq==c->seq){last=i;hits2++;}
+    if(v->marker&&v->pts==p->pts&&v->ssrc==p->ssrc&&v->tick==p->tick&&v->seq==p->seq){e->first=i;e->hits1++;}
+    if(v->marker&&v->pts==c->pts&&v->ssrc==c->ssrc&&v->tick==c->tick&&v->seq==c->seq){e->last=i;e->hits2++;}
   }
-  if(hits1!=1||hits2!=1||last<=first||last-first>128)goto done;
+  if(e->hits1!=1||e->hits2!=1||e->last<=e->first||e->last-e->first>128){e->reason=EDGE_RING_ENDPOINT;goto done;}
   guint16 seq=p->seq;
-  for(guint64 i=first+1;i<=last;i++){
+  for(guint64 i=e->first+1;i<=e->last;i++){
     AttrRow *v=&a->rows[i%ATTR_CAP];
-    if(!v->valid||v->ssrc!=c->ssrc||v->tick!=c->tick||v->pts!=current||
-       (guint16)(v->seq-seq)!=1||v->marker!=(i==last))goto done;
+    EdgeReason reason=!v->valid?EDGE_PACKET_INVALID:v->ssrc!=c->ssrc?EDGE_PACKET_SSRC:
+      v->tick!=c->tick?EDGE_PACKET_TICK:v->pts!=current?EDGE_PACKET_PTS:
+      (guint16)(v->seq-seq)!=1?EDGE_PACKET_SEQ:v->marker!=(i==e->last)?EDGE_PACKET_MARKER:EDGE_OK;
+    if(reason!=EDGE_OK){e->reason=reason;e->packet=*v;e->packet_index=i;e->expected_seq=(guint16)(seq+1);goto done;}
     seq=v->seq;
   }
-  ok=TRUE;
-done:g_mutex_unlock(&a->lock);return ok;
+done:g_mutex_unlock(&a->lock);return e->reason==EDGE_OK;
 }
 static gboolean recovery_pts(Attr *a,guint64 prior,guint64 current,guint64 raw_run,
-                             guint64 anchor,guint steps,guint64 *mapped){
-  if(!steps||steps>75||!GST_CLOCK_TIME_IS_VALID(raw_run)||!GST_CLOCK_TIME_IS_VALID(anchor)||
-     !recovery_edge(a,prior,current))return FALSE;
+                             guint64 anchor,guint steps,guint64 *mapped,EdgeEvidence *e){
+  *e=(EdgeEvidence){0};
+  if(!steps||steps>75||!GST_CLOCK_TIME_IS_VALID(raw_run)||!GST_CLOCK_TIME_IS_VALID(anchor)){
+    e->reason=EDGE_ARGUMENT;return FALSE;}
+  if(!recovery_edge(a,prior,current,e))return FALSE;
   guint64 delta=gst_util_uint64_scale(steps,GST_SECOND,15);
-  if(delta>=GST_CLOCK_TIME_NONE-anchor)return FALSE;
+  if(delta>=GST_CLOCK_TIME_NONE-anchor){e->reason=EDGE_OVERFLOW;return FALSE;}
   guint64 candidate=anchor+delta;
   /* Separate bound for receiver PTS correction in private replay.
    * Sender reference accuracy remains independently gated at 500us. */
-  if(rt_distance(candidate,raw_run)>500*GST_MSECOND)return FALSE;
+  if(rt_distance(candidate,raw_run)>500*GST_MSECOND){e->reason=EDGE_CORRECTION;return FALSE;}
   *mapped=candidate;return TRUE;
 }
 static gboolean recovery_pts_selftest(void){
@@ -201,10 +215,15 @@ static gboolean recovery_pts_selftest(void){
     if(fault==4)a->rows[2].marker=TRUE;
     if(fault==5)a->all_bad=TRUE;
     guint64 out=GST_CLOCK_TIME_NONE;
-    gboolean ok=recovery_pts(a,prior,current,current+(fault==6?GST_SECOND:0),4609084500ULL,2,&out);
+    EdgeEvidence evidence;
+    gboolean ok=recovery_pts(a,prior,current,current+(fault==6?GST_SECOND:0),4609084500ULL,2,&out,&evidence);
+    const EdgeReason expected[]={EDGE_OK,EDGE_PACKET_SEQ,EDGE_PACKET_SSRC,EDGE_PACKET_TICK,EDGE_PACKET_MARKER,EDGE_HISTORY_BAD,EDGE_CORRECTION};
+    gboolean reason_ok=evidence.reason==expected[fault]&&
+      (!(fault>=1&&fault<=4)||(evidence.packet_index==2&&evidence.expected_seq==31611));
     g_mutex_clear(&a->lock);g_free(a);
-    if(ok!=(fault==0)||(!fault&&out!=4742417833ULL))return FALSE;
+    if(!reason_ok||ok!=(fault==0)||(!fault&&out!=4742417833ULL))return FALSE;
   }
+  g_print("C545D_RECOVERY_PTS_REASON_SELFTEST_PASS,cases=7,publication=0\n");
   g_print("C545D_RECOVERY_PTS_SELFTEST_PASS,cases=7,accepted=1,rejected=6,wire_live=0\n");
   return TRUE;
 }

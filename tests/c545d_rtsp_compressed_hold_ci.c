@@ -328,15 +328,23 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault,Inp
        * Raw identities remain available for the independent oracle. */
       if(recovery_trial&&k==1&&x[k].n>=prefix(k)&&b&&GST_CLOCK_TIME_IS_VALID(pts)){
         guint i=x[k].n;
+        EdgeEvidence evidence;
         if(!recovery_pts(&attr[k],raw_video[k][i-1],GST_BUFFER_PTS(b),pts,
-             GST_BUFFER_PTS(x[k].b[prefix(k)-1]),i-prefix(k)+1,&pts)){
+             GST_BUFFER_PTS(x[k].b[prefix(k)-1]),i-prefix(k)+1,&pts,&evidence)){
           guint64 anchor=GST_BUFFER_PTS(x[k].b[prefix(k)-1]);
           guint64 delta=gst_util_uint64_scale(i-prefix(k)+1,GST_SECOND,15);
           guint64 candidate=delta<GST_CLOCK_TIME_NONE-anchor?anchor+delta:GST_CLOCK_TIME_NONE;
           g_printerr("RECOVERY_PTS_EVIDENCE_REJECT row=%u raw_run_ns=%" G_GUINT64_FORMAT
             " candidate_ns=%" G_GUINT64_FORMAT " correction_ns=%" G_GUINT64_FORMAT
-            " edge_recheck=%u limit_ns=500000000\n",i,raw_run,candidate,
-            rt_distance(candidate,raw_run),recovery_edge(&attr[k],raw_video[k][i-1],GST_BUFFER_PTS(b))?1u:0u);
+            " edge_reason=%u limit_ns=500000000\n",i,raw_run,candidate,
+            rt_distance(candidate,raw_run),(guint)evidence.reason);
+          g_printerr("C545D_RECOVERY_EDGE_DIAG,track=%u,row=%u,reason=%u,prior_pts=%llu,current_pts=%llu,np=%u,nc=%u,pi=%u,ci=%u,all_count=%u,total=%llu,ring_begin=%llu,first=%llu,last=%llu,hits1=%u,hits2=%u,prior_ssrc=%u,current_ssrc=%u,prior_tick=%u,current_tick=%u,prior_seq=%u,current_seq=%u,packet_index=%llu,packet_pts=%llu,packet_ssrc=%u,packet_tick=%u,packet_seq=%u,expected_seq=%u,packet_valid=%u,packet_marker=%u,publication=0\n",
+            k,i,(guint)evidence.reason,(unsigned long long)raw_video[k][i-1],(unsigned long long)GST_BUFFER_PTS(b),
+            evidence.np,evidence.nc,evidence.pi,evidence.ci,evidence.all_count,(unsigned long long)evidence.total,
+            (unsigned long long)evidence.begin,(unsigned long long)evidence.first,(unsigned long long)evidence.last,evidence.hits1,evidence.hits2,
+            evidence.prior.ssrc,evidence.current.ssrc,evidence.prior.tick,evidence.current.tick,(guint)evidence.prior.seq,(guint)evidence.current.seq,
+            (unsigned long long)evidence.packet_index,(unsigned long long)evidence.packet.pts,evidence.packet.ssrc,evidence.packet.tick,
+            (guint)evidence.packet.seq,(guint)evidence.expected_seq,evidence.packet.valid?1u:0u,evidence.packet.marker?1u:0u);
           gst_sample_unref(sample);goto done;
         }
         g_print("C545D_RECOVERY_PTS_ROW,row=%u,original_run_ns=%" G_GUINT64_FORMAT ",private_run_ns=%" G_GUINT64_FORMAT ",publication=0\n",i,raw_run,pts);

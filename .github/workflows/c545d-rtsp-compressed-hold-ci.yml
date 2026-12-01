@@ -154,6 +154,7 @@ jobs:
             if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_SAVED_MIXED_RECOVERY_SELFTEST_PASS,cases=8,accepted=1,rejected=7,repaired=23,mixed=1,recovered=32,wire_live=0'}).Count -ne 1){throw 'SAVED_MIXED_RECOVERY_SELFTEST_MARKER'}
             if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_START_SMALL_SELFTEST_PASS,cases=6,accepted=1,rejected=5,saved_span_ns=63112,wire_live=0'}).Count -ne 1){throw 'START_SMALL_SELFTEST_MARKER'}
             if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_RECOVERY_PTS_SELFTEST_PASS,cases=7,accepted=1,rejected=6,wire_live=0'}).Count -ne 1){throw 'RECOVERY_PTS_SELFTEST_MARKER'}
+            if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_RECOVERY_PTS_REASON_SELFTEST_PASS,cases=7,publication=0'}).Count -ne 1){throw 'RECOVERY_PTS_REASON_SELFTEST_MARKER'}
             if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_LEFT_SMALL_SELFTEST_PASS,cases=7,accepted=1,rejected=6,saved_span_ns=144223,wire_live=0'}).Count -ne 1){throw 'LEFT_SMALL_SELFTEST_MARKER'}
             if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_RETIRE_LIFETIME_SELFTEST_PASS,accepted=2,rejected=4,buffer_finalized=3,memory_finalized=1,shared_delay=1,cleanup_twice=1,publication=0'}).Count -ne 1){throw 'RETIRE_LIFETIME_SELFTEST_MARKER'}
             if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_RTSP_HOLD_PASS,tracks=3,video_frames=240,audio_buffers=200,hash_match=440,pts_match=440,duration_match=440,live_rtsp=1,sr_repair=0'}).Count -ne 1){throw 'HOLD_MARKER'}

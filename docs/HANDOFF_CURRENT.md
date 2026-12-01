@@ -2,6 +2,14 @@
 
 <!-- CURRENT_HANDOFF_START: update this block, not only append to the archive -->
 
+### UPDATE 2026-12-01 JST — saved replay preflight green; exact PTS rejection snapshot
+
+- Resumed PR62 5703491f, main ACTIVE_HANDOFF exact matched. [run46655647453](https://github.com/taku077/c545d-recorder/actions/runs/46655647453) both jobs142671235536/142671235778 completed mandatory saved replay preflight SUCCESS and frozen artifact verification SUCCESS; full RTSP step in progress at lookup. Saved39/31 and 8 negative cases verified by mandatory marker gate, no live wire claim.
+- Auto prior run46654903852 right row48 failure was edge_recheck0; old recheck takes a separate lock after rejection and cannot distinguish missing/duplicate marker, ring eviction, mismatched packet PTS, invalid reference, sequence or marker. Exact original cause not known. Source recovery_edge also requires valid NTP metadata for each packet. Do not relax predicate or infer missing evidence.
+- This CI-only commit retains same admission predicates and bounds, captures first failing reason and scalar evidence under original lock, removes second observation, distinguishes invalid/equal PTS, history, marker multiplicity, adjacency, SSRC/RTP step, ring endpoints, packet validity/SSRC/tick/PTS/seq/marker, arguments, overflow, >500ms correction. Existing 7-case native selftest now verifies exact reason and failing packet snapshot, new required marker. No production change, no new retained buffer refs, no new history. Build/runtime not yet verified.
+- Next inspect both exact matrices (including saved replay markers/logs) and new rejection reason, implement narrow evidence-driven correction only when justified. Left row119 raw order separate. Continue live queue/lifetime census and rolling suffix, first audio row evidence incomplete. Recorder frozen2dc42121/GIO HOLD, prior65min FAIL57m31s/startup RT_GAP, physical sync/continuous memory unresolved, no host action/release.
+
+
 ### UPDATE 2026-12-01 JST — saved ordinary mixed replay; latest None green, Auto PTS gate still rejects
 
 - Resumed PR62 34cd4d84, main ACTIVE_HANDOFF exact matched, refresh SUCCESS. Exact [run46654903852](https://github.com/taku077/c545d-recorder/actions/runs/46654903852) jobs completed, actual logs read. None142668612960 SUCCESS: capture440, poll gap47131us, capture/shadow retire440/194915B/slots0, prefix168, same decoder continued440, full epoch440, split4/4 EOS, exact split PCM385024, independent L120/120 max87312ns R120/120 max246804ns, audio payload200/200 independent199/200 max136267ns row0 no_latency_event_yet, repair11/11 recovery43/43. No ordinary mixed marker in this run; no proof of the new ordinary mixed path live.
