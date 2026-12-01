@@ -3,9 +3,9 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `7f65116738931a2e1127fad668b3bb599385c451`
-- **PR updated at (UTC):** `2026-12-01T09:23:48Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/7f65116738931a2e1127fad668b3bb599385c451/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `69a55344109438918ee1cc25ecfcd8c473fb04d5`
+- **PR updated at (UTC):** `2026-12-01T09:24:21Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/69a55344109438918ee1cc25ecfcd8c473fb04d5/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
@@ -13,10 +13,15 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 | Workflow | Event | Outcome | Evidence |
 |---|---|---|---|
-| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46616032761](https://github.com/taku077/c545d-recorder/actions/runs/46616032761) (attempt 1) |
-| C545D live compressed ingress hold (CI ONLY) | push | in_progress | [#46616029696](https://github.com/taku077/c545d-recorder/actions/runs/46616029696) (attempt 1) |
+| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46616122509](https://github.com/taku077/c545d-recorder/actions/runs/46616122509) (attempt 1) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-12-01 JST — three-track five-second pause PASS; live synthetic bounded ingress fixture
+
+- Resumed PR62 50a6dd8f, main ACTIVE_HANDOFF matched. Exact 7a8646ce [#46615042107 job142529802461](https://github.com/taku077/c545d-recorder/actions/runs/46615042107/job/142529802461) SUCCESS: elapsed5000104us pause, all240 video+400 PCM audio decoded hashes, PTS, durations match baseline, held suffix400 rows, charges L2406174/R38232/A41750 total2486156 B (~2.37MiB, 7.41% of32MiB). Pre-captured fixture, no live RTSP or physical sync proof, suffix-only charge; no claim of real-camera repair.
+- [7f651167](https://github.com/taku077/c545d-recorder/commit/7f65116738931a2e1127fad668b3bb599385c451) separate live synthetic ingress C fixture reuses successful decoder helpers. Three live-paced synthetic sources in one pipeline, pull concurrently by serialized nonblocking round-robin, decode prefix as received, retain all compressed capture for baseline under aggregate32MiB pre-insertion GstMemory maxsize cap; hold suffix150 video+250 audio, common barrier before any suffix feed, no decoder reset, compare all640 decoded hashes/PTS/durations against replay of identical captured data. Require suffix arrival span>=4.8s and <6s collection deadline (fixture slack, NOT production 5s guarantee); appsink max-buffers8/max-bytes2MiB nonleaky, downstream appsrc existing blocking queue. Cap counts saved input backing only, not internal queues/decoder/RSS; source pipeline synthetic, not RTSP, SR repair or cross-track atomic downstream commit. Blocking push can prevent deadline recheck; CI job timeout remains external bound. No change to recorder or release approval. Sources https://gstreamer.freedesktop.org/documentation/app/appsink.html and https://gstreamer.freedesktop.org/documentation/app/appsrc.html .
+- Exact HEAD runs: 46616032761 C545D active development handoff auto-refresh completed success; 46616029696 C545D live compressed ingress hold (CI ONLY) in_progress ; No new live-ingress build/runtime PASS established. Next inspect CI log once, then qualify actual RTSP compressed ingress and bounded recovery with independent content evidence. Large conflict continuous repair unimplemented; no arbitrary widening500us. Prior 65min FAIL57m31s (948223ns left,138/139 fixes), startup RT_GAP unresolved. No new hour/Windows run, no user action; recorder frozen2dc42121/GIO HOLD.
 
 ### UPDATE 2026-12-01 JST — compressed video replay PASS; common five-second three-track pause fixture
 
