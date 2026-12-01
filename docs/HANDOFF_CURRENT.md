@@ -2,6 +2,14 @@
 
 <!-- CURRENT_HANDOFF_START: update this block, not only append to the archive -->
 
+### UPDATE 2026-12-01 JST — deterministic recording and split PASS; continuous readback remains FAIL
+
+- Resumed PR62 d1a6bde6, main ACTIVE_HANDOFF matched. [run46667089499](https://github.com/taku077/c545d-recorder/actions/runs/46667089499) job142711899714 actual logs: bus selftest PASS, all450/450/750 fed, 15 opened/closed at exact2s boundaries, EOS1, all15 files individually decoded (workflow reached reader), stage4 queues PASS final0/0; peaks33177600/33177600/65280B, payload622080000/622080000/480000B. Worker RECORD_PASS. Private row225/300/375/450/EOS=609140736/609492992/609492992/607051776/604323840 bytes; handles753 throughout. Fourth short plateau. No long-duration proof.
+- Total CI FAILURE because continuous reader line88 (video_check or audio_check): 450 valid video, max grid1ns, last29933333333ns; 450 audio buffers/460800 samples through9599999999ns, max gap1ns. Reader stopped at first rejected sample, so 9.6s audio count is incomplete observation, NOT evidence of truncated audio in files. Exact same counts of video/audio pull iterations suggest possible 451st video sample, not established. No track/PTS was logged. 
+- CI-only reader change: continue both branches after validation rejection within fixed observed limits, log first four rejected identities per track, separately report observed/rejected counts and EOS. Permit measuring up to480 valid video frames instead of abort at450, retain strict final450 and no-rejection criteria, unchanged audio and grid criteria. Preserve bus EOS when checking errors. No relaxation of total CI acceptance, no production change. GStreamer splitmuxsrc recombines elementary streams; official https://gstreamer.freedesktop.org/documentation/multifile/splitmuxsrc.html . Build/runtime pending.
+- Next verify exact CI: if actual451st video confirmed, inspect compositor/videorate end duration and compare per-part vs continuous before correction; if audio discontinuity confirm source location. Then scale independent recording lane after readback green. No user action, no release, all earlier physical-sync/long-run unresolved gates remain.
+
+
 ### UPDATE 2026-12-01 JST — output bus event-loss defect confirmed from source and API
 
 - Resumed PR62 4e58f74c, main ACTIVE_HANDOFF exact matched. [run46665192067](https://github.com/taku077/c545d-recorder/actions/runs/46665192067) job142705111514 FAILURE same line96; private row225/300/375/450=613490688/613666816/613666816/608980992, handles753 throughout. [run46665470053](https://github.com/taku077/c545d-recorder/actions/runs/46665470053) job142706088883 FAILURE line102, all input fed, EOS1, observed opened3/closed4, close timestamps24/26/28/30s. Private row225/300/375/450=609632256/609636352/609636352/606994432, handles753 throughout. Three accelerated trials show plateau but not long-duration proof. Actual file count/readback not reached.

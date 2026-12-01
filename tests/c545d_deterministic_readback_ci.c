@@ -7,13 +7,13 @@
 #include <stdio.h>
 #define CHECK(x) do{if(!(x)){g_printerr("READBACK_FAIL line=%d\n",__LINE__);goto done;}}while(0)
 typedef struct {
-  guint video,audio;
+  guint video,audio,observed[2],rejected[2];
   guint64 samples,nonquiet,first[2],end[2],max_video_error,max_audio_gap;
 } Audit;
 static guint64 distance(guint64 a,guint64 b){return a>=b?a-b:b-a;}
 static gboolean video_check(GstSample *s,guint64 t,Audit *a){
   GstVideoInfo vi;GstVideoFrame vf={0};GstBuffer *b=gst_sample_get_buffer(s);
-  if(a->video>=450||!gst_video_info_from_caps(&vi,gst_sample_get_caps(s))||
+  if(a->video>=480||!gst_video_info_from_caps(&vi,gst_sample_get_caps(s))||
     GST_VIDEO_INFO_FORMAT(&vi)!=GST_VIDEO_FORMAT_I420||
     GST_VIDEO_INFO_WIDTH(&vi)!=2560||GST_VIDEO_INFO_HEIGHT(&vi)!=720||
     GST_VIDEO_INFO_FPS_N(&vi)!=15||GST_VIDEO_INFO_FPS_D(&vi)!=1||
@@ -69,7 +69,7 @@ static gboolean readback(const gchar *pattern){
     "src.audio_0 ! queue ! aacparse ! avdec_aac ! audioconvert ! "
     "audio/x-raw,format=S16LE,layout=interleaved,rate=48000,channels=1 ! appsink name=a sync=false max-buffers=8 drop=false",&err);
   GstElement *src=NULL,*sink[2]={0};GstBus *bus=NULL;GstMessage *m=NULL;
-  GstSample *s=NULL;Audit a={0};gboolean ok=FALSE;
+  GstSample *s=NULL;Audit a={0};gboolean ok=FALSE,bus_eos=FALSE;
   CHECK(p&&!err);
   src=gst_bin_get_by_name(GST_BIN(p),"src");
   sink[0]=gst_bin_get_by_name(GST_BIN(p),"v");sink[1]=gst_bin_get_by_name(GST_BIN(p),"a");bus=gst_element_get_bus(p);
@@ -78,19 +78,36 @@ static gboolean readback(const gchar *pattern){
   CHECK(gst_element_set_state(p,GST_STATE_PLAYING)!=GST_STATE_CHANGE_FAILURE);
   gint64 deadline=g_get_monotonic_time()+180*G_TIME_SPAN_SECOND;
   while(g_get_monotonic_time()<deadline){
-    m=gst_bus_pop_filtered(bus,GST_MESSAGE_ERROR);CHECK(!m);
+    while((m=gst_bus_pop_filtered(bus,GST_MESSAGE_ERROR|GST_MESSAGE_EOS))!=NULL){
+      CHECK(GST_MESSAGE_TYPE(m)!=GST_MESSAGE_ERROR);
+      bus_eos=TRUE;gst_message_unref(m);m=NULL;
+    }
     for(guint k=0;k<2;k++){
       s=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),10*GST_MSECOND);
       if(!s)continue;
       GstBuffer *b=gst_sample_get_buffer(s);const GstSegment *seg=gst_sample_get_segment(s);
       guint64 t=b&&seg?gst_segment_to_running_time(seg,GST_FORMAT_TIME,GST_BUFFER_PTS(b)):GST_CLOCK_TIME_NONE;
-      CHECK(GST_CLOCK_TIME_IS_VALID(t)&&t<=31*GST_SECOND);
-      CHECK(k==0?video_check(s,t,&a):audio_check(s,t,&a));
+      guint row=a.observed[k]++;
+      CHECK(a.observed[0]<=480&&a.observed[1]<=1600);
+      gboolean valid=GST_CLOCK_TIME_IS_VALID(t)&&t<=31*GST_SECOND;
+      gboolean good=valid&&(k==0?video_check(s,t,&a):audio_check(s,t,&a));
+      if(!good){
+        a.rejected[k]++;
+        if(a.rejected[k]<=4)g_printerr("C545D_READBACK_REJECT,track=%u,row=%u,running_ns=%llu,pts_ns=%llu,bytes=%llu,previous_end_ns=%llu,publication=0\n",
+          k,row,(unsigned long long)t,(unsigned long long)(b?GST_BUFFER_PTS(b):GST_CLOCK_TIME_NONE),
+          (unsigned long long)(b?gst_buffer_get_size(b):0),(unsigned long long)a.end[k]);
+      }
       gst_sample_unref(s);s=NULL;
     }
     if(gst_app_sink_is_eos(GST_APP_SINK(sink[0]))&&gst_app_sink_is_eos(GST_APP_SINK(sink[1]))){
-      m=gst_bus_timed_pop_filtered(bus,GST_SECOND,GST_MESSAGE_EOS|GST_MESSAGE_ERROR);
-      CHECK(m&&GST_MESSAGE_TYPE(m)==GST_MESSAGE_EOS);
+      if(!bus_eos){
+        m=gst_bus_timed_pop_filtered(bus,GST_SECOND,GST_MESSAGE_EOS|GST_MESSAGE_ERROR);
+        CHECK(m&&GST_MESSAGE_TYPE(m)==GST_MESSAGE_EOS);
+        bus_eos=TRUE;
+      }
+      g_print("C545D_READBACK_DRAIN,video_observed=%u,audio_observed=%u,video_rejected=%u,audio_rejected=%u,eos=%u,publication=0\n",
+        a.observed[0],a.observed[1],a.rejected[0],a.rejected[1],bus_eos?1u:0u);
+      CHECK(!a.rejected[0]&&!a.rejected[1]);
       /* AAC priming / padding allowance of two 1024-sample access units.
        * This is a gross duration check, not sample-exact source matching. */
       CHECK(a.video==450&&a.audio&&distance(a.samples,1440000)<=2048&&a.nonquiet>=a.samples/2);
