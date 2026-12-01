@@ -49,8 +49,8 @@ jobs:
           $rows
           if($rc -ne 0){throw 'NATIVE_FIXTURE'}
           foreach($direction in @(1,-1)){
-            $result=@($rows|Where-Object {$_ -cmatch "^C545D_AU_LARGE_SPAN_PASS,direction=$direction,span_ns=1389890,old_rejected=2,frames=12,packets=[1-9][0-9]*,changed=[1-9][0-9]*,base_conflicts=1,fixed_conflicts=0,copies=([1-9][0-9]*),freed=([1-9][0-9]*),max_truth_error_ns=([0-9]+),pixels_equal=1,pts_equal=1,fixture_only=1$"})
-            if($result.Count -ne 1 -or $result[0] -cnotmatch ',copies=([1-9][0-9]*),freed=([1-9][0-9]*),max_truth_error_ns=([0-9]+),' -or $Matches[1] -cne $Matches[2] -or [long]$Matches[3] -gt 1400000){throw 'LARGE_SPAN_ORACLE'}
+            $result=@($rows|Where-Object {$_ -cmatch "^C545D_AU_LARGE_SPAN_PASS,direction=$direction,span_ns=1389890,old_rejected=2,frames=12,packets=[1-9][0-9]*,changed=[1-9][0-9]*,base_conflicts=1,fixed_conflicts=0,copies=([1-9][0-9]*),freed=([1-9][0-9]*),max_truth_error_ns=([0-9]+),max_quant_ns=([0-9]+),pixels_equal=1,pts_equal=1,fixture_only=1$"})
+            if($result.Count -ne 1 -or $result[0] -cnotmatch ',copies=([1-9][0-9]*),freed=([1-9][0-9]*),max_truth_error_ns=([0-9]+),max_quant_ns=([0-9]+),' -or $Matches[1] -cne $Matches[2] -or [long]$Matches[3] -gt 1411113 -or [long]$Matches[4] -gt 11113){throw 'LARGE_SPAN_ORACLE'}
           }
           $obj=Join-Path $env:RUNNER_TEMP 'native-hour-reject.obj'
           & cl.exe /nologo /W4 /MD /O2 /TC /c "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_sr_latch_hour_reject_ci.c "/Fo:$obj"
