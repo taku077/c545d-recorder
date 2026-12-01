@@ -1,0 +1,21 @@
+name: C545D NTP independent clock window policy (CI ONLY)
+on:
+  push:
+    branches:
+      - investigate/c545d-status-only-monitor-20261120
+    paths:
+      - tests/test_c545d_ntp_window_policy_ci.py
+      - .github/workflows/c545d-ntp-window-policy-ci.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  policy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python tests/test_c545d_ntp_window_policy_ci.py -v
