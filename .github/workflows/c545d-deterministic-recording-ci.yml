@@ -4,6 +4,7 @@ on:
     branches: ['investigate/c545d-status-only-monitor-20261120']
     paths:
       - 'tests/c545d_deterministic_recording_ci.c'
+      - 'tests/c545d_deterministic_readback_ci.c'
       - 'tests/c545d_native_graph_v2_ci.h'
       - 'tests/c545d_bounded_appsrc_ci.h'
       - '.github/workflows/c545d-deterministic-recording-ci.yml'
@@ -110,6 +111,13 @@ jobs:
             foreach($entry in $frozenIdentity.files.PSObject.Properties){
               if((Get-FileHash -LiteralPath (Join-Path $workerDir $entry.Name)).Hash -cne $entry.Value){throw 'STAGED_DLL_CHANGED'}
             }
+            $reader=Join-Path $workerDir 'deterministic-readback.exe'
+            & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_deterministic_readback_ci.c "/Fe:$reader" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+            if($LASTEXITCODE -ne 0){throw 'DETERMINISTIC_READBACK_COMPILE'}
+            $readback=@(& $reader (Join-Path $root 'part-*.mp4'))
+            $readbackExit=$LASTEXITCODE
+            $readback|Write-Output
+            if($readbackExit -ne 0 -or @($readback|Where-Object {$_ -cmatch '^C545D_DETERMINISTIC_READBACK,video=450,.*pass=1,publication=0$'}).Count -ne 1){throw 'DETERMINISTIC_READBACK'}
             Write-Output 'C545D_DETERMINISTIC_CI_PASS,files=15,decode=15,accelerated=1,physical_sync_proof=0,release_HOLD=1'
           }finally{
             if($worker){if(!$worker.HasExited){$worker.Kill();$null=$worker.WaitForExit(5000)};$worker.Dispose()}

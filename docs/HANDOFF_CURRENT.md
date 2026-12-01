@@ -2,6 +2,13 @@
 
 <!-- CURRENT_HANDOFF_START: update this block, not only append to the archive -->
 
+### UPDATE 2026-12-01 JST — deterministic readback added while initial recording CI runs
+
+- Resumed PR62 fd89a149, main ACTIVE_HANDOFF exact matched. [run46664675196](https://github.com/taku077/c545d-recorder/actions/runs/46664675196) job142703239558 fixed artifact verification SUCCESS, actual record/decode step in progress at last lookup; not a pass yet. Prior rolling8192 PASS remains unchanged.
+- Independent CI-only reader for 30s split output, using splitmuxsrc and avdec_h264/avdec_aac, validates all450 decoded video frames' 15fps grid within1ms and black-left/white-right center patches, 48k mono audio PTS continuity within1ms, duration count 1440000 +/-2048 samples for AAC priming/padding, nonquiet >=half, start/end bounds. Requires EOS, reports numeric counts/maximum errors. Constant source images do not establish original-frame identity; audio duration/energy not sample-exact payload proof. Bounds are test-specific and do not alter 500us RTSP gate. Workflow requires readback pass in addition to existing per-part decode. No production changes or host action. Build/runtime unverified, possible mux timestamp/edit-list effects need evidence if fails. Official https://gstreamer.freedesktop.org/documentation/multifile/splitmuxsrc.html .
+- Next check exact original and new CI; analyze actual resource snapshots and record/readback failures before scaling. Prior intermittent sync issues, first audio row, prior65min FAIL57m31s/startup RT_GAP, physical sync and long-run memory remain unresolved. Recorder frozen2dc42121/GIO HOLD.
+
+
 ### UPDATE 2026-12-01 JST — rolling ownership PASS; deterministic recording lane implemented
 
 - Resumed PR62 e65082f4, main ACTIVE_HANDOFF exact matched. [run46663820506](https://github.com/taku077/c545d-recorder/actions/runs/46663820506) job142700208990 SUCCESS actual log: rolling8192 created/finalized/received, bytes8388608, cap/peak32768, live sampled34/limit36, all16 playing checkpoints <=2 outstanding, final0 bytes/buffers, graph restarts0. Short accelerated feeder only, not recorder process memory proof.
