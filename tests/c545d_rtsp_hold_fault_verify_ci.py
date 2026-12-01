@@ -135,6 +135,31 @@ def verify(source, receiver, output):
             return (0,0)
         boundary.add(key)
         print(f"C545D_CONSECUTIVE_SUSPECT_ORACLE,ordinary={len(ordinary)},injected={len(shadow)-len(ordinary)},publication=0")
+    pre_normal=list(rows(output,"C545D_SHADOW_PRE_NORMAL_MIXED",("track","row","ssrc","tick","seq","pts_ns","lo_ns","hi_ns","chosen_ns")))
+    if len({(v[0],v[1]) for v in pre_normal})!=len(pre_normal):
+        return (0,0)
+    for t,row,s,tk,q,pts,lo,hi,chosen in pre_normal:
+        key=(t,s,tk,q)
+        if t!=k or s!=ssrc or not 45<=row<min(repaired_sr) or key not in detail or key not in precise or not 0<hi-lo<=500000 or chosen not in (lo,hi):
+            return (0,0)
+        entry,_,_,observed,_,_=detail[key]
+        if entry[0]!=pts or observed not in (lo,hi) or parsed.get((k,pts))!=(row,2,lo,hi) or attrs.count((t,pts,s,tk,q,lo,hi))!=1:
+            return (0,0)
+        candidates=[[v for v in sr_order if project_sr(v[3],tk,v[2])==r] for r in (chosen,hi if chosen==lo else lo)]
+        if any(len(v)!=1 for v in candidates):
+            return (0,0)
+        prior,successor=[v[0] for v in candidates]
+        if sr_order.index(successor)!=sr_order.index(prior)+1 or sr_order.index(successor)>=sr_order.index(injected):
+            return (0,0)
+        p,u,b=precise[key]
+        if not (0<p<=u<2**63 and u-p==b and 0<=b<=1000000):
+            return (0,0)
+        if any(v not in wire or wire[v][1]!=1 or wire[v][2]!=entry[3] or events.get((k,wire[v][0]))!=(1,wire[v][2]) for v in (prior,successor)):
+            return (0,0)
+        if any(interval_status(r-u-entry[3],r-p-entry[3])!=1 for r in (lo,hi)):
+            return (0,0)
+    if pre_normal:
+        print(f"C545D_PRE_NORMAL_MIXED_ORACLE,rows={len(pre_normal)},inside={len(pre_normal)},publication=0")
     schedules=list(rows(source,"C545D_SR_RECOVERY_SCHEDULE",("old_ns","actual_ns","valid")))
     recovery=list(rows(output,"C545D_SHADOW_RECOVERY_ROW",("track","row","ssrc","tick","seq","pts_ns","ref_ns","sr_tick","sr_ntp")))
     mixed_recovery=list(rows(output,"C545D_SHADOW_RECOVERY_MIXED",("track","row","ssrc","tick","seq","pts_ns","lo_ns","hi_ns","chosen_ns")))

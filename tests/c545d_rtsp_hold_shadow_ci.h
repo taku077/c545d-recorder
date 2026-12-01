@@ -118,8 +118,9 @@ static gboolean shadow_plan_mode(Input x[TRACKS],Input shadow[TRACKS],Attr *a,Sr
      * from recovery out of the injected report. Keep the previous normal
      * projection for this AU; the next single-ref AU advances the report.
      * Exact pair, unique wire projections and complete packet proof. */
-    if(nr==2&&recovery_gen!=G_MAXUINT){
-      guint g=recovery_gen;
+    gboolean pre_normal=suspect==G_MAXUINT&&recovery_gen==G_MAXUINT;
+    if(nr==2&&(recovery_gen!=G_MAXUINT||(pre_normal&&hi>lo&&hi-lo<=500000u))){
+      guint g=pre_normal?active:recovery_gen;
       if(g+1>=n||!projections[g]||!projections[g+1]||
          MIN(projections[g],projections[g+1])!=lo||
          MAX(projections[g],projections[g+1])!=hi||
@@ -137,10 +138,11 @@ static gboolean shadow_plan_mode(Input x[TRACKS],Input shadow[TRACKS],Attr *a,Sr
          rt_distance(projections[g],prior+gst_util_uint64_scale(6000,GST_SECOND,90000))>500000u)return FALSE;
       GstBuffer *copy=shadow_ref(x[1].b[i],projections[g]);
       if(!copy)return FALSE;
-      gst_buffer_unref(shadow[1].b[i]);shadow[1].b[i]=copy;recovered++;
+      gst_buffer_unref(shadow[1].b[i]);shadow[1].b[i]=copy;
+      if(!pre_normal)recovered++;
       if(emit){
-        g_print("C545D_SHADOW_NORMAL_MIXED,track=1,row=%u,ssrc=%u,tick=%u,seq=%u,pts_ns=%" G_GUINT64_FORMAT ",lo_ns=%" G_GUINT64_FORMAT ",hi_ns=%" G_GUINT64_FORMAT ",chosen_ns=%" G_GUINT64_FORMAT "\n",i,m->ssrc,m->tick,m->seq,raw[i],lo,hi,projections[g]);
-        g_print("C545D_SHADOW_RECOVERY_ROW,track=1,row=%u,ssrc=%u,tick=%u,seq=%u,pts_ns=%" G_GUINT64_FORMAT ",ref_ns=%" G_GUINT64_FORMAT ",sr_tick=%u,sr_ntp=%" G_GUINT64_FORMAT "\n",i,m->ssrc,m->tick,m->seq,raw[i],projections[g],sr[g].tick,sr[g].ntp);
+        g_print("%s,track=1,row=%u,ssrc=%u,tick=%u,seq=%u,pts_ns=%" G_GUINT64_FORMAT ",lo_ns=%" G_GUINT64_FORMAT ",hi_ns=%" G_GUINT64_FORMAT ",chosen_ns=%" G_GUINT64_FORMAT "\n",pre_normal?"C545D_SHADOW_PRE_NORMAL_MIXED":"C545D_SHADOW_NORMAL_MIXED",i,m->ssrc,m->tick,m->seq,raw[i],lo,hi,projections[g]);
+        if(!pre_normal)g_print("C545D_SHADOW_RECOVERY_ROW,track=1,row=%u,ssrc=%u,tick=%u,seq=%u,pts_ns=%" G_GUINT64_FORMAT ",ref_ns=%" G_GUINT64_FORMAT ",sr_tick=%u,sr_ntp=%" G_GUINT64_FORMAT "\n",i,m->ssrc,m->tick,m->seq,raw[i],projections[g],sr[g].tick,sr[g].ntp);
       }
       continue;
     }
