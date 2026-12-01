@@ -11,7 +11,8 @@
 
 | Workflow | Outcome | Evidence |
 |---|---|---|
-| C545D NTP independent clock window policy (CI ONLY) | queued | [#46583994571](https://github.com/taku077/c545d-recorder/actions/runs/46583994571) |
+| C545D active development handoff auto-refresh | in_progress | [#46583997362](https://github.com/taku077/c545d-recorder/actions/runs/46583997362) |
+| C545D NTP independent clock window policy (CI ONLY) | success | [#46583994571](https://github.com/taku077/c545d-recorder/actions/runs/46583994571) |
 
 ## Current development findings from the active PR
 
