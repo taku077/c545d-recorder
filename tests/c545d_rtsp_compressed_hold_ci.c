@@ -137,7 +137,7 @@ static gboolean early_feed(EarlyDrain *e,Input x[TRACKS],const guint end[TRACKS]
       k=j;earliest=GST_BUFFER_PTS(x[j].b[e->cursor[j]]);
     }
     if(k==TRACKS)return TRUE;
-    if(bounded_feed(GST_APP_SRC(e->graph[k].src),x[k].b[e->cursor[k]],deadline,NULL)!=FEED_OK)return FALSE;
+    if(bounded_feed(GST_APP_SRC(e->graph[k].src),x[k].b[e->cursor[k]],deadline,&e->rt->cancel)!=FEED_OK)return FALSE;
     e->cursor[k]++;
   }
 }
@@ -190,8 +190,21 @@ static gboolean early_observe(EarlyDrain *e,guint captured){
   return TRUE;
 }
 static void early_close(EarlyDrain *e){
-  for(guint k=0;k<TRACKS;k++){close_graph(&e->graph[k]);e->out[k].retime=NULL;}
+  /* Cancel capacity waits first; put downstream in flushing state before
+   * stopping upstream callbacks. Keep all appsrc references alive until
+   * callbacks have stopped; no EOS is claimed on the failure path. */
+  g_atomic_int_set(&e->rt->cancel,1);
+  early_join(e);
+  g_print("C545D_EARLY_CLOSE,stage=output_null_begin\n");fflush(stdout);
+  if(e->mp4.p)gst_element_set_state(e->mp4.p,GST_STATE_NULL);
+  g_print("C545D_EARLY_CLOSE,stage=output_null_end\n");fflush(stdout);
+  for(guint k=0;k<TRACKS;k++){
+    g_print("C545D_EARLY_CLOSE,stage=decoder_null_begin,track=%u\n",k);fflush(stdout);
+    close_graph(&e->graph[k]);e->out[k].retime=NULL;
+    g_print("C545D_EARLY_CLOSE,stage=decoder_null_end,track=%u\n",k);fflush(stdout);
+  }
   private_mp4_close(&e->mp4,e->rt);
+  g_print("C545D_EARLY_CLOSE,stage=done\n");fflush(stdout);
 }
 
 static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault,Input shadow[TRACKS],CompressedStart *startup,EarlyDrain *early){
@@ -227,6 +240,14 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault,Inp
     src[k]=gst_bin_get_by_name(GST_BIN(p),k?"tele":"wide");
     GstElement *depay=gst_bin_get_by_name(GST_BIN(p),k?"vd1":"vd0");
     if(!src[k]||!depay){if(depay)gst_object_unref(depay);goto done;}
+    /* CI-only controlled comparison of receiver timestamp policies.
+     * The original auto mode is retained as a separate matrix leg. */
+    const gchar *mode=g_getenv("C545D_CI_RECEIVER_MODE");
+    if(mode&&strcmp(mode,"auto")&&strcmp(mode,"none"))goto done;
+    if(mode&&!strcmp(mode,"none"))g_object_set(src[k],"buffer-mode",0,NULL);
+    gint actual_mode=-1;g_object_get(src[k],"buffer-mode",&actual_mode,NULL);
+    if(actual_mode!=(mode&&!strcmp(mode,"none")?0:3))goto done;
+    g_print("C545D_RECEIVER_BUFFER_MODE,track=%u,mode=%d,publication=0\n",k,actual_mode);
     sr[k].new_manager=g_signal_connect(src[k],"new-manager",G_CALLBACK(sr_manager),&sr[k]);
     for(guint t=0;t<2;t++)pads[k][t]=gst_element_get_static_pad(depay,t?"src":"sink");
     gst_object_unref(depay);
@@ -540,8 +561,12 @@ done:
   if(!ok)g_printerr("LIVE_CAPTURE_FAIL rows=%u held=%u charge=%" G_GUINT64_FORMAT "\n",rows,held_rows,total);
   if(fault)g_print("C545D_CAPTURE_POLL_GAP,max_us=%" G_GINT64_FORMAT ",after_start_us=%" G_GINT64_FORMAT ",rows=%u,publication=0\n",
     max_poll_gap,after_start_gap,rows);
+  if(!ok)g_atomic_int_set(&early->rt->cancel,1);
+  g_print("C545D_CAPTURE_CLOSE,stage=rtsp_null_begin,ok=%u\n",ok?1u:0u);fflush(stdout);
   if(p)gst_element_set_state(p,GST_STATE_NULL);
+  g_print("C545D_CAPTURE_CLOSE,stage=rtsp_null_end\n");fflush(stdout);
   early_join(early);
+  g_print("C545D_CAPTURE_CLOSE,stage=starter_joined\n");fflush(stdout);
   for(guint k=0;k<TRACKS;k++)input_clear(&startup_view[k]);
   if(audio_pad){if(audio_token)gst_pad_remove_probe(audio_pad,audio_token);gst_object_unref(audio_pad);}
   g_mutex_clear(&audio->lock);g_free(audio);
@@ -554,6 +579,7 @@ done:
     g_mutex_clear(&attr[k].lock);
   }
   for(guint k=0;k<TRACKS;k++){close_graph(&g[k]);o[k].retime=NULL;if(sink[k])gst_object_unref(sink[k]);}
+  g_print("C545D_CAPTURE_CLOSE,stage=probes_and_compare_closed\n");fflush(stdout);
   g_mutex_clear(&rt.lock);
   if(bus)gst_object_unref(bus);
   if(p)gst_object_unref(p);
