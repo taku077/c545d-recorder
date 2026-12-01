@@ -200,6 +200,10 @@ jobs:
             if($early.Count -ne 1 -or $early[0] -cnotmatch '^C545D_EARLY_PRIVATE_DRAIN,captured=([0-9]+),mapped_left=([0-9]+),mapped_right=([0-9]+),mapped_audio=([0-9]+),publication=0$'){throw 'EARLY_DRAIN_MARKER'}
             if([int]$Matches[1] -lt 168 -or [int]$Matches[1] -ge 440 -or [int]$Matches[2] -lt 1 -or [int]$Matches[2] -gt 46 -or [int]$Matches[3] -lt 1 -or [int]$Matches[3] -gt 46 -or [int]$Matches[4] -lt 1 -or [int]$Matches[4] -gt 76){throw 'EARLY_DRAIN_CENSUS'}
             if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_EARLY_PRIVATE_DRAIN_CONTINUED,rows=440,decoder_restarts=0,publication=0'}).Count -ne 1){throw 'EARLY_DRAIN_CONTINUATION_MARKER'}
+            foreach($kind in @('CAPTURE_RETIRE_ALL','SHADOW_RETIRE_ALL')){
+              if(@(Get-Content $out|Where-Object {$_ -cmatch ('^C545D_'+$kind+',rows=440,bytes=[1-9][0-9]*,owned_slots=0,publication=0$')}).Count -ne 1){throw "RETIRE_CENSUS_$kind"}
+            }
+            if(@(Get-Content $out|Where-Object {$_ -cmatch '^C545D_SHADOW_RETIRE_PREFIX,rows=168,bytes=[1-9][0-9]*,publication=0$'}).Count -ne 1){throw 'RETIRE_PREFIX_CENSUS'}
             if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_FULL_EPOCH_PASS,rows=440,common_anchor=1,gate_ns=500000,physical_sync_proof=0,publication=0'}).Count -ne 1){throw 'FULL_EPOCH_MARKER'}
             if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_SHADOW_DECODE_PASS,hash_match=440,pts_match=440,duration_match=440,publication=0'}).Count -ne 1){throw 'SHADOW_DECODE_MARKER'}
             if(!$server.HasExited){$server.Kill();if(!$server.WaitForExit(5000)){throw 'FAULT_SERVER_CLEANUP'}}

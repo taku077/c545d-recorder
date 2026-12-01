@@ -17,9 +17,23 @@ static guint prefix(guint k){return k==2?75u:45u;}
 typedef struct {GstBuffer *b[N];GstCaps *caps;guint n;guint64 charge;} Input;
 typedef struct {GMutex lock;RtClock clock;gboolean full;guint64 ref[TRACKS][N];gboolean inferred[TRACKS][N];GstAppSrc *out[TRACKS];gint64 out_deadline;gint cancel;} PrivateRetime;
 typedef struct {PrivateRetime *retime;GMutex lock;GCond cond;guint n,track;gboolean bad,start_edge_verified,input_mark_seen;guint64 pts[N],duration[N],ref_lo[N],ref_hi[N];guint ref_count[N];guint64 mapped[N];guint mapped_count;guint64 last_slot;gchar digest[N][65];} Output;
+/* A NULL slot means its owning reference has already been retired.
+ * Keep the original row index for the finite independent comparison. */
 static void input_clear(Input *x){
-  for(guint i=0;i<x->n;i++)gst_buffer_unref(x->b[i]);
-  if(x->caps)gst_caps_unref(x->caps);
+  for(guint i=0;i<x->n;i++)if(x->b[i]){
+    gst_buffer_unref(x->b[i]);x->b[i]=NULL;
+  }
+  if(x->caps){gst_caps_unref(x->caps);x->caps=NULL;}
+  x->n=0;x->charge=0;
+}
+static gboolean input_retire(Input *x,guint i,guint *rows,guint64 *bytes){
+  if(i>=x->n||!x->b[i])return FALSE;
+  guint64 size=gst_buffer_get_size(x->b[i]);
+  if(!size||size>G_MAXUINT64-*bytes)return FALSE;
+  GstBuffer *b=x->b[i];x->b[i]=NULL;
+  *bytes+=size;(*rows)++;
+  gst_buffer_unref(b);
+  return TRUE;
 }
 static GstFlowReturn receive(GstAppSink *sink,gpointer data){
   Output *o=data;GstSample *s=gst_app_sink_pull_sample(sink);

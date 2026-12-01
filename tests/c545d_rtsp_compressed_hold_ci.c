@@ -120,6 +120,8 @@ typedef struct {
   Graph graph[TRACKS];
   Output *out;
   guint cursor[TRACKS];
+  guint retired_rows;
+  guint64 retired_bytes;
   gboolean early_decoded;
   GThread *starter;
   Input *start_input;
@@ -130,14 +132,19 @@ typedef struct {
 /* Retain the full compressed input only for the independent baseline
  * in this finite CI trial. The early output graph owns no additional
  * capture history, and the same decoder survives the later suffix. */
-static gboolean early_feed(EarlyDrain *e,Input x[TRACKS],const guint end[TRACKS],gint64 deadline){
+static gboolean early_feed(EarlyDrain *e,Input x[TRACKS],const guint end[TRACKS],gint64 deadline,gboolean retire){
   for(;;){
     guint k=TRACKS;guint64 earliest=GST_CLOCK_TIME_NONE;
-    for(guint j=0;j<TRACKS;j++)if(e->cursor[j]<end[j]&&GST_BUFFER_PTS(x[j].b[e->cursor[j]])<earliest){
-      k=j;earliest=GST_BUFFER_PTS(x[j].b[e->cursor[j]]);
+    for(guint j=0;j<TRACKS;j++)if(e->cursor[j]<end[j]){
+      GstBuffer *b=x[j].b[e->cursor[j]];
+      if(!b||!GST_BUFFER_PTS_IS_VALID(b))return FALSE;
+      if(GST_BUFFER_PTS(b)<earliest){k=j;earliest=GST_BUFFER_PTS(b);}
     }
     if(k==TRACKS)return TRUE;
     if(bounded_feed(GST_APP_SRC(e->graph[k].src),x[k].b[e->cursor[k]],deadline,&e->rt->cancel)!=FEED_OK)return FALSE;
+    /* bounded_feed takes a new reference for appsrc. Retire the owning
+     * shadow slot only after acceptance, never on timeout/flow failure. */
+    if(retire&&!input_retire(&x[k],e->cursor[k],&e->retired_rows,&e->retired_bytes))return FALSE;
     e->cursor[k]++;
   }
 }
@@ -151,7 +158,7 @@ static gboolean early_open(EarlyDrain *e,Input x[TRACKS],const CompressedStart *
     e->out[k].retime=e->rt;
     if(!open_graph(&e->graph[k],&x[k],&e->out[k]))return FALSE;
   }
-  return early_feed(e,x,startup->n,g_get_monotonic_time()+G_TIME_SPAN_SECOND);
+  return early_feed(e,x,startup->n,g_get_monotonic_time()+G_TIME_SPAN_SECOND,FALSE);
 }
 /* Prefix entries and caps are immutable after startup readiness.
  * The capture thread writes only later entries, never releases prefix
@@ -794,7 +801,19 @@ static gboolean full_epoch_replay(Input shadow[TRACKS],Output original[TRACKS],E
     rt->ref[k][i]=startup->ref[k][i];
   g_print("C545D_COMPRESSED_START_FIXED,rows=168,anchor_unchanged=1,publication=0\n");
   guint end[TRACKS];for(guint k=0;k<TRACKS;k++)end[k]=count(k);
-  if(!early_feed(early,shadow,end,g_get_monotonic_time()+5*G_TIME_SPAN_SECOND))goto done;
+  /* Startup shadow entries were already accepted via the private prefix
+   * view, and the independent comparison graph has completed. */
+  for(guint k=0;k<TRACKS;k++){
+    if(early->cursor[k]!=startup->n[k])goto done;
+    for(guint i=0;i<early->cursor[k];i++)
+      if(!input_retire(&shadow[k],i,&early->retired_rows,&early->retired_bytes))goto done;
+  }
+  if(early->retired_rows!=168)goto done;
+  g_print("C545D_SHADOW_RETIRE_PREFIX,rows=%u,bytes=%" G_GUINT64_FORMAT ",publication=0\n",early->retired_rows,early->retired_bytes);
+  if(!early_feed(early,shadow,end,g_get_monotonic_time()+5*G_TIME_SPAN_SECOND,TRUE))goto done;
+  for(guint k=0;k<TRACKS;k++)for(guint i=0;i<shadow[k].n;i++)if(shadow[k].b[i])goto done;
+  if(early->retired_rows!=440)goto done;
+  g_print("C545D_SHADOW_RETIRE_ALL,rows=%u,bytes=%" G_GUINT64_FORMAT ",owned_slots=0,publication=0\n",early->retired_rows,early->retired_bytes);
   for(guint k=0;k<TRACKS;k++)if(gst_app_src_end_of_stream(GST_APP_SRC(early->graph[k].src))!=GST_FLOW_OK)goto done;
   for(guint k=0;k<TRACKS;k++){
     GstMessage *m=gst_bus_timed_pop_filtered(early->graph[k].bus,30*GST_SECOND,GST_MESSAGE_EOS|GST_MESSAGE_ERROR);
@@ -858,6 +877,11 @@ int main(int argc,char **argv){
     }
   }
   if(fault){
+    guint retired=0;guint64 bytes=0;
+    for(guint k=0;k<TRACKS;k++)for(guint i=0;i<x[k].n;i++)
+      if(!input_retire(&x[k],i,&retired,&bytes))goto done;
+    if(retired!=440)goto done;
+    g_print("C545D_CAPTURE_RETIRE_ALL,rows=%u,bytes=%" G_GUINT64_FORMAT ",owned_slots=0,publication=0\n",retired,bytes);
     g_print("C545D_SHADOW_DECODE_PASS,hash_match=440,pts_match=440,duration_match=440,publication=0\n");
     if(!full_epoch_replay(shadow,live,&early,&startup))goto done;
   }
