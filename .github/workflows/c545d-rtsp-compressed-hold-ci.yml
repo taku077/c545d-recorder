@@ -164,7 +164,7 @@ jobs:
           }
           # Same SDK/job; separate owned server with controlled SR injection.
           $faultExe=Join-Path $env:RUNNER_TEMP 'rtsp-hold-fault-server.exe'
-          & cl.exe /nologo /W4 /MD /O2 /TC /DC545D_CI_RTSP_STEADY /DC545D_CI_RTSP_SYNC /DC545D_CI_AUDIO_EPOCH_OBSERVE /DC545D_CI_NATURAL_LATE_CLOCK "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_source_clock_latency_server_ci.c "/Fe:$faultExe" /link "/LIBPATH:$sdk/lib" gstrtspserver-1.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+          & cl.exe /nologo /W4 /MD /O2 /TC /DC545D_CI_RTSP_STEADY /DC545D_CI_RTSP_SYNC /DC545D_CI_AUDIO_EPOCH_OBSERVE /DC545D_CI_NATURAL_LATE_CLOCK /DC545D_CI_NATURAL_LATE_ADMIT "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_source_clock_latency_server_ci.c "/Fe:$faultExe" /link "/LIBPATH:$sdk/lib" gstrtspserver-1.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
           if($LASTEXITCODE -ne 0){throw 'FAULT_SERVER_COMPILE'}
           $server=$null;$worker=$null
           try{
@@ -197,7 +197,7 @@ jobs:
               # Independent right-row oracle can still qualify the earlier
               # private decode stage when full epoch rejects; never mask failure.
               if(!$server.HasExited){$server.Kill();$server.WaitForExit(5000)|Out-Null}
-              Get-Content $source|Where-Object {$_ -match '^C545D_(SOURCE_OBSERVATION_REJECT|NATURAL_LATE_CLOCK),'}
+              Get-Content $source|Where-Object {$_ -match '^C545D_(SOURCE_OBSERVATION_REJECT|NATURAL_LATE_CLOCK|NATURAL_LATE_ADMITTED),'}
               if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_SHADOW_DECODE_PASS,hash_match=440,pts_match=440,duration_match=440,publication=0'}).Count -eq 1){
                 & python tests/c545d_rtsp_hold_fault_verify_ci.py $source $err $out
                 Write-Output "C545D_FAILED_EPOCH_PRIOR_ORACLE_EXIT=$LASTEXITCODE"
@@ -220,7 +220,7 @@ jobs:
             if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_FULL_EPOCH_PASS,rows=440,common_anchor=1,gate_ns=500000,physical_sync_proof=0,publication=0'}).Count -ne 1){throw 'FULL_EPOCH_MARKER'}
             if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_SHADOW_DECODE_PASS,hash_match=440,pts_match=440,duration_match=440,publication=0'}).Count -ne 1){throw 'SHADOW_DECODE_MARKER'}
             if(!$server.HasExited){$server.Kill();if(!$server.WaitForExit(5000)){throw 'FAULT_SERVER_CLEANUP'}}
-            Get-Content $source|Where-Object {$_ -match '^C545D_(SOURCE_OBSERVATION_REJECT|NATURAL_LATE_CLOCK),'}
+            Get-Content $source|Where-Object {$_ -match '^C545D_(SOURCE_OBSERVATION_REJECT|NATURAL_LATE_CLOCK|NATURAL_LATE_ADMITTED),'}
             foreach($stage in 0,1){
               foreach($track in 0,1,2){
                 $n=if($track -eq 2){200}else{120}

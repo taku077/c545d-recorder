@@ -331,19 +331,21 @@ static GMutex late_clock_lock;
 static LateAnchor late_anchors[3][LATE_ANCHORS];
 static guint late_next[3],late_count[3];
 static guint64 late_dist(guint64 a,guint64 b){return a>=b?a-b:b-a;}
-static void natural_late_clock(GstClock *clock,guint track,guint64 media,guint64 base,
+typedef struct {guint64 lo,hi,worst;gboolean qualified;} LateEvidence;
+static LateEvidence natural_late_clock(GstClock *clock,guint track,guint64 media,guint64 base,
                                guint32 ssrc,guint32 tick,guint16 seq,
                                guint64 before,guint64 after,guint64 ticks){
+  LateEvidence evidence={0};
   const guint64 epoch=G_GUINT64_CONSTANT(94354848000000000);
   if(track>=3||clock!=sync_clock||!GST_CLOCK_TIME_IS_VALID(before)||
      !GST_CLOCK_TIME_IS_VALID(after)||after<before||after-before>GST_MSECOND||
-     ticks<epoch||ticks-epoch>=(G_GUINT64_CONSTANT(1)<<32)*10000000u)return;
+     ticks<epoch||ticks-epoch>=(G_GUINT64_CONSTANT(1)<<32)*10000000u)return evidence;
   GstClockType type=GST_CLOCK_TYPE_REALTIME;g_object_get(clock,"clock-type",&type,NULL);
   GstClock *master=gst_clock_get_master(clock);
   gboolean qualified=type==GST_CLOCK_TYPE_MONOTONIC&&!master;
   if(master)gst_object_unref(master);
   GstClockTime ci,ce,cn,cd;gst_clock_get_calibration(clock,&ci,&ce,&cn,&cd);
-  if(!qualified||cn!=1||cd!=1)return;
+  if(!qualified||cn!=1||cd!=1)return evidence;
   guint64 utc=(ticks-epoch)*100u;
   g_mutex_lock(&late_clock_lock);
   if(before>media&&before-media>GST_SECOND){
@@ -360,6 +362,11 @@ static void natural_late_clock(GstClock *clock,guint track,guint64 media,guint64
       guint64 elo=best->utc+media-best->after-100,ehi=best->utc+media-best->before+100;
       guint64 llo=utc-(after-media)-100,lhi=utc-(before-media)+100;
       worst=MAX(late_dist(elo,lhi),late_dist(ehi,llo));
+      /* Conservative union, never intersection: do not hide either
+       * bracket's uncertainty. Both original intervals include 100ns. */
+      guint64 lo=MIN(elo,llo),hi=MAX(ehi,lhi);
+      if(worst<=500000&&lo>0&&hi>=lo&&hi-lo<=500000)
+        evidence=(LateEvidence){lo,hi,worst,TRUE};
     }
     g_print("C545D_NATURAL_LATE_CLOCK,track=%u,ssrc=%u,tick=%u,seq=%u,lag_ns=%llu,anchor_age_ns=%llu,paired=%u,worst_ns=%llu,pass=%u,publication=0\n",
       track,ssrc,tick,(guint)seq,(unsigned long long)(before-media),(unsigned long long)age,
@@ -372,6 +379,7 @@ static void natural_late_clock(GstClock *clock,guint track,guint64 media,guint64
     if(n<LATE_ANCHORS)late_count[track]++;
   }
   g_mutex_unlock(&late_clock_lock);
+  return evidence;
 }
 #endif
 static void pay_packet(GstPad *pad,GstBuffer *buf,guint track){
@@ -424,8 +432,11 @@ static void pay_packet(GstPad *pad,GstBuffer *buf,guint track){
         gst_rtp_buffer_get_seq(&rtp),precise_before,precise_after,ticks);
 #endif
 #ifdef C545D_CI_NATURAL_LATE_CLOCK
-      natural_late_clock(clock,track,media,base,gst_rtp_buffer_get_ssrc(&rtp),gst_rtp_buffer_get_timestamp(&rtp),
+      LateEvidence late=natural_late_clock(clock,track,media,base,gst_rtp_buffer_get_ssrc(&rtp),gst_rtp_buffer_get_timestamp(&rtp),
         gst_rtp_buffer_get_seq(&rtp),precise_before,precise_after,ticks);
+#ifndef C545D_CI_NATURAL_LATE_ADMIT
+      (void)late;
+#endif
 #endif
       diag_media=media;diag_pb=precise_before;diag_pa=precise_after;diag_lb=before;diag_la=after;
       precise_reason=(ticks<ntp_epoch||ticks-ntp_epoch>=(G_GUINT64_CONSTANT(1)<<32)*10000000u?1u:0u)|
@@ -468,6 +479,30 @@ static void pay_packet(GstPad *pad,GstBuffer *buf,guint track){
           count,GST_CLOCK_TIME_IS_VALID(latency)?1u:0u,(unsigned long long)latency);
         fflush(stdout);
       }
+#if defined(C545D_CI_NATURAL_LATE_CLOCK) && defined(C545D_CI_NATURAL_LATE_ADMIT)
+      /* Only the demonstrated pure lateness rejection. No fabricated
+       * legacy-clock row; snapshot the actual latency event independently.
+       * The existing receiver oracles still test the whole interval. */
+      if(common==0&&precise_reason==16u&&legacy_reason==16u&&
+         !precise_logged&&!legacy_logged&&late.qualified){
+        g_mutex_lock(&latency_lock);
+        guint count=latency_count[track];guint64 latency=latency_last[track];
+        g_mutex_unlock(&latency_lock);
+        if(count&&GST_CLOCK_TIME_IS_VALID(latency)){
+          g_print("%s,track=%u,ssrc=%u,tick=%u,seq=%u,low_ns=%llu,high_ns=%llu,bracket_ns=%llu\n",
+            track==2?"C545D_AUDIO_SOURCE_PRECISE_ROW":"C545D_SOURCE_PRECISE_ROW",track,
+            gst_rtp_buffer_get_ssrc(&rtp),gst_rtp_buffer_get_timestamp(&rtp),gst_rtp_buffer_get_seq(&rtp),
+            (unsigned long long)late.lo,(unsigned long long)late.hi,(unsigned long long)(late.hi-late.lo));
+          g_print("%s,track=%u,ssrc=%u,tick=%u,seq=%u,events=%u,valid=1,latency_ns=%llu\n",
+            track==2?"C545D_AUDIO_SOURCE_LATENCY_JOIN":"C545D_SOURCE_CLOCK_LATENCY_JOIN",track,
+            gst_rtp_buffer_get_ssrc(&rtp),gst_rtp_buffer_get_timestamp(&rtp),gst_rtp_buffer_get_seq(&rtp),count,(unsigned long long)latency);
+          g_print("C545D_NATURAL_LATE_ADMITTED,track=%u,ssrc=%u,tick=%u,seq=%u,low_ns=%llu,high_ns=%llu,worst_ns=%llu,publication=0\n",
+            track,gst_rtp_buffer_get_ssrc(&rtp),gst_rtp_buffer_get_timestamp(&rtp),gst_rtp_buffer_get_seq(&rtp),
+            (unsigned long long)late.lo,(unsigned long long)late.hi,(unsigned long long)late.worst);
+          precise_logged=TRUE;fflush(stdout);
+        }
+      }
+#endif
     }
     if(!precise_logged||!legacy_logged){
       g_print("C545D_SOURCE_OBSERVATION_REJECT,track=%u,ssrc=%u,tick=%u,seq=%u,common_mask=%u,precise_mask=%u,legacy_mask=%u,precise_logged=%u,legacy_logged=%u,media_ns=%llu,base_ns=%llu,run_ns=%llu,precise_before_ns=%llu,precise_after_ns=%llu,legacy_before_ns=%llu,legacy_after_ns=%llu,publication=0\n",
