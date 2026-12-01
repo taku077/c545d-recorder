@@ -1,0 +1,27 @@
+name: C545D independent Windows clock projection (CI ONLY)
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - 'tests/c545d_win_clock_projection_ci.py'
+      - '.github/workflows/c545d-win-clock-projection-ci.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  projection:
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compare early and delayed Windows clock observations
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if((git rev-parse HEAD) -cne $env:GITHUB_SHA){throw 'SOURCE_PIN'}
+          $rows=@(& python tests/c545d_win_clock_projection_ci.py)
+          $code=$LASTEXITCODE
+          $rows|Write-Output
+          if($code -ne 0 -or @($rows|Where-Object {$_ -ceq 'C545D_CLOCK_PROJECTION_SELFTEST,cases=6,pass=1,publication=0'}).Count -ne 1 -or @($rows|Where-Object {$_ -ceq 'C545D_CLOCK_PROJECTION_DONE,accepted=4,expected=4,bound_ns=500000,gst_clock=0,rtsp=0,publication=0'}).Count -ne 1){throw 'CLOCK_PROJECTION'}
