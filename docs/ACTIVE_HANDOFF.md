@@ -3,9 +3,9 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `e65082f43d5af04f07f3d0a981bf3c82d9a236fe`
-- **PR updated at (UTC):** `2026-12-01T14:07:32Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/e65082f43d5af04f07f3d0a981bf3c82d9a236fe/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `fd89a149a145dc089e02606699b536177f555558`
+- **PR updated at (UTC):** `2026-12-01T14:12:06Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/fd89a149a145dc089e02606699b536177f555558/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
@@ -13,10 +13,16 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 | Workflow | Event | Outcome | Evidence |
 |---|---|---|---|
-| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46663826816](https://github.com/taku077/c545d-recorder/actions/runs/46663826816) (attempt 1) |
-| C545D bounded appsrc backpressure (CI ONLY) | push | in_progress | [#46663820506](https://github.com/taku077/c545d-recorder/actions/runs/46663820506) (attempt 1) |
+| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46664682288](https://github.com/taku077/c545d-recorder/actions/runs/46664682288) (attempt 1) |
+| C545D deterministic continuous recording (CI ONLY) | push | queued | [#46664675196](https://github.com/taku077/c545d-recorder/actions/runs/46664675196) (attempt 1) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-12-01 JST — rolling ownership PASS; deterministic recording lane implemented
+
+- Resumed PR62 e65082f4, main ACTIVE_HANDOFF exact matched. [run46663820506](https://github.com/taku077/c545d-recorder/actions/runs/46663820506) job142700208990 SUCCESS actual log: rolling8192 created/finalized/received, bytes8388608, cap/peak32768, live sampled34/limit36, all16 playing checkpoints <=2 outstanding, final0 bytes/buffers, graph restarts0. Short accelerated feeder only, not recorder process memory proof.
+- New independent Windows CI lane uses existing native build_output graph (unchanged repository graph), two synthetic H264 encoders then avdec_h264, PCMA encode/decode, exact running-time input check (1ns), serialized three-track bounded appsrc feeding, existing compositor/x264 medium Q24/AAC, accelerated30s media450+450+750 input buffers, 2s split override fixture only (verifies original3600s config), 15 fragments, EOS queue census3 tracks and per-part decode caps. Windows resource snapshots at 75-frame checkpoints and end are diagnostic, no process-growth pass criterion. Frozen artifact identity/staging copied from existing native-hour workflow; no claim of exercised GIO watcher or physical sync. No RTSP/SR, no production changes. Build/runtime unverified, strict fragment count may expose encoder/mux boundaries rather than memory defect. No independent output frame identity/PCM proof yet; per-part decode only. Source https://gstreamer.freedesktop.org/documentation/multifile/splitmuxsink.html .
+- Next verify exact new CI, fix demonstrated defects only, add continuous decoded frame/audio counts and resource trend, then longer controlled recording. Keep prior RTSP actionable two causes separate; first audio timing, prior65min FAIL57m31s/startup RT_GAP, physical sync/continuous memory unresolved; recorder frozen2dc42121/GIO HOLD. No host action/release.
 
 ### UPDATE 2026-12-01 JST — independent queue census green; exact live sync failure evidence; rolling feeder stress
 
@@ -60,14 +66,6 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 - Rechecked all39 repair rows of saved previous None job142663086095 with exact integer SR projection and precise sender brackets: unique good/bad projection and marker identity, all chosen inside500us and suspect outside; no failures on those checks. This is narrower than full Python oracle.
 - This commit adds CI-only saved numeric JSON replay (right-track only, source job142663086095, identical repeated log dumps collapsed during extraction only), calls actual offline verify for 39 repairs/31 recovery and exact ordinary mixed row50 marker, expected ordinary28/injected11, 8 negative mutations (missing/duplicate packet proof, invalid count, missing boundary, missing/duplicate attribution, missing predecessor, wrong parsed ref count). Mandatory new workflow preflight before SDK staging. No live wire replay, production change, thresholds changed or additional manual measurement. Python replay not yet executed/qualified; if it fails, diagnose actual failing predicate, do not weaken gate.
 - Next check exact new matrix including saved replay. Inspect Auto edge_recheck0 saved row48 evidence and left row119 raw order separately; bounded queue/lifetime and rolling suffix still needed. First audio time evidence incomplete; recorder frozen2dc42121/GIO HOLD, prior65min FAIL57m31s/startup RT_GAP, physical sync and continuous memory unresolved. No host action/release.
-
-### UPDATE 2026-12-01 JST — lifetime selftest PASS both; ordinary mixed suspect evidence and left PTS rejection
-
-- Resumed PR62 014b5dca; connector main ACTIVE_HANDOFF exact matched (public web cache older808a4eb8). Exact [run46653340758](https://github.com/taku077/c545d-recorder/actions/runs/46653340758) both jobs FAILURE; actual logs read. Both native RETIRE_LIFETIME_SELFTEST accepted2/rejected4, buffer_finalized3/memory_finalized1/shared_delay1/cleanup_twice1, all saved selftests and normal440/440 PASS.
-- None job142663086095 capture440, early drain173, both capture and shadow retire440/194915B/slots0, full epoch440, split4/4, exact split PCM385024, video L/R120/120 max212745/75901ns, audio200/200 payload independent199/200 max95667ns. Overall FAULT_EVIDENCE, mixed0/boundary0. Native repaired39 rows50..88, recovered31; first ordinary suspect AU row50 two refs span638777ns, PTS3346133334, tick1703434892 seq21755, native packet attr5/5 marker1 breaks0 boundary1 refs2 matched2. Source precise bracket4005119457670180833..1733 latency86666666 gives suspect -684844..-683944ns and chosen -46067..-45167ns. Prior marker row49 exact good reference, step6000/seq5. Injected starts row78. Existing oracle insists prior ordinary suspect rows be single-ref; this mixed row cannot pass that predicate. Other repair/recovery predicates not independently re-run yet.
-- Auto job142663086530 capture437/440, left row119 rejected raw_order1, corrupt/gap/discont all0, flags8704, PTS8304831001. No full epoch/oracle. Abort EOS accepted3/3, bus EOS1, output NULL and all decoder NULL completed; observed abort cleanup success in this real failure (not universal or controlled proof). Prior private teardown hang not reproduced. Exact preceding PTS not logged.
-- CI-only candidate: allow only first ordinary suspect mixed AU in offline oracle with same strict independent interval checks, exact adjacent SRs, parsed two refs, unique attr and complete native packet proof, preceding single held row with exact good projection and adjacent RTP tick/seq. Existing later ordinary/injected/recovery gates unchanged. Add rejection PTS diagnostic without changing capture admission. No production code or threshold changes. New build/runtime and saved regression unverified.
-- Next inspect exact new push run; confirm oracle path and all39/recovery31 only if independently proved. Save negative/positive mixed ordinary fixture; diagnose left PTS reversal before any correction (no threshold relaxation), then live queue/lifetime census and bounded rolling suffix. First audio evidence still incomplete; prior65min FAIL57m31s/startup RT_GAP, physical sync and continuous memory unresolved. Recorder frozen2dc42121/GIO HOLD, no user action/release.
 
 Older UPDATE sections remain at the exact-commit source link above; do not treat their omission here as forgotten validation.
 
