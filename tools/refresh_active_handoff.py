@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Deterministically refresh main handoff from the active PR without running PR code."""
-import base64
 import json
 import os
 from pathlib import Path
@@ -13,13 +12,31 @@ CONFIG = ROOT / "docs/ACTIVE_HANDOFF_CONFIG.json"
 OUTPUT = ROOT / "docs/ACTIVE_HANDOFF.md"
 
 
-def api(path):
-    headers = {"Accept": "application/vnd.github+json",
+MAX_SOURCE_BYTES = 8 * 1024 * 1024
+
+
+def request(path, accept):
+    headers = {"Accept": accept,
                "User-Agent": "c545d-handoff", "X-GitHub-Api-Version": "2022-11-28"}
     if os.getenv("GITHUB_TOKEN"):
         headers["Authorization"] = "Bearer " + os.environ["GITHUB_TOKEN"]
-    with urlopen(Request("https://api.github.com" + path, headers=headers), timeout=30) as stream:
+    return urlopen(Request("https://api.github.com" + path, headers=headers), timeout=30)
+
+
+def api(path):
+    with request(path, "application/vnd.github+json") as stream:
         return json.load(stream)
+
+
+def read_source(sha):
+    # The JSON Contents API omits base64 content for files above 1 MiB.
+    # Read raw UTF-8 at the immutable commit, with a bounded allocation.
+    path = f"/repos/{REPO}/contents/docs/HANDOFF_CURRENT.md?ref={quote(sha, safe='')}"
+    with request(path, "application/vnd.github.raw+json") as stream:
+        data = stream.read(MAX_SOURCE_BYTES + 1)
+    if len(data) > MAX_SOURCE_BYTES:
+        raise ValueError("Source handoff exceeds safety ceiling; archive at exact SHA before compacting")
+    return data.decode("utf-8", errors="strict")
 
 
 def extract_current(source, boundary, guard):
@@ -79,21 +96,22 @@ def main():
     if pr["head"]["repo"]["full_name"].lower() != REPO.lower():
         raise ValueError("Untrusted cross-repository PR; refusing to mirror")
     sha, branch = pr["head"]["sha"], pr["head"]["ref"]
-    frozen = api(f"/repos/{REPO}/contents/docs/HANDOFF_CURRENT.md?ref={quote(sha)}")
-    if frozen.get("encoding") != "base64":
-        raise ValueError("Cannot decode source handoff")
-    source = base64.b64decode(frozen["content"]).decode("utf-8")
+    source = read_source(sha)
     current = extract_current(source, cfg["archive_heading_marker"], cfg.get("required_evidence", ""))
-    runs = api(f"/repos/{REPO}/actions/runs?head_sha={quote(sha)}&per_page=100")["workflow_runs"]
+    response = api(f"/repos/{REPO}/actions/runs?head_sha={quote(sha)}&per_page=100")
+    runs = response["workflow_runs"]
+    incomplete = response["total_count"] > len(runs)
     runs = sorted((r for r in runs if r["head_sha"] == sha),
                   key=lambda r: (r["created_at"], r["id"]), reverse=True)
     entries = []
     for run in runs[:16]:
         title = run["name"].replace("|", "/").replace("\n", " ")
         outcome = run.get("conclusion") or run["status"]
-        entries.append(f"| {title} | {outcome} | [#{run['id']}]({run['html_url']}) |")
+        entries.append(f"| {title} | {run['event']} | {outcome} | [#{run['id']}]({run['html_url']}) (attempt {run['run_attempt']}) |")
     if not entries:
-        entries = ["| Same-SHA CI not found | unknown | - |"]
+        entries = ["| Same-SHA CI not found | - | unknown | - |"]
+    if incomplete or len(runs) > 16:
+        entries.append("| Listing truncated; query exact SHA and paginate | - | unknown | - |")
     body = (
         "# C545D — ACTIVE DEVELOPMENT HANDOFF (AUTO-GENERATED)\n\n"
         "**Read this before the old main-branch HANDOFF_CURRENT.** "
@@ -103,11 +121,14 @@ def main():
         f"- **PR updated at (UTC):** `{pr['updated_at']}`\n"
         f"- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/{REPO}/blob/{sha}/docs/HANDOFF_CURRENT.md)\n\n"
         "## CI runs at exactly this HEAD\n\n"
-        "| Workflow | Outcome | Evidence |\n|---|---|---|\n"
+        "Handoff refresh success is not recorder-test success. This is a snapshot; "
+        "verify the live run status and latest attempt. Documentation-only HEADs may have no recorder CI.\n\n"
+        "| Workflow | Event | Outcome | Evidence |\n|---|---|---|---|\n"
         + "\n".join(entries) + "\n\n"
         "## Current development findings from the active PR\n\n"
         + current + "\n\n"
         "## Resume rules (fail closed)\n\n"
+        f"[Handoff reliability protocol](https://github.com/{REPO}/blob/main/docs/HANDOFF_RELIABILITY.md).\n\n"
         "1. Compare the HEAD above against the current live PR HEAD; if different, re-read the live PR before using this snapshot.\n"
         "2. Verify both success and **latest failed** CI jobs; do not quietly regress to an earlier successful run.\n"
         "3. The 96.29% PrivateUsage improvement and zero handle delta in 16 cycles were **camera-free CI** results, not real-PC improvements.\n"
