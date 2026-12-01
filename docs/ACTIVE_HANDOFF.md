@@ -3,9 +3,9 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `4e58f74cdb13c7630780a17d56893ce8dc9a599f`
-- **PR updated at (UTC):** `2026-12-01T14:16:18Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/4e58f74cdb13c7630780a17d56893ce8dc9a599f/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `d1a6bde62f70f441a90ab0d49062d1d9fda22230`
+- **PR updated at (UTC):** `2026-12-01T14:24:51Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/d1a6bde62f70f441a90ab0d49062d1d9fda22230/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
@@ -13,10 +13,17 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 | Workflow | Event | Outcome | Evidence |
 |---|---|---|---|
-| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46665477741](https://github.com/taku077/c545d-recorder/actions/runs/46665477741) (attempt 1) |
-| C545D deterministic continuous recording (CI ONLY) | push | in_progress | [#46665470053](https://github.com/taku077/c545d-recorder/actions/runs/46665470053) (attempt 1) |
+| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46667100265](https://github.com/taku077/c545d-recorder/actions/runs/46667100265) (attempt 1) |
+| C545D deterministic continuous recording (CI ONLY) | push | in_progress | [#46667089499](https://github.com/taku077/c545d-recorder/actions/runs/46667089499) (attempt 1) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-12-01 JST — output bus event-loss defect confirmed from source and API
+
+- Resumed PR62 4e58f74c, main ACTIVE_HANDOFF exact matched. [run46665192067](https://github.com/taku077/c545d-recorder/actions/runs/46665192067) job142705111514 FAILURE same line96; private row225/300/375/450=613490688/613666816/613666816/608980992, handles753 throughout. [run46665470053](https://github.com/taku077/c545d-recorder/actions/runs/46665470053) job142706088883 FAILURE line102, all input fed, EOS1, observed opened3/closed4, close timestamps24/26/28/30s. Private row225/300/375/450=609632256/609636352/609636352/606994432, handles753 throughout. Three accelerated trials show plateau but not long-duration proof. Actual file count/readback not reached.
+- Source bug: feed loop gst_bus_pop_filtered(ob,GST_MESSAGE_ERROR) discards nonmatching output bus messages; GStreamer official gst_bus_pop_filtered documentation explicitly confirms https://gstreamer.freedesktop.org/documentation/gstreamer/gstbus.html#gst_bus_pop_filtered . Explains missing early fragment notifications; actual full fragment count still needs verification.
+- Replaced output bus handling in both feeding and EOS drain with same audit function and mask ERROR|ELEMENT|EOS. Added deterministic synthetic GstBus regression demonstrating old loss and preservation of open/close/EOS; must pass before recording. Exact15 final gate and continuous readback unchanged. No production, codec, or sync policy change. Compile/runtime pending.
+- Next verify exact new CI, all split notices, readback and queue census. If successful, scale controlled recording and memory/handle trends. Prior RTSP direct causes and physical sync remain separate; previous 65min FAIL, release HOLD, no user action.
 
 ### UPDATE 2026-12-01 JST — initial codec lane resources plateau; split gate failed; preserve readback evidence
 
@@ -63,13 +70,6 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 - Rechecked previous failed run46655647453 None142671235778: after excluding synthetic selftest lines, all63 video precise_missing (L32/R31) and51 audio precise_missing also absent from legacy clock row AND latency join by exact track/SSRC/tick/seq; all51 audio payload keys present. Audio row0 separate. Common sender pay_packet observation predicates or both timing windows suspect, not root cause proven. Prior Auto142671235536 correction684822666ns >500ms, edge_recheck1; no relaxation.
 - New CI-only sender diagnostics in tests/c545d_native_source_clock_latency_ci.h: one numeric C545D_SOURCE_OBSERVATION_REJECT per eligible failed observation, bounded by existing1800 per track. Common mask bits 1 owner,2 clock,4 different clock,8 event,16 segment,32 rates,64 invalid PTS,128 invalid run,256 base,512 overflow. Precise/legacy bits 1 epoch,2 reverse bracket,4 >1ms,8 media ahead >1s,16 media behind >1s; precise32 invalid interval. Separate logged flags and raw media/base/run/bracket values, exact RTP identity. No retry, no gate changes, no added buffer refs, only logs on failure; instrumentation may affect scheduling, not proof of cause. Official https://gstreamer.freedesktop.org/documentation/gstreamer/gstclock.html and https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-getsystemtimepreciseasfiletime . New compile/runtime not yet verified.
 - Next inspect exact new matrix, join missing identities with diagnostic masks, investigate media-clock distance vs scheduling before any correction. Continue bounded queue/lifetime census and rolling suffix. First audio timing unresolved, prior65min FAIL57m31s/startup RT_GAP, physical sync/continuous memory unresolved, recorder frozen2dc42121/GIO HOLD. No user action/release.
-
-### UPDATE 2026-12-01 JST — saved replay preflight green; exact PTS rejection snapshot
-
-- Resumed PR62 5703491f, main ACTIVE_HANDOFF exact matched. [run46655647453](https://github.com/taku077/c545d-recorder/actions/runs/46655647453) both jobs142671235536/142671235778 completed mandatory saved replay preflight SUCCESS and frozen artifact verification SUCCESS; full RTSP step in progress at lookup. Saved39/31 and 8 negative cases verified by mandatory marker gate, no live wire claim.
-- Auto prior run46654903852 right row48 failure was edge_recheck0; old recheck takes a separate lock after rejection and cannot distinguish missing/duplicate marker, ring eviction, mismatched packet PTS, invalid reference, sequence or marker. Exact original cause not known. Source recovery_edge also requires valid NTP metadata for each packet. Do not relax predicate or infer missing evidence.
-- This CI-only commit retains same admission predicates and bounds, captures first failing reason and scalar evidence under original lock, removes second observation, distinguishes invalid/equal PTS, history, marker multiplicity, adjacency, SSRC/RTP step, ring endpoints, packet validity/SSRC/tick/PTS/seq/marker, arguments, overflow, >500ms correction. Existing 7-case native selftest now verifies exact reason and failing packet snapshot, new required marker. No production change, no new retained buffer refs, no new history. Build/runtime not yet verified.
-- Next inspect both exact matrices (including saved replay markers/logs) and new rejection reason, implement narrow evidence-driven correction only when justified. Left row119 raw order separate. Continue live queue/lifetime census and rolling suffix, first audio row evidence incomplete. Recorder frozen2dc42121/GIO HOLD, prior65min FAIL57m31s/startup RT_GAP, physical sync/continuous memory unresolved, no host action/release.
 
 Older UPDATE sections remain at the exact-commit source link above; do not treat their omission here as forgotten validation.
 
