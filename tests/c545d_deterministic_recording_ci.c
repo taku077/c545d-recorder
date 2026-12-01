@@ -20,6 +20,53 @@ static gboolean resources(guint row){
     row,(unsigned long long)m.PrivateUsage,(unsigned long long)m.WorkingSetSize,(unsigned long)handles);
   return TRUE;
 }
+/* One consumer for the entire output bus lifetime. Filtered ERROR-only
+ * pops discard earlier ELEMENT messages (including fragment notifications). */
+#define OUTPUT_MESSAGES (GST_MESSAGE_ERROR|GST_MESSAGE_EOS|GST_MESSAGE_ELEMENT)
+static gboolean output_audit(GstMessage *m,guint *opened,guint *closed,guint64 *last_close,gboolean *eos){
+  if(GST_MESSAGE_TYPE(m)==GST_MESSAGE_ERROR)return FALSE;
+  if(GST_MESSAGE_TYPE(m)==GST_MESSAGE_EOS){*eos=TRUE;return TRUE;}
+  if(GST_MESSAGE_TYPE(m)==GST_MESSAGE_ELEMENT){
+    const GstStructure *st=gst_message_get_structure(m);
+    if(st&&gst_structure_has_name(st,"splitmuxsink-fragment-opened")){
+      guint64 t=GST_CLOCK_TIME_NONE;
+      gst_structure_get_uint64(st,"running-time",&t);
+      g_print("C545D_DETERMINISTIC_SPLIT,closed=0,index=%u,running_ns=%llu\n",*opened,(unsigned long long)t);
+      (*opened)++;
+    }
+    if(st&&gst_structure_has_name(st,"splitmuxsink-fragment-closed")){
+      guint64 t=GST_CLOCK_TIME_NONE;
+      if(!gst_structure_get_uint64(st,"running-time",&t)||!GST_CLOCK_TIME_IS_VALID(t)||(*closed&&t<=*last_close))return FALSE;
+      *last_close=t;
+      g_print("C545D_DETERMINISTIC_SPLIT,closed=1,index=%u,running_ns=%llu\n",*closed,(unsigned long long)t);
+      (*closed)++;
+    }
+  }
+  return TRUE;
+}
+/* Synthetic bus regression: demonstrate the old filter loses notices,
+ * then require the shared consumer to preserve opening/closing and EOS. */
+static gboolean output_bus_selftest(void){
+  GstBus *b=gst_bus_new();GstMessage *m=NULL;
+  guint opened=0,closed=0;guint64 last=0;gboolean eos=FALSE,ok=FALSE;
+  if(!b)return FALSE;
+  if(!gst_bus_post(b,gst_message_new_element(NULL,gst_structure_new("splitmuxsink-fragment-opened","running-time",G_TYPE_UINT64,(guint64)0,NULL))))goto done;
+  m=gst_bus_pop_filtered(b,GST_MESSAGE_ERROR);
+  if(m||gst_bus_have_pending(b))goto done;
+  if(!gst_bus_post(b,gst_message_new_element(NULL,gst_structure_new("splitmuxsink-fragment-opened","running-time",G_TYPE_UINT64,(guint64)0,NULL)))||
+     !gst_bus_post(b,gst_message_new_element(NULL,gst_structure_new("splitmuxsink-fragment-closed","running-time",G_TYPE_UINT64,(guint64)(2*GST_SECOND),NULL)))||
+     !gst_bus_post(b,gst_message_new_eos(NULL)))goto done;
+  while((m=gst_bus_pop_filtered(b,OUTPUT_MESSAGES))!=NULL){
+    if(!output_audit(m,&opened,&closed,&last,&eos))goto done;
+    gst_message_unref(m);m=NULL;
+  }
+  ok=opened==1&&closed==1&&eos&&last==2*GST_SECOND;
+done:
+  if(m)gst_message_unref(m);
+  gst_object_unref(b);
+  if(ok)g_print("C545D_OUTPUT_BUS_SELFTEST_PASS,old_filter_discards=1,new_preserves=1,publication=0\n");
+  return ok;
+}
 static gboolean record(const gchar *path){
   GError *err=NULL;
   GstElement *in=gst_parse_launch(
@@ -64,7 +111,10 @@ static gboolean record(const gchar *path){
     for(guint j=0;j<3;j++)if(n[j]<limit[j]&&stamp(j,n[j])<earliest){k=j;earliest=stamp(j,n[j]);}
     CHECK(k<3&&g_get_monotonic_time()<deadline);
     m=gst_bus_pop_filtered(ib,GST_MESSAGE_ERROR);CHECK(!m);
-    m=gst_bus_pop_filtered(ob,GST_MESSAGE_ERROR);CHECK(!m);
+    while((m=gst_bus_pop_filtered(ob,OUTPUT_MESSAGES))!=NULL){
+      CHECK(output_audit(m,&opened,&closed,&last_close,&eos)&&!eos);
+      gst_message_unref(m);m=NULL;
+    }
     s=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),5*GST_SECOND);CHECK(s);
     GstBuffer *b=gst_sample_get_buffer(s);const GstSegment *seg=gst_sample_get_segment(s);
     guint64 run=b&&seg?gst_segment_to_running_time(seg,GST_FORMAT_TIME,GST_BUFFER_PTS(b)):GST_CLOCK_TIME_NONE;
@@ -79,23 +129,9 @@ static gboolean record(const gchar *path){
     if(k==0&&n[k]%75==0)CHECK(resources(n[k]));
   }
   while(g_get_monotonic_time()<deadline&&!eos){
-    m=gst_bus_timed_pop_filtered(ob,GST_SECOND,GST_MESSAGE_EOS|GST_MESSAGE_ERROR|GST_MESSAGE_ELEMENT);
+    m=gst_bus_timed_pop_filtered(ob,GST_SECOND,OUTPUT_MESSAGES);
     if(!m)continue;
-    CHECK(GST_MESSAGE_TYPE(m)!=GST_MESSAGE_ERROR);
-    if(GST_MESSAGE_TYPE(m)==GST_MESSAGE_EOS)eos=TRUE;
-    if(GST_MESSAGE_TYPE(m)==GST_MESSAGE_ELEMENT){
-      const GstStructure *st=gst_message_get_structure(m);
-      if(st&&gst_structure_has_name(st,"splitmuxsink-fragment-opened")){
-        guint64 t=GST_CLOCK_TIME_NONE;
-        gst_structure_get_uint64(st,"running-time",&t);opened++;
-        g_print("C545D_DETERMINISTIC_SPLIT,closed=0,index=%u,running_ns=%llu\n",opened-1,(unsigned long long)t);
-      }
-      if(st&&gst_structure_has_name(st,"splitmuxsink-fragment-closed")){
-        guint64 t=0;CHECK(gst_structure_get_uint64(st,"running-time",&t)&&(!closed||t>last_close));
-        last_close=t;closed++;
-        g_print("C545D_DETERMINISTIC_SPLIT,closed=1,index=%u,running_ns=%llu\n",closed-1,(unsigned long long)t);
-      }
-    }
+    CHECK(output_audit(m,&opened,&closed,&last_close,&eos));
     gst_message_unref(m);m=NULL;
   }
   g_print("C545D_DETERMINISTIC_SPLIT_CENSUS,opened=%u,closed=%u,eos=%u,expected=15,publication=0\n",opened,closed,eos?1u:0u);
@@ -118,5 +154,5 @@ done:
 }
 int main(int argc,char **argv){
   if(argc!=2||g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted")||g_strcmp0(g_getenv("RUNNER_OS"),"Windows"))return 2;
-  gst_init(NULL,NULL);gboolean ok=record(argv[1]);gst_deinit();return ok?0:1;
+  gst_init(NULL,NULL);gboolean ok=output_bus_selftest()&&record(argv[1]);gst_deinit();return ok?0:1;
 }

@@ -2,6 +2,14 @@
 
 <!-- CURRENT_HANDOFF_START: update this block, not only append to the archive -->
 
+### UPDATE 2026-12-01 JST — output bus event-loss defect confirmed from source and API
+
+- Resumed PR62 4e58f74c, main ACTIVE_HANDOFF exact matched. [run46665192067](https://github.com/taku077/c545d-recorder/actions/runs/46665192067) job142705111514 FAILURE same line96; private row225/300/375/450=613490688/613666816/613666816/608980992, handles753 throughout. [run46665470053](https://github.com/taku077/c545d-recorder/actions/runs/46665470053) job142706088883 FAILURE line102, all input fed, EOS1, observed opened3/closed4, close timestamps24/26/28/30s. Private row225/300/375/450=609632256/609636352/609636352/606994432, handles753 throughout. Three accelerated trials show plateau but not long-duration proof. Actual file count/readback not reached.
+- Source bug: feed loop gst_bus_pop_filtered(ob,GST_MESSAGE_ERROR) discards nonmatching output bus messages; GStreamer official gst_bus_pop_filtered documentation explicitly confirms https://gstreamer.freedesktop.org/documentation/gstreamer/gstbus.html#gst_bus_pop_filtered . Explains missing early fragment notifications; actual full fragment count still needs verification.
+- Replaced output bus handling in both feeding and EOS drain with same audit function and mask ERROR|ELEMENT|EOS. Added deterministic synthetic GstBus regression demonstrating old loss and preservation of open/close/EOS; must pass before recording. Exact15 final gate and continuous readback unchanged. No production, codec, or sync policy change. Compile/runtime pending.
+- Next verify exact new CI, all split notices, readback and queue census. If successful, scale controlled recording and memory/handle trends. Prior RTSP direct causes and physical sync remain separate; previous 65min FAIL, release HOLD, no user action.
+
+
 ### UPDATE 2026-12-01 JST — initial codec lane resources plateau; split gate failed; preserve readback evidence
 
 - [run46664675196](https://github.com/taku077/c545d-recorder/actions/runs/46664675196) job142703239558 completed FAILURE after previous commit ff01c281 (which added independent reader). Actual logs: all input rows reached450/450/750; exact resource samples row0 private31080448 handles180,75 566116352/527,150 607285248/821,225 609730560/753,300 609906688/753,375 609906688/753,450 607854592/753. Short accelerated media run; plateau promising but no long-term inference. DETERMINISTIC_FAIL line96 = eos&&opened==15&&closed==15. Actual split counts/EOS not printed, no bus error found; cause not yet proven. No per-part decode or queue census reached.
