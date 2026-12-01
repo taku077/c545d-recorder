@@ -26,10 +26,10 @@ static gboolean video_check(GstSample *s,guint64 t,Audit *a){
   for(guint j=340;ok&&j<360;j++)for(guint i=620;i<640;i++)
     if(y[j*stride+i]>70||y[j*stride+i+1280]<180){ok=FALSE;break;}
   if(ok&&a->seconds>=300){
-    guint ids[2]={0},bits=a->seconds==1800?15:a->seconds==600?14:13;
+    guint ids[2]={0},bits=a->seconds==3900?16:a->seconds==1800?15:a->seconds==600?14:13;
     for(guint k=0;k<2&&ok;k++){
       for(guint bit=0;bit<bits+3;bit++){
-        guint x=k*1280+64+bit*(a->seconds==1800?64:a->seconds==600?68:72),sum=0;
+        guint x=k*1280+64+bit*(a->seconds==3900?60:a->seconds==1800?64:a->seconds==600?68:72),sum=0;
         for(guint yy=62;yy<67;yy++)for(guint xx=x-2;xx<=x+2;xx++)sum+=y[yy*stride+xx];
         guint value=sum>=25*180?1:sum<=25*70?0:2;
         if(value>1||(bit==0&&value!=1)||(bit==bits+2&&value!=0)||(bit==bits+1&&value!=k)){ok=FALSE;break;}

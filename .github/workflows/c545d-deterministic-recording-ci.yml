@@ -16,7 +16,7 @@ permissions:
 jobs:
   graph:
     runs-on: windows-2022
-    timeout-minutes: 90
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
@@ -32,6 +32,8 @@ jobs:
           - seconds: 600
             pace: 1
           - seconds: 1800
+            pace: 1
+          - seconds: 3900
             pace: 1
     env:
       C545D_CI_MEDIA_SECONDS: ${{ matrix.seconds }}
@@ -118,7 +120,7 @@ jobs:
             $stderr=Join-Path $root 'worker.stderr'
             $worker=Start-Process -FilePath $exe -ArgumentList ('"'+$pattern+'"') -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
             $fixtureSeconds=[int]$env:C545D_CI_MEDIA_SECONDS
-            if($fixtureSeconds -cnotin 30,120,300,600,1800){throw 'DETERMINISTIC_DURATION'}
+            if($fixtureSeconds -cnotin 30,120,300,600,1800,3900){throw 'DETERMINISTIC_DURATION'}
             if(!$worker.WaitForExit([int](($fixtureSeconds+240)*1000))){throw 'DETERMINISTIC_DEADLINE'}
             if($worker.ExitCode -ne 0){throw 'DETERMINISTIC_WORKER'}
             $rows=@(Get-Content -LiteralPath $stdout)
@@ -154,7 +156,7 @@ jobs:
                 Write-Output ('C545D_STEADY_CPU,seconds='+$seconds+',quarter='+$q+',avg_cores='+$cores.ToString('F4',[Globalization.CultureInfo]::InvariantCulture)+',publication=0')
               }
             }
-            $expectedParts=if($seconds -eq 30){15}elseif($seconds -eq 120){12}elseif($seconds -eq 1800){30}else{10}
+            $expectedParts=if($seconds -eq 3900){2}elseif($seconds -eq 30){15}elseif($seconds -eq 120){12}elseif($seconds -eq 1800){30}else{10}
             $pattern='^C545D_DETERMINISTIC_RECORD_PASS,video_left='+$video+',video_right='+$video+',audio='+$audio+',parts=[1-9][0-9]*,eos=1,graph_restarts=0,rtsp=0,publication=0$'
             $markers=@($rows|Where-Object {$_ -cmatch $pattern})
             if($markers.Count -ne 1 -or $markers[0] -cnotmatch ',parts=([1-9][0-9]*),'){throw 'DETERMINISTIC_MARKER'}
@@ -181,6 +183,19 @@ jobs:
             $readPattern='^C545D_DETERMINISTIC_READBACK,video='+$video+',.*pass=1,publication=0$'
             if($readbackExit -ne 0 -or @($readback|Where-Object {$_ -cmatch $readPattern}).Count -ne 1){throw 'DETERMINISTIC_READBACK'}
             if($partCount -ne $expectedParts){throw 'DETERMINISTIC_EXPECTED_PART_COUNT'}
+            if($seconds -eq 3900){
+              # Selftest emits index0 notices too; match the actual hour
+              # rollover at index1 and the independent hour boundary.
+              $opens=@($rows|Where-Object {$_ -cmatch '^C545D_DETERMINISTIC_SPLIT,closed=0,index=1,running_ns=[0-9]+$'})
+              $closes=@($rows|Where-Object {$_ -cmatch '^C545D_DETERMINISTIC_SPLIT,closed=1,index=0,running_ns=[0-9]+$' -and $_ -cne 'C545D_DETERMINISTIC_SPLIT,closed=1,index=0,running_ns=2000000000'})
+              $ends=@($rows|Where-Object {$_ -cmatch '^C545D_DETERMINISTIC_SPLIT,closed=1,index=1,running_ns=[0-9]+$'})
+              if($opens.Count -ne 1 -or $closes.Count -ne 1 -or $ends.Count -ne 1){throw 'HOUR_BOUNDARY_COVERAGE'}
+              $open=[long]($opens[0].Split('=')[-1])
+              $close=[long]($closes[0].Split('=')[-1])
+              $end=[long]($ends[0].Split('=')[-1])
+              if([math]::Abs($open-3600000000000L) -gt 66666667L -or [math]::Abs($close-3600000000000L) -gt 66666667L -or [math]::Abs($end-3900000000000L) -gt 66666667L){throw 'HOUR_BOUNDARY_TIMING'}
+              Write-Output "C545D_DETERMINISTIC_HOUR_BOUNDARY,open_ns=$open,close_ns=$close,end_ns=$end,files=2,publication=0"
+            }
             $accelerated=1-[int]$env:C545D_CI_PACE
             Write-Output "C545D_DETERMINISTIC_CI_PASS,files=$partCount,decode=$partCount,seconds=$seconds,accelerated=$accelerated,physical_sync_proof=0,release_HOLD=1"
           }finally{

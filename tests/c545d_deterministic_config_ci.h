@@ -8,6 +8,7 @@ static guint fixture_seconds(void){
   if(!g_strcmp0(v,"300"))return 300;
   if(!g_strcmp0(v,"600"))return 600;
   if(!g_strcmp0(v,"1800"))return 1800;
+  if(!g_strcmp0(v,"3900"))return 3900;
   return 0;
 }
 #endif

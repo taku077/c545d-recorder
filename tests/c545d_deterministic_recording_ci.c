@@ -157,7 +157,7 @@ static gboolean record(const gchar *path,guint seconds,gboolean paced){
   GstBus *ib=NULL,*ob=NULL;GstMessage *m=NULL;GstSample *s=NULL;GstBuffer *copy=NULL;
   GstAppSrc *src[3]={0};FeedCensus census[3]={{0}};
   guint n[3]={0},limit[3]={seconds*15,seconds*15,seconds*25},opened=0,closed=0;
-  guint split_seconds=seconds==30?2:seconds==120?10:seconds==300?30:60,expected_parts=seconds/split_seconds;
+  guint split_seconds=seconds==3900?3600:seconds==30?2:seconds==120?10:seconds==300?30:60,expected_parts=(seconds+split_seconds-1)/split_seconds;
   Identity identity[2]={{0}};
   RawAudit raw[3]={{0}};GstElement *rate[2]={0},*enc=NULL;
   FiniteSegment finite[2]={{0}};
@@ -174,8 +174,8 @@ static gboolean record(const gchar *path,guint seconds,gboolean paced){
     g_object_set(source,"num-buffers",(gint)limit[k],NULL);
     if(seconds>=300&&k<2){
       identity[k].track=k;identity[k].limit=limit[k];identity[k].moving=seconds>=600;
-      identity[k].bits=seconds==1800?15:seconds==600?14:13;
-      identity[k].spacing=seconds==1800?64:seconds==600?68:72;
+      identity[k].bits=seconds==3900?16:seconds==1800?15:seconds==600?14:13;
+      identity[k].spacing=seconds==3900?60:seconds==1800?64:seconds==600?68:72;
       if(identity[k].limit>(1u<<identity[k].bits)){gst_object_unref(source);goto done;}
       if(identity[k].moving)gst_util_set_object_arg(G_OBJECT(source),"pattern",k==0?"ball":"smpte");
       GstPad *pad=gst_element_get_static_pad(source,"src");
