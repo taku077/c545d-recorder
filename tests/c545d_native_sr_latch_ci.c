@@ -173,16 +173,15 @@ static GstBuffer *latch_copy(GstBuffer *in,const AttrRow *r){
 /* Return a new header only on a qualified conflict; NULL means retain input.
  * Do not change RTP buffers or add buffering. The original strict downstream
  * RT_DOMAIN admission remains the fail-closed path on any unproven conflict. */
-static GstBuffer *latch_parser(Attr *a,GstPad *pad,GstBuffer *b,guint track){
+static GstBuffer *latch_parser_checked(Attr *a,GstBuffer *b,guint track,gboolean vcl){
   NtpAudit audit;RtResult rc=audit_ntp(b,&audit);
   gboolean conflict=rc!=RT_OK,good=FALSE,transition=FALSE;
   guint64 pts=GST_BUFFER_PTS(b),first=0,last=0,begin;
   guint rows=0,refs=0;GstBuffer *copy=NULL;
-  gboolean vcl=latch_vcl(pad,b);
   g_mutex_lock(&a->lock);
   if(conflict)a->attempted++;
   begin=a->total>ATTR_CAP?a->total-ATTR_CAP:0;
-  if(!vcl||!GST_CLOCK_TIME_IS_VALID(pts)||!audit.count||audit.invalid||audit.caps_diff||audit.duration_diff)goto done;
+  if(!vcl||!GST_CLOCK_TIME_IS_VALID(pts)||!audit.count||audit.invalid||audit.caps_diff||audit.duration_diff||audit.span>500000u)goto done;
   for(guint64 i=begin;i<a->total;i++){
     AttrRow *r=&a->rows[i%ATTR_CAP];
     if(r->pts!=pts)continue;
@@ -235,6 +234,86 @@ done:
     fflush(stderr);
   }
   g_mutex_unlock(&a->lock);return copy;
+}
+
+static GstBuffer *latch_parser(Attr *a,GstPad *pad,GstBuffer *b,guint track){
+  return latch_parser_checked(a,b,track,latch_vcl(pad,b));
+}
+
+/* Deterministic exercise of the real latch predicate and metadata-copy
+ * path. Numeric provenance is synthetic; no real RTCP wire/decoder claim.
+ * Scenario 0: valid transition. 1: lost seq. 2: missing SR identity.
+ * 3: no prior proven AU. 4: three refs exceed total span despite each
+ * lying within 500us of first. 5: no VCL. */
+static gboolean latch_boundary_case(gint64 shift,guint fault,gboolean expect){
+  const guint64 dur=66666666,base=G_GUINT64_CONSTANT(4000000000000000000);
+  const guint64 p=GST_SECOND,q=p+dur;
+  const guint64 cur=base+dur,changed=(guint64)((gint64)cur+shift);
+  Attr *a=g_new0(Attr,1);g_mutex_init(&a->lock);
+  GstCaps *caps=gst_caps_new_empty_simple("timestamp/x-ntp");
+  GstBuffer *prev=gst_buffer_new_allocate(NULL,4,NULL);
+  GstBuffer *b=gst_buffer_new_allocate(NULL,4,NULL),*copy=NULL,*warm=NULL;
+  const guint8 payload[4]={0,0,1,0x65};guint8 actual[4]={0};
+  gboolean ok=FALSE;
+  if(!caps||!prev||!b)goto done;
+  GST_BUFFER_PTS(prev)=p;GST_BUFFER_DURATION(prev)=dur;
+  GST_BUFFER_PTS(b)=q;GST_BUFFER_DTS(b)=q;GST_BUFFER_DURATION(b)=dur;
+  GST_BUFFER_OFFSET(b)=7;GST_BUFFER_OFFSET_END(b)=8;
+  if(gst_buffer_fill(b,0,payload,4)!=4||
+     !gst_buffer_add_reference_timestamp_meta(prev,caps,base,dur)||
+     !gst_buffer_add_reference_timestamp_meta(b,caps,cur,dur)||
+     !gst_buffer_add_reference_timestamp_meta(b,caps,changed,dur))goto done;
+  a->rows[0]=(AttrRow){.pts=p-dur,.ref=base-dur,.dur=dur,.version=1,.ssrc=7,.tick=(guint32)(0u-6000u),.seq=65534,.session=0,.marker=TRUE,.valid=TRUE,.caps=gst_caps_ref(caps)};
+  a->rows[1]=(AttrRow){.pts=p,.ref=base,.dur=dur,.version=1,.ssrc=7,.tick=0,.seq=65535,.session=0,.marker=TRUE,.valid=TRUE,.caps=gst_caps_ref(caps)};
+  a->total=2;
+  if(fault!=3){
+    warm=latch_parser_checked(a,prev,0,TRUE);
+    if(warm||!a->have_prev)goto done;
+  }
+  a->rows[2]=(AttrRow){.pts=q,.ref=cur,.dur=dur,.version=1,.ssrc=7,.tick=6000,.seq=0,.session=0,.marker=FALSE,.valid=TRUE,.caps=gst_caps_ref(caps)};
+  a->rows[3]=(AttrRow){.pts=q,.ref=changed,.dur=dur,.version=2,.ssrc=7,.tick=6000,.seq=1,.session=0,.marker=TRUE,.valid=TRUE,.caps=gst_caps_ref(caps)};
+  a->total=4;
+  if(fault==1)a->rows[3].seq=2;
+  if(fault==2)a->rows[3].version=0;
+  if(fault==4){
+    a->rows[3].marker=FALSE;
+    a->rows[4]=(AttrRow){.pts=q,.ref=cur-400000,.dur=dur,.version=3,.ssrc=7,.tick=6000,.seq=2,.session=0,.marker=TRUE,.valid=TRUE,.caps=gst_caps_ref(caps)};
+    a->total=5;
+    if(!gst_buffer_add_reference_timestamp_meta(b,caps,cur-400000,dur))goto done;
+  }
+  copy=latch_parser_checked(a,b,0,fault!=5);
+  NtpAudit original;
+  if(audit_ntp(b,&original)!=RT_DOMAIN||original.count!=(fault==4?3u:2u))goto done;
+  if((copy!=NULL)!=expect||a->attempted!=1||a->fixed!=(expect?1u:0u)||a->rejected!=(expect?0u:1u))goto done;
+  if(copy){
+    NtpAudit check;
+    GstReferenceTimestampMeta *m=gst_buffer_get_reference_timestamp_meta(copy,caps);
+    if(audit_ntp(copy,&check)!=RT_OK||check.count!=1||!m||m->timestamp!=cur||m->duration!=dur||
+       GST_BUFFER_PTS(copy)!=q||GST_BUFFER_DTS(copy)!=q||GST_BUFFER_DURATION(copy)!=dur||
+       GST_BUFFER_OFFSET(copy)!=7||GST_BUFFER_OFFSET_END(copy)!=8||
+       gst_buffer_extract(copy,0,actual,4)!=4||memcmp(actual,payload,4))goto done;
+  }else if(a->have_prev)goto done;
+  ok=TRUE;
+done:
+  if(copy)gst_buffer_unref(copy);if(warm)gst_buffer_unref(warm);
+  if(b)gst_buffer_unref(b);if(prev)gst_buffer_unref(prev);if(caps)gst_caps_unref(caps);
+  attr_clear(a);g_free(a);
+  return ok;
+}
+static gboolean latch_boundary_selftest(void){
+  const gint64 shifts[]={45667,-45667,500000,-500000,500001,-500001,1389890,-1389890};
+  guint passed=0;
+  for(guint i=0;i<G_N_ELEMENTS(shifts);i++){
+    gboolean accept=i<4;
+    if(!latch_boundary_case(shifts[i],0,accept))return FALSE;
+    passed++;
+  }
+  for(guint fault=1;fault<=5;fault++){
+    if(!latch_boundary_case(fault==4?400000:45667,fault,FALSE))return FALSE;
+    passed++;
+  }
+  fprintf(stderr,"C545D_LATCH_BOUNDARY_SELFTEST_PASS,cases=%u,accepted=4,rejected=9,gate_ns=500000,wire_live=0\n",passed);fflush(stderr);
+  return TRUE;
 }
 
 typedef struct {guint track,stage,seen,missing,duplicate,conflict;GstPad *pad;gulong token;Attr *attr;} MetaProbe;
@@ -654,7 +733,7 @@ done:
 int main(int argc,char **argv){
   if(argc!=2||g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||g_strcmp0(g_getenv("RUNNER_OS"),"Windows")||
      g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted"))return 2;
-  setvbuf(stdout,NULL,_IONBF,0);checkpoint("gst_init_begin");gst_init(NULL,NULL);checkpoint("gst_init_end");if(!proof_selftest()||!au_proof_selftest()){gst_deinit();return 4;}
+  setvbuf(stdout,NULL,_IONBF,0);checkpoint("gst_init_begin");gst_init(NULL,NULL);checkpoint("gst_init_end");if(!proof_selftest()||!au_proof_selftest()||!latch_boundary_selftest()){gst_deinit();return 4;}
   fprintf(stderr,"C545D_NATIVE_AU_SELFTEST_PASS,negative=11,wrap=1\n");fflush(stderr);
   puts("C545D_NATIVE_START_PROOF_SELFTEST_PASS,negative=9,wrap=1");gboolean ok=run(argv[1],FALSE);checkpoint("gst_deinit_begin");gst_deinit();checkpoint("gst_deinit_end");if(!ok)return 3;
   puts("C545D_NATIVE_SR_LATCH_WORKER_PASS,tracks=3,rtsp=1,eos=1,real_camera=0,production_integrated=0");

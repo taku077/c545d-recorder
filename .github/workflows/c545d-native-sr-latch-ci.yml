@@ -139,6 +139,7 @@ jobs:
             $diag|Select-Object -Skip $shown
             $rows
             if($rc -ne 0){throw 'HOUR_WORKER_FAILED'}
+            if(@($diag|Where-Object {$_ -ceq 'C545D_LATCH_BOUNDARY_SELFTEST_PASS,cases=13,accepted=4,rejected=9,gate_ns=500000,wire_live=0'}).Count -ne 1){throw 'LATCH_BOUNDARY_SELFTEST'}
             if(@($rows|Where-Object {$_ -ceq 'C545D_NATIVE_SR_LATCH_WORKER_PASS,tracks=3,rtsp=1,eos=1,real_camera=0,production_integrated=0'}).Count -ne 1){throw 'HOUR_MARKER'}
             foreach($n in @(0,1)){
               if(@($diag|Where-Object {$_ -ceq "C545D_NATIVE_FROZEN_MODULES,epoch=$n,loaded_paths=2"}).Count -ne 1){throw 'HOUR_MODULE_PATH'}
