@@ -3,9 +3,9 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `ff01c281431859b38d5fc628b4a757fabb118f43`
-- **PR updated at (UTC):** `2026-12-01T14:14:53Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/ff01c281431859b38d5fc628b4a757fabb118f43/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `4e58f74cdb13c7630780a17d56893ce8dc9a599f`
+- **PR updated at (UTC):** `2026-12-01T14:16:18Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/4e58f74cdb13c7630780a17d56893ce8dc9a599f/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
@@ -13,10 +13,16 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 | Workflow | Event | Outcome | Evidence |
 |---|---|---|---|
-| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46665200357](https://github.com/taku077/c545d-recorder/actions/runs/46665200357) (attempt 1) |
-| C545D deterministic continuous recording (CI ONLY) | push | in_progress | [#46665192067](https://github.com/taku077/c545d-recorder/actions/runs/46665192067) (attempt 1) |
+| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46665477741](https://github.com/taku077/c545d-recorder/actions/runs/46665477741) (attempt 1) |
+| C545D deterministic continuous recording (CI ONLY) | push | in_progress | [#46665470053](https://github.com/taku077/c545d-recorder/actions/runs/46665470053) (attempt 1) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-12-01 JST — initial codec lane resources plateau; split gate failed; preserve readback evidence
+
+- [run46664675196](https://github.com/taku077/c545d-recorder/actions/runs/46664675196) job142703239558 completed FAILURE after previous commit ff01c281 (which added independent reader). Actual logs: all input rows reached450/450/750; exact resource samples row0 private31080448 handles180,75 566116352/527,150 607285248/821,225 609730560/753,300 609906688/753,375 609906688/753,450 607854592/753. Short accelerated media run; plateau promising but no long-term inference. DETERMINISTIC_FAIL line96 = eos&&opened==15&&closed==15. Actual split counts/EOS not printed, no bus error found; cause not yet proven. No per-part decode or queue census reached.
+- This commit reports each split boundary and final counts/EOS. Worker still requires successful EOS, matching nonzero opened/closed counts and all queue checks; CI checks files correspond to actual count and contiguous names, runs per-part and continuous readback before exact15-part gate. Original final acceptance unchanged, but count mismatch alone no longer prevents independent evidence. If EOS fails no claim of readable output. No production or synchronization threshold changes. Build/runtime pending. GStreamer split is keyframe-driven (https://gstreamer.freedesktop.org/documentation/multifile/splitmuxsink.html).
+- Next inspect ff01c281 and latest exact CI, do not repeat without new evidence; use split census/readback to distinguish count assumption vs actual recording continuity. No user action or release; all earlier unresolved gates remain.
 
 ### UPDATE 2026-12-01 JST — deterministic readback added while initial recording CI runs
 
@@ -64,14 +70,6 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 - Auto prior run46654903852 right row48 failure was edge_recheck0; old recheck takes a separate lock after rejection and cannot distinguish missing/duplicate marker, ring eviction, mismatched packet PTS, invalid reference, sequence or marker. Exact original cause not known. Source recovery_edge also requires valid NTP metadata for each packet. Do not relax predicate or infer missing evidence.
 - This CI-only commit retains same admission predicates and bounds, captures first failing reason and scalar evidence under original lock, removes second observation, distinguishes invalid/equal PTS, history, marker multiplicity, adjacency, SSRC/RTP step, ring endpoints, packet validity/SSRC/tick/PTS/seq/marker, arguments, overflow, >500ms correction. Existing 7-case native selftest now verifies exact reason and failing packet snapshot, new required marker. No production change, no new retained buffer refs, no new history. Build/runtime not yet verified.
 - Next inspect both exact matrices (including saved replay markers/logs) and new rejection reason, implement narrow evidence-driven correction only when justified. Left row119 raw order separate. Continue live queue/lifetime census and rolling suffix, first audio row evidence incomplete. Recorder frozen2dc42121/GIO HOLD, prior65min FAIL57m31s/startup RT_GAP, physical sync/continuous memory unresolved, no host action/release.
-
-### UPDATE 2026-12-01 JST — saved ordinary mixed replay; latest None green, Auto PTS gate still rejects
-
-- Resumed PR62 34cd4d84, main ACTIVE_HANDOFF exact matched, refresh SUCCESS. Exact [run46654903852](https://github.com/taku077/c545d-recorder/actions/runs/46654903852) jobs completed, actual logs read. None142668612960 SUCCESS: capture440, poll gap47131us, capture/shadow retire440/194915B/slots0, prefix168, same decoder continued440, full epoch440, split4/4 EOS, exact split PCM385024, independent L120/120 max87312ns R120/120 max246804ns, audio payload200/200 independent199/200 max136267ns row0 no_latency_event_yet, repair11/11 recovery43/43. No ordinary mixed marker in this run; no proof of the new ordinary mixed path live.
-- Auto142668613584 FAILURE: lifetime selftest and normal440/440 PASS. Early drain172, capture176, poll gap78441us. Right row48 raw3500093300 candidate3336705332 correction163387968ns <=500ms but edge_recheck0, refused. Abort EOS3/3 accepted, bus EOS1, output and all decoder NULL complete; no timeout this run. Not same left row119 failure, no evidence retirement caused it.
-- Rechecked all39 repair rows of saved previous None job142663086095 with exact integer SR projection and precise sender brackets: unique good/bad projection and marker identity, all chosen inside500us and suspect outside; no failures on those checks. This is narrower than full Python oracle.
-- This commit adds CI-only saved numeric JSON replay (right-track only, source job142663086095, identical repeated log dumps collapsed during extraction only), calls actual offline verify for 39 repairs/31 recovery and exact ordinary mixed row50 marker, expected ordinary28/injected11, 8 negative mutations (missing/duplicate packet proof, invalid count, missing boundary, missing/duplicate attribution, missing predecessor, wrong parsed ref count). Mandatory new workflow preflight before SDK staging. No live wire replay, production change, thresholds changed or additional manual measurement. Python replay not yet executed/qualified; if it fails, diagnose actual failing predicate, do not weaken gate.
-- Next check exact new matrix including saved replay. Inspect Auto edge_recheck0 saved row48 evidence and left row119 raw order separately; bounded queue/lifetime and rolling suffix still needed. First audio time evidence incomplete; recorder frozen2dc42121/GIO HOLD, prior65min FAIL57m31s/startup RT_GAP, physical sync and continuous memory unresolved. No host action/release.
 
 Older UPDATE sections remain at the exact-commit source link above; do not treat their omission here as forgotten validation.
 
