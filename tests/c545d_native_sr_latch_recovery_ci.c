@@ -745,7 +745,7 @@ static gboolean epoch(const gchar *path,guint n){
   if(!proof_selftest()||!au_proof_selftest())return FALSE;
   fprintf(stderr,"C545D_NATIVE_AU_SELFTEST_PASS,negative=11,wrap=1\n");fflush(stderr);
   puts("C545D_NATIVE_START_PROOF_SELFTEST_PASS,negative=9,wrap=1");
-  if(!run(path,n==1)||!census(n))return FALSE;
+  if(!run(path,n<3)||!census(n))return FALSE;
   puts("C545D_NATIVE_SR_LATCH_RECOVERY_EPOCH_PASS,tracks=3,rtsp=1,eos=1,real_camera=0,production_integrated=0");
   fprintf(stderr,"C545D_NATIVE_SAME_PROCESS_DONE,epoch=%u,pid=%lu\n",n,(unsigned long)GetCurrentProcessId());
   fflush(stderr);return TRUE;
@@ -757,15 +757,17 @@ int main(int argc,char **argv){
     gst_init(NULL,NULL);gboolean ok=frozen_modules(3)&&stop_trial();gst_deinit();return ok?0:4;
   }
   gchar *first=g_build_filename(argv[1],"fault","segment-%03d.mp4",NULL);
-  gchar *second=g_build_filename(argv[1],"normal","segment-%03d.mp4",NULL);
+  gchar *second=g_build_filename(argv[1],"fault2","segment-%03d.mp4",NULL);
+  gchar *third=g_build_filename(argv[1],"normal","segment-%03d.mp4",NULL);
   setvbuf(stdout,NULL,_IONBF,0);checkpoint("gst_init_begin");gst_init(NULL,NULL);checkpoint("gst_init_end");
   gboolean ok=census(0)&&epoch(first,1);
   RetryStop stop={0};stop_init(&stop);guint attempts=0;
   if(ok)ok=wait_recovery(&stop,250,&attempts)==RECOVERY_READY&&!stopped(&stop)&&epoch(second,2);
+  if(ok)ok=wait_recovery(&stop,250,&attempts)==RECOVERY_READY&&!stopped(&stop)&&epoch(third,3);
   stop_clear(&stop);
   checkpoint("gst_deinit_begin");gst_deinit();checkpoint("gst_deinit_end");
-  g_free(first);g_free(second);
+  g_free(first);g_free(second);g_free(third);
   if(!ok)return 3;
-  fprintf(stderr,"C545D_NATIVE_SR_LATCH_AUTORECOVERY_PASS,epochs=2,gst_init=1,gst_deinit=1,external_server_ready=0,real_camera=0\n");
+  fprintf(stderr,"C545D_NATIVE_SR_LATCH_AUTORECOVERY_PASS,epochs=3,gst_init=1,gst_deinit=1,external_server_ready=0,real_camera=0\n");
   fflush(stderr);return 0;
 }
