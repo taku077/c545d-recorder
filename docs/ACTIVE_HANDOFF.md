@@ -3,9 +3,9 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `34199fda7dd4698d8f0ea4be1740828f99d69e16`
-- **PR updated at (UTC):** `2026-12-02T14:05:15Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/34199fda7dd4698d8f0ea4be1740828f99d69e16/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `ad452ea6122e55a83323758ec277c27fff976337`
+- **PR updated at (UTC):** `2026-12-02T14:05:35Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/ad452ea6122e55a83323758ec277c27fff976337/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
@@ -13,9 +13,12 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 | Workflow | Event | Outcome | Evidence |
 |---|---|---|---|
-| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46898584716](https://github.com/taku077/c545d-recorder/actions/runs/46898584716) (attempt 1) |
+| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46898647540](https://github.com/taku077/c545d-recorder/actions/runs/46898647540) (attempt 1) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-12-02 JST — development paused; transfer and preservation only
+- Owner instructed pause of recorder development for migration. No changes to production, source code or recorder workflows in this turn; preserve open PR62. Frozen pre-transfer HEAD022af0b6, last code43fdfd5d. Latest ordinary Windows [run46892919199 job143501537714](https://github.com/taku077/c545d-recorder/actions/runs/46892919199/job/143501537714) confirmed SUCCESS, tenth consecutive multi-fragment integration pass. PID4964, 5 MP4, 485 known pairs max16.7527ms, 4 unpaired, final admitted video IDs316/316; no external-stop test. See dedicated [transfer guide](https://github.com/taku077/c545d-recorder/blob/34199fda7dd4698d8f0ea4be1740828f99d69e16/docs/AI_TRANSFER_START_HERE.md) for exact results, requirements, source map, boundaries, remaining gates, tooling and successor instructions. Previous integration safety-check block for external-stop workflow remains unresolved; no retry. Release HOLD. Until authorized, prepare documentation/evidence preservation only, not recorder development. Private host report/export and account credentials must stay out of public GitHub.
 
 ### UPDATE 2026-12-02 JST — diagnostic widening Windows PASS; early operator stop semantics
 - PR62 8a49b43e ACTIVE_HANDOFF matched at start. [run46892086110 job143498604842](https://github.com/taku077/c545d-recorder/actions/runs/46892086110/job/143498604842) SUCCESS on dcbcd7cd, ninth consecutive native strict multi-fragment pass. PID4856, two recoveries, five MP4 independent decode, stop-resume blocked=1, stop-backoff17us. Admitted L/R/A146/146/243,155/155/258,158/159/264; known paired146/155/159, unpaired1/2/1, max14.8375/13.2321/50.200667ms, outside66.666667ms0. Final parts60/60/40 rows, all317 expected unique IDs, missing/extra/invalid/reverse0, repeats2/1. Second fault epoch right invalid1. Post-cleanup private37281792/35692544/35348480 bytes, handles187/189/189. Diagnostic widening ordinary regression only, no near-overflow or long run. No physical/full A/V proof.
