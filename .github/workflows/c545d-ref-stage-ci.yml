@@ -93,7 +93,7 @@ jobs:
             if((Get-FileHash -LiteralPath (Join-Path $workerDir $entry.Name)).Hash -cne $entry.Value){throw 'STAGED_DLL_HASH'}
           }
           $exe=Join-Path $workerDir 'ref-stage.exe'
-          & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_ref_stage_ci.c "/Fe:$exe" /link "/LIBPATH:$sdk/lib" gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+          & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_ref_stage_ci.c "/Fe:$exe" /link "/LIBPATH:$sdk/lib" gstrtp-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
           if($LASTEXITCODE -ne 0){throw 'REF_STAGE_COMPILE'}
           $srv=Join-Path $env:RUNNER_TEMP 'ref-stage-server.exe'
           & cl.exe /nologo /W4 /MD /O2 /TC /DC545D_CI_RTSP_STEADY "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_source_clock_latency_server_ci.c "/Fe:$srv" /link "/LIBPATH:$sdk/lib" gstrtspserver-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
@@ -116,6 +116,7 @@ jobs:
             if($worker.ExitCode -ne 0 -or @($rows|Where-Object {$_ -ceq "C545D_REF_STAGE_RESULT,ok=1,mode=$env:C545D_CI_REF_MODE,stages=11,seconds=45,mutation=0,qualification=0,publication=0"}).Count -ne 1){throw 'REF_STAGE_FAILURE'}
             if(@($rows|Where-Object {$_ -ceq 'C545D_REF_STAGE_SELFTEST_PASS,cases=8,mutation=0,publication=0'}).Count -ne 1){throw 'REF_STAGE_SELFTEST'}
             if(@($rows|Where-Object {$_ -clike 'C545D_REF_STAGE,track=*'}).Count -ne 11){throw 'REF_STAGE_CENSUS'}
+            if(@($rows|Where-Object {$_ -clike 'C545D_REF_GROUP_SUMMARY,track=*'}).Count -ne 2){throw 'REF_GROUP_CENSUS'}
             foreach($entry in $frozenIdentity.files.PSObject.Properties){
               if((Get-FileHash -LiteralPath (Join-Path $workerDir $entry.Name)).Hash -cne $entry.Value){throw 'STAGED_DLL_CHANGED'}
             }
