@@ -260,6 +260,11 @@ jobs:
                 Write-Output "C545D_NATIVE_SHORT_CONTENT_ERROR,lr_ns=$lr,la_ns=$la,ra_ns=$ra,limit_ns=66666667"
                 if([Math]::Abs($lr) -gt 66666667 -or [Math]::Abs($la) -gt 66666667 -or [Math]::Abs($ra) -gt 66666667){throw 'CONTENT_PAIR_ERROR'}
                 Write-Output 'C545D_NATIVE_SHORT_CONTENT_PASS,markers=3,pairs=3,full_content_qualified=0,real_camera=0'
+                $identityReadback=Join-Path $root ("identity-"+$mode+".txt")
+                $marks | Set-Content -LiteralPath $identityReadback -Encoding utf8
+                python tests/c545d_native_strict_id_audit_ci.py $log $identityReadback
+                if($LASTEXITCODE -ne 0){throw 'STRICT_ID_AUDIT_INPUT'}
+
               }finally{
                 if($server){if(!$server.HasExited){$server.Kill();if(!$server.WaitForExit(5000)){throw 'SERVER_CLEANUP'}};$server.Dispose()}
                 Remove-Item -LiteralPath $log,"$log.err" -Force -ErrorAction SilentlyContinue
