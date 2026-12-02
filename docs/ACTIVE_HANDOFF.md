@@ -3,9 +3,9 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `b9b5aa1f064fd56ff2cf54dbe0842b8953e320b7`
-- **PR updated at (UTC):** `2026-12-02T09:06:00Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/b9b5aa1f064fd56ff2cf54dbe0842b8953e320b7/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `9a3bf012fd97a7b9a61b1c079e165446c0f840b3`
+- **PR updated at (UTC):** `2026-12-02T09:06:29Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/9a3bf012fd97a7b9a61b1c079e165446c0f840b3/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
@@ -13,12 +13,12 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 | Workflow | Event | Outcome | Evidence |
 |---|---|---|---|
-| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46847598101](https://github.com/taku077/c545d-recorder/actions/runs/46847598101) (attempt 1) |
-| C545D native worker three-track startup drain (CI ONLY) | push | in_progress | [#46847592078](https://github.com/taku077/c545d-recorder/actions/runs/46847592078) (attempt 1) |
-| C545D native sender clock residual series (CI ONLY) | push | in_progress | [#46847591998](https://github.com/taku077/c545d-recorder/actions/runs/46847591998) (attempt 1) |
-| C545D sender latency residual correlation (CI ONLY) | push | queued | [#46847591975](https://github.com/taku077/c545d-recorder/actions/runs/46847591975) (attempt 1) |
+| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46847673071](https://github.com/taku077/c545d-recorder/actions/runs/46847673071) (attempt 1) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-12-02 JST — previous deterministic stalled audio regression PASS
+- [code660581a9 run46847162592 job143342281680](https://github.com/taku077/c545d-recorder/actions/runs/46847162592/job/143342281680) completed SUCCESS. Normal 18 startup +3 active rows and stalled audio fault fixture both PASS; retained3 audio rows/384B, active accepted1/rejected1, exact7/6/6 delivered, clock unchanged, EOS and zero queues. This test simulates freeze and uses shared drain/retime admission, not full RTSP+MP4 worker. New shared EOS gate code b9b5aa1f has its own queued short regressions [46847592078](https://github.com/taku077/c545d-recorder/actions/runs/46847592078), [46847591975](https://github.com/taku077/c545d-recorder/actions/runs/46847591975), [46847591998](https://github.com/taku077/c545d-recorder/actions/runs/46847591998); no verdict yet. 65min job143333200231 still in progress at final lookup; no additional hour test. No production/host changes, HOLD.
 
 ### UPDATE 2026-12-02 JST — share actual domain-stop EOS gate with deterministic fixture
 - Resumed PR62 660581a9 ACTIVE_HANDOFF exact match. [run46847162592 job143342281680](https://github.com/taku077/c545d-recorder/actions/runs/46847162592/job/143342281680) and [65min rolling job143333200231](https://github.com/taku077/c545d-recorder/actions/runs/46844500485/job/143333200231) still in progress at lookup; no new runtime verdict. Existing two actual safe-stop CI passes remain valid, but neither reproduced pending audio.
