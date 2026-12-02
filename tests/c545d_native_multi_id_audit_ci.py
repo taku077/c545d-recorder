@@ -12,9 +12,10 @@ TIMING = re.compile(r"C545D_NATIVE_DECODE_TIMING,track=([02]),buffers=(\d+),unit
 LIMIT = 66_666_667
 
 
-def audit(source, parts, expected):
-    if len(parts) < 2 or len(expected) != 2 or any(not 1 <= n <= 330 for n in expected):
-        raise ValueError("finite multi-fragment fixture required")
+def audit(source, parts, expected, *, single_fragment=False):
+    count_ok = len(parts) == 1 if single_fragment else len(parts) >= 2
+    if not count_ok or len(expected) != 2 or any(not 1 <= n <= 330 for n in expected):
+        raise ValueError("invalid finite fixture fragment or admitted count")
     truth = [{}, {}]
     for line in source:
         if line.startswith(("C545D_SYNC_SOURCE_ERROR", "C545D_SYNC_SOURCE_ATTACH_FAIL")):
@@ -123,6 +124,7 @@ def selftest():
                 f"C545D_NATIVE_DECODE_MARK,track={t},found={int(first)},ordinal=0,pts_ns=0,buffers={len(pairs)}" for t in range(3)]
     a, b = part([(0,0),(1,1)],True), part([(2,2),(3,3)])
     v = audit(source,[a,b],[4,4])
+    assert audit(source, [a], [2, 2], single_fragment=True)["admitted_count_id_census_pass"]
     assert v["admitted_count_id_census_pass"] and v["paired"] == 4 and v["max_abs_ns"] == 10000000
     assert v["parts"][1]["previous_ids"] == [1,1] and not v["global_mux_timeline_proof"]
     v = audit(source,[a,part([(1,2),(3,3),(-1,3)])],[4,4])
@@ -158,16 +160,18 @@ def selftest():
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--selftest",action="store_true")
+    p.add_argument("--single-fragment", action="store_true")
     p.add_argument("--expected",nargs=2,type=int)
     p.add_argument("logs",nargs="*")
     args = p.parse_args()
     if args.selftest:
         selftest()
         return
-    if args.expected is None or len(args.logs) < 3 or len(set(map(lambda x: pathlib.Path(x).resolve(),args.logs))) != len(args.logs):
-        p.error("source plus at least two distinct ordered readback logs and --expected L R required")
+    count_ok = len(args.logs) == 2 if args.single_fragment else len(args.logs) >= 3
+    if args.expected is None or not count_ok or len(set(map(lambda x: pathlib.Path(x).resolve(),args.logs))) != len(args.logs):
+        p.error("source, distinct ordered readback logs matching the fragment mode, and --expected L R required")
     read = lambda x: pathlib.Path(x).read_text(encoding="utf-8-sig").splitlines()
-    v = audit(read(args.logs[0]),[read(x) for x in args.logs[1:]],args.expected)
+    v = audit(read(args.logs[0]),[read(x) for x in args.logs[1:]],args.expected,single_fragment=args.single_fragment)
     print("C545D_MULTI_ID_AUDIT,"+json.dumps(v,separators=(",",":")))
     if not v["admitted_count_id_census_pass"]:
         raise SystemExit(3)

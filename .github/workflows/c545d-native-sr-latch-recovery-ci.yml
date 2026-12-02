@@ -345,6 +345,92 @@ jobs:
               if((Get-FileHash -LiteralPath $old).Hash -cne $priorHashes[$old]){throw 'FINAL_FILE_HASH'}
             }
             Write-Output "C545D_NATIVE_AUTO_RECOVERY_CI_PASS,epochs=3,mp4=$fileTotal,content_gate=3,failed_probes=$totalFailed,external_ready=0,real_camera=0"
+            # Run the remaining media boundaries with fresh worker and server
+            # processes. Keep the previous session's files for isolation checks.
+            if(!$worker.HasExited){throw 'PREVIOUS_SESSION_RUNNING'}
+            $phaseFailures=@()
+            foreach($case in @(
+              @{id=1; mode='--stop-before-clock'},
+              @{id=2; mode='--stop-startup-drain'},
+              @{id=3; mode='--stop-before-split'},
+              @{id=4; mode='--stop-retry-ready'}
+            )){
+              $phase=$case.id
+              $dir=Join-Path $root "phase-$phase"
+              New-Item -ItemType Directory -Path $dir|Out-Null
+              $phaseOut=Join-Path $dir 'worker.stdout'
+              $phaseErr=Join-Path $dir 'worker.stderr'
+              $phaseSource=Join-Path $dir 'server.stdout'
+              $phaseServer=$null
+              $phaseWorker=$null
+              try{
+                $phaseServer=Start-Process -FilePath $serverExe -ArgumentList 'server' -PassThru -RedirectStandardOutput $phaseSource -RedirectStandardError "$phaseSource.err"
+                $deadline=[DateTime]::UtcNow.AddSeconds(30)
+                while(!$phaseServer.HasExited -and !(Select-String -LiteralPath $phaseSource -SimpleMatch 'C545D_FINITE_RTSP_SERVER,ready=1,loopback_only=1' -Quiet)){
+                  if([DateTime]::UtcNow -ge $deadline){throw 'STOP_PHASE_SERVER_READY'}
+                  Start-Sleep -Milliseconds 50
+                }
+                if($phaseServer.HasExited){throw 'STOP_PHASE_SERVER_EXIT'}
+                $request=Join-Path $dir 'stop.request'
+                $phaseArgument=if($phase -eq 4){$request}else{$dir}
+                $readyMarker=if($phase -eq 4){'retry_stop_ready'}else{'operator_stop_ready'}
+                $phaseWorker=Start-FrozenWorker ('"'+$phaseArgument+'" '+$case.mode) $phaseOut $phaseErr
+                $deadline=[DateTime]::UtcNow.AddSeconds(40)
+                $phaseReady=$false
+                while([DateTime]::UtcNow -lt $deadline -and !$phaseWorker.HasExited -and !$phaseServer.HasExited){
+                  if((Test-Path -LiteralPath $phaseErr) -and (Select-String -LiteralPath $phaseErr -SimpleMatch "C545D_NATIVE_LIVE_CHECKPOINT,$readyMarker" -Quiet)){
+                    $phaseReady=$true
+                    break
+                  }
+                  Start-Sleep -Milliseconds 25
+                }
+                if(!$phaseReady -or $phaseWorker.HasExited -or $phaseServer.HasExited){throw 'STOP_PHASE_NOT_READY'}
+                New-Item -ItemType File -Path $request|Out-Null
+                Write-Output "C545D_NATIVE_STOP_PHASE_REQUEST,phase=$phase,pid=$($phaseWorker.Id)"
+                if(!$phaseWorker.WaitForExit(90000)){throw 'STOP_PHASE_EXIT_DEADLINE'}
+                $phaseDiag=@(Get-Content -LiteralPath $phaseErr)
+                if($phase -eq 4){
+                  if($phaseWorker.ExitCode -ne 0 -or @($phaseDiag|Where-Object {$_ -ceq 'C545D_NATIVE_RETRY_READY_STOP,ready=1,blocked=1,attempts=1'}).Count -ne 1){throw 'RETRY_READY_STOP'}
+                  continue
+                }
+                if($phaseWorker.ExitCode -ne 0 -or @($phaseDiag|Where-Object {$_ -ceq "C545D_NATIVE_STOP_PHASE,phase=$phase,pass=1"}).Count -ne 1){throw 'STOP_PHASE_EXIT'}
+                $observed=[Array]::IndexOf($phaseDiag,'C545D_NATIVE_LIVE_CHECKPOINT,operator_stop_observed')
+                if($observed -le [Array]::IndexOf($phaseDiag,'C545D_NATIVE_LIVE_CHECKPOINT,operator_stop_ready')){throw 'STOP_PHASE_ORDER'}
+                if(@($phaseDiag|Where-Object {$_ -cmatch '^C545D_NATIVE_(GATE_RESUME|RECONNECT_ATTEMPT|RECONNECT_READY),'}).Count){throw 'STOP_PHASE_IMPLICIT_RESTART'}
+                $phaseFiles=@(Get-ChildItem -LiteralPath $dir -Filter '*.mp4' -File)
+                if($phase -eq 1){
+                  if($phaseFiles.Count -ne 0 -or @($phaseDiag|Where-Object {$_ -ceq 'C545D_NATIVE_PRE_CLOCK_CANCEL,graphs_null=1,admitted=0,opened=0,pass=1'}).Count -ne 1){throw 'PRE_CLOCK_CANCELLATION'}
+                }else{
+                  $seal=@($phaseDiag|Where-Object {$_ -cmatch '^C545D_NATIVE_GATE_SEAL,generation=3,phase=2,admitted=[0-9]+/[0-9]+/[0-9]+,closed=1,recoverable=0,pass=1$'})
+                  if($seal.Count -ne 1 -or $phaseFiles.Count -ne 1 -or $phaseFiles[0].Name -cne 'segment-0000000000.mp4'){throw 'STOP_PHASE_SEAL'}
+                  if($seal[0] -cnotmatch ',admitted=([0-9]+)/([0-9]+)/[0-9]+,'){throw 'STOP_PHASE_ADMISSION'}
+                  $phaseLeft=$Matches[1];$phaseRight=$Matches[2]
+                  foreach($k in @(0,1,2)){
+                    $queue=@($phaseDiag|Where-Object {$_ -cmatch "^C545D_NATIVE_LIVE_QUEUE,track=$k,startup=[0-9]+,cursor=[0-9]+,sent=[1-9][0-9]*,eos=1,level=0,bytes=0,pending=0$"})
+                    if($queue.Count -ne 1 -or $queue[0] -cnotmatch ',startup=([0-9]+),cursor=([0-9]+),sent=([0-9]+),'){throw 'STOP_PHASE_QUEUE'}
+                    if($Matches[1] -cne $Matches[2] -or ($phase -eq 2 -and $Matches[1] -cne $Matches[3])){throw 'STOP_PHASE_STARTUP_CENSUS'}
+                  }
+                  $phaseReadback=Join-Path $dir 'readback.txt'
+                  $marks=@(& $decoder $phaseFiles[0].FullName ids)
+                  if($LASTEXITCODE -ne 0){throw 'STOP_PHASE_MP4_DECODE'}
+                  $marks|Set-Content -LiteralPath $phaseReadback -Encoding utf8
+                  python tests/c545d_native_multi_id_audit_ci.py --single-fragment --expected $phaseLeft $phaseRight $phaseSource $phaseReadback
+                  if($LASTEXITCODE -ne 0){throw 'STOP_PHASE_MP4_IDENTITY'}
+                  $priorHashes[$phaseFiles[0].FullName]=(Get-FileHash -LiteralPath $phaseFiles[0].FullName).Hash
+                }
+                foreach($old in $priorHashes.Keys){
+                  if((Get-FileHash -LiteralPath $old).Hash -cne $priorHashes[$old]){throw 'STOP_PHASE_OLD_FILE_CHANGED'}
+                }
+                Write-Output "C545D_NATIVE_STOP_PHASE_PASS,phase=$phase,mp4=$($phaseFiles.Count),previous_exited=1,new_process=1,unique_path=1"
+              }catch{
+                $phaseFailures+= $phase
+                Write-Output "C545D_NATIVE_STOP_PHASE_FAIL,phase=$phase,error=$($_.Exception.Message)"
+              }finally{
+                if($phaseWorker){if(!$phaseWorker.HasExited){$phaseWorker.Kill();$null=$phaseWorker.WaitForExit(5000)};$phaseWorker.Dispose()}
+                if($phaseServer){if(!$phaseServer.HasExited){$phaseServer.Kill();if(!$phaseServer.WaitForExit(5000)){throw 'STOP_PHASE_SERVER_CLEANUP'}};$phaseServer.Dispose()}
+                if(Test-Path -LiteralPath $phaseErr){Get-Content -LiteralPath $phaseErr}
+              }
+            }
             # All owned fixture servers have exited. Separate stop trial uses
             # the same retry loop and an actual failed loopback connection.
             $stopOut=Join-Path $root 'stop.stdout'
@@ -371,6 +457,7 @@ jobs:
               foreach($entry in $ref.dll_sha256.PSObject.Properties){
                 if((Get-FileHash -LiteralPath (Join-Path "$sdk/bin" $entry.Name)).Hash -cne $entry.Value){throw 'STOCK_SDK_CHANGED'}
               }
+              if($phaseFailures.Count){throw "STOP_PHASE_FAILURES:$($phaseFailures -join ',')"}
               Write-Output "C545D_NATIVE_SR_LATCH_RECOVERY_CI_PASS,epochs=3,mp4=$fileTotal,loaded_path_checks=5,staged_hashes=3,stock_hashes=6,stop=1,release_HOLD=1,real_camera=0"
             }finally{
               if($stopWorker){if(!$stopWorker.HasExited){$stopWorker.Kill();$null=$stopWorker.WaitForExit(5000)};$stopWorker.Dispose()}
