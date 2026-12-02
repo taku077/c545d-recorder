@@ -18,10 +18,13 @@ typedef struct {
     C545dEpochPhase phase;
     C545dEpochReason reason;
 } C545dEpochGate;
+/* Fresh zero-initialized session only. Use resume for the next epoch. */
 static inline bool c545d_epoch_begin(C545dEpochGate *g, uint64_t generation) {
-    if (!g || !generation) return false;
+    if (!g || !generation || g->generation) return false;
     *g = (C545dEpochGate){0}; g->generation = generation; return true;
 }
+/* Record newly qualified admission, not later movement of an already
+ * accepted startup buffer. Caller serializes check and actual admission. */
 static inline bool c545d_epoch_accept(C545dEpochGate *g, uint64_t gen, unsigned track) {
     if (!g || gen != g->generation || track >= C545D_EPOCH_TRACKS ||
         g->phase != C545D_E_ACTIVE || g->stop_latched || g->accepted[track] == UINT64_MAX) return false;
@@ -69,5 +72,11 @@ static inline bool c545d_epoch_seal(C545dEpochGate *g, uint64_t gen, bool empty,
 static inline void c545d_epoch_fail(C545dEpochGate *g) { if (g) g->phase = C545D_E_FAILED; }
 static inline bool c545d_epoch_recoverable(const C545dEpochGate *g) {
     return g && g->phase == C545D_E_SEALED && g->reason == C545D_E_TRANSPORT && !g->stop_latched;
+}
+/* Only a safely sealed transport-fault epoch may advance. The caller must
+ * additionally establish transport and clock trust and honor session stop. */
+static inline bool c545d_epoch_resume(C545dEpochGate *g, uint64_t gen) {
+    if (!c545d_epoch_recoverable(g) || gen <= g->generation) return false;
+    *g = (C545dEpochGate){0}; g->generation = gen; return true;
 }
 #endif
