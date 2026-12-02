@@ -10,6 +10,7 @@
 #include <string.h>
 #include "c545d_bounded_appsrc_ci.h"
 #include "c545d_rolling_ring_ci.h"
+#include "c545d_native_graph_v2_ci.h"
 typedef struct {
   RollingRing ring;guint goal;
   guint64 last_in,last_out;
@@ -19,6 +20,8 @@ typedef struct {
   guint refs_one,refs_none,refs_other,ref_pairs,ref_bad,pts_pairs,pts_bad;
   guint64 previous_ref,max_ref_step,max_pts_step;
   gboolean previous_ref_valid;
+  GstAppSrc *record_src;FeedCensus raw_feed;
+  guint64 first_pts;
 } Track;
 static gboolean digest(GChecksum *sum,GstBuffer *b){
   GstMapInfo m=GST_MAP_INFO_INIT;guint8 h[16];
@@ -57,7 +60,15 @@ static GstFlowReturn decoded(GstAppSink *sink,gpointer data){
   if(!s){g_atomic_int_set(&t->bad,1);return GST_FLOW_ERROR;}
   GstBuffer *b=gst_sample_get_buffer(s);guint64 pts=b?GST_BUFFER_PTS(b):GST_CLOCK_TIME_NONE;
   gboolean ok=b&&GST_CLOCK_TIME_IS_VALID(pts)&&(!t->decoded||pts>t->last_out);
-  if(ok){observe_decoded(t,b,pts);t->last_out=pts;t->decoded++;t->samples+=gst_buffer_get_size(b);}
+  if(ok&&t->decoded>=t->goal)ok=FALSE;
+  if(ok&&t->record_src){
+    /* Preserve raw receiver PTS as a diagnostic control. No common-clock
+     * correction, no assertion of qualified sync. Each track has exactly
+     * one producer; bounded feeder transfers a separate reference. */
+    ok=bounded_feed_census(t->record_src,b,g_get_monotonic_time()+3*G_TIME_SPAN_SECOND,&t->bad,&t->raw_feed)==FEED_OK;
+    if(ok&&t->decoded+1==t->goal)ok=gst_app_src_end_of_stream(t->record_src)==GST_FLOW_OK;
+  }
+  if(ok){if(!t->decoded)t->first_pts=pts;observe_decoded(t,b,pts);t->last_out=pts;t->decoded++;t->samples+=gst_buffer_get_size(b);}
   gst_sample_unref(s);
   if(!ok){g_atomic_int_set(&t->bad,1);return GST_FLOW_ERROR;}return GST_FLOW_OK;
 }
@@ -103,15 +114,18 @@ static void resource(guint second,Track t[3]){
     g_print("C545D_ROLLING_RESOURCE,second=%u,private=%llu,handles=%lu,owned=%u,retired=%u,cpu_100ns=%llu,publication=0\n",second,(unsigned long long)m.PrivateUsage,(unsigned long)h,t[0].ring.n+t[1].ring.n+t[2].ring.n,t[0].ring.retired+t[1].ring.retired+t[2].ring.retired,(unsigned long long)(k.QuadPart+u.QuadPart));
   }
 }
-int main(void){
+int main(int argc,char **argv){
   if(g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||g_strcmp0(g_getenv("RUNNER_OS"),"Windows")||g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted"))return 3;
   const gchar *duration=g_getenv("C545D_CI_ROLLING_SECONDS"),*mode=g_getenv("C545D_CI_ROLLING_MODE");
   if(g_strcmp0(duration,"45")&&g_strcmp0(duration,"300"))return 3;
   if(g_strcmp0(mode,"auto")&&g_strcmp0(mode,"none"))return 3;
   guint seconds=!strcmp(duration,"300")?300:45;
+  gboolean record=argc==2;
+  if(argc!=1&&!record)return 3;
   gst_init(NULL,NULL);if(!rolling_selftest())return 5;
   g_print("C545D_ROLLING_CASE,seconds=%u,mode=%s,fault_injection=0,publication=0\n",seconds,mode);
   GError *err=NULL;Track t[3]={{0}};GstElement *sinks[3]={0};GstBus *bus=NULL;gboolean ok=FALSE;
+  GstElement *record_graph=NULL,*mux=NULL;GstBus *record_bus=NULL;
   const gchar *phase="PARSE";
   gchar *desc=g_strdup_printf(
     "rtspsrc location=rtsp://127.0.0.1:554/stream1 protocols=tcp latency=200 buffer-mode=%s add-reference-timestamp-meta=true name=w "
@@ -127,12 +141,33 @@ int main(void){
     t[k].track=k;t[k].goal=seconds*(k<2?15:25);t[k].input=g_checksum_new(G_CHECKSUM_SHA256);t[k].output=g_checksum_new(G_CHECKSUM_SHA256);
     sinks[k]=gst_bin_get_by_name(GST_BIN(p),names[k]);if(!sinks[k])goto done;
   }
+  if(record){
+    phase="RECORD_OPEN";record_graph=build_output();if(!record_graph)goto done;
+    mux=gst_bin_get_by_name(GST_BIN(record_graph),"mux");record_bus=gst_element_get_bus(record_graph);
+    if(!mux||!record_bus)goto done;
+    g_object_set(mux,"location",argv[1],NULL);
+    for(guint k=0;k<3;k++){
+      gchar name[4]={'o',(gchar)('0'+k),0};
+      t[k].record_src=GST_APP_SRC(gst_bin_get_by_name(GST_BIN(record_graph),name));
+      if(!t[k].record_src)goto done;
+      /* Byte caps are authoritative, not an unbounded appsrc count.
+       * Video 16 raw I420 frames, audio 150 40ms buffers. */
+      gst_app_src_set_max_bytes(t[k].record_src,k<2?16u*1280u*720u*3u/2u:150u*640u);
+      g_object_set(t[k].record_src,"max-buffers",(guint64)0,NULL);
+      if(k==2){
+        GstCaps *caps=gst_caps_from_string("audio/x-raw,format=S16LE,layout=interleaved,rate=8000,channels=1");
+        if(!caps)goto done;gst_app_src_set_caps(t[k].record_src,caps);gst_caps_unref(caps);
+      }
+    }
+    if(gst_element_set_state(record_graph,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;
+  }
   bus=gst_element_get_bus(p);if(!bus||gst_element_set_state(p,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;
   phase="RECEIVE";
   gint64 start=g_get_monotonic_time(),deadline=start+(seconds+10)*G_TIME_SPAN_SECOND;guint next=0;
   while(g_get_monotonic_time()<deadline){
     gboolean all=TRUE;
     GstMessage *m=gst_bus_pop_filtered(bus,GST_MESSAGE_ERROR|GST_MESSAGE_EOS);if(m){gst_message_unref(m);goto done;}
+    if(record_bus){m=gst_bus_pop_filtered(record_bus,GST_MESSAGE_ERROR);if(m){gst_message_unref(m);phase="RECORD_BUS";goto done;}}
     for(guint k=0;k<3;k++){
       Track *x=&t[k];if(g_atomic_int_get(&x->bad))goto done;
       if(x->ring.received==x->goal)continue;
@@ -153,7 +188,14 @@ int main(void){
   gst_element_set_state(p,GST_STATE_NULL);
   if(gst_element_get_state(p,NULL,NULL,10*GST_SECOND)!=GST_STATE_CHANGE_SUCCESS)goto done;
   phase="DRAIN";
-  for(guint k=0;k<3;k++){
+  /* Interleave final heads to avoid starving an aggregator input. */
+  if(record){for(;;){
+    gboolean any=FALSE;
+    for(guint k=0;k<3;k++)if(t[k].ring.n){any=TRUE;if(!push_head(&t[k]))goto done;}
+    if(!any)break;
+  }
+  for(guint k=0;k<3;k++)if(gst_app_src_end_of_stream(GST_APP_SRC(t[k].src))!=GST_FLOW_OK)goto done;
+  }else for(guint k=0;k<3;k++){
     while(t[k].ring.n)if(!push_head(&t[k]))goto done;
     if(gst_app_src_end_of_stream(GST_APP_SRC(t[k].src))!=GST_FLOW_OK)goto done;
   }
@@ -170,9 +212,22 @@ int main(void){
     g_print("C545D_ROLLING_CLOCK,track=%u,rows=%u,ref_one=%u,ref_none=%u,ref_other=%u,ref_pairs=%u,ref_outside=%u,ref_max_step_ns=%llu,pts_pairs=%u,pts_outside=%u,pts_max_step_ns=%llu,independent_truth=0,publication=0\n",k,x->decoded,x->refs_one,x->refs_none,x->refs_other,x->ref_pairs,x->ref_bad,(unsigned long long)x->max_ref_step,x->pts_pairs,x->pts_bad,(unsigned long long)x->max_pts_step);
     g_print("C545D_ROLLING_TRACK,track=%u,received=%u,retired=%u,decoded=%u,peak_slots=%u,peak_bytes=%llu,final_slots=0,wraps=%u,identity=1,eos=1,publication=0\n",k,x->ring.received,x->ring.retired,x->decoded,x->ring.peak,(unsigned long long)x->ring.peak_bytes,x->ring.retired/SLOTS);
   }
+  if(record){
+    phase="RECORD_EOS";
+    GstMessage *m=gst_bus_timed_pop_filtered(record_bus,30*GST_SECOND,GST_MESSAGE_ERROR|GST_MESSAGE_EOS);
+    gboolean eos=m&&GST_MESSAGE_TYPE(m)==GST_MESSAGE_EOS;if(m)gst_message_unref(m);if(!eos)goto done;
+    for(guint k=0;k<3;k++){
+      if(!feed_census_done(t[k].record_src,&t[k].raw_feed,t[k].goal,1,k))goto done;
+      g_print("C545D_ROLLING_RAW_FEED,track=%u,rows=%u,first_pts_ns=%llu,last_pts_ns=%llu,publication=0\n",k,t[k].decoded,(unsigned long long)t[k].first_pts,(unsigned long long)t[k].last_out);
+    }
+    g_print("C545D_ROLLING_RECORD_EOS,tracks=3,raw_receiver_pts=1,sync_qualified=0,publication=0\n");
+  }
   ok=TRUE;
 done:
   if(!ok)g_print("C545D_ROLLING_REJECT,phase=%s,left=%u,right=%u,audio=%u,publication=0\n",phase,t[0].ring.received,t[1].ring.received,t[2].ring.received);
+  /* Stop output first on error, so bounded feeder callbacks can exit. */
+  if(!ok)for(guint k=0;k<3;k++)g_atomic_int_set(&t[k].bad,1);
+  if(record_graph){gst_element_set_state(record_graph,GST_STATE_NULL);if(gst_element_get_state(record_graph,NULL,NULL,10*GST_SECOND)!=GST_STATE_CHANGE_SUCCESS)return 4;}
   if(p)gst_element_set_state(p,GST_STATE_NULL);
   if(p&&gst_element_get_state(p,NULL,NULL,10*GST_SECOND)!=GST_STATE_CHANGE_SUCCESS)return 4;
   for(guint k=0;k<3;k++)if(t[k].p){
@@ -182,9 +237,11 @@ done:
   for(guint k=0;k<3;k++){
     Track *x=&t[k];
     rolling_clear(&x->ring);
+    if(x->record_src)gst_object_unref(x->record_src);
     if(x->caps)gst_caps_unref(x->caps);if(x->src)gst_object_unref(x->src);if(x->sink)gst_object_unref(x->sink);if(x->bus)gst_object_unref(x->bus);if(x->p)gst_object_unref(x->p);
     if(x->input)g_checksum_free(x->input);if(x->output)g_checksum_free(x->output);if(sinks[k])gst_object_unref(sinks[k]);
   }
+  if(record_bus)gst_object_unref(record_bus);if(mux)gst_object_unref(mux);if(record_graph)gst_object_unref(record_graph);
   if(bus)gst_object_unref(bus);if(p)gst_object_unref(p);if(err)g_error_free(err);
   g_print("C545D_ROLLING_RESULT,ok=%u,rtsp=1,decoder_restarts=0,sync_qualified=0,publication=0\n",ok);return ok?0:1;
 }
