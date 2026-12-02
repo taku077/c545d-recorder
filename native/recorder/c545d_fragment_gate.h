@@ -24,7 +24,7 @@ static inline bool c545d_fragment_begin(C545dFragmentGate *f, const C545dEpochGa
         e->phase != C545D_E_ACTIVE || e->opened_fragments || e->closed_fragments) return false;
     size_t n = strlen(prefix);
     if (!n || n > C545D_FRAGMENT_PATH_CAP - 15u || strchr(prefix, '%')) return false;
-    *f = (C545dFragmentGate){0};
+    memset(f, 0, sizeof *f);
     memcpy(f->prefix, prefix, n + 1u);
     f->generation = e->generation; f->initialized = true; return true;
 }
