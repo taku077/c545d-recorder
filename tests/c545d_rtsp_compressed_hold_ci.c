@@ -7,6 +7,7 @@
 #include "c545d_rtsp_hold_shadow_ci.h"
 #include "c545d_rtsp_recovery_saved_ci.h"
 #include "c545d_rolling_ring_ci.h"
+#include "c545d_incremental_cadence_ci.h"
 
 static gboolean charge_buffer(GstBuffer *b,guint64 remaining,guint64 *out){
   guint64 total=0;
@@ -851,6 +852,19 @@ static gboolean full_epoch_replay(Input shadow[TRACKS],Output original[TRACKS],E
     }
     g_print("C545D_COMPRESSED_START_DECODE_MATCH,track=%u,rows=%u,max_delta_ns=%" G_GUINT64_FORMAT "\n",k,startup->n[k],max_delta);
   }
+  /* Independent streaming-style suffix census on already decoded
+   * evidence. Verify exactly the finite planner's reference sequence.
+   * This cannot establish that repaired metadata was available live. */
+  for(guint k=0;k<TRACKS;k++){
+    CadenceCursor cursor={0};
+    guint n=startup->n[k];
+    if(!n||!cadence_seed(&cursor,n,startup->ref[k][n-1],original[k].duration[n-1]))goto done;
+    for(guint i=n;i<count(k);i++){
+      if(!cadence_next(&cursor,i,original[k].ref_count[i],original[k].ref_lo[i],original[k].ref_hi[i],original[k].duration[i])||
+         cursor.last_ref!=rt->ref[k][i]){g_printerr("INCREMENTAL_CADENCE_MISMATCH track=%u row=%u\n",k,i);goto done;}
+    }
+    g_print("C545D_INCREMENTAL_CADENCE_MATCH,track=%u,suffix=%u,total=%" G_GUINT64_FORMAT ",constant_state=1,publication=0\n",k,count(k)-n,cursor.rows);
+  }
   /* Actually use the earlier fixed clock for the output trial. The
    * decoded schedule must agree; inferred rows retain the early plan.
    * No re-anchoring after learning the suffix. */
@@ -923,7 +937,7 @@ int main(int argc,char **argv){
   gboolean fault=argc==2&&!strcmp(argv[1],"fault");
   if(argc!=1&&!fault)return 3;
   gst_init(&argc,&argv);
-  if(!fault&&(!input_retire_selftest()||!start_edge_selftest()||!shadow_left_selftest()||!shadow_start_small_selftest()||!recovery_pts_selftest()||!saved_recovery_selftest())){gst_deinit();return 4;}
+  if(!fault&&(!cadence_selftest()||!input_retire_selftest()||!start_edge_selftest()||!shadow_left_selftest()||!shadow_start_small_selftest()||!recovery_pts_selftest()||!saved_recovery_selftest())){gst_deinit();return 4;}
   Input x[TRACKS]={0},shadow[TRACKS]={0};Output *live=g_new0(Output,TRACKS),*base=g_new0(Output,TRACKS);
   gboolean ok=FALSE;
   EarlyDrain early={0};

@@ -22,6 +22,7 @@ on:
       - 'tests/c545d_rtsp_ordinary_mixed_saved_ci.json'
       - 'tests/c545d_bounded_appsrc_ci.h'
       - 'tests/c545d_rolling_ring_ci.h'
+      - 'tests/c545d_incremental_cadence_ci.h'
       - '.github/workflows/c545d-rtsp-compressed-hold-ci.yml'
 permissions:
   contents: read
@@ -163,6 +164,7 @@ jobs:
             if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_SAVED_MIXED_PACKET_PTS_REJECT_PASS,cases=1,wire_live=0,publication=0'}).Count -ne 1){throw 'SAVED_MIXED_PACKET_PTS_REJECT_MARKER'}
             if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_LEFT_SMALL_SELFTEST_PASS,cases=7,accepted=1,rejected=6,saved_span_ns=144223,wire_live=0'}).Count -ne 1){throw 'LEFT_SMALL_SELFTEST_MARKER'}
             if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_RETIRE_LIFETIME_SELFTEST_PASS,accepted=2,rejected=4,buffer_finalized=3,memory_finalized=1,shared_delay=1,cleanup_twice=1,publication=0'}).Count -ne 1){throw 'RETIRE_LIFETIME_SELFTEST_MARKER'}
+            if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_INCREMENTAL_CADENCE_SELFTEST_PASS,logical_audio_rows=2160000,negative_cases=8,constant_state=1,physical_sync_proof=0,publication=0'}).Count -ne 1){throw 'INCREMENTAL_CADENCE_SELFTEST'}
             if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_RTSP_HOLD_PASS,tracks=3,video_frames=240,audio_buffers=200,hash_match=440,pts_match=440,duration_match=440,live_rtsp=1,sr_repair=0'}).Count -ne 1){throw 'HOLD_MARKER'}
           }finally{
             foreach($p in @($worker,$server)){if($null -ne $p -and !$p.HasExited){$p.Kill();$p.WaitForExit(5000)|Out-Null}}
@@ -236,6 +238,12 @@ jobs:
             }
             if(@(Get-Content $out|Where-Object {$_ -cmatch '^C545D_SHADOW_RETIRE_PREFIX,rows=168,bytes=[1-9][0-9]*,publication=0$'}).Count -ne 1){throw 'RETIRE_PREFIX_CENSUS'}
             if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_FULL_EPOCH_PASS,rows=440,common_anchor=1,gate_ns=500000,physical_sync_proof=0,publication=0'}).Count -ne 1){throw 'FULL_EPOCH_MARKER'}
+            foreach($track in 0,1,2){
+              $n=if($track -eq 2){124}else{74}
+              $total=if($track -eq 2){200}else{120}
+              $expected="C545D_INCREMENTAL_CADENCE_MATCH,track=$track,suffix=$n,total=$total,constant_state=1,publication=0"
+              if(@(Get-Content $out|Where-Object {$_ -ceq $expected}).Count -ne 1){throw "INCREMENTAL_CADENCE_$track"}
+            }
             if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_SHADOW_DECODE_PASS,hash_match=440,pts_match=440,duration_match=440,publication=0'}).Count -ne 1){throw 'SHADOW_DECODE_MARKER'}
             if(!$server.HasExited){$server.Kill();if(!$server.WaitForExit(5000)){throw 'FAULT_SERVER_CLEANUP'}}
             Get-Content $source|Where-Object {$_ -match '^C545D_(SOURCE_OBSERVATION_REJECT|NATURAL_LATE_CLOCK|NATURAL_LATE_ADMITTED|NATURAL_LATE_INTERVALS),'}
