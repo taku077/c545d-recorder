@@ -3,9 +3,9 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `10bbab3e36e4552bb52d063ffb480b844fcb3b11`
-- **PR updated at (UTC):** `2026-12-02T10:51:12Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/10bbab3e36e4552bb52d063ffb480b844fcb3b11/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `c47fe0fe061710406751aced4a530684943199a2`
+- **PR updated at (UTC):** `2026-12-02T10:54:32Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/c47fe0fe061710406751aced4a530684943199a2/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
@@ -13,9 +13,13 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 | Workflow | Event | Outcome | Evidence |
 |---|---|---|---|
-| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46865355414](https://github.com/taku077/c545d-recorder/actions/runs/46865355414) (attempt 1) |
+| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46865907366](https://github.com/taku077/c545d-recorder/actions/runs/46865907366) (attempt 1) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-12-02 JST — six existing strict MP4 admission/count cross-check; narrow tail scope
+- PR62 10bbab3e ACTIVE_HANDOFF exact match. Reanalyzed existing [job143375749466](https://github.com/taku077/c545d-recorder/actions/runs/46856919327/job/143375749466) and [job143377650712](https://github.com/taku077/c545d-recorder/actions/runs/46857469261/job/143377650712), not a new run. Each of 12 video tracks had decoded unique barcode set exactly 0..sent-1 (sent = worker LIVE_QUEUE successful admissions): per-epoch L/R174/174,170/169,151/151,160/160,163/163,164/164. Total admitted1963, decoded half-frame rows1986, unique1963, repeated18, invalid5, missing expected0, extra unique0. Invalid rows exclusively at tail after all expected IDs on affected side. Five of six epochs equal L/R admitted counts, three of four epochs with invalids had equal counts: count mismatch alone cannot explain tail; mapped timing endpoints still needed. No proof of actual admitted buffer ID equivalence beyond count and contiguous decoded barcode set, no upstream/camera loss guarantee. Do not treat terminal extra rows as missing accepted frames or full synchronization success.
+- Existing workflow present on active branch with workflow_dispatch and push paths, but absent on main (confirmed404). GitHub official https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow requires workflow on default branch for dispatch; no dispatch tool exposed. Previous blocked workflow change not retried or bypassed. Corrected observer still has no execution verdict. Do not rerun old failed SHA as validation. Need authorized CI on current source to obtain five tap rows; if unavailable keep blocker explicit and do not make unverified EOS changes. No new production or CI code, no extra long run, no host measurement. HOLD.
 
 ### UPDATE 2026-12-02 JST — exact upstream EOS semantics; no new runtime verdict
 - PR62 c9121f06 ACTIVE_HANDOFF exact match; fixed observer 688a3599 remains unexecuted. Previous workflow update was blocked, not retried by alternate means. No available verified workflow dispatch for corrected HEAD; old-job rerun would use old source and not test fix. No new CI or production change.
