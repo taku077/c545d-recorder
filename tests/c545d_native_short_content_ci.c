@@ -6,6 +6,7 @@
 #include <gst/video/video.h>
 #include <stdio.h>
 typedef struct {guint count,id;guint64 pts;gboolean found;} Mark;
+static gboolean report_all_ids=FALSE;
 static gboolean video_mark(GstSample *s,guint64 t,Mark m[3]){
   GstVideoInfo vi;GstVideoFrame vf={0};
   if(!gst_video_info_from_caps(&vi,gst_sample_get_caps(s))||
@@ -29,7 +30,7 @@ static gboolean video_mark(GstSample *s,guint64 t,Mark m[3]){
       if(bit>0&&bit<11&&v==1)id|=1u<<(bit-1);
     }
     valid=valid&&id>=k*512&&id<k*512+330;
-    printf("C545D_NATIVE_DECODE_ID,track=%u,row=%u,id=%d,pts_ns=%llu\\n",
+    if(report_all_ids)printf("C545D_NATIVE_DECODE_ID,track=%u,row=%u,id=%d,pts_ns=%llu\n",
       k,m[k].count-1,valid?(gint)(id-k*512):-1,(unsigned long long)t);
     if(center<400*180||m[k].found)continue;
     if(!valid){ok=FALSE;break;}
@@ -91,8 +92,9 @@ done:
   if(p)gst_object_unref(p);if(err)g_error_free(err);return ok;
 }
 int main(int argc,char **argv){
-  if(argc!=2||g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||g_strcmp0(g_getenv("RUNNER_OS"),"Windows")||
+  if((argc!=2&&(argc!=3||g_strcmp0(argv[2],"ids")))||g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||g_strcmp0(g_getenv("RUNNER_OS"),"Windows")||
      g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted"))return 2;
+  report_all_ids=argc==3;
   gst_init(NULL,NULL);Mark m[3]={{0}};gboolean ok=run(argv[1],m);
   for(guint k=0;k<3;k++)printf("C545D_NATIVE_DECODE_MARK,track=%u,found=%u,ordinal=%u,pts_ns=%llu,buffers=%u\n",
     k,m[k].found?1u:0u,m[k].id,(unsigned long long)m[k].pts,m[k].count);
