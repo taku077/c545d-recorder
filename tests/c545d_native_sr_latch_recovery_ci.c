@@ -391,7 +391,12 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   GstCaps *caps[3]={0};GstSegment segs[3],zero;gboolean have[3]={0};
   StartGate gate={0};StartBatch batch={0};RtClock clock={0};C545dDrain drain={0};Audit a[3]={{0}};
   const gchar *names[3]={"v0","v1","a"},*outputs[3]={"o0","o1","o2"};
-  const guint64 limits[3]={8,8,8},bytes[3]={16*1024*1024,16*1024*1024,256*1024};
+  /* CI comparison: absorb audio-side backpressure from video encoder/mux
+   * without changing codec, timestamps, input queues or cutoff policy.
+   * 64 PCMA-decoded 40ms samples = 2.56s / 40960 payload bytes in this fixture.
+   * Admission also independently enforces the existing 256KiB byte cap. */
+  const guint64 limits[3]={8,8,64},bytes[3]={16*1024*1024,16*1024*1024,256*1024};
+  guint64 audio_peak_buffers=0,audio_peak_bytes=0,audio_full_attempts=0;
   guint stage=1,track=3,reason=RT_OK,sent[3]={0},startup[3]={0},inferred=0;
   gboolean ok=FALSE,active=FALSE,gate_started=FALSE,started_output=FALSE,eos[3]={0};
   guint64 progress_at=0,last_sample[3]={0};gboolean announced_drain=FALSE,armed=FALSE;
@@ -440,6 +445,12 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     sink[k]=gst_bin_get_by_name(GST_BIN(in),names[k]);elem[k]=gst_bin_get_by_name(GST_BIN(out),outputs[k]);
     if(!sink[k]||!elem[k])goto done;src[k]=GST_APP_SRC(elem[k]);
   }
+  gst_app_src_set_max_buffers(src[2],limits[2]);
+  gst_app_src_set_max_bytes(src[2],bytes[2]);
+  if(gst_app_src_get_max_buffers(src[2])!=limits[2]||
+     gst_app_src_get_max_bytes(src[2])!=bytes[2])goto done;
+  fprintf(stderr,"C545D_NATIVE_AUDIO_QUEUE_POLICY,generation=%llu,buffers=%llu,bytes=%llu,drop=0\n",
+    (unsigned long long)generation,(unsigned long long)limits[2],(unsigned long long)bytes[2]);fflush(stderr);
   if(!attach(&tr[0],in,"vd0")||!attach(&tr[1],in,"vd1")||!au_attach(&au[0],in,"vp0")||!au_attach(&au[1],in,"vp1"))goto done;
   for(guint k=0;k<2;k++){
     for(guint j=0;j<4;j++)probes[k][j].attr=&attr[k];
@@ -453,6 +464,9 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   next_sample=60*GST_SECOND;samples=1;
   while(gst_util_get_timestamp()-wall<150*GST_SECOND){
     guint64 now=gst_util_get_timestamp();gboolean progress=FALSE;
+    audio_peak_buffers=MAX(audio_peak_buffers,gst_app_src_get_current_level_buffers(src[2]));
+    audio_peak_bytes=MAX(audio_peak_bytes,gst_app_src_get_current_level_bytes(src[2]));
+    if(audio_peak_buffers>limits[2]||audio_peak_bytes>bytes[2])goto done;
     msg=domain_stop?NULL:gst_bus_pop_filtered(ib,GST_MESSAGE_ERROR|GST_MESSAGE_EOS);
     if(msg){
       if(!fault_mode||!armed||drain.bytes)goto done;
@@ -580,6 +594,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         C545dRtAdmission ar=c545d_retime_admit(&clock,k,1,&segs[k],b,drain.origin,src[k],limits[k],bytes[k],&why,&flow);
         reason=why;
         if(ar==C545D_RT_FULL){
+          if(k==2)audio_full_attempts++;
           if(!full_since[k])full_since[k]=now;
           if(now-full_since[k]>3*GST_SECOND)goto done;
           continue;
@@ -701,6 +716,9 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     (unsigned long long)generation,(guint)life->phase,(unsigned long long)life->accepted[0],(unsigned long long)life->accepted[1],(unsigned long long)life->accepted[2],
     (unsigned long long)life->closed_fragments,c545d_epoch_recoverable(life)?1u:0u,ok?1u:0u);fflush(stderr);
 done:
+  fprintf(stderr,"C545D_NATIVE_AUDIO_QUEUE_RESULT,generation=%llu,observed_peak_buffers=%llu,observed_peak_bytes=%llu,live_full_attempts=%llu,pass=%u\n",
+    (unsigned long long)generation,(unsigned long long)audio_peak_buffers,
+    (unsigned long long)audio_peak_bytes,(unsigned long long)audio_full_attempts,ok?1u:0u);
   fprintf(stderr,"C545D_NATIVE_AUDIO_ADMISSION,generation=%llu,startup_samples_8k=%llu,live_samples_8k=%llu,invalid_size=%llu,last_mapped_pts_ns=%llu,last_duration_ns=%llu,pass=%u\n",
     (unsigned long long)generation,(unsigned long long)audio_start_samples,(unsigned long long)audio_live_samples,
     (unsigned long long)audio_size_invalid,(unsigned long long)last_pts[2],(unsigned long long)last_dur[2],ok?1u:0u);
