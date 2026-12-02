@@ -4,6 +4,7 @@
  */
 #ifndef C545D_NATIVE_TAIL_OBSERVER_CI_H
 #define C545D_NATIVE_TAIL_OBSERVER_CI_H
+#include <stdio.h>
 #include <gst/video/video.h>
 #define TAIL_ROWS 8u
 #define TAIL_TAPS 5u
@@ -26,7 +27,7 @@ static void tail_read(GstPad *pad,GstBuffer *b,TailTap *t){
   guint width=t->track==2?2560:1280;
   gboolean mapped=caps&&gst_video_info_from_caps(&vi,caps)&&
     GST_VIDEO_INFO_FORMAT(&vi)==GST_VIDEO_FORMAT_I420&&
-    GST_VIDEO_INFO_WIDTH(&vi)==width&&GST_VIDEO_INFO_HEIGHT(&vi)==720&&
+    GST_VIDEO_INFO_WIDTH(&vi)==(gint)width&&GST_VIDEO_INFO_HEIGHT(&vi)==720&&
     gst_video_frame_map(&vf,&vi,b,GST_MAP_READ);
   if(caps)gst_caps_unref(caps);
   if(mapped){
