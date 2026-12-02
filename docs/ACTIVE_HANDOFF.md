@@ -3,9 +3,9 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `047d648f1824847cb8f670c470041fa1a51b95f9`
-- **PR updated at (UTC):** `2026-12-02T09:54:18Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/047d648f1824847cb8f670c470041fa1a51b95f9/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `eeb98396aa788c723f3186f49df42b05d92b6614`
+- **PR updated at (UTC):** `2026-12-02T09:54:37Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/eeb98396aa788c723f3186f49df42b05d92b6614/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
@@ -13,13 +13,13 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 | Workflow | Event | Outcome | Evidence |
 |---|---|---|---|
-| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46855713969](https://github.com/taku077/c545d-recorder/actions/runs/46855713969) (attempt 1) |
+| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46855767669](https://github.com/taku077/c545d-recorder/actions/runs/46855767669) (attempt 1) |
 
 ## Current development findings from the active PR
 
 ### UPDATE 2026-12-02 JST — offline detailed identity audit, no duplicate long run
 - Resumed PR62 db20227f, ACTIVE_HANDOFF matched. Two-outage success unchanged. [3900s rolling job143333200231](https://github.com/taku077/c545d-recorder/actions/runs/46844500485/job/143333200231) still in progress at lookup. Existing raw source/readback rows unavailable from prior CI logs/artifacts; do not assert cause of Auto invalid edge. Reviewed C readback: -1 can mean ambiguous luma bit or sentinel/track mismatch, not uniquely an EOS duplicate. Official https://gstreamer.freedesktop.org/documentation/videorate/ and https://gstreamer.freedesktop.org/documentation/compositor/ describe distinct rate and composition stages.
-- Added standalone tests/c545d_rtsp_rolling_identity_detail_ci.py (ac16482e) and isolated .github/workflows/c545d-rolling-identity-detail-ci.yml (856b3a86). Existing log format input, signed right-minus-left synthetic probe skew per 60s window (min/max/mean/count/above100ms), part edge IDs/PTS and prior last valid IDs, invalid row position and opposite ID (first32 examples), repeats/reversals, malformed/order/census/unrecognized ID rejection. 3 positive/4 negative synthetic fixtures; CI verdict pending. Concatenated part-local axis is diagnostic, not proof of continuous mux timeline; no physical exposure proof, no timing correction, no threshold or release gate change. Not yet connected to the Windows rolling workflow; wait for current long result before changing it, then preserve bounded diagnostic evidence on future short runs if needed. No new hour run, no production/host change. HOLD.
+- Added standalone tests/c545d_rtsp_rolling_identity_detail_ci.py (ac16482e) and isolated .github/workflows/c545d-rolling-identity-detail-ci.yml (856b3a86). Existing log format input, signed right-minus-left synthetic probe skew per 60s window (min/max/mean/count/above100ms), part edge IDs/PTS and prior last valid IDs, invalid row position and opposite ID (first32 examples), repeats/reversals, malformed/order/census/unrecognized ID rejection. 3 positive/4 negative synthetic fixtures all PASS on [run46855649017 job143371401372](https://github.com/taku077/c545d-recorder/actions/runs/46855649017/job/143371401372), exact selftest marker verified; no native RTSP or actual recorded log test in this job. Concatenated part-local axis is diagnostic, not proof of continuous mux timeline; no physical exposure proof, no timing correction, no threshold or release gate change. Not yet connected to the Windows rolling workflow; wait for current long result before changing it, then preserve bounded diagnostic evidence on future short runs if needed. No new hour run, no production/host change. HOLD.
 
 ### UPDATE 2026-12-02 JST — two-outage recovery PASS; reuse 300s resource logs
 - PR62 c9ddaaaf matched ACTIVE_HANDOFF. [run46854508510 job143367452864](https://github.com/taku077/c545d-recorder/actions/runs/46854508510/job/143367452864) SUCCESS: two owned RTSP outages in PID2624, each 3 failed probes (250/500/1000ms backoff) then fourth successful; three distinct MP4 paths and all prior hashes unchanged; all nine track EOS and zero queues/pending, no domain stop. Initial marker residual LR/LA/RA in ms = 14.4685/35.465798/20.997298, 15.3271/36.411932/21.084832, 15.4507/36.673098/21.222398 (limit66.666667ms); initial markers only, not whole-record physical sync. Post-cleanup private bytes epoch0/1/2/3=5234688/35356672/34295808/34992128, handles149/187/189/189; epoch3 vs1 -364544B +2 handles. Stop backoff21us, pre-cancel PASS; not cancellation of in-flight network I/O. Frozen path/hash gates PASS. No long-term leak or production claim.
