@@ -241,10 +241,10 @@ done:
   g_mutex_unlock(&a->lock);return copy;
 }
 
-typedef struct {guint track,stage,seen,missing,duplicate,conflict;GstPad *pad;gulong token;Attr *attr;} MetaProbe;
-static void report_meta(GstBuffer *b,guint track,guint stage,guint seen,NtpAudit *n){
-  fprintf(stderr,"C545D_NATIVE_META_CONFLICT,track=%u,stage=%u,seen=%u,pts_ns=%llu,count=%u,invalid=%u,caps_diff=%u,duration_diff=%u,span_ns=%llu\n",
-    track,stage,seen,(unsigned long long)GST_BUFFER_PTS(b),n->count,n->invalid,n->caps_diff,n->duration_diff,(unsigned long long)n->span);
+typedef struct {guint track,stage;guint64 seen,missing,duplicate,conflict;GstPad *pad;gulong token;Attr *attr;} MetaProbe;
+static void report_meta(GstBuffer *b,guint track,guint stage,guint64 seen,NtpAudit *n){
+  fprintf(stderr,"C545D_NATIVE_META_CONFLICT,track=%u,stage=%u,seen=%llu,pts_ns=%llu,count=%u,invalid=%u,caps_diff=%u,duration_diff=%u,span_ns=%llu\n",
+    track,stage,(unsigned long long)seen,(unsigned long long)GST_BUFFER_PTS(b),n->count,n->invalid,n->caps_diff,n->duration_diff,(unsigned long long)n->span);
   fflush(stderr);
 }
 static void meta_sample(MetaProbe *p,GstBuffer *b){
@@ -337,7 +337,7 @@ static gboolean hour_census(guint64 elapsed,const guint64 sent[3],GstAppSrc *src
 }
 
 typedef struct {
-  guint seen,prefix,post,conflict,duplicate,missing,first_ref;
+  guint64 seen,prefix,post,conflict,duplicate,missing,first_ref;
   guint64 max_gap,last,duration,first_wait;
   gboolean anchored;
 } Audit;
@@ -786,7 +786,7 @@ done:
     MetaProbe *p=&probes[k][j];
     if(p->token)gst_pad_remove_probe(p->pad,p->token);
     if(p->pad)gst_object_unref(p->pad);
-    fprintf(stderr,"C545D_NATIVE_META_STAGE,track=%u,stage=%u,seen=%u,missing=%u,duplicate=%u,conflict=%u\n",k,j,p->seen,p->missing,p->duplicate,p->conflict);
+    fprintf(stderr,"C545D_NATIVE_META_STAGE,track=%u,stage=%u,seen=%llu,missing=%llu,duplicate=%llu,conflict=%llu\n",k,j,(unsigned long long)p->seen,(unsigned long long)p->missing,(unsigned long long)p->duplicate,(unsigned long long)p->conflict);
   }
   sr_close(&sr[0],w,0);sr_close(&sr[1],t,1);
   for(guint k=0;k<2;k++){
@@ -805,8 +805,8 @@ done:
     g_mutex_clear(&au[k].lock);g_mutex_clear(&tr[k].lock);
   }g_free(au);g_free(tr);fflush(stderr);
   for(guint k=0;k<3;k++){
-    printf("C545D_NATIVE_LIVE_TRACK,track=%u,seen=%u,prefix_missing=%u,post_missing=%u,conflict=%u,duplicate=%u,first_ref=%u,wait_ns=%llu,max_gap_ns=%llu,startup=%u,sent=%llu\n",
-      k,a[k].seen,a[k].prefix,a[k].post,a[k].conflict,a[k].duplicate,a[k].first_ref,
+    printf("C545D_NATIVE_LIVE_TRACK,track=%u,seen=%llu,prefix_missing=%llu,post_missing=%llu,conflict=%llu,duplicate=%llu,first_ref=%llu,wait_ns=%llu,max_gap_ns=%llu,startup=%u,sent=%llu\n",
+      k,(unsigned long long)a[k].seen,(unsigned long long)a[k].prefix,(unsigned long long)a[k].post,(unsigned long long)a[k].conflict,(unsigned long long)a[k].duplicate,(unsigned long long)a[k].first_ref,
       (unsigned long long)a[k].first_wait,(unsigned long long)a[k].max_gap,startup[k],(unsigned long long)sent[k]);
     if(pending[k])gst_sample_unref(pending[k]);if(caps[k])gst_caps_unref(caps[k]);
     if(sink[k])gst_object_unref(sink[k]);if(elem[k])gst_object_unref(elem[k]);
