@@ -3,9 +3,9 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `11076b4cc7be304d331e20704dea8591bc6cd9b2`
-- **PR updated at (UTC):** `2026-12-02T06:32:36Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/11076b4cc7be304d331e20704dea8591bc6cd9b2/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `65c61feebdffe80965fd6bb760d77091c88d89a5`
+- **PR updated at (UTC):** `2026-12-02T06:35:26Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/65c61feebdffe80965fd6bb760d77091c88d89a5/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
@@ -13,10 +13,14 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 | Workflow | Event | Outcome | Evidence |
 |---|---|---|---|
-| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46825469504](https://github.com/taku077/c545d-recorder/actions/runs/46825469504) (attempt 1) |
-| C545D rolling compressed RTSP ownership (CI ONLY) | push | in_progress | [#46825465403](https://github.com/taku077/c545d-recorder/actions/runs/46825465403) (attempt 1) |
+| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46825843655](https://github.com/taku077/c545d-recorder/actions/runs/46825843655) (attempt 1) |
+| C545D rolling compressed RTSP ownership (CI ONLY) | push | in_progress | [#46825841313](https://github.com/taku077/c545d-recorder/actions/runs/46825841313) (attempt 1) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-12-02 JST — reusable bounded ownership primitive, failure-path checks
+- Resumed PR62 11076b4c ACTIVE_HANDOFF matched; [run46825465403 job143269312776](https://github.com/taku077/c545d-recorder/actions/runs/46825465403/job/143269312776) was in progress at lookup, setup/MSVC/frozen artifact verification PASS; no runtime result available yet. Previous 65min deterministic qualification stays PASS.
+- Extracted CI-only single-owner RollingRing into reusable header, same 32 slots/8MiB per track, explicit qualified argument + successful downstream callback required before retirement; rejected pushes leave owner and counters unchanged; failure cleanup does not count discards as successful delivery. Actual rolling fixture uses this helper but passes TRUE only as isolated ownership test, not synchronization qualification. Added real GstBuffer/GstMemory weak-ref lifetime test with controlled mock downstream handoff, reject unqualified/timeout/cancel/config/flow, slot+byte overflow, ring wrap, shared-copy memory lifetime and idempotent cleanup. Tests are not actual timeout injection into RTSP pipeline. No changes to existing synchronization gates, production or host. New build/runtime pending; next check both rolling runs, then connect only to strictly qualified admission in experimental recorder. Official https://gstreamer.freedesktop.org/documentation/applib/gstappsrc.html and https://gstreamer.freedesktop.org/documentation/gstreamer/gstminiobject.html . HOLD.
 
 ### UPDATE 2026-12-02 JST — deterministic real hourly rollover PASS; bounded live RTSP ownership prerequisite
 - Resumed PR62 32c78c13 ACTIVE_HANDOFF exact match. [run46728599100 job142933394286](https://github.com/taku077/c545d-recorder/actions/runs/46728599100/job/142933394286) SUCCESS, all7 legs PASS. Actual paced3900.111035s, max scheduling late134627us. 58500 unique decoded frame identities EACH, no videorate dup/drop; input97500 audio buffers, decoded187201536 PCM samples, grid/gap1ns, two MP4s independently decoded, rollover open/close3600000000000ns exact, final close3899933333333ns, EOS, no graph restart. Steady row900..58425 private496451584->501993472 (+5541888B), span8642560B, handles719->708. 60min private503934976; final row58500 496705536, EOS493641728. CPU quarters0.4947/0.4852/0.4957/0.4732 core. Good synthetic recording stability, not RTSP/GIO long-duration or camera sync proof, no zero-leak claim. Previous stochastic65min failure remains open.
@@ -51,10 +55,6 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 - Resumed PR62 fb6c4a32 main ACTIVE_HANDOFF matched. [shared stock46689382795](https://github.com/taku077/c545d-recorder/actions/runs/46689382795) SUCCESS after link fix; source fault1, EOS/MP4 valid, audio2881025 gaps0 reverse0. Shared report L/R45/45 seen but paired91 > expected ~45 over 2..5s; 60s source uses modulo512 barcode, source truth only first330 IDs. Prior max85.709967ms and candidate comparison not accepted as reliable until corrected; later-cycle alias defect confirmed by source inspection. [stock repeat46689382593](https://github.com/taku077/c545d-recorder/actions/runs/46689382593) SUCCESS three added skew107841965/103221598/86117965ns, cumulative8/9 over100ms. No production inference.
 - New audit extends modulo512 identity per track with first-cycle and reverse/ambiguity checks, excludes later cycles, reports repeats and later-cycle count; test covers 620 frames/two cycles, repeat and reverse. Python selftest/runtime pending. No output or timing gate relaxed.
 - New independent hosted Windows capture at rtpbin recv_rtp_sink and recv_rtcp_sink before jitterbuffer, all four sessions, shared monotonic probe clock, buffer-list coverage, fixed32MiB arena/32768 scalar entries, copies bytes not retained GstBuffers, 20s capture, write after NULL only; no upload. Python audits packet framing, RTP/RTCP identities/SR coverage, next-SR actual probe wait and 1/3/5/10s rolling packet byte peaks for three recording tracks. No full replay, no arrival guarantee beyond probe, no candidate playout or resource allocation bound; stock SDK, synthetic source only, fakesink receiver, fault occurrence mandatory. Native compile/runtime pending. Next run capture audit and use actual same packet stream for replay, qualify bounded queue/EOS/fallback. No production or host changes, release HOLD.
-
-### UPDATE 2026-12-02 JST — 30-minute moving recording PASS and SR bridge Windows CI PASS
-- [recording run46679209263 job142755547431](https://github.com/taku077/c545d-recorder/actions/runs/46679209263/job/142755547431) completed SUCCESS, all six legs now PASS. Actual 1800s paced logs: wall1800090692us, max late139222us, left/right27000 exact decoded identities each, no videorate dup/drop, 45000 input audio buffers, decoded86401024 audio samples, max video grid error19ns/audio gap1ns, 30/30 parts decoded, EOS, queue final bytes/buffers zero. Steady row900..26925 elapsed1734997059us, private499924992->507629568 (+7704576B=7.347MiB), span7729152B, handles719->708 (-11), CPU quarters0.4149/0.4106/0.4092/0.4034 core. Row19500..26475 private507592704B unchanged for ~465s, then +36864B late step. No monotonic CPU/handle growth in this run, private not zero growth; not real RTSP/camera/long-duration GIO proof. 60s accelerated split cadence, not production hourly qualification.
-- [saved bridge run46689382614](https://github.com/taku077/c545d-recorder/actions/runs/46689382614) SUCCESS at code HEAD52c6c749. Shared stock fixed-link [run46689382795](https://github.com/taku077/c545d-recorder/actions/runs/46689382795) and stock regression [run46689382593](https://github.com/taku077/c545d-recorder/actions/runs/46689382593) in progress at lookup. No host action or release. Next inspect exact stock shared comparison, then actual arrival-time/RTP packet capture and bounded playout; do not infer full sync from offline bridge.
 
 Older UPDATE sections remain at the exact-commit source link above; do not treat their omission here as forgotten validation.
 
