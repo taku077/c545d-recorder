@@ -479,7 +479,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     if(!domain_stop&&fault_mode&&armed&&!fault){
       for(guint k=0;k<3;k++){
         if(gst_app_sink_is_eos(GST_APP_SINK(sink[k]))){fault=3;break;}
-        if(last_sample[k]&&now-last_sample[k]>3*GST_SECOND){fault=4;break;}
+        if(last_sample[k]&&!pending[k]&&!full_since[k]&&now-last_sample[k]>3*GST_SECOND){fault=4;break;}
       }
     }
     if(fault){
@@ -695,14 +695,14 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     if(active&&!drain.bytes&&eos[0]&&eos[1]&&eos[2])break;
     if(progress){if(active)progress_at=gst_util_get_timestamp();}
     else{
-      if(active&&gst_util_get_timestamp()-progress_at>5*GST_SECOND){
+      if(active&&(!track_progress.initialized||drain.bytes)&&gst_util_get_timestamp()-progress_at>5*GST_SECOND){
         stage=drain.bytes?5:6;reason=RT_WAIT;checkpoint("no_progress");goto done;
       }
       g_usleep(1000);
     }
   }
   track=3;
-  if(!active||drain.bytes||!eos[0]||!eos[1]||!eos[2]||(stop_path&&!operator_stop)||(fault_mode&&!fault&&!domain_stop&&!watchdog_stop)){
+  if(!active||drain.bytes||!eos[0]||!eos[1]||!eos[2]||(stop_path&&!operator_stop&&!watchdog_stop)||(fault_mode&&!fault&&!domain_stop&&!watchdog_stop)){
     stage=active?(drain.bytes?5:6):4;reason=RT_WAIT;goto done;
   }
   stage=7;
