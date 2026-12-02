@@ -7,6 +7,28 @@
 #include <stdio.h>
 typedef struct {guint count,id;guint64 pts;gboolean found;} Mark;
 static gboolean report_all_ids=FALSE,ids_only=FALSE;
+/* Independent decoded running-time census, not a cross-file clock mapping.
+ * Audio duration is derived from actual S16LE mono sample count. */
+typedef struct {
+  guint buffers,invalid_duration;
+  guint64 units,first,last,end,gap,overlap;
+  gboolean prev_end_valid;
+} Timing;
+static gboolean timing_add(Timing *a,GstBuffer *b,guint64 t,guint k){
+  guint64 units=k==0?1:gst_buffer_get_size(b)/2;
+  guint64 dur=k==0?GST_BUFFER_DURATION(b):gst_util_uint64_scale(units,GST_SECOND,48000);
+  if(!units||a->units>G_MAXUINT64-units||a->buffers==G_MAXUINT)return FALSE;
+  if(!a->buffers)a->first=t;
+  if(a->prev_end_valid){
+    if(t>a->end)a->gap=MAX(a->gap,t-a->end);
+    if(t<a->end)a->overlap=MAX(a->overlap,a->end-t);
+  }
+  a->buffers++;a->units+=units;a->last=t;
+  a->prev_end_valid=GST_CLOCK_TIME_IS_VALID(dur)&&dur&&t<G_MAXUINT64-dur;
+  if(a->prev_end_valid)a->end=t+dur;
+  else{a->invalid_duration++;a->end=0;}
+  return TRUE;
+}
 static gboolean video_mark(GstSample *s,guint64 t,Mark m[3]){
   GstVideoInfo vi;GstVideoFrame vf={0};
   if(!gst_video_info_from_caps(&vi,gst_sample_get_caps(s))||
@@ -55,7 +77,7 @@ static gboolean audio_mark(GstSample *s,guint64 t,Mark *m){
   }
   gst_buffer_unmap(b,&map);return ok;
 }
-static gboolean run(const gchar *path,Mark m[3]){
+static gboolean run(const gchar *path,Mark m[3],Timing timing[2]){
   GError *err=NULL;
   GstElement *p=gst_parse_launch("filesrc name=src ! qtdemux name=d "
     "d.video_0 ! queue ! h264parse ! avdec_h264 ! video/x-raw,format=I420,width=2560,height=720,framerate=15/1 ! appsink name=v sync=false max-buffers=8 "
@@ -78,6 +100,7 @@ static gboolean run(const gchar *path,Mark m[3]){
       gboolean good=GST_CLOCK_TIME_IS_VALID(t)&&t<=20*GST_SECOND&&
         (!GST_CLOCK_TIME_IS_VALID(last[k])||t>=last[k])&&
         (k==0?video_mark(s,t,m):audio_mark(s,t,&m[2]));
+      if(good&&report_all_ids)good=timing_add(&timing[k],b,t,k);
       gst_sample_unref(s);if(!good)goto done;last[k]=t;n++;
     }
     if(gst_app_sink_is_eos(GST_APP_SINK(sink[0]))&&gst_app_sink_is_eos(GST_APP_SINK(sink[1]))){
@@ -96,8 +119,15 @@ int main(int argc,char **argv){
   if((argc!=2&&(argc!=3||(g_strcmp0(argv[2],"ids")&&g_strcmp0(argv[2],"ids-only"))))||g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||g_strcmp0(g_getenv("RUNNER_OS"),"Windows")||
      g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted"))return 2;
   report_all_ids=argc==3;ids_only=report_all_ids&&!g_strcmp0(argv[2],"ids-only");
-  gst_init(NULL,NULL);Mark m[3]={{0}};gboolean ok=run(argv[1],m);
+  gst_init(NULL,NULL);Mark m[3]={{0}};Timing timing[2]={{0}};gboolean ok=run(argv[1],m,timing);
   for(guint k=0;k<3;k++)printf("C545D_NATIVE_DECODE_MARK,track=%u,found=%u,ordinal=%u,pts_ns=%llu,buffers=%u\n",
     k,m[k].found?1u:0u,m[k].id,(unsigned long long)m[k].pts,m[k].count);
+  if(report_all_ids&&ok)for(guint k=0;k<2;k++){
+    Timing *a=&timing[k];
+    printf("C545D_NATIVE_DECODE_TIMING,track=%u,buffers=%u,units=%llu,first_ns=%llu,last_ns=%llu,end_ns=%llu,gap_ns=%llu,overlap_ns=%llu,invalid_duration=%u\n",
+      k?2u:0u,a->buffers,(unsigned long long)a->units,(unsigned long long)a->first,
+      (unsigned long long)a->last,(unsigned long long)a->end,(unsigned long long)a->gap,
+      (unsigned long long)a->overlap,a->invalid_duration);
+  }
   gst_deinit();return ok?0:3;
 }
