@@ -3,9 +3,9 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `5e7a5fab4e95b0bd26c53bd2e7205f2e54e75762`
-- **PR updated at (UTC):** `2026-12-02T19:05:37Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/5e7a5fab4e95b0bd26c53bd2e7205f2e54e75762/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `b0f518b1ad3c0b4e630c293888e25e0f1fb07408`
+- **PR updated at (UTC):** `2026-12-02T19:09:05Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/b0f518b1ad3c0b4e630c293888e25e0f1fb07408/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
@@ -16,6 +16,11 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 | Same-SHA CI not found | - | unknown | - |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-12-03 JST — synthetic AAC identity oracle control
+- Started actual PR HEAD 5e7a5fab4e95b0bd26c53bd2e7205f2e54e75762; main ACTIVE_HANDOFF still c22b37f4 at lookup. Latest integrated Windows remains 46943822359 FAIL T07 audio-empty tail; no new Windows CI. Retain all prior scoped evidence.
+- Existing source/receiver identity checks inspected: tests/c545d_rtsp_epoch_audio_oracle_ci.py and check_c545d_audio_reference_identity_ci.py verify pre-AAC payload/signature/reference; native full/hour content checks envelope and PCM census, not fault-tail block identity. Added tests/c545d_audio_marker_oracle_ci.py at 0dcff04fc548e2720a158f81395a3fbcfe003dce, exact locally tested Git blob dbcd14854e49d84b860d022f068c73edb7a22703. Bounded 256 unique 40ms dual-tone blocks at 8k, central 20ms classification at known external decoded anchor; independent FFmpeg 48k AAC 192kbps encode/decode, no production media. Python py_compile and --selftest PASS: cut 91/100/109 blocks (3.64/4/4.36s) matched 300/300, decoded padding +384/+512/+640; same-length duplicate replacing ID49 by48 detected (99/100), adjacent swap 98/100, drop 49/100, silence 99/100 and unknown1. Local control only, not actual splitmuxsink rollover, PCMA transport or Windows pipeline. Sequence_match describes expected central windows only; extra_samples reported separately, not an acceptance gate, no full sample identity or physical sync. No Codex task/recorder source or workflow change.
+- Next reuse marker idea for synthetic-only actual source/admitted truth/independent decoded windows across MP4 boundaries (anchor from external timing, not chosen to pass); validate PCMA transport and source/decoder mapping, gaps/padding separately, retain strict normal A/V gate. Need independently account for all admitted IDs including tail and reject extra content outside expected windows; distinguish actual upstream loss vs admission withholding. Do not confuse fixed local controls with T07 qualification. T08 integrated fault matrix pending. No media policy change without owner review; G3 open, P2 ongoing, release HOLD, no P3/host/merge. Last owner-reported Codex allowance 39/90 unchanged by these tasks (not current live reading). Artifact retention risk B5 unchanged.
 
 ### UPDATE 2026-12-03 JST — offline audio fault census, no Codex use
 - Actual PR starting HEAD c22b37f4fc1e02f9a642ac356b60c1a216a24714 matched ACTIVE_HANDOFF. Windows 46943822359 at cd4f29e097ef7ea581dadc993472f0549237a250 remains overall FAIL; T07 L/R withholding attribution PASS. Owner reports Codex remaining 39%/90% (5h/weekly), previous task delta 13/2 percentage points, not a model-only comparison. Continue ChatGPT-first including ordinary GitHub edits and CI; use Codex when justified by authorized technical capability or efficiency, not to evade denial. Project instructions will be reviewed later after more operating evidence.
@@ -53,9 +58,6 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 - Existing evidence retained: last code43fdfd5d; latest verified ordinary Windows run46892919199 SUCCESS, external active stop NOT_RUN/BLOCKED previous update. No attempt to bypass earlier rejection. No Codex environment/capability or consumption test yet. P0 read-only first; subsequent phase execution needs approval. No user-PC test.
 - Important artifact metadata verified 2026-12-02: observer0.4.2 artifact15387187001 not expired at lookup, expires 2026-12-07T14:08:17Z (23:08:17 JST); backup NOT confirmed. Preserve privately before expiry. Prior original 72h ZIP still not located. Evidence ledger includes exact digest and link. Keep old host data out of public repo.
 - OpenAI official planning references https://developers.openai.com/cookbook/examples/codex/iterating-development-workflows-with-codex and https://developers.openai.com/cookbook/articles/codex_exec_plans ; usage https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan ; no quantified savings claimed.
-
-### UPDATE 2026-12-02 JST — development paused; transfer and preservation only
-- Owner instructed pause of recorder development for migration. No changes to production, source code or recorder workflows in this turn; preserve open PR62. Frozen pre-transfer HEAD022af0b6, last code43fdfd5d. Latest ordinary Windows [run46892919199 job143501537714](https://github.com/taku077/c545d-recorder/actions/runs/46892919199/job/143501537714) confirmed SUCCESS, tenth consecutive multi-fragment integration pass. PID4964, 5 MP4, 485 known pairs max16.7527ms, 4 unpaired, final admitted video IDs316/316; no external-stop test. See dedicated [transfer guide](https://github.com/taku077/c545d-recorder/blob/34199fda7dd4698d8f0ea4be1740828f99d69e16/docs/AI_TRANSFER_START_HERE.md) for exact results, requirements, source map, boundaries, remaining gates, tooling and successor instructions. Previous integration safety-check block for external-stop workflow remains unresolved; no retry. Release HOLD. Until authorized, prepare documentation/evidence preservation only, not recorder development. Private host report/export and account credentials must stay out of public GitHub.
 
 Older UPDATE sections remain at the exact-commit source link above; do not treat their omission here as forgotten validation.
 
