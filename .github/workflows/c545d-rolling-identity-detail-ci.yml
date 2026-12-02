@@ -1,0 +1,20 @@
+name: C545D offline rolling identity detail (CI ONLY)
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - 'tests/c545d_rtsp_rolling_identity_detail_ci.py'
+      - '.github/workflows/c545d-rolling-identity-detail-ci.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify diagnostic with synthetic logs
+        run: python3 tests/c545d_rtsp_rolling_identity_detail_ci.py --selftest
