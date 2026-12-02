@@ -18,6 +18,7 @@
 #include <gst/app/gstappsink.h>
 #include <stdio.h>
 #include "c545d_native_au_proof_ci.h"
+#include "c545d_audio_identity_ci.h"
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <psapi.h>
@@ -44,6 +45,26 @@ static gboolean frozen_modules(guint epoch){
 }
 
 
+/* Optional synthetic-only observation; no mutation of admitted buffers or clock. */
+static void audio_identity_admitted(GstBuffer *b,guint64 generation,guint64 row,
+    guint phase,guint64 pts,guint64 duration){
+  if(g_strcmp0(g_getenv("C545D_CI_AUDIO_IDENTITY"),"1"))return;
+  if(row>=C545D_AUDIO_ID_LIMIT){
+    if(row==C545D_AUDIO_ID_LIMIT){
+      fprintf(stderr,"C545D_AUDIO_ID_ADMITTED_OVERFLOW,generation=%llu\n",(unsigned long long)generation);
+      fflush(stderr);
+    }
+    return;
+  }
+  gint id=-1;GstMapInfo map;
+  if(b&&gst_buffer_map(b,&map,GST_MAP_READ)){
+    id=c545d_audio_id_read(map.data,map.size);gst_buffer_unmap(b,&map);
+  }
+  fprintf(stderr,"C545D_AUDIO_ID_ADMITTED,generation=%llu,row=%llu,phase=%u,id=%d,pts_ns=%llu,duration_ns=%llu\n",
+    (unsigned long long)generation,(unsigned long long)row,phase,id,
+    (unsigned long long)pts,(unsigned long long)duration);
+  fflush(stderr);
+}
 #define HOUR_RUN_SECONDS 8u
 /* Independent numeric stage census; no media retained. Parser-header repair is fixture-only.
  * Only first 8 conflicts per pad logged, with totals retained. */
@@ -738,6 +759,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
           gsize n=gst_buffer_get_size(b);
           if(!n||(n%2))audio_size_invalid++;
           else audio_live_samples+=n/2;
+          audio_identity_admitted(b,generation,sent[k],1,last_pts[k],last_dur[k]);
         }
         full_since[k]=0;sent[k]++;
       }
@@ -759,6 +781,10 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         /* Startup rows are qualified once, not counted again on transfer. */
         for(guint k=0;k<3;k++)for(guint j=0;j<startup[k];j++)
           if(!c545d_epoch_accept(life,generation,k))goto done;
+        for(guint j=0;j<startup[2];j++){
+          GstBuffer *ab=batch.buf[2][j];
+          audio_identity_admitted(ab,generation,j,0,GST_BUFFER_PTS(ab)-drain.origin,GST_BUFFER_DURATION(ab));
+        }
         gst_app_src_set_caps(src[2],caps[2]);
         checkpoint("output_play_begin");if(gst_element_set_state(out,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;checkpoint("output_play_end");
         /* Startup evidence is no longer consumed. Remove probes before

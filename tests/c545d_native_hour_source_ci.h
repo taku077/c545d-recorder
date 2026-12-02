@@ -2,6 +2,7 @@
  * epoch, not their independently negotiated RTSP running-time zero. */
 #include <gst/video/video.h>
 #include <gst/rtp/gstrtpbuffer.h>
+#include "c545d_audio_identity_ci.h"
 static GstClock *sync_clock;
 static GMutex sync_lock;
 static guint sync_seen;
@@ -25,7 +26,7 @@ static gboolean truth_poll(gpointer unused){
 }
 static GstClockTime sync_epoch=GST_CLOCK_TIME_NONE;
 static const guint offsets_ms[4]={2000,8000,14000,20000};
-typedef struct { guint track, emitted, sequence; gboolean failed; } SyncTrack;
+typedef struct { guint track, emitted, sequence; gboolean failed, audio_ids; } SyncTrack;
 static void sync_fail(SyncTrack *s){
   if(!s->failed){
     s->failed=TRUE;
@@ -115,8 +116,33 @@ static GstPadProbeReturn sync_probe(GstPad *pad,GstPadProbeInfo *info,gpointer d
     if(seq<330&&GST_CLOCK_TIME_IS_VALID(epoch)&&GST_CLOCK_TIME_IS_VALID(absolute)&&absolute>=epoch)
       g_print("C545D_RTP_SOURCE_RAW,track=%u,id=%u,running=%llu\n",s->track,id,(unsigned long long)stamp);
     gst_video_frame_unmap(&vf);
-  }else if(marker==4){
-    gst_buffer_memset(buf,0,0,gst_buffer_get_size(buf));
+  }else if(s->audio_ids && s->sequence<C545D_AUDIO_ID_LIMIT){
+    /* Dedicated short synthetic identity trial, never the legacy marker arm. */
+    GstCaps *caps=gst_pad_get_current_caps(pad);
+    const GstStructure *st=caps&&gst_caps_get_size(caps)==1?gst_caps_get_structure(caps,0):NULL;
+    gint rate=0,ch=0;
+    gboolean good=st&&gst_structure_has_name(st,"audio/x-raw")&&
+      !g_strcmp0(gst_structure_get_string(st,"format"),"S16LE")&&
+      gst_structure_get_int(st,"rate",&rate)&&rate==8000&&
+      gst_structure_get_int(st,"channels",&ch)&&ch==1;
+    if(caps)gst_caps_unref(caps);
+    GstMapInfo map;
+    if(!good||!gst_buffer_map(buf,&map,GST_MAP_WRITE)){sync_fail(s);return GST_PAD_PROBE_DROP;}
+    guint id=s->sequence++;
+    good=c545d_audio_id_fill(map.data,map.size,id)!=0;
+    gst_buffer_unmap(buf,&map);
+    if(!good){sync_fail(s);return GST_PAD_PROBE_DROP;}
+    gboolean valid=GST_CLOCK_TIME_IS_VALID(absolute)&&absolute>=truth_origin;
+    g_print("C545D_AUDIO_ID_SOURCE,id=%u,pts_ns=%llu,truth_valid=%u,offset_ns=%llu\n",
+      id,(unsigned long long)GST_BUFFER_PTS(buf),(guint)valid,
+      (unsigned long long)(valid?absolute-truth_origin:0));
+    fflush(stdout);
+  }else{
+    if(s->audio_ids&&s->sequence==C545D_AUDIO_ID_LIMIT){
+      s->sequence++;
+      g_print("C545D_AUDIO_ID_SOURCE_CAPACITY,rows=%u\n",C545D_AUDIO_ID_LIMIT);fflush(stdout);
+    }
+    if(marker==4)gst_buffer_memset(buf,0,0,gst_buffer_get_size(buf));
   }
   if(marker<4&&!(s->emitted&(1u<<marker))){
     s->emitted|=1u<<marker;
@@ -135,6 +161,7 @@ static gboolean sync_attach(GstElement *bin,const gchar *name,guint track){
   if(id)gst_object_unref(id);
   if(!pad)return FALSE;
   SyncTrack *state=g_new0(SyncTrack,1);state->track=track;
+  state->audio_ids=track==2&&!g_strcmp0(g_getenv("C545D_CI_AUDIO_IDENTITY"),"1");
   gulong token=gst_pad_add_probe(pad,GST_PAD_PROBE_TYPE_BUFFER,sync_probe,state,g_free);
   gst_object_unref(pad);
   return token!=0;

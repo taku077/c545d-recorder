@@ -71,14 +71,15 @@ static int run_server(void)
   GstRTSPMediaFactory *wide, *tele;
   GMainLoop *loop;
   guint id;
-  const char *wide_launch =
+  const gchar *wide_format=!g_strcmp0(g_getenv("C545D_CI_AUDIO_IDENTITY"),"1")?",format=S16LE":"";
+  gchar *wide_launch = g_strdup_printf(
     "( videotestsrc is-live=true num-buffers=" C545D_VIDEO_BUFFERS " pattern=" C545D_WIDE_PATTERN " "
     "! video/x-raw,format=I420,width=1280,height=720,framerate=15/1" SYNC_VIDEO
     "! x264enc speed-preset=ultrafast tune=zerolatency key-int-max=30 "
     "! h264parse ! rtph264pay config-interval=1 pt=96 name=pay0 "
     "audiotestsrc is-live=true num-buffers=" C545D_AUDIO_BUFFERS " samplesperbuffer=320 wave=sine freq=" C545D_WIDE_FREQ " "
-    "! audio/x-raw,rate=8000,channels=1" SYNC_AUDIO
-    "! audioconvert ! alawenc ! rtppcmapay pt=8 name=pay1 )";
+    "! audio/x-raw,rate=8000,channels=1%s" SYNC_AUDIO
+    "! audioconvert ! alawenc ! rtppcmapay pt=8 name=pay1 )",wide_format);
   const char *tele_launch =
     "( videotestsrc is-live=true num-buffers=" C545D_VIDEO_BUFFERS " pattern=" C545D_TELE_PATTERN " "
     "! video/x-raw,format=I420,width=1280,height=720,framerate=15/1" SYNC_VIDEO
@@ -100,6 +101,7 @@ static int run_server(void)
   gst_rtsp_media_factory_set_clock(tele,sync_clock);
 #endif
   gst_rtsp_media_factory_set_launch(wide, wide_launch);
+  g_free(wide_launch);
   gst_rtsp_media_factory_set_launch(tele, tele_launch);
   g_signal_connect(wide, "media-configure", G_CALLBACK(on_media_configure), "stream1");
   g_signal_connect(tele, "media-configure", G_CALLBACK(on_media_configure), "stream6");

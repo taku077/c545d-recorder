@@ -10,6 +10,12 @@ on:
       - 'tests/c545d_native_tail_observer_ci.h'
       - 'tests/c545d_native_drain_eos_ci.h'
       - 'tests/c545d_native_short_content_ci.c'
+      - 'tests/c545d_audio_identity_ci.h'
+      - 'tests/c545d_audio_identity_ci.c'
+      - 'tests/c545d_audio_admitted_readback_ci.py'
+      - 'tests/c545d_audio_marker_oracle_ci.py'
+      - 'tests/c545d_native_hour_source_ci.h'
+      - 'tests/c545d_native_hour_server_ci.c'
       - '.github/workflows/c545d-native-sr-latch-recovery-ci.yml'
   workflow_dispatch:
 permissions:
@@ -108,6 +114,13 @@ jobs:
               foreach($key in $settings.Keys){[Environment]::SetEnvironmentVariable($key,$saved[$key],'Process')}
             }
           }
+          $audioIdentityTest=Join-Path $env:RUNNER_TEMP 'c545d-audio-identity-ci.exe'
+          & cl.exe /nologo /W4 /MD /O2 /TC tests/c545d_audio_identity_ci.c "/Fe:$audioIdentityTest"
+          if($LASTEXITCODE -ne 0){throw 'AUDIO_IDENTITY_TEST_COMPILE'}
+          & $audioIdentityTest
+          if($LASTEXITCODE -ne 0){throw 'AUDIO_IDENTITY_TEST_FAILED'}
+          python tests/c545d_audio_admitted_readback_ci.py --selftest
+          if($LASTEXITCODE -ne 0){throw 'AUDIO_READBACK_SELFTEST_FAILED'}
           $sessionTest=Join-Path $env:RUNNER_TEMP 'c545d-session-ci.exe'
           & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_session_ci.c "/Fe:$sessionTest" /link "/LIBPATH:$sdk/lib" gio-2.0.lib gobject-2.0.lib glib-2.0.lib
           if($LASTEXITCODE -ne 0){throw 'SESSION_TEST_COMPILE'}
@@ -409,7 +422,8 @@ jobs:
               @{id=5; mode='--stall-left'},
               @{id=6; mode='--stall-right'},
               @{id=7; mode='--stall-audio'},
-              @{id=8; mode='--stall-audio-hourly'}
+              @{id=8; mode='--stall-audio-hourly'},
+              @{id=9; mode='--stall-audio'}
             )){
               $phase=$case.id
               $dir=Join-Path $root "phase-$phase"
@@ -419,7 +433,10 @@ jobs:
               $phaseSource=Join-Path $dir 'server.stdout'
               $phaseServer=$null
               $phaseWorker=$null
+              $savedAudioId=[Environment]::GetEnvironmentVariable('C545D_CI_AUDIO_IDENTITY','Process')
               try{
+                $audioIdMode=if($phase -eq 9){'1'}else{$null}
+                [Environment]::SetEnvironmentVariable('C545D_CI_AUDIO_IDENTITY',$audioIdMode,'Process')
                 $phaseServer=Start-Process -FilePath $serverExe -ArgumentList 'server' -PassThru -RedirectStandardOutput $phaseSource -RedirectStandardError "$phaseSource.err"
                 $deadline=[DateTime]::UtcNow.AddSeconds(30)
                 while(!$phaseServer.HasExited -and !(Select-String -LiteralPath $phaseSource -SimpleMatch 'C545D_FINITE_RTSP_SERVER,ready=1,loopback_only=1' -Quiet)){
@@ -433,7 +450,7 @@ jobs:
                 $phaseWorker=Start-FrozenWorker ('"'+$phaseArgument+'" '+$case.mode) $phaseOut $phaseErr
                 if($phase -ge 5){
                   if(!$phaseWorker.WaitForExit(45000)){throw 'STALL_FIXTURE_DEADLINE'}
-                  $track=if($phase -eq 8){2}else{$phase-5}
+                  $track=if($phase -ge 8){2}else{$phase-5}
                   $mask=1 -shl $track
                   $phaseDiag=@(Get-Content -LiteralPath $phaseErr)
                   $stall=@($phaseDiag|Where-Object {$_ -cmatch "^C545D_NATIVE_STALL_FIXTURE,track=$track,mask=$mask,closed=([1-9][0-9]*),pass=1$"})
@@ -443,9 +460,20 @@ jobs:
                   if($files.Count -ne $closed){throw 'STALL_FRAGMENT_CENSUS'}
                   foreach($file in $files){
                     $inventoryStatus=Get-StallInventoryStatus $file
-                    if($inventoryStatus -cne 'av'){throw "STALL_MP4_INVENTORY:$inventoryStatus"}
-                    & $decoder $file.FullName ids-only | Where-Object {$_ -cmatch '^C545D_NATIVE_DECODE_(MARK|TIMING),'}
-                    if($LASTEXITCODE -ne 0){throw 'STALL_MP4_DECODE'}
+                    if($phase -eq 9){
+                      # Additional fault diagnostic, NOT a replacement for strict phases 5-8.
+                      if($inventoryStatus -cne 'av' -and $inventoryStatus -cne 'audio_empty'){throw "AUDIO_ID_INVENTORY:$inventoryStatus"}
+                    }else{
+                      if($inventoryStatus -cne 'av'){throw "STALL_MP4_INVENTORY:$inventoryStatus"}
+                      & $decoder $file.FullName ids-only | Where-Object {$_ -cmatch '^C545D_NATIVE_DECODE_(MARK|TIMING),'}
+                      if($LASTEXITCODE -ne 0){throw 'STALL_MP4_DECODE'}
+                    }
+                  }
+                  if($phase -eq 9){
+                    python tests/c545d_audio_admitted_readback_ci.py --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $dir
+                    if($LASTEXITCODE -ne 0){throw 'AUDIO_ADMITTED_IDENTITY_READBACK'}
+                    Write-Output "C545D_AUDIO_ID_DIAGNOSTIC_PASS,phase=9,files=$closed,normal_av_pass=0,publication=0"
+                    continue
                   }
                   Write-Output "C545D_NATIVE_STALL_READBACK_PASS,phase=$phase,track=$track,mask=$mask,files=$closed"
                   continue
@@ -504,6 +532,7 @@ jobs:
                 $phaseFailures+= $phase
                 Write-Output "C545D_NATIVE_STOP_PHASE_FAIL,phase=$phase,error=$($_.Exception.Message)"
               }finally{
+                [Environment]::SetEnvironmentVariable('C545D_CI_AUDIO_IDENTITY',$savedAudioId,'Process')
                 if($phaseWorker){if(!$phaseWorker.HasExited){$phaseWorker.Kill();$null=$phaseWorker.WaitForExit(5000)};$phaseWorker.Dispose()}
                 if($phaseServer){if(!$phaseServer.HasExited){$phaseServer.Kill();if(!$phaseServer.WaitForExit(5000)){throw 'STOP_PHASE_SERVER_CLEANUP'}};$phaseServer.Dispose()}
                 if(Test-Path -LiteralPath $phaseErr){Get-Content -LiteralPath $phaseErr}
