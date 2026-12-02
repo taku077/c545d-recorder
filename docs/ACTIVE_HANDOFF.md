@@ -3,9 +3,9 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `65c61feebdffe80965fd6bb760d77091c88d89a5`
-- **PR updated at (UTC):** `2026-12-02T06:35:26Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/65c61feebdffe80965fd6bb760d77091c88d89a5/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `d987c9f8c5e08abe6e6ac56109d67d99e83d0bd1`
+- **PR updated at (UTC):** `2026-12-02T06:36:01Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/d987c9f8c5e08abe6e6ac56109d67d99e83d0bd1/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
@@ -13,10 +13,13 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 | Workflow | Event | Outcome | Evidence |
 |---|---|---|---|
-| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46825843655](https://github.com/taku077/c545d-recorder/actions/runs/46825843655) (attempt 1) |
-| C545D rolling compressed RTSP ownership (CI ONLY) | push | in_progress | [#46825841313](https://github.com/taku077/c545d-recorder/actions/runs/46825841313) (attempt 1) |
+| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46825917399](https://github.com/taku077/c545d-recorder/actions/runs/46825917399) (attempt 1) |
+| C545D rolling compressed RTSP ownership (CI ONLY) | push | in_progress | [#46825914810](https://github.com/taku077/c545d-recorder/actions/runs/46825914810) (attempt 1) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-12-02 JST — rolling CI compile failure isolated and corrected
+- [run46825465403 job143269312776](https://github.com/taku077/c545d-recorder/actions/runs/46825465403/job/143269312776) completed FAILURE, compiler C2371 at tests/c545d_rtsp_rolling_ownership_ci.c:62, function accept conflicts with Windows Winsock declaration. No RTSP runtime result. Renamed both definition and call to rolling_accept_sample in latest CI-only source. Earlier helper commit65c61fee inherited name and run46825841313 was already in progress; inspect separately, superseded for compilation. No timing or memory gate change. New build pending. No host or release change.
 
 ### UPDATE 2026-12-02 JST — reusable bounded ownership primitive, failure-path checks
 - Resumed PR62 11076b4c ACTIVE_HANDOFF matched; [run46825465403 job143269312776](https://github.com/taku077/c545d-recorder/actions/runs/46825465403/job/143269312776) was in progress at lookup, setup/MSVC/frozen artifact verification PASS; no runtime result available yet. Previous 65min deterministic qualification stays PASS.
