@@ -4,6 +4,7 @@ on:
     branches: ['investigate/c545d-status-only-monitor-20261120']
     paths:
       - 'tests/c545d_rtsp_rolling_ownership_ci.c'
+      - 'tests/c545d_rolling_ring_ci.h'
       - '.github/workflows/c545d-rtsp-rolling-ownership-ci.yml'
       - 'tests/c545d_bounded_appsrc_ci.h'
   workflow_dispatch:
@@ -110,6 +111,7 @@ jobs:
             $rows=@(Get-Content $out);$rows|Write-Output
             if($worker.ExitCode -ne 0 -or @($rows|Where-Object {$_ -ceq 'C545D_ROLLING_RESULT,ok=1,rtsp=1,decoder_restarts=0,sync_qualified=0,publication=0'}).Count -ne 1){throw 'ROLLING_FAILURE'}
             if(@($rows|Where-Object {$_ -clike 'C545D_ROLLING_TRACK,*'}).Count -ne 3){throw 'ROLLING_COVERAGE'}
+            if(@($rows|Where-Object {$_ -ceq 'C545D_ROLLING_SELFTEST_PASS,unqualified=1,failed_pushes=4,slot_cap=1,byte_cap=1,wrap=1,shared_memory_lifetime=1,cleanup=1,publication=0'}).Count -ne 1){throw 'ROLLING_SELFTEST'}
             foreach($entry in $frozenIdentity.files.PSObject.Properties){
               if((Get-FileHash -LiteralPath (Join-Path $workerDir $entry.Name)).Hash -cne $entry.Value){throw 'STAGED_DLL_CHANGED'}
             }
