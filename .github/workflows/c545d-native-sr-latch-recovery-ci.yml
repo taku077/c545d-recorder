@@ -148,7 +148,7 @@ jobs:
                 if(!$ready){throw 'SERVER_READY'}
                 $dir=Join-Path $root $mode
                 if($epoch -eq 1){
-                  $worker=Start-FrozenWorker ('"'+$root+'" --multi-final') $stdout $stderr
+                  $worker=Start-FrozenWorker ('"'+$root+'" --operator-stop-final') $stdout $stderr
                   $workerPid=$worker.Id
                 }elseif(!$worker -or $worker.HasExited -or $worker.Id -ne $workerPid){throw 'SAME_PROCESS_LOST'}
                 if($faultMode){
@@ -177,15 +177,40 @@ jobs:
                   $rc=0
                 }else{
                   if(!$worker -or $worker.HasExited -or $worker.Id -ne $workerPid){throw 'SAME_PROCESS_LOST'}
+                  $stopReadyMarker='C545D_NATIVE_LIVE_CHECKPOINT,operator_stop_ready'
+                  $stopReadyDeadline=[DateTime]::UtcNow.AddSeconds(45)
+                  $stopReady=$false
+                  while([DateTime]::UtcNow -lt $stopReadyDeadline -and !$worker.HasExited -and !$server.HasExited){
+                    if(@(Get-Content -LiteralPath $stderr|Where-Object {$_ -ceq $stopReadyMarker}).Count -eq 1){
+                      $stopReady=$true
+                      break
+                    }
+                    Start-Sleep -Milliseconds 50
+                  }
+                  if(!$stopReady -or $worker.HasExited -or $server.HasExited){
+                    Get-Content -LiteralPath $stderr|Select-Object -Skip $firstDiag
+                    throw 'OPERATOR_STOP_NOT_READY'
+                  }
+                  # Request cooperative stop only inside this run's private fixture directory.
+                  New-Item -ItemType File -Path (Join-Path $dir 'stop.request')|Out-Null
+                  Write-Output 'C545D_NATIVE_OPERATOR_REQUEST_CREATED,epoch=3,owned_fixture=1'
                   if(!$worker.WaitForExit(90000)){throw 'SECOND_EPOCH_DEADLINE'}
                   $rc=$worker.ExitCode
                   $rows=@(Get-Content -LiteralPath $stdout|Select-Object -Skip $firstRows)
                   $diag=@(Get-Content -LiteralPath $stderr|Select-Object -Skip $firstDiag)
-                  if(@($diag|Where-Object {$_ -ceq "C545D_NATIVE_SAME_PROCESS_DONE,epoch=3,pid=$workerPid"}).Count -ne 1){throw 'SAME_PID_EPOCH2'}
-                  if(@($diag|Where-Object {$_ -ceq 'C545D_NATIVE_SR_LATCH_AUTORECOVERY_PASS,epochs=3,gst_init=1,gst_deinit=1,external_server_ready=0,real_camera=0'}).Count -ne 1){throw 'SAME_PROCESS_MARKER'}
                 }
                 $diag
                 $rows
+                if(!$faultMode){
+                  $readyIndex=[Array]::IndexOf($diag,$stopReadyMarker)
+                  $observedIndex=[Array]::IndexOf($diag,'C545D_NATIVE_LIVE_CHECKPOINT,operator_stop_observed')
+                  if($readyIndex -lt 0 -or $observedIndex -le $readyIndex){throw 'OPERATOR_STOP_ORDER'}
+                  if(@($diag|Where-Object {$_ -cmatch '^C545D_NATIVE_OPERATOR_STOP,ready=1,observed=1,unadmitted_discarded=[0-3],pass=1$'}).Count -ne 1){throw 'OPERATOR_STOP_RESULT'}
+                  if(@($diag|Where-Object {$_ -ceq 'C545D_NATIVE_OPERATOR_OUTCOME,before_activation=0,media_sealed=1,trial_coverage=1,publication=0'}).Count -ne 1){throw 'OPERATOR_STOP_OUTCOME'}
+                  if(@($diag|Select-Object -Skip ($observedIndex+1)|Where-Object {$_ -cmatch '^C545D_NATIVE_(GATE_RESUME|RECONNECT_ATTEMPT|RECONNECT_READY),'}).Count){throw 'OPERATOR_STOP_UNEXPECTED_RESUME'}
+                  if(@($diag|Where-Object {$_ -ceq "C545D_NATIVE_SAME_PROCESS_DONE,epoch=3,pid=$workerPid"}).Count -ne 1){throw 'SAME_PID_EPOCH2'}
+                  if(@($diag|Where-Object {$_ -ceq 'C545D_NATIVE_SR_LATCH_AUTORECOVERY_PASS,epochs=3,gst_init=1,gst_deinit=1,external_server_ready=0,real_camera=0'}).Count -ne 1){throw 'SAME_PROCESS_MARKER'}
+                }
                 if($rc -ne 0){throw 'LIVE_STARTUP_OR_MUX_GATE'}
                 $faultRow=@($diag|Where-Object {$_.StartsWith('C545D_NATIVE_FAULT_RESULT,')})
                 if($faultRow.Count -ne 1){throw 'FAULT_RESULT_COVERAGE'}
@@ -226,6 +251,7 @@ jobs:
                 $seal=@($diag|Where-Object {$_.StartsWith("C545D_NATIVE_GATE_SEAL,generation=$epoch,")})
                 if($seal.Count -ne 1 -or $seal[0] -cnotmatch '^C545D_NATIVE_GATE_SEAL,generation=[123],phase=2,admitted=(\d+)/(\d+)/(\d+),closed=(\d+),recoverable=([01]),pass=1$'){throw 'MP4_SEAL_GATE'}
                 $admittedL=[int]$Matches[1];$admittedR=[int]$Matches[2];$closed=[int]$Matches[4]
+                if(!$faultMode -and $Matches[5] -cne '0'){throw 'OPERATOR_STOP_RECOVERABLE'}
                 if($closed -ne $files.Count -or ($faultMode -and $closed -ne 1) -or (!$faultMode -and ($closed -lt 2 -or $closed -gt 6))){throw 'MP4_FILE_GATE'}
                 foreach($old in $priorHashes.Keys){
                   if((Get-FileHash -LiteralPath $old).Hash -cne $priorHashes[$old]){throw 'RECOVERY_OVERWRITE'}
