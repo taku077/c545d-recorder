@@ -95,6 +95,9 @@ static int run_server(void)
   wide = gst_rtsp_media_factory_new();
   tele = gst_rtsp_media_factory_new();
 #ifdef C545D_CI_RTSP_SYNC
+#ifdef G_OS_WIN32
+  if(!upstream_configure())return 3;
+#endif
   sync_clock=gst_system_clock_obtain();
   truth_origin=gst_clock_get_time(sync_clock);
   gst_rtsp_media_factory_set_clock(wide,sync_clock);
@@ -120,6 +123,9 @@ static int run_server(void)
   loop = g_main_loop_new(NULL,FALSE);
 #ifdef C545D_CI_RTSP_SYNC
   g_timeout_add(100,truth_poll,NULL);
+#ifdef G_OS_WIN32
+  if(upstream_target<3)g_timeout_add(200,upstream_poll,NULL);
+#endif
 #endif
   g_main_loop_run(loop);
   g_main_loop_unref(loop);

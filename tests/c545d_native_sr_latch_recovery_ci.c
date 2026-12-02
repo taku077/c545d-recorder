@@ -427,8 +427,45 @@ static void cutoff_snapshot(GstElement *sink[3],GstSample *pending[3],GstAppSrc 
   fflush(stderr);
 }
 typedef enum { STOP_AFTER_SPLIT, STOP_BEFORE_CLOCK, STOP_STARTUP_DRAIN, STOP_BEFORE_SPLIT,
-               STALL_LEFT, STALL_RIGHT, STALL_AUDIO, STALL_AUDIO_HOURLY } StopPhase;
+               STALL_LEFT, STALL_RIGHT, STALL_AUDIO, STALL_AUDIO_HOURLY, UPSTREAM_OBSERVE } StopPhase;
 
+/* Receiver sees no source injection target. Observe post-rtspsrc RTP at
+ * the input queue boundary, not physical NIC or camera ingress. */
+typedef struct { GstElement *queue; GstPad *pad; gulong token; gint packets; } UpstreamTap;
+static GstPadProbeReturn upstream_rx_probe(GstPad *pad,GstPadProbeInfo *info,gpointer data){
+  (void)pad;
+  UpstreamTap *tap=data;guint n=0;
+  if(GST_PAD_PROBE_INFO_TYPE(info)&GST_PAD_PROBE_TYPE_BUFFER)n=1;
+  else if(GST_PAD_PROBE_INFO_TYPE(info)&GST_PAD_PROBE_TYPE_BUFFER_LIST)
+    n=gst_buffer_list_length(GST_PAD_PROBE_INFO_BUFFER_LIST(info));
+  g_atomic_int_add(&tap->packets,(gint)n);return GST_PAD_PROBE_OK;
+}
+static gboolean upstream_rx_attach(GstElement *in,UpstreamTap *tap,guint k){
+  const gchar *names[3]={"ingress0","ingress1","ingress2"};
+  tap->queue=gst_bin_get_by_name(GST_BIN(in),names[k]);
+  tap->pad=tap->queue?gst_element_get_static_pad(tap->queue,"sink"):NULL;
+  if(!tap->pad)return FALSE;
+  tap->token=gst_pad_add_probe(tap->pad,GST_PAD_PROBE_TYPE_BUFFER|GST_PAD_PROBE_TYPE_BUFFER_LIST,
+    upstream_rx_probe,tap,NULL);return tap->token!=0;
+}
+static void upstream_rx_report(UpstreamTap taps[3],const guint64 pulled[3],const guint64 sent[3],
+    const guint64 full_since[3],const gchar *stage){
+  guint pressure=0,q[3]={0};guint bytes[3]={0},max_bytes[3]={0},max_buffers[3]={0};
+  guint64 time[3]={0},max_time[3]={0};
+  for(guint k=0;k<3;k++){
+    g_object_get(taps[k].queue,"current-level-buffers",&q[k],"current-level-bytes",&bytes[k],
+      "current-level-time",&time[k],"max-size-buffers",&max_buffers[k],"max-size-bytes",&max_bytes[k],
+      "max-size-time",&max_time[k],NULL);
+    if(full_since[k]||(max_buffers[k]&&q[k]>=max_buffers[k])||(max_bytes[k]&&bytes[k]>=max_bytes[k])||
+      (max_time[k]&&time[k]>=max_time[k]))pressure|=1u<<k;
+  }
+  fprintf(stderr,"C545D_UPSTREAM_RX,tick_ms=%llu,stage=%s,ingress=%d/%d/%d,pulled=%llu/%llu/%llu,admitted=%llu/%llu/%llu,pressure=%u,queued=%u/%u/%u\n",
+    (unsigned long long)GetTickCount64(),stage,
+    g_atomic_int_get(&taps[0].packets),g_atomic_int_get(&taps[1].packets),g_atomic_int_get(&taps[2].packets),
+    (unsigned long long)pulled[0],(unsigned long long)pulled[1],(unsigned long long)pulled[2],
+    (unsigned long long)sent[0],(unsigned long long)sent[1],(unsigned long long)sent[2],pressure,q[0],q[1],q[2]);
+  fflush(stderr);
+}
 static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C545dSession *session,gboolean multi,const gchar *stop_path,StopPhase stop_phase){
   C545dEpochGate *life=&session->epoch;
   if(stop_path&&((!multi&&stop_phase==STOP_AFTER_SPLIT)||g_file_test(stop_path,G_FILE_TEST_EXISTS)))return FALSE;
@@ -467,8 +504,11 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   guint64 phase_hold_at=0;
   gboolean stall_injected=FALSE,stall_drained=FALSE;
   guint64 stall_baseline[3]={0};
+  gboolean upstream=stop_phase==UPSTREAM_OBSERVE,upstream_ready=FALSE,upstream_safe=FALSE;
+  guint64 upstream_next=0,upstream_pulled[3]={0};
+  UpstreamTap upstream_taps[3]={0};
   guint stall_track=stop_phase==STALL_AUDIO_HOURLY?2:
-    stop_phase>=STALL_LEFT?(guint)(stop_phase-STALL_LEFT):3;
+    stop_phase>=STALL_LEFT&&stop_phase<=STALL_AUDIO?(guint)(stop_phase-STALL_LEFT):3;
   const guint extra[3]={15*HOUR_RUN_SECONDS,15*HOUR_RUN_SECONDS,25*HOUR_RUN_SECONDS};
   SrState sr[2]={0};Attr attr[2]={0};for(guint k=0;k<2;k++){g_mutex_init(&sr[k].lock);g_mutex_init(&attr[k].lock);attr[k].sr=&sr[k];}
   MetaProbe probes[2][4]={0};gboolean domain_stop=FALSE;guint domain_track=3;
@@ -484,6 +524,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   checkpoint("construct_end");if(!in||!out)goto done;
   w=gst_bin_get_by_name(GST_BIN(in),"w");t=gst_bin_get_by_name(GST_BIN(in),"t");mux=gst_bin_get_by_name(GST_BIN(out),"mux");
   if(!w||!t||!mux)goto done;
+  if(upstream)for(guint k=0;k<3;k++)if(!upstream_rx_attach(in,&upstream_taps[k],k))goto done;
   if(!g_str_has_suffix(path,"%010d.mp4")||!life||life->generation!=generation||life->phase!=C545D_E_ACTIVE)goto done;
   gchar *prefix=g_strndup(path,strlen(path)-strlen("%010d.mp4"));
   gboolean bound=c545d_bus_bind(&busgate,life,out,mux,prefix);g_free(prefix);
@@ -646,7 +687,12 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
       if(!c545d_track_poll(&track_progress,now,counts,mask,5*GST_SECOND,&watchdog_mask))goto done;
       gint emitted=g_atomic_int_get(&tail[4].emitted);
       if(emitted!=output_count){output_count=emitted;output_at=now;}
+      if(upstream&&upstream_ready&&now>=upstream_next){
+        upstream_rx_report(upstream_taps,upstream_pulled,sent,full_since,"sample");
+        upstream_next=now+200*GST_MSECOND;
+      }
       if(watchdog_mask||full){
+        if(upstream)upstream_rx_report(upstream_taps,upstream_pulled,sent,full_since,"cutoff");
         C545dTrackCause cause=c545d_track_cause(input_progress,now,mask,watchdog_mask,full,
           3*GST_SECOND,5*GST_SECOND);
         fprintf(stderr,"C545D_NATIVE_STALL_EVIDENCE,admission=%u,full=%u,withheld=%u,appsink_silent=%u,output_frames=%d,output_idle_ns=%llu\n",
@@ -677,6 +723,12 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         break;
       }
     }
+    if(upstream&&!upstream_ready&&active&&!drain.bytes&&
+       sent[0]>startup[0]+10&&sent[1]>startup[1]+10&&sent[2]>startup[2]+10){
+      upstream_ready=TRUE;upstream_next=now+200*GST_MSECOND;
+      upstream_rx_report(upstream_taps,upstream_pulled,sent,full_since,"ready");
+      checkpoint("upstream_observe_ready");
+    }
     if(stall_track<3&&!stall_injected&&active&&!drain.bytes&&
        sent[0]>startup[0]+10&&sent[1]>startup[1]+10&&sent[2]>startup[2]+10){
       memcpy(stall_baseline,sent,sizeof sent);
@@ -699,7 +751,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
           }
           continue;
         }
-        if(!fault_mode&&!stop_path&&stall_track==3&&sent[k]>=startup[k]+extra[k]){
+        if(!upstream&&!fault_mode&&!stop_path&&stall_track==3&&sent[k]>=startup[k]+extra[k]){
           if(gst_app_src_end_of_stream(src[k])!=GST_FLOW_OK)goto done;
           eos[k]=TRUE;progress=TRUE;continue;
         }
@@ -707,6 +759,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
       if(!pending[k]){
         sample=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),5*GST_MSECOND);
         if(!sample)continue;
+        if(upstream)upstream_pulled[k]++;
         GstBuffer *b=gst_sample_get_buffer(sample);GstCaps *cap=gst_sample_get_caps(sample);
         const GstSegment *seg=gst_sample_get_segment(sample);
         if(!b||!seg||!check_caps(cap,k)||(caps[k]&&!gst_caps_is_equal(caps[k],cap))||
@@ -864,6 +917,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
       gst_app_src_get_current_level_buffers(src[k])||gst_app_src_get_current_level_bytes(src[k]))safe=FALSE;
     fprintf(stderr,"C545D_NATIVE_TRACK_STALL_DRAIN,mask=%u,eos_and_queues_ok=%u,recoverable=0,publication=0\n",
       watchdog_mask,safe?1u:0u);fflush(stderr);
+    if(upstream)upstream_safe=upstream_ready&&safe;
     if(stall_injected&&safe&&watchdog_mask==(1u<<stall_track)){
       stall_drained=TRUE;
       for(guint k=0;k<3;k++)if(k!=stall_track&&sent[k]<=stall_baseline[k])stall_drained=FALSE;
@@ -929,6 +983,11 @@ done:
   gboolean input_stopped=in&&gst_element_set_state(in,GST_STATE_NULL)!=GST_STATE_CHANGE_FAILURE&&
     gst_element_get_state(in,NULL,NULL,10*GST_SECOND)==GST_STATE_CHANGE_SUCCESS;
   checkpoint("cleanup_input_end");
+  for(guint k=0;k<3;k++){
+    if(upstream_taps[k].token)gst_pad_remove_probe(upstream_taps[k].pad,upstream_taps[k].token);
+    if(upstream_taps[k].pad)gst_object_unref(upstream_taps[k].pad);
+    if(upstream_taps[k].queue)gst_object_unref(upstream_taps[k].queue);
+  }
   checkpoint("cleanup_output_begin");
   gboolean tail_quiesced=out&&gst_element_set_state(out,GST_STATE_NULL)!=GST_STATE_CHANGE_FAILURE&&
     gst_element_get_state(out,NULL,NULL,10*GST_SECOND)==GST_STATE_CHANGE_SUCCESS;
@@ -976,6 +1035,13 @@ done:
   printf("C545D_NATIVE_LIVE_RESULT,stage=%u,track=%u,reason=%u,activated=%u,inferred=%u,eos=%u,pass=%u\n",
     stage,track,reason,active?1u:0u,inferred,split.eos?1u:0u,ok?1u:0u);
   gboolean clean=c545d_session_finish_graph(session,ok);
+  if(upstream){
+    gboolean pass=upstream_safe&&!clean&&session->state==C545D_SESSION_FAILED&&
+      !c545d_epoch_recoverable(life)&&input_stopped&&tail_quiesced;
+    fprintf(stderr,"C545D_UPSTREAM_SAFE_STOP,mask=%u,closed=%u,pass=%u,publication=0\n",
+      watchdog_mask,split.closed,pass?1u:0u);fflush(stderr);
+    return pass;
+  }
   if(stall_track<3){
     gboolean pass=stall_drained&&!clean&&session->state==C545D_SESSION_FAILED&&
       !c545d_epoch_recoverable(life)&&input_stopped&&tail_quiesced;
@@ -1137,6 +1203,7 @@ int main(int argc,char **argv){
     else if(!g_strcmp0(argv[2],"--stall-right"))phase=STALL_RIGHT;
     else if(!g_strcmp0(argv[2],"--stall-audio"))phase=STALL_AUDIO;
     else if(!g_strcmp0(argv[2],"--stall-audio-hourly"))phase=STALL_AUDIO_HOURLY;
+    else if(!g_strcmp0(argv[2],"--upstream-observe"))phase=UPSTREAM_OBSERVE;
     else if(g_strcmp0(argv[2],"--multi-final")&&g_strcmp0(argv[2],"--operator-stop-final"))return 2;
     if(phase!=STOP_AFTER_SPLIT){
       gchar *path=g_build_filename(argv[1],"segment-%010d.mp4",NULL);

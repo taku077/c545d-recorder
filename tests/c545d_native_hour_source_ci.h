@@ -3,6 +3,65 @@
 #include <gst/video/video.h>
 #include <gst/rtp/gstrtpbuffer.h>
 #include "c545d_audio_identity_ci.h"
+/* Dedicated owned Windows loopback fixture only. Counts at payloader boundary,
+ * not a wire capture. The receiver never receives this target or request path. */
+#ifdef G_OS_WIN32
+#include <windows.h>
+static guint upstream_target=3,upstream_attached;
+static gint upstream_active;
+static GMutex upstream_lock;
+static guint64 upstream_sent[3],upstream_dropped[3];
+static const gchar *upstream_request;
+static gboolean upstream_configure(void){
+  const gchar *track=g_getenv("C545D_CI_UPSTREAM_TRACK");
+  upstream_request=g_getenv("C545D_CI_UPSTREAM_REQUEST");
+  if(!track&&!upstream_request)return TRUE;
+  if(!track||strlen(track)!=1||track[0]<'0'||track[0]>'2'||!upstream_request||
+     !g_path_is_absolute(upstream_request)||g_file_test(upstream_request,G_FILE_TEST_EXISTS))return FALSE;
+  upstream_target=(guint)(track[0]-'0');return TRUE;
+}
+static GstPadProbeReturn upstream_source_probe(GstPad *pad,GstPadProbeInfo *info,gpointer data){
+  (void)pad;
+  guint k=GPOINTER_TO_UINT(data);
+  guint n=0;
+  if(GST_PAD_PROBE_INFO_TYPE(info)&GST_PAD_PROBE_TYPE_BUFFER)n=1;
+  else if(GST_PAD_PROBE_INFO_TYPE(info)&GST_PAD_PROBE_TYPE_BUFFER_LIST)
+    n=gst_buffer_list_length(GST_PAD_PROBE_INFO_BUFFER_LIST(info));
+  g_mutex_lock(&upstream_lock);
+  gboolean drop=g_atomic_int_get(&upstream_active)&&k==upstream_target;
+  if(drop)upstream_dropped[k]+=n;else upstream_sent[k]+=n;
+  g_mutex_unlock(&upstream_lock);
+  return drop?GST_PAD_PROBE_DROP:GST_PAD_PROBE_OK;
+}
+static gboolean upstream_attach(GstElement *bin,const gchar *name,guint k){
+  if(upstream_target>=3)return TRUE;
+  GstElement *el=gst_bin_get_by_name_recurse_up(GST_BIN(bin),name);
+  GstPad *pad=el?gst_element_get_static_pad(el,"src"):NULL;
+  if(el)gst_object_unref(el);
+  if(!pad)return FALSE;
+  g_mutex_lock(&upstream_lock);
+  gboolean unique=!(upstream_attached&(1u<<k));
+  if(unique)upstream_attached|=1u<<k;
+  g_mutex_unlock(&upstream_lock);
+  gulong token=unique?gst_pad_add_probe(pad,GST_PAD_PROBE_TYPE_BUFFER|GST_PAD_PROBE_TYPE_BUFFER_LIST,
+    upstream_source_probe,GUINT_TO_POINTER(k),NULL):0;
+  gst_object_unref(pad);return token!=0;
+}
+static gboolean upstream_poll(gpointer unused){
+  (void)unused;
+  g_mutex_lock(&upstream_lock);
+  guint64 tick=GetTickCount64();
+  if(!g_atomic_int_get(&upstream_active)&&upstream_attached==7&&g_file_test(upstream_request,G_FILE_TEST_IS_REGULAR)){
+    g_atomic_int_set(&upstream_active,1);
+    g_print("C545D_UPSTREAM_SOURCE_CUT,tick_ms=%llu,track=%u\n",(unsigned long long)tick,upstream_target);
+  }
+  g_print("C545D_UPSTREAM_SOURCE,tick_ms=%llu,attached=%u,sent=%llu/%llu/%llu,dropped=%llu/%llu/%llu\n",
+    (unsigned long long)tick,upstream_attached,
+    (unsigned long long)upstream_sent[0],(unsigned long long)upstream_sent[1],(unsigned long long)upstream_sent[2],
+    (unsigned long long)upstream_dropped[0],(unsigned long long)upstream_dropped[1],(unsigned long long)upstream_dropped[2]);
+  fflush(stdout);g_mutex_unlock(&upstream_lock);return G_SOURCE_CONTINUE;
+}
+#endif
 static GstClock *sync_clock;
 static GMutex sync_lock;
 static guint sync_seen;
@@ -204,6 +263,10 @@ static void sync_media(GstRTSPMedia *media,gboolean wide){
   GstElement *bin=gst_rtsp_media_get_element(media);
   gboolean ok=bin&&sync_attach(bin,"syncv",wide?0:1);
   if(ok&&wide)ok=sync_attach(bin,"synca",2);
+#ifdef G_OS_WIN32
+  if(ok)ok=upstream_attach(bin,"pay0",wide?0:1);
+  if(ok&&wide)ok=upstream_attach(bin,"pay1",2);
+#endif
   /* No per-packet log during the long fixture. Receiver startup probes remain. */
   if(bin)gst_object_unref(bin);
   if(!ok){g_print("C545D_SYNC_SOURCE_ATTACH_FAIL\n");fflush(stdout);}

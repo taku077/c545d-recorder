@@ -17,6 +17,10 @@ on:
       - 'tests/c545d_audio_marker_oracle_ci.py'
       - 'tests/c545d_native_hour_source_ci.h'
       - 'tests/c545d_native_hour_server_ci.c'
+      - 'tests/c545d_native_graph_v2_ci.h'
+      - 'tests/c545d_upstream_observation_ci.py'
+      - 'tests/c545d_ingress_evidence_ci.h'
+      - 'tests/c545d_ingress_evidence_ci.c'
       - '.github/workflows/c545d-native-sr-latch-recovery-ci.yml'
   workflow_dispatch:
 permissions:
@@ -122,6 +126,13 @@ jobs:
           if($LASTEXITCODE -ne 0){throw 'AUDIO_IDENTITY_TEST_FAILED'}
           python tests/c545d_audio_admitted_readback_ci.py --selftest
           if($LASTEXITCODE -ne 0){throw 'AUDIO_READBACK_SELFTEST_FAILED'}
+          $ingressTest=Join-Path $env:RUNNER_TEMP 'c545d-ingress-evidence-ci.exe'
+          & cl.exe /nologo /W4 /MD /O2 /TC tests/c545d_ingress_evidence_ci.c "/Fe:$ingressTest"
+          if($LASTEXITCODE -ne 0){throw 'INGRESS_TEST_COMPILE'}
+          & $ingressTest
+          if($LASTEXITCODE -ne 0){throw 'INGRESS_TEST_FAILED'}
+          python tests/c545d_upstream_observation_ci.py --selftest
+          if($LASTEXITCODE -ne 0){throw 'UPSTREAM_OBSERVATION_SELFTEST'}
           $sessionTest=Join-Path $env:RUNNER_TEMP 'c545d-session-ci.exe'
           & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_session_ci.c "/Fe:$sessionTest" /link "/LIBPATH:$sdk/lib" gio-2.0.lib gobject-2.0.lib glib-2.0.lib
           if($LASTEXITCODE -ne 0){throw 'SESSION_TEST_COMPILE'}
@@ -426,7 +437,10 @@ jobs:
               @{id=6; mode='--stall-right'},
               @{id=7; mode='--stall-audio'},
               @{id=8; mode='--stall-audio-hourly'},
-              @{id=9; mode='--stall-audio'}
+              @{id=9; mode='--stall-audio'},
+              @{id=11; mode='--upstream-observe'},
+              @{id=12; mode='--upstream-observe'},
+              @{id=13; mode='--upstream-observe'}
             )){
               $phase=$case.id
               $dir=Join-Path $root "phase-$phase"
@@ -437,10 +451,19 @@ jobs:
               $phaseServer=$null
               $phaseWorker=$null
               $savedAudioId=[Environment]::GetEnvironmentVariable('C545D_CI_AUDIO_IDENTITY','Process')
+              $savedUpstreamTrack=[Environment]::GetEnvironmentVariable('C545D_CI_UPSTREAM_TRACK','Process')
+              $savedUpstreamRequest=[Environment]::GetEnvironmentVariable('C545D_CI_UPSTREAM_REQUEST','Process')
               try{
-                $audioIdMode=if($phase -in @(2,9)){'1'}else{$null}
+                $audioIdMode=if($phase -in @(2,9,11,12,13)){'1'}else{$null}
                 [Environment]::SetEnvironmentVariable('C545D_CI_AUDIO_IDENTITY',$audioIdMode,'Process')
+                $sourceTarget=if($phase -ge 11){[string]($phase-11)}else{$null}
+                $sourceRequest=if($phase -ge 11){Join-Path $dir 'upstream.request'}else{$null}
+                [Environment]::SetEnvironmentVariable('C545D_CI_UPSTREAM_TRACK',$sourceTarget,'Process')
+                [Environment]::SetEnvironmentVariable('C545D_CI_UPSTREAM_REQUEST',$sourceRequest,'Process')
                 $phaseServer=Start-Process -FilePath $serverExe -ArgumentList 'server' -PassThru -RedirectStandardOutput $phaseSource -RedirectStandardError "$phaseSource.err"
+                # Source injection target is not inherited by the receiver.
+                [Environment]::SetEnvironmentVariable('C545D_CI_UPSTREAM_TRACK',$null,'Process')
+                [Environment]::SetEnvironmentVariable('C545D_CI_UPSTREAM_REQUEST',$null,'Process')
                 $deadline=[DateTime]::UtcNow.AddSeconds(30)
                 while(!$phaseServer.HasExited -and !(Select-String -LiteralPath $phaseSource -SimpleMatch 'C545D_FINITE_RTSP_SERVER,ready=1,loopback_only=1' -Quiet)){
                   if([DateTime]::UtcNow -ge $deadline){throw 'STOP_PHASE_SERVER_READY'}
@@ -451,6 +474,32 @@ jobs:
                 $phaseArgument=if($phase -eq 4){$request}else{$dir}
                 $readyMarker=if($phase -eq 4){'retry_stop_ready'}else{'operator_stop_ready'}
                 $phaseWorker=Start-FrozenWorker ('"'+$phaseArgument+'" '+$case.mode) $phaseOut $phaseErr
+                if($phase -ge 11){
+                  $deadline=[DateTime]::UtcNow.AddSeconds(30)
+                  while(!$phaseWorker.HasExited -and !$phaseServer.HasExited -and !(Select-String -LiteralPath $phaseErr -SimpleMatch 'C545D_NATIVE_LIVE_CHECKPOINT,upstream_observe_ready' -Quiet)){
+                    if([DateTime]::UtcNow -ge $deadline){throw 'UPSTREAM_READY_DEADLINE'}
+                    Start-Sleep -Milliseconds 25
+                  }
+                  if($phaseWorker.HasExited -or $phaseServer.HasExited){throw 'UPSTREAM_READY_EXIT'}
+                  New-Item -ItemType File -Path $sourceRequest|Out-Null
+                  if(!$phaseWorker.WaitForExit(45000)){throw 'UPSTREAM_STOP_DEADLINE'}
+                  $phaseDiag=@(Get-Content -LiteralPath $phaseErr)
+                  if($phaseWorker.ExitCode -ne 0 -or @($phaseDiag|Where-Object {$_ -cmatch '^C545D_UPSTREAM_SAFE_STOP,mask=[0-7],closed=[1-9][0-9]*,pass=1,publication=0$'}).Count -ne 1){throw 'UPSTREAM_SAFE_STOP'}
+                  python tests/c545d_upstream_observation_ci.py $dir --expected-track $sourceTarget
+                  if($LASTEXITCODE -ne 0){throw 'UPSTREAM_OBSERVATION_EVIDENCE'}
+                  $files=@(Get-ChildItem -LiteralPath $dir -Filter '*.mp4' -File)
+                  if(!$files.Count){throw 'UPSTREAM_NO_MP4'}
+                  foreach($file in $files){
+                    $inventoryStatus=Get-StallInventoryStatus $file
+                    if($inventoryStatus -cne 'av' -and $inventoryStatus -cne 'audio_empty'){throw "UPSTREAM_INVENTORY:$inventoryStatus"}
+                  }
+                  python tests/c545d_audio_admitted_readback_ci.py --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $dir
+                  if($LASTEXITCODE -ne 0){throw 'UPSTREAM_AUDIO_READBACK'}
+                  python tests/c545d_video_fault_readback_ci.py --exact-admission --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $dir
+                  if($LASTEXITCODE -ne 0){throw 'UPSTREAM_VIDEO_READBACK'}
+                  Write-Output "C545D_UPSTREAM_DIAGNOSTIC_PASS,phase=$phase,normal_av_pass=0,publication=0"
+                  continue
+                }
                 if($phase -ge 5 -and $phase -le 9){
                   if(!$phaseWorker.WaitForExit(45000)){throw 'STALL_FIXTURE_DEADLINE'}
                   $track=if($phase -ge 8){2}else{$phase-5}
@@ -548,9 +597,12 @@ jobs:
                 Write-Output "C545D_NATIVE_STOP_PHASE_FAIL,phase=$phase,error=$($_.Exception.Message)"
               }finally{
                 [Environment]::SetEnvironmentVariable('C545D_CI_AUDIO_IDENTITY',$savedAudioId,'Process')
+                [Environment]::SetEnvironmentVariable('C545D_CI_UPSTREAM_TRACK',$savedUpstreamTrack,'Process')
+                [Environment]::SetEnvironmentVariable('C545D_CI_UPSTREAM_REQUEST',$savedUpstreamRequest,'Process')
                 if($phaseWorker){if(!$phaseWorker.HasExited){$phaseWorker.Kill();$null=$phaseWorker.WaitForExit(5000)};$phaseWorker.Dispose()}
                 if($phaseServer){if(!$phaseServer.HasExited){$phaseServer.Kill();if(!$phaseServer.WaitForExit(5000)){throw 'STOP_PHASE_SERVER_CLEANUP'}};$phaseServer.Dispose()}
                 if(Test-Path -LiteralPath $phaseErr){Get-Content -LiteralPath $phaseErr}
+                if($phase -ge 11 -and (Test-Path -LiteralPath $phaseSource)){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_UPSTREAM_' -or $_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'}}
               }
             }
             # All owned fixture servers have exited. Separate stop trial uses

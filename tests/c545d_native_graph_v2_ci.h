@@ -8,15 +8,15 @@ static GstElement *build_input(void) {
   GError *err=NULL;
   GstElement *p=gst_parse_launch(
     "rtspsrc name=w protocols=tcp latency=750 drop-on-latency=true add-reference-timestamp-meta=true "
-    "w. ! application/x-rtp,media=video,encoding-name=H264 ! queue max-size-buffers=300 max-size-bytes=8388608 max-size-time=2000000000 ! "
+    "w. ! application/x-rtp,media=video,encoding-name=H264 ! queue name=ingress0 max-size-buffers=300 max-size-bytes=8388608 max-size-time=2000000000 ! "
     "rtph264depay name=vd0 request-keyframe=true wait-for-keyframe=true ! video/x-h264,alignment=au ! h264parse name=vp0 config-interval=0 ! "
     "video/x-h264,stream-format=byte-stream,alignment=au ! avdec_h264 name=vc0 ! videoconvert ! videoscale ! "
     "video/x-raw,format=I420,width=1280,height=720 ! appsink name=v0 sync=false async=false max-buffers=8 drop=false "
-    "w. ! application/x-rtp,media=audio ! queue max-size-buffers=400 max-size-bytes=4194304 max-size-time=3000000000 ! "
+    "w. ! application/x-rtp,media=audio ! queue name=ingress2 max-size-buffers=400 max-size-bytes=4194304 max-size-time=3000000000 ! "
     "decodebin ! audioconvert ! audio/x-raw,format=S16LE,layout=interleaved,channels=1 ! "
     "appsink name=a sync=false async=false max-buffers=8 drop=false "
     "rtspsrc name=t protocols=tcp latency=750 drop-on-latency=true add-reference-timestamp-meta=true "
-    "t. ! application/x-rtp,media=video,encoding-name=H264 ! queue max-size-buffers=300 max-size-bytes=8388608 max-size-time=2000000000 ! "
+    "t. ! application/x-rtp,media=video,encoding-name=H264 ! queue name=ingress1 max-size-buffers=300 max-size-bytes=8388608 max-size-time=2000000000 ! "
     "rtph264depay name=vd1 request-keyframe=true wait-for-keyframe=true ! video/x-h264,alignment=au ! h264parse name=vp1 config-interval=0 ! "
     "video/x-h264,stream-format=byte-stream,alignment=au ! avdec_h264 name=vc1 ! videoconvert ! videoscale ! "
     "video/x-raw,format=I420,width=1280,height=720 ! appsink name=v1 sync=false async=false max-buffers=8 drop=false "
