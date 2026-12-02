@@ -5,6 +5,7 @@
 #define C545D_EPOCH_GATE_H
 #include <stdint.h>
 #include <stdbool.h>
+#include <string.h>
 #define C545D_EPOCH_TRACKS 3u
 #define C545D_EPOCH_ALL 7u
 typedef enum { C545D_E_ACTIVE, C545D_E_DRAINING, C545D_E_SEALED,
@@ -21,7 +22,7 @@ typedef struct {
 /* Fresh zero-initialized session only. Use resume for the next epoch. */
 static inline bool c545d_epoch_begin(C545dEpochGate *g, uint64_t generation) {
     if (!g || !generation || g->generation) return false;
-    *g = (C545dEpochGate){0}; g->generation = generation; return true;
+    memset(g, 0, sizeof *g); g->generation = generation; return true;
 }
 /* Record newly qualified admission, not later movement of an already
  * accepted startup buffer. Caller serializes check and actual admission. */
@@ -77,6 +78,6 @@ static inline bool c545d_epoch_recoverable(const C545dEpochGate *g) {
  * additionally establish transport and clock trust and honor session stop. */
 static inline bool c545d_epoch_resume(C545dEpochGate *g, uint64_t gen) {
     if (!c545d_epoch_recoverable(g) || gen <= g->generation) return false;
-    *g = (C545dEpochGate){0}; g->generation = gen; return true;
+    memset(g, 0, sizeof *g); g->generation = gen; return true;
 }
 #endif
