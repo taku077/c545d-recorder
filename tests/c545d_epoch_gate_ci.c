@@ -53,8 +53,27 @@ int main(void) {
     }
     g=(C545dEpochGate){0};
     assert(c545d_epoch_begin(&g,5));
-    g.accepted[0]=UINT64_MAX;
+    assert(c545d_epoch_fragment(&g,5,true));
+    assert(c545d_epoch_accept(&g,5,0));
+    assert(c545d_epoch_request(&g,C545D_E_TRANSPORT));
+    assert(c545d_epoch_track_eos(&g,5,0));
+    /* An operator stop arriving during fault drain keeps the admitted
+     * data and EOS progress, but prevents the next epoch from starting. */
+    assert(c545d_epoch_request(&g,C545D_E_OPERATOR));
+    assert(g.reason==C545D_E_OPERATOR && g.stop_latched);
+    assert(g.accepted[0]==1 && g.eos_mask==1u);
     assert(!c545d_epoch_accept(&g,5,0));
+    assert(c545d_epoch_track_eos(&g,5,1));
+    assert(c545d_epoch_track_eos(&g,5,2));
+    assert(c545d_epoch_fragment(&g,5,false));
+    assert(c545d_epoch_output_eos(&g,5));
+    assert(c545d_epoch_seal(&g,5,true,true));
+    assert(!c545d_epoch_resume(&g,6));
+
+    g=(C545dEpochGate){0};
+    assert(c545d_epoch_begin(&g,6));
+    g.accepted[0]=UINT64_MAX;
+    assert(!c545d_epoch_accept(&g,6,0));
     c545d_epoch_fail(&g);
     assert(!c545d_epoch_recoverable(&g));
     assert(!c545d_epoch_request(&g,C545D_E_OPERATOR));

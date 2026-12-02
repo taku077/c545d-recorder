@@ -979,6 +979,8 @@ int main(int argc,char **argv){
      g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted"))return 2;
   gboolean multi=argc==3;
   gboolean external_stop=multi&&!g_strcmp0(argv[2],"--operator-stop-final");
+  /* This trial cancels retry backoff and checks the resume gate. The
+   * stop.request path below is separate and only used in the final epoch. */
   if(!g_strcmp0(argv[1],"--stop-test")){
     if(multi)return 2;
     gst_init(NULL,NULL);gboolean ok=frozen_modules(3)&&stop_trial();gst_deinit();return ok?0:4;
