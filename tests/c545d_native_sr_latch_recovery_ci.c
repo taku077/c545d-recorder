@@ -354,7 +354,8 @@ static gboolean check_caps(GstCaps *caps,guint k){
     gst_structure_get_int(s,"rate",&x)&&gst_structure_get_int(s,"channels",&y)&&x==8000&&y==1;
 }
 static void checkpoint(const gchar *phase){fprintf(stderr,"C545D_NATIVE_LIVE_CHECKPOINT,%s\n",phase);fflush(stderr);}
-static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C545dEpochGate *life,gboolean multi){
+static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C545dEpochGate *life,gboolean multi,const gchar *stop_path){
+  if(stop_path&&(!multi||g_file_test(stop_path,G_FILE_TEST_EXISTS)))return FALSE;
   if(multi&&(fault_mode||generation!=3))return FALSE;
   checkpoint("construct_begin");
   GstElement *in=build_input(),*out=build_output(),*w=NULL,*t=NULL,*mux=NULL,*sink[3]={0},*elem[3]={0};
@@ -367,7 +368,8 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   guint stage=1,track=3,reason=RT_OK,sent[3]={0},startup[3]={0},inferred=0;
   gboolean ok=FALSE,active=FALSE,gate_started=FALSE,started_output=FALSE,eos[3]={0};
   guint64 progress_at=0,last_sample[3]={0};gboolean announced_drain=FALSE,armed=FALSE;
-  guint fault=0,discarded=0;
+  guint fault=0,discarded=0,stop_discarded=0;
+  gboolean stop_ready=FALSE,operator_stop=FALSE;
   const guint extra[3]={15*HOUR_RUN_SECONDS,15*HOUR_RUN_SECONDS,25*HOUR_RUN_SECONDS};
   SrState sr[2]={0};Attr attr[2]={0};for(guint k=0;k<2;k++){g_mutex_init(&sr[k].lock);g_mutex_init(&attr[k].lock);attr[k].sr=&sr[k];}
   MetaProbe probes[2][4]={0};gboolean domain_stop=FALSE;guint domain_track=3;
@@ -464,6 +466,30 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
       }
       if(dr==C545D_DRAIN_DONE&&!announced_drain){announced_drain=TRUE;checkpoint("startup_drained");}
     }
+    /* Hosted fixture: a private file created by the parent is an explicit
+     * stop request, not a finite frame-count termination. Keep admission
+     * running until the request is observed, then freeze all three tracks. */
+    if(stop_path&&!domain_stop&&!operator_stop){
+      if(!stop_ready&&active&&!drain.bytes&&split.closed>=1&&
+         sent[0]>=startup[0]+extra[0]&&sent[1]>=startup[1]+extra[1]&&sent[2]>=startup[2]+extra[2]){
+        stop_ready=TRUE;checkpoint("operator_stop_ready");
+      }
+      if(g_file_test(stop_path,G_FILE_TEST_EXISTS)){
+        if(!stop_ready||!c545d_epoch_request(life,C545D_E_OPERATOR))goto done;
+        operator_stop=TRUE;
+        for(guint k=0;k<3;k++)if(pending[k]){
+          gst_sample_unref(pending[k]);pending[k]=NULL;stop_discarded++;
+        }
+        checkpoint("operator_stop_observed");
+        if(gst_element_set_state(in,GST_STATE_NULL)==GST_STATE_CHANGE_FAILURE)goto done;
+      }
+    }
+    if(operator_stop){
+      C545dDrainResult finish=c545d_drain_finish_eos(&drain,&batch,src,pending,eos);
+      if(finish==C545D_DRAIN_ERROR)goto done;
+      if(finish==C545D_DRAIN_DONE)break;
+      g_usleep(1000);continue;
+    }
     if(domain_stop){
       C545dDrainResult finish=c545d_drain_finish_eos(&drain,&batch,src,pending,eos);
       if(finish==C545D_DRAIN_ERROR)goto done;
@@ -477,7 +503,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
       track=k;
       if(active){
         if(drain.cursor[k]!=startup[k]||eos[k])continue;
-        if(!fault_mode&&sent[k]>=startup[k]+extra[k]){
+        if(!fault_mode&&!stop_path&&sent[k]>=startup[k]+extra[k]){
           if(gst_app_src_end_of_stream(src[k])!=GST_FLOW_OK)goto done;
           eos[k]=TRUE;progress=TRUE;continue;
         }
@@ -585,7 +611,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     }
   }
   track=3;
-  if(!active||drain.bytes||!eos[0]||!eos[1]||!eos[2]||(fault_mode&&!fault&&!domain_stop)){
+  if(!active||drain.bytes||!eos[0]||!eos[1]||!eos[2]||(stop_path&&!operator_stop)||(fault_mode&&!fault&&!domain_stop)){
     stage=active?(drain.bytes?5:6):4;reason=RT_WAIT;goto done;
   }
   stage=7;
@@ -629,6 +655,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     (unsigned long long)generation,(guint)life->phase,(unsigned long long)life->accepted[0],(unsigned long long)life->accepted[1],(unsigned long long)life->accepted[2],
     (unsigned long long)life->closed_fragments,c545d_epoch_recoverable(life)?1u:0u,ok?1u:0u);fflush(stderr);
 done:
+  if(stop_path){fprintf(stderr,"C545D_NATIVE_OPERATOR_STOP,ready=%u,observed=%u,unadmitted_discarded=%u,pass=%u\n",stop_ready?1u:0u,operator_stop?1u:0u,stop_discarded,ok?1u:0u);fflush(stderr);}
   fprintf(stderr,"C545D_NATIVE_DOMAIN_RESULT,observed=%u,track=%u,discarded=%u,eos=%u,pass=%u\n",domain_stop?1u:0u,domain_track,discarded,split.eos?1u:0u,ok?1u:0u);fflush(stderr);
   fprintf(stderr,"C545D_NATIVE_HOUR_RESULT,elapsed_ns=%llu,samples=%u,opened=%u,closed=%u,first_close_ns=%llu,last_close_ns=%llu,pass=%u\n",
     (unsigned long long)elapsed,samples,split.opened,split.closed,(unsigned long long)split.first_close,(unsigned long long)split.last_close,ok?1u:0u);fflush(stderr);
@@ -794,20 +821,21 @@ static gboolean census(guint epoch){
     (unsigned long long)m.PrivateUsage,(unsigned long long)m.WorkingSetSize);
   fflush(stderr);return TRUE;
 }
-static gboolean epoch(const gchar *path,guint n,C545dEpochGate *life,gboolean multi){
+static gboolean epoch(const gchar *path,guint n,C545dEpochGate *life,gboolean multi,const gchar *stop_path){
   if(multi&&n!=3)return FALSE;
   if(!proof_selftest()||!au_proof_selftest())return FALSE;
   fprintf(stderr,"C545D_NATIVE_AU_SELFTEST_PASS,negative=11,wrap=1\n");fflush(stderr);
   puts("C545D_NATIVE_START_PROOF_SELFTEST_PASS,negative=9,wrap=1");
-  if(!run(path,n<3,n,life,multi)||!census(n)){c545d_epoch_fail(life);return FALSE;}
+  if(!run(path,n<3,n,life,multi,stop_path)||!census(n)){c545d_epoch_fail(life);return FALSE;}
   puts("C545D_NATIVE_SR_LATCH_RECOVERY_EPOCH_PASS,tracks=3,rtsp=1,eos=1,real_camera=0,production_integrated=0");
   fprintf(stderr,"C545D_NATIVE_SAME_PROCESS_DONE,epoch=%u,pid=%lu\n",n,(unsigned long)GetCurrentProcessId());
   fflush(stderr);return TRUE;
 }
 int main(int argc,char **argv){
-  if((argc!=2&&(argc!=3||g_strcmp0(argv[2],"--multi-final")))||g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||g_strcmp0(g_getenv("RUNNER_OS"),"Windows")||
+  if((argc!=2&&(argc!=3||(g_strcmp0(argv[2],"--multi-final")&&g_strcmp0(argv[2],"--operator-stop-final"))))||g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||g_strcmp0(g_getenv("RUNNER_OS"),"Windows")||
      g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted"))return 2;
   gboolean multi=argc==3;
+  gboolean external_stop=multi&&!g_strcmp0(argv[2],"--operator-stop-final");
   if(!g_strcmp0(argv[1],"--stop-test")){
     if(multi)return 2;
     gst_init(NULL,NULL);gboolean ok=frozen_modules(3)&&stop_trial();gst_deinit();return ok?0:4;
@@ -815,9 +843,10 @@ int main(int argc,char **argv){
   gchar *first=g_build_filename(argv[1],"fault","segment-%010d.mp4",NULL);
   gchar *second=g_build_filename(argv[1],"fault2","segment-%010d.mp4",NULL);
   gchar *third=g_build_filename(argv[1],"normal","segment-%010d.mp4",NULL);
+  gchar *stop_path=external_stop?g_build_filename(argv[1],"normal","stop.request",NULL):NULL;
   setvbuf(stdout,NULL,_IONBF,0);checkpoint("gst_init_begin");gst_init(NULL,NULL);checkpoint("gst_init_end");
   C545dEpochGate life={0};
-  gboolean ok=c545d_epoch_begin(&life,1)&&census(0)&&epoch(first,1,&life,FALSE);
+  gboolean ok=c545d_epoch_begin(&life,1)&&census(0)&&epoch(first,1,&life,FALSE,NULL);
   RetryStop stop={0};stop_init(&stop);guint attempts=0;
   const gchar *next_paths[2]={second,third};
   for(guint n=2;ok&&n<=3;n++){
@@ -828,12 +857,12 @@ int main(int argc,char **argv){
     }
     if(recovery!=RECOVERY_READY||!c545d_epoch_resume(&life,n)){ok=FALSE;break;}
     fprintf(stderr,"C545D_NATIVE_GATE_RESUME,generation=%u,ready=1,publication=0\n",n);fflush(stderr);
-    ok=epoch(next_paths[n-2],n,&life,multi&&n==3);
+    ok=epoch(next_paths[n-2],n,&life,multi&&n==3,n==3?stop_path:NULL);
   }
   if(ok)ok=life.phase==C545D_E_SEALED&&life.generation==3&&life.stop_latched&&!c545d_epoch_recoverable(&life);
   stop_clear(&stop);
   checkpoint("gst_deinit_begin");gst_deinit();checkpoint("gst_deinit_end");
-  g_free(first);g_free(second);g_free(third);
+  g_free(first);g_free(second);g_free(third);g_free(stop_path);
   if(!ok)return 3;
   fprintf(stderr,"C545D_NATIVE_SR_LATCH_AUTORECOVERY_PASS,epochs=3,gst_init=1,gst_deinit=1,external_server_ready=0,real_camera=0\n");
   fflush(stderr);return 0;
