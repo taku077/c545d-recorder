@@ -5,6 +5,7 @@ on:
     paths:
       - 'tests/c545d_native_sr_latch_recovery_ci.c'
       - 'tests/c545d_native_drain_eos_ci.h'
+      - 'tests/c545d_native_short_content_ci.c'
       - '.github/workflows/c545d-native-sr-latch-recovery-ci.yml'
   workflow_dispatch:
 permissions:
@@ -235,7 +236,7 @@ jobs:
                 $decoder=Join-Path $env:RUNNER_TEMP 'native-short-content.exe'
                 & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_short_content_ci.c "/Fe:$decoder" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
                 if($LASTEXITCODE -ne 0){throw 'CONTENT_COMPILE'}
-                $marks=@(& $decoder $files[0].FullName)
+                $marks=@(& $decoder $files[0].FullName ids)
                 $decodeRc=$LASTEXITCODE
                 $marks
                 if($decodeRc -ne 0){throw 'CONTENT_MARKER_MISSING'}
@@ -259,6 +260,266 @@ jobs:
                 Write-Output "C545D_NATIVE_SHORT_CONTENT_ERROR,lr_ns=$lr,la_ns=$la,ra_ns=$ra,limit_ns=66666667"
                 if([Math]::Abs($lr) -gt 66666667 -or [Math]::Abs($la) -gt 66666667 -or [Math]::Abs($ra) -gt 66666667){throw 'CONTENT_PAIR_ERROR'}
                 Write-Output 'C545D_NATIVE_SHORT_CONTENT_PASS,markers=3,pairs=3,full_content_qualified=0,real_camera=0'
+                # Full short-file synthetic identity observation, separate from
+                # the existing initial A/V content qualification above.
+                $truth=@(@{},@{});$seen=@(@{},@{});$last=@(-1,-1);$reverse=@(0,0);$invalid=@(0,0);$unknown=@(0,0);$count=@(0,0)
+                foreach($line in (Get-Content -LiteralPath $log)){
+                  if($line -cmatch '^C545D_FRAME_SOURCE,track=([01]),id=(\d+),marker=\d+,offset_ns=(\d+),pts_ns=\d+
+              }finally{
+                if($server){if(!$server.HasExited){$server.Kill();if(!$server.WaitForExit(5000)){throw 'SERVER_CLEANUP'}};$server.Dispose()}
+                Remove-Item -LiteralPath $log,"$log.err" -Force -ErrorAction SilentlyContinue
+              }
+            }
+            $all=@(Get-Content -LiteralPath $stderr)
+            foreach($n in @(0,1,2,3)){
+              if(@($all|Where-Object {$_ -ceq "C545D_NATIVE_FROZEN_MODULES,epoch=$n,loaded_paths=2"}).Count -ne 1){throw 'FROZEN_MODULE_PATH'}
+              if(@($all|Where-Object {$_.StartsWith("C545D_NATIVE_EPOCH_RESOURCE,epoch=$n,pid=$workerPid,")}).Count -ne 1){throw 'RESOURCE_CENSUS'}
+            }
+            if(@($all|Where-Object {$_ -ceq 'C545D_NATIVE_LIVE_CHECKPOINT,gst_init_begin'}).Count -ne 1 -or @($all|Where-Object {$_ -ceq 'C545D_NATIVE_LIVE_CHECKPOINT,gst_deinit_end'}).Count -ne 1){throw 'INIT_LIFECYCLE'}
+            $retry=@();$cycle=0;$totalFailed=0
+            foreach($line in $all){
+              if($line.StartsWith('C545D_NATIVE_RECONNECT_ATTEMPT,')){$retry+= $line;continue}
+              if(!$line.StartsWith('C545D_NATIVE_RECONNECT_READY,')){continue}
+              if($line -cnotmatch '^C545D_NATIVE_RECONNECT_READY,failed=([0-9]+),attempts=([0-9]+)$'){throw 'RECONNECT_READY'}
+              $failCount=[int]$Matches[1];$attemptCount=[int]$Matches[2]
+              if($failCount -lt 2 -or $attemptCount -ne $failCount+1 -or $retry.Count -ne $attemptCount){throw 'RECONNECT_COUNT'}
+              $expected=250
+              for($i=0;$i -lt $retry.Count;$i++){
+                $n=$i+1
+                if($i -lt $failCount){
+                  if($retry[$i] -cne "C545D_NATIVE_RECONNECT_ATTEMPT,attempt=$n,connected=0,delay_ms=$expected"){throw 'RECONNECT_BACKOFF'}
+                  $expected=[Math]::Min($expected*2,4000)
+                }elseif($retry[$i] -cne "C545D_NATIVE_RECONNECT_ATTEMPT,attempt=$n,connected=1,delay_ms=0"){throw 'RECONNECT_SUCCESS'}
+              }
+              $cycle++;$totalFailed+=$failCount;$retry=@()
+              Write-Output "C545D_NATIVE_RECONNECT_CYCLE,cycle=$cycle,failed=$failCount,attempts=$attemptCount,publication=0"
+            }
+            if($cycle -ne 2 -or $retry.Count -ne 0 -or $priorHashes.Count -ne 3){throw 'RECONNECT_CYCLE_CENSUS'}
+            foreach($old in $priorHashes.Keys){
+              if((Get-FileHash -LiteralPath $old).Hash -cne $priorHashes[$old]){throw 'FINAL_FILE_HASH'}
+            }
+            Write-Output "C545D_NATIVE_AUTO_RECOVERY_CI_PASS,epochs=3,mp4=3,content_gate=3,failed_probes=$totalFailed,external_ready=0,real_camera=0"
+            # All owned fixture servers have exited. Separate stop trial uses
+            # the same retry loop and an actual failed loopback connection.
+            $stopOut=Join-Path $root 'stop.stdout'
+            $stopErr=Join-Path $root 'stop.stderr'
+            $stopWorker=$null
+            try{
+              $stopWorker=Start-FrozenWorker '--stop-test' $stopOut $stopErr
+              if(!$stopWorker.WaitForExit(15000)){throw 'STOP_TRIAL_DEADLINE'}
+              $stopRc=$stopWorker.ExitCode
+              $stopRows=@(Get-Content -LiteralPath $stopOut)
+              $stopDiag=@(Get-Content -LiteralPath $stopErr)
+              $stopRows
+              $stopDiag
+              if($stopRc -ne 0){throw 'STOP_TRIAL_EXIT'}
+              if(@($stopDiag|Where-Object {$_ -ceq 'C545D_NATIVE_FROZEN_MODULES,epoch=3,loaded_paths=2'}).Count -ne 1){throw 'STOP_FROZEN_PATH'}
+              $stopMark=@($stopRows|Where-Object {$_.StartsWith('C545D_NATIVE_STOP_TRIAL,')})
+              if($stopMark.Count -ne 1 -or $stopMark[0] -cnotmatch '^C545D_NATIVE_STOP_TRIAL,backoff=1,attempts=1,latched=1,pre_cancel=1,latency_us=([0-9]+)$'){throw 'STOP_TRIAL_MARKER'}
+              if([long]$Matches[1] -gt 1000000){throw 'STOP_LATENCY'}
+              $stopProbes=@($stopDiag|Where-Object {$_.StartsWith('C545D_NATIVE_RECONNECT_ATTEMPT,')})
+              if($stopProbes.Count -ne 1 -or $stopProbes[0] -cne 'C545D_NATIVE_RECONNECT_ATTEMPT,attempt=1,connected=0,delay_ms=4000'){throw 'STOP_EXTRA_PROBE'}
+              foreach($entry in $frozenIdentity.files.PSObject.Properties){
+                if((Get-FileHash -LiteralPath (Join-Path $workerDir $entry.Name)).Hash -cne $entry.Value){throw 'STAGED_DLL_CHANGED'}
+              }
+              foreach($entry in $ref.dll_sha256.PSObject.Properties){
+                if((Get-FileHash -LiteralPath (Join-Path "$sdk/bin" $entry.Name)).Hash -cne $entry.Value){throw 'STOCK_SDK_CHANGED'}
+              }
+              Write-Output 'C545D_NATIVE_SR_LATCH_RECOVERY_CI_PASS,epochs=3,mp4=3,loaded_path_checks=5,staged_hashes=3,stock_hashes=6,stop=1,release_HOLD=1,real_camera=0'
+            }finally{
+              if($stopWorker){if(!$stopWorker.HasExited){$stopWorker.Kill();$null=$stopWorker.WaitForExit(5000)};$stopWorker.Dispose()}
+              if(Test-Path -LiteralPath $stopOut){Get-Content -LiteralPath $stopOut}
+              if(Test-Path -LiteralPath $stopErr){Get-Content -LiteralPath $stopErr}
+            }
+          }finally{
+            if($worker){if(!$worker.HasExited){$worker.Kill();$null=$worker.WaitForExit(5000)};$worker.Dispose()}
+            if(Test-Path -LiteralPath $stdout){Get-Content -LiteralPath $stdout}
+            if(Test-Path -LiteralPath $stderr){Get-Content -LiteralPath $stderr}
+            if(Test-Path -LiteralPath $root){Remove-Item -LiteralPath $root -Recurse -Force}
+          }
+){
+                    $k=[int]$Matches[1];$id=[int]$Matches[2]-512*$k;$t=[long]$Matches[3]
+                    if($id -lt 0 -or $id -ge 330 -or $truth[$k].ContainsKey($id)){throw 'FULL_SOURCE_ID_CENSUS'}
+                    $truth[$k][$id]=$t
+                  }
+                }
+                $paired=0;$outside=0;$maxAbs=0L;$firstSkew=$null;$lastSkew=$null;$leftId=-1;$leftPts=-1L
+                foreach($line in $marks){
+                  if(!$line.StartsWith('C545D_NATIVE_DECODE_ID,')){continue}
+                  if($line -cnotmatch '^C545D_NATIVE_DECODE_ID,track=([01]),row=(\d+),id=(-?\d+),pts_ns=(\d+)
+              }finally{
+                if($server){if(!$server.HasExited){$server.Kill();if(!$server.WaitForExit(5000)){throw 'SERVER_CLEANUP'}};$server.Dispose()}
+                Remove-Item -LiteralPath $log,"$log.err" -Force -ErrorAction SilentlyContinue
+              }
+            }
+            $all=@(Get-Content -LiteralPath $stderr)
+            foreach($n in @(0,1,2,3)){
+              if(@($all|Where-Object {$_ -ceq "C545D_NATIVE_FROZEN_MODULES,epoch=$n,loaded_paths=2"}).Count -ne 1){throw 'FROZEN_MODULE_PATH'}
+              if(@($all|Where-Object {$_.StartsWith("C545D_NATIVE_EPOCH_RESOURCE,epoch=$n,pid=$workerPid,")}).Count -ne 1){throw 'RESOURCE_CENSUS'}
+            }
+            if(@($all|Where-Object {$_ -ceq 'C545D_NATIVE_LIVE_CHECKPOINT,gst_init_begin'}).Count -ne 1 -or @($all|Where-Object {$_ -ceq 'C545D_NATIVE_LIVE_CHECKPOINT,gst_deinit_end'}).Count -ne 1){throw 'INIT_LIFECYCLE'}
+            $retry=@();$cycle=0;$totalFailed=0
+            foreach($line in $all){
+              if($line.StartsWith('C545D_NATIVE_RECONNECT_ATTEMPT,')){$retry+= $line;continue}
+              if(!$line.StartsWith('C545D_NATIVE_RECONNECT_READY,')){continue}
+              if($line -cnotmatch '^C545D_NATIVE_RECONNECT_READY,failed=([0-9]+),attempts=([0-9]+)$'){throw 'RECONNECT_READY'}
+              $failCount=[int]$Matches[1];$attemptCount=[int]$Matches[2]
+              if($failCount -lt 2 -or $attemptCount -ne $failCount+1 -or $retry.Count -ne $attemptCount){throw 'RECONNECT_COUNT'}
+              $expected=250
+              for($i=0;$i -lt $retry.Count;$i++){
+                $n=$i+1
+                if($i -lt $failCount){
+                  if($retry[$i] -cne "C545D_NATIVE_RECONNECT_ATTEMPT,attempt=$n,connected=0,delay_ms=$expected"){throw 'RECONNECT_BACKOFF'}
+                  $expected=[Math]::Min($expected*2,4000)
+                }elseif($retry[$i] -cne "C545D_NATIVE_RECONNECT_ATTEMPT,attempt=$n,connected=1,delay_ms=0"){throw 'RECONNECT_SUCCESS'}
+              }
+              $cycle++;$totalFailed+=$failCount;$retry=@()
+              Write-Output "C545D_NATIVE_RECONNECT_CYCLE,cycle=$cycle,failed=$failCount,attempts=$attemptCount,publication=0"
+            }
+            if($cycle -ne 2 -or $retry.Count -ne 0 -or $priorHashes.Count -ne 3){throw 'RECONNECT_CYCLE_CENSUS'}
+            foreach($old in $priorHashes.Keys){
+              if((Get-FileHash -LiteralPath $old).Hash -cne $priorHashes[$old]){throw 'FINAL_FILE_HASH'}
+            }
+            Write-Output "C545D_NATIVE_AUTO_RECOVERY_CI_PASS,epochs=3,mp4=3,content_gate=3,failed_probes=$totalFailed,external_ready=0,real_camera=0"
+            # All owned fixture servers have exited. Separate stop trial uses
+            # the same retry loop and an actual failed loopback connection.
+            $stopOut=Join-Path $root 'stop.stdout'
+            $stopErr=Join-Path $root 'stop.stderr'
+            $stopWorker=$null
+            try{
+              $stopWorker=Start-FrozenWorker '--stop-test' $stopOut $stopErr
+              if(!$stopWorker.WaitForExit(15000)){throw 'STOP_TRIAL_DEADLINE'}
+              $stopRc=$stopWorker.ExitCode
+              $stopRows=@(Get-Content -LiteralPath $stopOut)
+              $stopDiag=@(Get-Content -LiteralPath $stopErr)
+              $stopRows
+              $stopDiag
+              if($stopRc -ne 0){throw 'STOP_TRIAL_EXIT'}
+              if(@($stopDiag|Where-Object {$_ -ceq 'C545D_NATIVE_FROZEN_MODULES,epoch=3,loaded_paths=2'}).Count -ne 1){throw 'STOP_FROZEN_PATH'}
+              $stopMark=@($stopRows|Where-Object {$_.StartsWith('C545D_NATIVE_STOP_TRIAL,')})
+              if($stopMark.Count -ne 1 -or $stopMark[0] -cnotmatch '^C545D_NATIVE_STOP_TRIAL,backoff=1,attempts=1,latched=1,pre_cancel=1,latency_us=([0-9]+)$'){throw 'STOP_TRIAL_MARKER'}
+              if([long]$Matches[1] -gt 1000000){throw 'STOP_LATENCY'}
+              $stopProbes=@($stopDiag|Where-Object {$_.StartsWith('C545D_NATIVE_RECONNECT_ATTEMPT,')})
+              if($stopProbes.Count -ne 1 -or $stopProbes[0] -cne 'C545D_NATIVE_RECONNECT_ATTEMPT,attempt=1,connected=0,delay_ms=4000'){throw 'STOP_EXTRA_PROBE'}
+              foreach($entry in $frozenIdentity.files.PSObject.Properties){
+                if((Get-FileHash -LiteralPath (Join-Path $workerDir $entry.Name)).Hash -cne $entry.Value){throw 'STAGED_DLL_CHANGED'}
+              }
+              foreach($entry in $ref.dll_sha256.PSObject.Properties){
+                if((Get-FileHash -LiteralPath (Join-Path "$sdk/bin" $entry.Name)).Hash -cne $entry.Value){throw 'STOCK_SDK_CHANGED'}
+              }
+              Write-Output 'C545D_NATIVE_SR_LATCH_RECOVERY_CI_PASS,epochs=3,mp4=3,loaded_path_checks=5,staged_hashes=3,stock_hashes=6,stop=1,release_HOLD=1,real_camera=0'
+            }finally{
+              if($stopWorker){if(!$stopWorker.HasExited){$stopWorker.Kill();$null=$stopWorker.WaitForExit(5000)};$stopWorker.Dispose()}
+              if(Test-Path -LiteralPath $stopOut){Get-Content -LiteralPath $stopOut}
+              if(Test-Path -LiteralPath $stopErr){Get-Content -LiteralPath $stopErr}
+            }
+          }finally{
+            if($worker){if(!$worker.HasExited){$worker.Kill();$null=$worker.WaitForExit(5000)};$worker.Dispose()}
+            if(Test-Path -LiteralPath $stdout){Get-Content -LiteralPath $stdout}
+            if(Test-Path -LiteralPath $stderr){Get-Content -LiteralPath $stderr}
+            if(Test-Path -LiteralPath $root){Remove-Item -LiteralPath $root -Recurse -Force}
+          }
+){throw 'FULL_DECODE_ID_FORMAT'}
+                  $k=[int]$Matches[1];$row=[int]$Matches[2];$id=[int]$Matches[3];$pts=[long]$Matches[4]
+                  if($row -ne $count[$k] -or ($k -eq 0 -and $count[0] -ne $count[1]) -or ($k -eq 1 -and ($count[0] -ne $count[1]+1 -or $leftPts -ne $pts))){throw 'FULL_DECODE_ID_ORDER'}
+                  $count[$k]++
+                  if($id -eq -1){$invalid[$k]++}
+                  else{
+                    if($id -lt 0 -or $id -ge 330){throw 'FULL_DECODE_ID_RANGE'}
+                    if(!$truth[$k].ContainsKey($id)){$unknown[$k]++}
+                    if($last[$k] -ge 0 -and $id -lt $last[$k]){$reverse[$k]++}
+                    $last[$k]=$id
+                    if($seen[$k].ContainsKey($id)){$seen[$k][$id]++}else{$seen[$k][$id]=1}
+                  }
+                  if($k -eq 0){$leftId=$id;$leftPts=$pts;continue}
+                  if($truth[0].ContainsKey($leftId) -and $truth[1].ContainsKey($id)){
+                    $skew=[long]$truth[1][$id]-[long]$truth[0][$leftId]
+                    if($null -eq $firstSkew){$firstSkew=$skew}
+                    $lastSkew=$skew;$paired++;$maxAbs=[Math]::Max($maxAbs,[Math]::Abs($skew))
+                    if([Math]::Abs($skew) -gt 66666667){$outside++}
+                  }
+                }
+                foreach($k in @(0,1)){
+                  $summary=@($marks|Where-Object {$_ -cmatch "^C545D_NATIVE_DECODE_MARK,track=$k,found=1,ordinal=\d+,pts_ns=\d+,buffers=(\d+)$"})
+                  if($summary.Count -ne 1 -or $summary[0] -cnotmatch ',buffers=(\d+)
+              }finally{
+                if($server){if(!$server.HasExited){$server.Kill();if(!$server.WaitForExit(5000)){throw 'SERVER_CLEANUP'}};$server.Dispose()}
+                Remove-Item -LiteralPath $log,"$log.err" -Force -ErrorAction SilentlyContinue
+              }
+            }
+            $all=@(Get-Content -LiteralPath $stderr)
+            foreach($n in @(0,1,2,3)){
+              if(@($all|Where-Object {$_ -ceq "C545D_NATIVE_FROZEN_MODULES,epoch=$n,loaded_paths=2"}).Count -ne 1){throw 'FROZEN_MODULE_PATH'}
+              if(@($all|Where-Object {$_.StartsWith("C545D_NATIVE_EPOCH_RESOURCE,epoch=$n,pid=$workerPid,")}).Count -ne 1){throw 'RESOURCE_CENSUS'}
+            }
+            if(@($all|Where-Object {$_ -ceq 'C545D_NATIVE_LIVE_CHECKPOINT,gst_init_begin'}).Count -ne 1 -or @($all|Where-Object {$_ -ceq 'C545D_NATIVE_LIVE_CHECKPOINT,gst_deinit_end'}).Count -ne 1){throw 'INIT_LIFECYCLE'}
+            $retry=@();$cycle=0;$totalFailed=0
+            foreach($line in $all){
+              if($line.StartsWith('C545D_NATIVE_RECONNECT_ATTEMPT,')){$retry+= $line;continue}
+              if(!$line.StartsWith('C545D_NATIVE_RECONNECT_READY,')){continue}
+              if($line -cnotmatch '^C545D_NATIVE_RECONNECT_READY,failed=([0-9]+),attempts=([0-9]+)$'){throw 'RECONNECT_READY'}
+              $failCount=[int]$Matches[1];$attemptCount=[int]$Matches[2]
+              if($failCount -lt 2 -or $attemptCount -ne $failCount+1 -or $retry.Count -ne $attemptCount){throw 'RECONNECT_COUNT'}
+              $expected=250
+              for($i=0;$i -lt $retry.Count;$i++){
+                $n=$i+1
+                if($i -lt $failCount){
+                  if($retry[$i] -cne "C545D_NATIVE_RECONNECT_ATTEMPT,attempt=$n,connected=0,delay_ms=$expected"){throw 'RECONNECT_BACKOFF'}
+                  $expected=[Math]::Min($expected*2,4000)
+                }elseif($retry[$i] -cne "C545D_NATIVE_RECONNECT_ATTEMPT,attempt=$n,connected=1,delay_ms=0"){throw 'RECONNECT_SUCCESS'}
+              }
+              $cycle++;$totalFailed+=$failCount;$retry=@()
+              Write-Output "C545D_NATIVE_RECONNECT_CYCLE,cycle=$cycle,failed=$failCount,attempts=$attemptCount,publication=0"
+            }
+            if($cycle -ne 2 -or $retry.Count -ne 0 -or $priorHashes.Count -ne 3){throw 'RECONNECT_CYCLE_CENSUS'}
+            foreach($old in $priorHashes.Keys){
+              if((Get-FileHash -LiteralPath $old).Hash -cne $priorHashes[$old]){throw 'FINAL_FILE_HASH'}
+            }
+            Write-Output "C545D_NATIVE_AUTO_RECOVERY_CI_PASS,epochs=3,mp4=3,content_gate=3,failed_probes=$totalFailed,external_ready=0,real_camera=0"
+            # All owned fixture servers have exited. Separate stop trial uses
+            # the same retry loop and an actual failed loopback connection.
+            $stopOut=Join-Path $root 'stop.stdout'
+            $stopErr=Join-Path $root 'stop.stderr'
+            $stopWorker=$null
+            try{
+              $stopWorker=Start-FrozenWorker '--stop-test' $stopOut $stopErr
+              if(!$stopWorker.WaitForExit(15000)){throw 'STOP_TRIAL_DEADLINE'}
+              $stopRc=$stopWorker.ExitCode
+              $stopRows=@(Get-Content -LiteralPath $stopOut)
+              $stopDiag=@(Get-Content -LiteralPath $stopErr)
+              $stopRows
+              $stopDiag
+              if($stopRc -ne 0){throw 'STOP_TRIAL_EXIT'}
+              if(@($stopDiag|Where-Object {$_ -ceq 'C545D_NATIVE_FROZEN_MODULES,epoch=3,loaded_paths=2'}).Count -ne 1){throw 'STOP_FROZEN_PATH'}
+              $stopMark=@($stopRows|Where-Object {$_.StartsWith('C545D_NATIVE_STOP_TRIAL,')})
+              if($stopMark.Count -ne 1 -or $stopMark[0] -cnotmatch '^C545D_NATIVE_STOP_TRIAL,backoff=1,attempts=1,latched=1,pre_cancel=1,latency_us=([0-9]+)$'){throw 'STOP_TRIAL_MARKER'}
+              if([long]$Matches[1] -gt 1000000){throw 'STOP_LATENCY'}
+              $stopProbes=@($stopDiag|Where-Object {$_.StartsWith('C545D_NATIVE_RECONNECT_ATTEMPT,')})
+              if($stopProbes.Count -ne 1 -or $stopProbes[0] -cne 'C545D_NATIVE_RECONNECT_ATTEMPT,attempt=1,connected=0,delay_ms=4000'){throw 'STOP_EXTRA_PROBE'}
+              foreach($entry in $frozenIdentity.files.PSObject.Properties){
+                if((Get-FileHash -LiteralPath (Join-Path $workerDir $entry.Name)).Hash -cne $entry.Value){throw 'STAGED_DLL_CHANGED'}
+              }
+              foreach($entry in $ref.dll_sha256.PSObject.Properties){
+                if((Get-FileHash -LiteralPath (Join-Path "$sdk/bin" $entry.Name)).Hash -cne $entry.Value){throw 'STOCK_SDK_CHANGED'}
+              }
+              Write-Output 'C545D_NATIVE_SR_LATCH_RECOVERY_CI_PASS,epochs=3,mp4=3,loaded_path_checks=5,staged_hashes=3,stock_hashes=6,stop=1,release_HOLD=1,real_camera=0'
+            }finally{
+              if($stopWorker){if(!$stopWorker.HasExited){$stopWorker.Kill();$null=$stopWorker.WaitForExit(5000)};$stopWorker.Dispose()}
+              if(Test-Path -LiteralPath $stopOut){Get-Content -LiteralPath $stopOut}
+              if(Test-Path -LiteralPath $stopErr){Get-Content -LiteralPath $stopErr}
+            }
+          }finally{
+            if($worker){if(!$worker.HasExited){$worker.Kill();$null=$worker.WaitForExit(5000)};$worker.Dispose()}
+            if(Test-Path -LiteralPath $stdout){Get-Content -LiteralPath $stdout}
+            if(Test-Path -LiteralPath $stderr){Get-Content -LiteralPath $stderr}
+            if(Test-Path -LiteralPath $root){Remove-Item -LiteralPath $root -Recurse -Force}
+          }
+ -or $count[$k] -ne [int]$Matches[1]){throw 'FULL_DECODE_ID_CENSUS'}
+                  Write-Output "C545D_NATIVE_FULL_VIDEO_ID,epoch=$epoch,track=$k,rows=$($count[$k]),unique=$($seen[$k].Count),invalid=$($invalid[$k]),unknown_source=$($unknown[$k]),reverse=$($reverse[$k]),repeats=$($count[$k]-$invalid[$k]-$seen[$k].Count),diagnostic_only=1"
+                }
+                if($count[0] -ne $count[1] -or $paired -eq 0){throw 'FULL_VIDEO_PAIR_CENSUS'}
+                Write-Output "C545D_NATIVE_FULL_VIDEO_SKEW,epoch=$epoch,paired=$paired,unpaired=$($count[0]-$paired),outside_frame=$outside,max_abs_ns=$maxAbs,first_signed_ns=$firstSkew,last_signed_ns=$lastSkew,diagnostic_only=1,physical_sync_proof=0"
+
               }finally{
                 if($server){if(!$server.HasExited){$server.Kill();if(!$server.WaitForExit(5000)){throw 'SERVER_CLEANUP'}};$server.Dispose()}
                 Remove-Item -LiteralPath $log,"$log.err" -Force -ErrorAction SilentlyContinue
