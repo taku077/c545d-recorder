@@ -3,9 +3,9 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `497c4b0f858d58152f954789d40d437bc5d5ae10`
-- **PR updated at (UTC):** `2026-12-02T07:04:57Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/497c4b0f858d58152f954789d40d437bc5d5ae10/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `0c5d2c2778fa30ef9bbd2155fc9b6956672b05ae`
+- **PR updated at (UTC):** `2026-12-02T07:05:48Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/0c5d2c2778fa30ef9bbd2155fc9b6956672b05ae/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
@@ -13,10 +13,12 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 | Workflow | Event | Outcome | Evidence |
 |---|---|---|---|
-| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46829746495](https://github.com/taku077/c545d-recorder/actions/runs/46829746495) (attempt 1) |
-| C545D Windows RTSP compressed hold (CI ONLY) | push | in_progress | [#46829743849](https://github.com/taku077/c545d-recorder/actions/runs/46829743849) (attempt 1) |
+| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46829868854](https://github.com/taku077/c545d-recorder/actions/runs/46829868854) (attempt 1) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-12-02 JST — finite ring integration None PASS, Auto upstream reject
+- [run46829214759 None job143281793146](https://github.com/taku077/c545d-recorder/actions/runs/46829214759/job/143281793146) SUCCESS on f754ff99. Qualified suffix ring L74/R74/A124 accepted=retired, peak16/16/26 slots and9072/9301/8320B, final0; shadow decoded hash/PTS/duration440/440, full epoch440 PASS, private MP4 EOS; source-window45/45 matched pairs max23962500ns outside100ms0, audio385024 samples gaps0 reverse0. Independent video L/R120/120 inside500us, maxima138278/431756ns; audio199/200 inside, missing1, max164967ns. Auto failed upstream at row50 correction618167066ns (see prior note); no ring verdict for Auto. Finite history still retained before qualification, no actual continuous admission or host proof. New cadence extraction at497c4b0f [run46829743849](https://github.com/taku077/c545d-recorder/actions/runs/46829743849) launched; verify exact code HEAD even if docs-only follow-up HEAD has no recorder run. No release or host action.
 
 ### UPDATE 2026-12-02 JST — constant-state suffix cadence extraction; upstream Auto rejection retained
 - PR62 f754ff99 ACTIVE_HANDOFF exact match. [run46829214759 Auto job143281792844](https://github.com/taku077/c545d-recorder/actions/runs/46829214759/job/143281792844) FAILURE before ring integration, normal hold PASS, fault capture184/440 held19, RECOVERY_PTS_EVIDENCE_REJECT row50 correction618167066ns >500000000ns guard reason15; cancellation propagates to private output. This is existing stochastic admission failure, NOT ring failure. None in progress at lookup. No threshold relaxation or repeat heuristic. Preserve last successful 45s rolling ownership and 65min deterministic hour qualification.
@@ -52,10 +54,6 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 ### UPDATE 2026-12-02 JST — bounded boundary candidate PASS; native same-RTP decode comparison added
 - PR62 bdbf43a3 exact ACTIVE_HANDOFF matched. [run46719212740 job142899694646](https://github.com/taku077/c545d-recorder/actions/runs/46719212740/job/142899694646) SUCCESS, eight atomic selftests, fault1, capture4125 rows696660B, hash fff4153fab9799649aec4ae8e459528fae6ea09b5a7745f024001f52816f7aee. All 1096 video-marker/audio units accounted, no incomplete/capacity/nonmonotonic, all mapped oracle joined inside500us. Same capture mapped 767/821 without extrapolation at5/10s, 884/959 with3s horizon at5/10s, 980 with10s wait/5s horizon. Last L285/299 R227/299 audio468/498, max190768/192708/338157ns. 159 extra recovered, max124515ns. Missing116 (L14,R72,audio30), no bridge in this capture; not same capture as earlier 926. Peak276982B/1815 packets, final0. No proof of production continuity.
 - New CI-only native decode of same captured RTP bytes: 3 tracks, nominal relative RTP tick control vs atomic candidate diagnostic PTS with explicit offline nominal fallback for unresolved groups (not live policy or qualification); same SDK, same input hashes, exact frame/PCM sample counts, visible I420 and PCM content SHA256, PTS propagation <=1000ns, EOS, bounded appsrc block/64 buffers. No jitterbuffer/RTCP replay at decoder, no MP4 or cross-track physical sync proof. Offline fallback may be nonmonotonic and fails rather than silently clamping. Compile/runtime pending. No production/host changes. Next inspect native results and unresolved reason census; decide if current development graph is safer than replacement. HOLD.
-
-### UPDATE 2026-12-02 JST — same packet replay PASS; atomic marker groups and bounded boundary candidate
-- PR62 dfe320c2 ACTIVE_HANDOFF exact match. [run46696095238 job142816389021](https://github.com/taku077/c545d-recorder/actions/runs/46696095238/job/142816389021) SUCCESS, 4125 captured rows, 695859B, fault1, hash b1948dd20fc37e91fb50209a5b155d5ca9ad0e5bd892f19910870545eba65082. 3600 selected RTP packets, 1096 marker/audio units. Same-packet virtual replay nominal mapped998/1096 outside9 max1344800ns; direct 3/5/10s mapped665/844/889 outside0; bridge 3/5/10s mapped683/881/926 outside0 max258718ns; all scored mapped units joined, packet disposition/hash census complete. Peak wire bytes 95868/142636/276220 for 3/5/10s, capacity0, final0. 10s bridge still170 units unqualified; nominal accuracy not sufficient. Probe next-SR max L5306656900/R1815839000/audio5979630600ns. Not actual decoding/release or camera sync.
-- New separate atomic replay: buffer entire H264 RTP timestamp group through marker (PCMA per packet), never assign different time to fragments; partial/capacity/timeout/eos dispositions and identical per-track packet digest, pre-insertion byte/packet bounds. Evaluate original bridge and candidate with prefix/suffix extrapolation only at deadline/EOS using 3 ordered SRs, two slopes within250ppm, predictions and nominal agree within250us, 3/5s horizon, no internal gap extrapolation, no sender truth in selection. 5 conditions on same capture. Model guard not independent absolute-error bound; potential persistent common offset remains. First captured group may not contain first packet; actual decoder proof not yet. New CI selftests/runtime pending; no production/host changes. Next compare boundary oracle and full unit coverage; native decode of identical captured bytes still required. HOLD.
 
 Older UPDATE sections remain at the exact-commit source link above; do not treat their omission here as forgotten validation.
 
