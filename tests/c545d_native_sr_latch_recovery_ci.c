@@ -300,6 +300,16 @@ static gboolean output_message(GstMessage *m,SplitAudit *a,C545dEpochGate *life,
         if(a->closed&&t<=a->last_close)return FALSE;
         if(!a->closed)a->first_close=t;
         a->last_close=t;a->closed++;
+        /* 1.28.8 reports fragment-offset/duration at close. Preserve exact
+         * numeric evidence rather than treating last running-time as end. */
+        guint64 offset=GST_CLOCK_TIME_NONE,duration=GST_CLOCK_TIME_NONE;
+        gboolean timing_ok=gst_structure_get_uint64(s,"fragment-offset",&offset)&&
+          gst_structure_get_uint64(s,"fragment-duration",&duration)&&
+          GST_CLOCK_TIME_IS_VALID(offset)&&GST_CLOCK_TIME_IS_VALID(duration)&&
+          duration>0&&offset<G_MAXUINT64-duration;
+        fprintf(stderr,"C545D_NATIVE_FRAGMENT_TIMING,generation=%llu,id=%u,offset_ns=%llu,duration_ns=%llu,last_running_ns=%llu,valid=%u\n",
+          (unsigned long long)gen,id,(unsigned long long)offset,(unsigned long long)duration,
+          (unsigned long long)t,timing_ok?1u:0u);
       }
       fprintf(stderr,"C545D_NATIVE_HOUR_SPLIT,opened=%u,closed=%u,running_ns=%llu\n",a->opened,a->closed,(unsigned long long)t);fflush(stderr);
     }
