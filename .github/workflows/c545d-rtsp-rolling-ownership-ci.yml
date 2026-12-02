@@ -140,10 +140,16 @@ jobs:
             foreach($track in 0,1,2){
               $n=[int]$env:C545D_CI_ROLLING_SECONDS*$(if($track -eq 2){25}else{15})
               if(@($rows|Where-Object {$_ -clike "C545D_ROLLING_CLOCK,track=$track,rows=$n,*"}).Count -ne 1 -or @($rows|Where-Object {$_ -clike "C545D_ROLLING_TRACK,track=$track,received=$n,retired=$n,decoded=$n,*"}).Count -ne 1){throw "ROLLING_CLOCK_CENSUS_$track"}
+              if(@($rows|Where-Object {$_ -clike "C545D_ROLLING_REF_COVERAGE,track=$track,*"}).Count -ne 1){throw "ROLLING_REF_COVERAGE_$track"}
             }
             if(@($rows|Where-Object {$_ -ceq 'C545D_ROLLING_SELFTEST_PASS,unqualified=1,failed_pushes=4,slot_cap=1,byte_cap=1,wrap=1,shared_memory_lifetime=1,cleanup=1,publication=0'}).Count -ne 1){throw 'ROLLING_SELFTEST'}
             if($env:C545D_CI_ROLLING_RECORD -ceq 'yes'){
               if(@($rows|Where-Object {$_ -ceq 'C545D_ROLLING_RECORD_EOS,tracks=3,raw_receiver_pts=1,sync_qualified=0,publication=0'}).Count -ne 1){throw 'RECORD_EOS'}
+              foreach($track in 0,1){
+                $n=[int]$env:C545D_CI_ROLLING_SECONDS*15
+                $pattern='^C545D_ROLLING_RATE,track='+$track+',input='+$n+',output=[1-9][0-9]*,duplicate=[0-9]+,drop=[0-9]+,census=1,source_identity=0,publication=0$'
+                if(@($rows|Where-Object {$_ -cmatch $pattern}).Count -ne 1){throw "ROLLING_RATE_CENSUS_$track"}
+              }
               $files=@(Get-ChildItem -LiteralPath $root -Filter 'record-*.mp4')
               if($files.Count -ne 1 -or $files[0].Length -le 0){throw 'RECORD_FILE_CENSUS'}
               if(!$server.HasExited){$server.Kill();$server.WaitForExit(5000)|Out-Null}

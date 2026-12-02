@@ -22,6 +22,8 @@ typedef struct {
   gboolean previous_ref_valid;
   GstAppSrc *record_src;FeedCensus raw_feed;
   guint64 first_pts;
+  guint first_single,last_missing,last_other,missing_after_single,other_after_single;
+  gboolean seen_single;
 } Track;
 static gboolean digest(GChecksum *sum,GstBuffer *b){
   GstMapInfo m=GST_MAP_INFO_INIT;guint8 h[16];
@@ -48,7 +50,9 @@ static void observe_decoded(Track *t,GstBuffer *b,guint64 pts){
     GstReferenceTimestampMeta *v=(GstReferenceTimestampMeta*)m;n++;ref=v->timestamp;
   }
   gboolean valid=n==1&&ref&&GST_CLOCK_TIME_IS_VALID(ref);
-  if(!n)t->refs_none++;else if(valid)t->refs_one++;else t->refs_other++;
+  if(!n){t->refs_none++;t->last_missing=t->decoded;if(t->seen_single)t->missing_after_single++;}
+  else if(valid){t->refs_one++;if(!t->seen_single){t->first_single=t->decoded;t->seen_single=TRUE;}}
+  else{t->refs_other++;t->last_other=t->decoded;if(t->seen_single)t->other_after_single++;}
   if(valid&&t->previous_ref_valid){
     guint64 e=ref>t->previous_ref?distance(ref-t->previous_ref,nominal):G_MAXUINT64;
     t->ref_pairs++;t->ref_bad+=e>500000u;t->max_ref_step=MAX(t->max_ref_step,e);
@@ -105,6 +109,25 @@ static gboolean rolling_accept_sample(Track *t,guint k,GstSample *s){
   t->last_in=GST_BUFFER_PTS(b);
   return TRUE;
 }
+/* Query the actual videorate directly downstream of each output appsrc.
+ * Do not reset counters, change rate policy or count an EOS duplicate as
+ * original captured content. All calls are after graph EOS, before NULL. */
+static gboolean report_rate(Track *t){
+  GstPad *src=gst_element_get_static_pad(GST_ELEMENT(t->record_src),"src");
+  GstPad *peer=src?gst_pad_get_peer(src):NULL;
+  GstElement *rate=peer?gst_pad_get_parent_element(peer):NULL;
+  GstElementFactory *factory=rate?gst_element_get_factory(rate):NULL;
+  gboolean ok=factory&&!g_strcmp0(gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)),"videorate");
+  if(ok){
+    guint64 in=0,out=0,dup=0,drop=0;
+    g_object_get(rate,"in",&in,"out",&out,"duplicate",&dup,"drop",&drop,NULL);
+    ok=in==t->goal&&out>0&&drop<=in&&dup<=out;
+    g_print("C545D_ROLLING_RATE,track=%u,input=%llu,output=%llu,duplicate=%llu,drop=%llu,census=%u,source_identity=0,publication=0\n",t->track,(unsigned long long)in,(unsigned long long)out,(unsigned long long)dup,(unsigned long long)drop,ok);
+  }
+  if(rate)gst_object_unref(rate);if(peer)gst_object_unref(peer);if(src)gst_object_unref(src);
+  return ok;
+}
+
 static void resource(guint second,Track t[3]){
   PROCESS_MEMORY_COUNTERS_EX m={0};DWORD h=0;m.cb=sizeof m;
   FILETIME created,exited,kernel,user;ULARGE_INTEGER k={0},u={0};
@@ -209,6 +232,8 @@ int main(int argc,char **argv){
     if(!rolling_empty(&x->ring))goto done;
     if(k==2&&x->samples!=(guint64)x->goal*640)goto done;
     if(x->refs_one+x->refs_none+x->refs_other!=x->decoded||x->pts_pairs+1!=x->decoded||x->ref_pairs>x->refs_one||x->ref_bad>x->ref_pairs)goto done;
+    if(x->missing_after_single>x->refs_none||x->other_after_single>x->refs_other)goto done;
+    g_print("C545D_ROLLING_REF_COVERAGE,track=%u,first_single=%d,last_missing=%d,last_other=%d,missing_after_single=%u,other_after_single=%u,publication=0\n",k,x->seen_single?(gint)x->first_single:-1,x->refs_none?(gint)x->last_missing:-1,x->refs_other?(gint)x->last_other:-1,x->missing_after_single,x->other_after_single);
     g_print("C545D_ROLLING_CLOCK,track=%u,rows=%u,ref_one=%u,ref_none=%u,ref_other=%u,ref_pairs=%u,ref_outside=%u,ref_max_step_ns=%llu,pts_pairs=%u,pts_outside=%u,pts_max_step_ns=%llu,independent_truth=0,publication=0\n",k,x->decoded,x->refs_one,x->refs_none,x->refs_other,x->ref_pairs,x->ref_bad,(unsigned long long)x->max_ref_step,x->pts_pairs,x->pts_bad,(unsigned long long)x->max_pts_step);
     g_print("C545D_ROLLING_TRACK,track=%u,received=%u,retired=%u,decoded=%u,peak_slots=%u,peak_bytes=%llu,final_slots=0,wraps=%u,identity=1,eos=1,publication=0\n",k,x->ring.received,x->ring.retired,x->decoded,x->ring.peak,(unsigned long long)x->ring.peak_bytes,x->ring.retired/SLOTS);
   }
@@ -220,6 +245,8 @@ int main(int argc,char **argv){
       if(!feed_census_done(t[k].record_src,&t[k].raw_feed,t[k].goal,1,k))goto done;
       g_print("C545D_ROLLING_RAW_FEED,track=%u,rows=%u,first_pts_ns=%llu,last_pts_ns=%llu,publication=0\n",k,t[k].decoded,(unsigned long long)t[k].first_pts,(unsigned long long)t[k].last_out);
     }
+    for(guint k=0;k<2;k++)if(!report_rate(&t[k]))goto done;
+    resource((guint)((g_get_monotonic_time()-start)/G_TIME_SPAN_SECOND),t);
     g_print("C545D_ROLLING_RECORD_EOS,tracks=3,raw_receiver_pts=1,sync_qualified=0,publication=0\n");
   }
   ok=TRUE;
