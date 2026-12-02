@@ -214,6 +214,7 @@ static gboolean early_open(EarlyDrain *e,Input x[TRACKS],const CompressedStart *
   if(path&&(!g_path_is_absolute(path)||g_file_test(path,G_FILE_TEST_EXISTS)||!private_mp4_open(&e->mp4,e->rt,path)))return FALSE;
   for(guint k=0;k<TRACKS;k++){
     e->out[k].retime=e->rt;
+    e->out[k].cadence_start=startup->n[k];
     if(!open_graph(&e->graph[k],&x[k],&e->out[k]))return FALSE;
   }
   return early_feed(e,x,startup->n,g_get_monotonic_time()+G_TIME_SPAN_SECOND,FALSE);
@@ -366,8 +367,14 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault,Inp
     }
     last_poll=now_poll;
     gboolean progress=FALSE;
-    if(g_get_monotonic_time()-start>30*G_TIME_SPAN_SECOND)goto done;
-    if(first_hold&&g_get_monotonic_time()-first_hold>=6*G_TIME_SPAN_SECOND)goto done;
+    if(g_get_monotonic_time()-start>30*G_TIME_SPAN_SECOND){
+      g_printerr("C545D_CAPTURE_DEADLINE,reason=overall,rows=%u,left=%u,right=%u,audio=%u,elapsed_us=%" G_GINT64_FORMAT ",publication=0\n",rows,x[0].n,x[1].n,x[2].n,g_get_monotonic_time()-start);
+      goto done;
+    }
+    if(first_hold&&g_get_monotonic_time()-first_hold>=6*G_TIME_SPAN_SECOND){
+      g_printerr("C545D_CAPTURE_DEADLINE,reason=held_window,rows=%u,left=%u,right=%u,audio=%u,elapsed_us=%" G_GINT64_FORMAT ",publication=0\n",rows,x[0].n,x[1].n,x[2].n,g_get_monotonic_time()-first_hold);
+      goto done;
+    }
     GstMessage *m=gst_bus_pop_filtered(bus,GST_MESSAGE_ERROR);
     if(m){GError *error=NULL;gchar *debug=NULL;gst_message_parse_error(m,&error,&debug);
       g_printerr("LIVE_BUS_ERROR %s\n",error?error->message:"unknown");if(error)g_error_free(error);g_free(debug);gst_message_unref(m);goto done;}
@@ -499,7 +506,10 @@ static gboolean live_capture(Input x[TRACKS],Output o[TRACKS],gboolean fault,Inp
   if(fault&&(!startup->ready||!early->early_decoded)){g_printerr("EARLY_DRAIN_NOT_OBSERVED\n");goto done;}
   if(fault){early_join(early);if(g_atomic_int_get(&early->start_state)!=1)goto done;}
   if(held_rows!=275||last_hold-first_hold<4700000||
-     g_get_monotonic_time()-first_hold>=6*G_TIME_SPAN_SECOND||total>LIMIT)goto done;
+     g_get_monotonic_time()-first_hold>=6*G_TIME_SPAN_SECOND||total>LIMIT){
+    g_printerr("C545D_CAPTURE_HOLD_GATE,held_rows=%u,span_us=%" G_GINT64_FORMAT ",elapsed_us=%" G_GINT64_FORMAT ",charge=%" G_GUINT64_FORMAT ",publication=0\n",held_rows,last_hold-first_hold,g_get_monotonic_time()-first_hold,total);
+    goto done;
+  }
   /* All three held suffixes must exist before any comparison suffix push.
    * Fault mode uses provisional private header copies in comparison
    * decoders, opened after capture. All their sinks are test-only appsinks;
@@ -904,7 +914,11 @@ static gboolean full_epoch_replay(Input shadow[TRACKS],Output original[TRACKS],E
   g_print("C545D_EARLY_PRIVATE_DRAIN_CONTINUED,rows=440,decoder_restarts=0,publication=0\n");
   for(guint k=0;k<TRACKS;k++){
     guint64 step=0,splice=0;
-    if(replay[k].mapped_count!=count(k))goto done;
+    if(replay[k].mapped_count!=count(k)||!replay[k].cadence.ready||
+       replay[k].cadence.rows!=count(k)||replay[k].cadence.last_ref!=rt->ref[k][count(k)-1]||
+       replay[k].cadence.last_duration!=original[k].duration[count(k)-1])goto done;
+    g_print("C545D_DECODE_CADENCE_PASS,track=%u,rows=%" G_GUINT64_FORMAT ",suffix=%u,constant_state=1,publication=0\n",
+      k,replay[k].cadence.rows,count(k)-startup->n[k]);
     for(guint i=0;i<count(k);i++){
       guint64 expected;
       if(!rt_translate(rt->clock.run_anchor,rt->clock.ref_anchor,rt->ref[k][i],&expected)||

@@ -243,6 +243,8 @@ jobs:
               $total=if($track -eq 2){200}else{120}
               $expected="C545D_INCREMENTAL_CADENCE_MATCH,track=$track,suffix=$n,total=$total,constant_state=1,publication=0"
               if(@(Get-Content $out|Where-Object {$_ -ceq $expected}).Count -ne 1){throw "INCREMENTAL_CADENCE_$track"}
+              $decoded="C545D_DECODE_CADENCE_PASS,track=$track,rows=$total,suffix=$n,constant_state=1,publication=0"
+              if(@(Get-Content $out|Where-Object {$_ -ceq $decoded}).Count -ne 1){throw "DECODE_CADENCE_$track"}
             }
             if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_SHADOW_DECODE_PASS,hash_match=440,pts_match=440,duration_match=440,publication=0'}).Count -ne 1){throw 'SHADOW_DECODE_MARKER'}
             if(!$server.HasExited){$server.Kill();if(!$server.WaitForExit(5000)){throw 'FAULT_SERVER_CLEANUP'}}

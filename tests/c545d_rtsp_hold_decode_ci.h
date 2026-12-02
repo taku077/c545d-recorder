@@ -9,6 +9,7 @@
 #include <string.h>
 #include "c545d_bounded_appsrc_ci.h"
 #include "c545d_reference_retime_model_ci.h"
+#include "c545d_incremental_cadence_ci.h"
 #define N 400u
 #define TRACKS 3u
 static guint count(guint k){return k==2?200u:120u;}
@@ -16,7 +17,7 @@ static guint prefix(guint k){return k==2?75u:45u;}
 #define LIMIT (32u*1024u*1024u)
 typedef struct {GstBuffer *b[N];GstCaps *caps;guint n;guint64 charge;} Input;
 typedef struct {GMutex lock;RtClock clock;gboolean full;guint64 ref[TRACKS][N];gboolean inferred[TRACKS][N];GstAppSrc *out[TRACKS];FeedCensus queue[TRACKS];gint64 out_deadline;gint cancel;} PrivateRetime;
-typedef struct {PrivateRetime *retime;GMutex lock;GCond cond;guint n,track;gboolean bad,start_edge_verified,input_mark_seen;guint64 pts[N],duration[N],ref_lo[N],ref_hi[N];guint ref_count[N];guint64 mapped[N];guint mapped_count;guint64 last_slot;gchar digest[N][65];} Output;
+typedef struct {PrivateRetime *retime;CadenceCursor cadence;guint cadence_start;GMutex lock;GCond cond;guint n,track;gboolean bad,start_edge_verified,input_mark_seen;guint64 pts[N],duration[N],ref_lo[N],ref_hi[N];guint ref_count[N];guint64 mapped[N];guint mapped_count;guint64 last_slot;gchar digest[N][65];} Output;
 /* A NULL slot means its owning reference has already been retired.
  * Keep the original row index for the finite independent comparison. */
 static void input_clear(Input *x){
@@ -139,6 +140,18 @@ static GstFlowReturn receive(GstAppSink *sink,gpointer data){
     }
   }
   g_mutex_lock(&o->lock);
+  CadenceCursor cadence_next_state=o->cadence;
+  gboolean cadence_commit=FALSE;
+  if(ok&&o->cadence_start&&o->n>=o->cadence_start-1){
+    guint64 d=GST_BUFFER_DURATION(b);
+    if(o->n==o->cadence_start-1){
+      ok=refs==1&&lo==hi&&cadence_seed(&cadence_next_state,o->cadence_start,lo,d);
+    }else{
+      ok=cadence_next(&cadence_next_state,o->n,refs,lo,hi,d);
+    }
+    cadence_commit=ok;
+    if(!ok)g_printerr("C545D_DECODE_CADENCE_REJECT,track=%u,row=%u,refs=%u,publication=0\n",o->track,o->n,refs);
+  }
   if(ok&&o->retime&&(o->retime->full||o->n>=prefix(o->track))&&o->n<count(o->track)){
     PrivateRetime *rt=o->retime;
     GstBuffer *copy=NULL;
@@ -225,7 +238,9 @@ static GstFlowReturn receive(GstAppSink *sink,gpointer data){
   if(ok&&o->n<count(o->track)){
     o->ref_count[o->n]=refs;o->ref_lo[o->n]=lo;o->ref_hi[o->n]=hi;
     o->pts[o->n]=GST_BUFFER_PTS(b);o->duration[o->n]=GST_BUFFER_DURATION(b);
-    g_strlcpy(o->digest[o->n],g_checksum_get_string(hash),65);o->n++;
+    g_strlcpy(o->digest[o->n],g_checksum_get_string(hash),65);
+    if(cadence_commit)o->cadence=cadence_next_state;
+    o->n++;
   }else{ok=FALSE;o->bad=TRUE;}
   g_cond_broadcast(&o->cond);g_mutex_unlock(&o->lock);
   g_checksum_free(hash);gst_sample_unref(s);return ok?GST_FLOW_OK:GST_FLOW_ERROR;
