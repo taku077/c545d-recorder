@@ -3,9 +3,9 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `660581a92f8d4a9a75f15213c66e5c7928361820`
-- **PR updated at (UTC):** `2026-12-02T09:03:23Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/660581a92f8d4a9a75f15213c66e5c7928361820/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `b9b5aa1f064fd56ff2cf54dbe0842b8953e320b7`
+- **PR updated at (UTC):** `2026-12-02T09:06:00Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/b9b5aa1f064fd56ff2cf54dbe0842b8953e320b7/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
@@ -13,10 +13,16 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 | Workflow | Event | Outcome | Evidence |
 |---|---|---|---|
-| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46847166757](https://github.com/taku077/c545d-recorder/actions/runs/46847166757) (attempt 1) |
-| C545D native worker three-track startup drain (CI ONLY) | push | in_progress | [#46847162592](https://github.com/taku077/c545d-recorder/actions/runs/46847162592) (attempt 1) |
+| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46847598101](https://github.com/taku077/c545d-recorder/actions/runs/46847598101) (attempt 1) |
+| C545D native worker three-track startup drain (CI ONLY) | push | in_progress | [#46847592078](https://github.com/taku077/c545d-recorder/actions/runs/46847592078) (attempt 1) |
+| C545D native sender clock residual series (CI ONLY) | push | in_progress | [#46847591998](https://github.com/taku077/c545d-recorder/actions/runs/46847591998) (attempt 1) |
+| C545D sender latency residual correlation (CI ONLY) | push | queued | [#46847591975](https://github.com/taku077/c545d-recorder/actions/runs/46847591975) (attempt 1) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-12-02 JST — share actual domain-stop EOS gate with deterministic fixture
+- Resumed PR62 660581a9 ACTIVE_HANDOFF exact match. [run46847162592 job143342281680](https://github.com/taku077/c545d-recorder/actions/runs/46847162592/job/143342281680) and [65min rolling job143333200231](https://github.com/taku077/c545d-recorder/actions/runs/46844500485/job/143333200231) still in progress at lookup; no new runtime verdict. Existing two actual safe-stop CI passes remain valid, but neither reproduced pending audio.
+- Extracted actual series worker's domain-stop EOS finalization into shared CI-only c545d_native_drain_eos_ci.h. Same routine now exercised by deterministic stalled audio fixture. Validate all 3 batch cursors, released slots, remaining byte census, no unqualified pending samples and no premature EOS on a track with remaining rows; WAIT without sending EOS until all approved rows transferred, then EOS once per track; failed EOS terminal. Fixture checks WAIT with 384B remaining, refusal with pending sample, DONE after exact drain, idempotent repeat; earlier clock rejection and exact 7/6/6 output checks retained. No changes to timing thresholds, buffer caps or production. Three short workflows wired to shared header; no new hour run. Test uses fakesink and shared routine, not a deterministic reproduction of full RTSP+MP4 scenario. Compile/runtime pending, verify both old and new CI results; retain release HOLD and no host action. Official https://gstreamer.freedesktop.org/documentation/applib/gstappsrc.html .
 
 ### UPDATE 2026-12-02 JST — domain-stop CI passes; deterministic pending-audio drain regression
 - PR62 14206689 ACTIVE_HANDOFF matched. [injected latency run46846673537 job143340625460](https://github.com/taku077/c545d-recorder/actions/runs/46846673537/job/143340625460) SUCCESS, RT_DOMAIN right, discarded2, all3 EOS, sent168/167/255, zero appsrc/pending. [normal residual series46846673501 job143340628920](https://github.com/taku077/c545d-recorder/actions/runs/46846673501/job/143340628920) SUCCESS, RT_DOMAIN left, discarded2, sent186/187/285, all3 EOS, zero appsrc/pending. Both BEGIN remaining0, DONE0; neither exercised prior audio remaining4. Successful safe stop not uninterrupted recording.
@@ -50,10 +56,6 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 ### UPDATE 2026-12-02 JST — final prior Auto result
 - [run46836215108 Auto job143305190491](https://github.com/taku077/c545d-recorder/actions/runs/46836215108/job/143305190491) completed FAILURE at COMPRESSED_START_PLAN_REJECT rows46/46/77, capture169/440 held4; adjacent normal SR mixed reference span30001ns observed on right AU before reject. Exact startup predicate causing rejection not yet established; no suffix isolation or decoder cadence verdict for Auto. None job SUCCESS as below. New normal rolling matrix [run46836658799](https://github.com/taku077/c545d-recorder/actions/runs/46836658799) launched at code4bbf3506; prioritize normal path evidence, no relaxation of startup gates, no host action or publication.
-
-### UPDATE 2026-12-02 JST — suffix table isolation None PASS; independent normal RTSP matrix expanded
-- Resumed PR62 86bd45f3 exact ACTIVE_HANDOFF matched. [run46836215108 None job143305189792](https://github.com/taku077/c545d-recorder/actions/runs/46836215108/job/143305189792) SUCCESS all strict gates including fault evidence; actual suffix table empty272, decoded cadence120/120/200 PASS, full epoch440, MP4 EOS. Independent video120/120 each max70279/92500ns, audio199/200 missing1 max102467ns. Auto still running at lookup. No continuous upstream repair proof.
-- Separate normal (no fault injection, no sync repair) rolling RTSP ownership workflow extended to 45s Auto regression + 300s Auto/None in parallel, source uses existing 4000s fixture for 300s legs, 4500/4500/7500 input units each long leg, exact compressed payload+PTS digest and decoded counts, existing ring/appsrc caps and EOS gates unchanged. Added constant-state decoder ref metadata cardinality, adjacent ref and raw PTS cadence census against nominal 15fps/25 audio buffers per second with 500us diagnostic threshold; no inference or independent source truth, reference domain not qualified, counters only, no forced sync pass. Added process CPU cumulative 100ns, capture phase failures, per-track workflow count checks. No MP4 in this normal ownership test; no change to existing injected-fault CI, production or host. Compile/runtime pending. Next compare both normal modes and decide if normal continuous reference admission is feasible before adding any more fault heuristics. HOLD. Sources https://gstreamer.freedesktop.org/documentation/rtsp/rtspsrc.html and https://gstreamer.freedesktop.org/documentation/rtpmanager/rtpjitterbuffer.html .
 
 Older UPDATE sections remain at the exact-commit source link above; do not treat their omission here as forgotten validation.
 
