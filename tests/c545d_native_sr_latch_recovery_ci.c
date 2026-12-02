@@ -319,7 +319,7 @@ static gboolean output_message(GstMessage *m,SplitAudit *a,C545dEpochGate *life,
   return TRUE;
 }
 static guint64 ft64(FILETIME t){return ((guint64)t.dwHighDateTime<<32)|t.dwLowDateTime;}
-static gboolean hour_census(guint64 elapsed,const guint sent[3],GstAppSrc *src[3]){
+static gboolean hour_census(guint64 elapsed,const guint64 sent[3],GstAppSrc *src[3]){
   PROCESS_MEMORY_COUNTERS_EX m={0};DWORD handles=0;FILETIME cr,ex,kr,us;m.cb=sizeof m;
   if(!GetProcessHandleCount(GetCurrentProcess(),&handles)||
      !GetProcessMemoryInfo(GetCurrentProcess(),(PROCESS_MEMORY_COUNTERS*)&m,sizeof m)||
@@ -328,9 +328,9 @@ static gboolean hour_census(guint64 elapsed,const guint sent[3],GstAppSrc *src[3
   for(guint k=0;k<3;k++)if(src[k]){
     q[k]=gst_app_src_get_current_level_buffers(src[k]);bytes[k]=gst_app_src_get_current_level_bytes(src[k]);
   }
-  fprintf(stderr,"C545D_NATIVE_HOUR_RESOURCE,elapsed_ns=%llu,private=%llu,working_set=%llu,handles=%lu,cpu_100ns=%llu,sent=%u/%u/%u,queues=%llu/%llu/%llu,bytes=%llu/%llu/%llu\n",
+  fprintf(stderr,"C545D_NATIVE_HOUR_RESOURCE,elapsed_ns=%llu,private=%llu,working_set=%llu,handles=%lu,cpu_100ns=%llu,sent=%llu/%llu/%llu,queues=%llu/%llu/%llu,bytes=%llu/%llu/%llu\n",
     (unsigned long long)elapsed,(unsigned long long)m.PrivateUsage,(unsigned long long)m.WorkingSetSize,(unsigned long)handles,
-    (unsigned long long)(ft64(kr)+ft64(us)),sent[0],sent[1],sent[2],
+    (unsigned long long)(ft64(kr)+ft64(us)),(unsigned long long)sent[0],(unsigned long long)sent[1],(unsigned long long)sent[2],
     (unsigned long long)q[0],(unsigned long long)q[1],(unsigned long long)q[2],
     (unsigned long long)bytes[0],(unsigned long long)bytes[1],(unsigned long long)bytes[2]);
   fflush(stderr);return TRUE;
@@ -369,14 +369,14 @@ static void checkpoint(const gchar *phase){fprintf(stderr,"C545D_NATIVE_LIVE_CHE
 /* Numeric-only snapshot of currently queued input. These reads are not
  * atomic across streaming threads, and do not prove the buffers qualified. */
 static void cutoff_snapshot(GstElement *sink[3],GstSample *pending[3],GstAppSrc *src[3],
-    guint64 generation,const guint sent[3],const guint64 last_pts[3],const guint64 last_dur[3]){
+    guint64 generation,const guint64 sent[3],const guint64 last_pts[3],const guint64 last_dur[3]){
   for(guint k=0;k<3;k++){
     GstAppSink *as=GST_APP_SINK(sink[k]);
     guint64 queued=gst_app_sink_get_current_level_buffers(as);
     guint64 queued_time=gst_app_sink_get_current_level_time(as);
     GstBuffer *p=pending[k]?gst_sample_get_buffer(pending[k]):NULL;
-    fprintf(stderr,"C545D_NATIVE_FAULT_CUTOFF,generation=%llu,track=%u,sent=%u,last_mapped_pts_ns=%llu,last_duration_ns=%llu,input_queued=%llu,input_time_ns=%llu,pending=%u,pending_raw_pts_ns=%llu,output_queued=%llu,atomic=0\n",
-      (unsigned long long)generation,k,sent[k],(unsigned long long)last_pts[k],
+    fprintf(stderr,"C545D_NATIVE_FAULT_CUTOFF,generation=%llu,track=%u,sent=%llu,last_mapped_pts_ns=%llu,last_duration_ns=%llu,input_queued=%llu,input_time_ns=%llu,pending=%u,pending_raw_pts_ns=%llu,output_queued=%llu,atomic=0\n",
+      (unsigned long long)generation,k,(unsigned long long)sent[k],(unsigned long long)last_pts[k],
       (unsigned long long)last_dur[k],(unsigned long long)queued,(unsigned long long)queued_time,
       p?1u:0u,(unsigned long long)(p?GST_BUFFER_PTS(p):GST_CLOCK_TIME_NONE),
       (unsigned long long)gst_app_src_get_current_level_buffers(src[k]));
@@ -399,7 +399,8 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
    * Admission also independently enforces the existing 256KiB byte cap. */
   const guint64 limits[3]={8,8,64},bytes[3]={16*1024*1024,16*1024*1024,256*1024};
   guint64 audio_peak_buffers=0,audio_peak_bytes=0,audio_full_attempts=0;
-  guint stage=1,track=3,reason=RT_OK,sent[3]={0},startup[3]={0},inferred=0;
+  guint stage=1,track=3,reason=RT_OK,startup[3]={0},inferred=0;
+  guint64 sent[3]={0};
   gboolean ok=FALSE,active=FALSE,gate_started=FALSE,started_output=FALSE,eos[3]={0};
   guint64 progress_at=0,last_sample[3]={0};gboolean announced_drain=FALSE,armed=FALSE;
   C545dTrackProgress track_progress={0};gboolean watchdog_stop=FALSE;unsigned watchdog_mask=0;
@@ -509,6 +510,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
       if(dr==C545D_DRAIN_ERROR)goto done;
       for(guint k=0;k<3;k++){
         guint advanced=drain.cursor[k]-before[k];
+        if(sent[k]>G_MAXUINT64-advanced||sent[k]+advanced>life->accepted[k])goto done;
         sent[k]+=advanced;
         if(advanced)progress=TRUE;
       }
@@ -620,6 +622,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         gst_clear_buffer(&normalized);
         if(reason!=RT_OK)goto done;
       }else{
+        if(sent[k]==G_MAXUINT64||life->accepted[k]==G_MAXUINT64)goto done;
         stage=6;RtResult why;GstFlowReturn flow;
         C545dRtAdmission ar=c545d_retime_admit(&clock,k,1,&segs[k],b,drain.origin,src[k],limits[k],bytes[k],&why,&flow);
         reason=why;
@@ -767,8 +770,8 @@ done:
   fprintf(stderr,"C545D_NATIVE_FAULT_RESULT,mode=%u,armed=%u,detected=%u,pending_discarded=%u,output_eos=%u\n",fault_mode?1u:0u,armed?1u:0u,fault,discarded,ok?1u:0u);fflush(stderr);
   fprintf(stderr,"C545D_NATIVE_LIVE_EXIT,stage=%u,track=%u,reason=%u,active=%u\n",stage,track,reason,active?1u:0u);fflush(stderr);
   for(guint k=0;k<3;k++){
-    fprintf(stderr,"C545D_NATIVE_LIVE_QUEUE,track=%u,startup=%u,cursor=%u,sent=%u,eos=%u,level=%llu,bytes=%llu,pending=%u\n",
-      k,startup[k],drain.cursor[k],sent[k],eos[k]?1u:0u,
+    fprintf(stderr,"C545D_NATIVE_LIVE_QUEUE,track=%u,startup=%u,cursor=%u,sent=%llu,eos=%u,level=%llu,bytes=%llu,pending=%u\n",
+      k,startup[k],drain.cursor[k],(unsigned long long)sent[k],eos[k]?1u:0u,
       (unsigned long long)(src[k]?gst_app_src_get_current_level_buffers(src[k]):0),
       (unsigned long long)(src[k]?gst_app_src_get_current_level_bytes(src[k]):0),pending[k]?1u:0u);
   }
@@ -802,9 +805,9 @@ done:
     g_mutex_clear(&au[k].lock);g_mutex_clear(&tr[k].lock);
   }g_free(au);g_free(tr);fflush(stderr);
   for(guint k=0;k<3;k++){
-    printf("C545D_NATIVE_LIVE_TRACK,track=%u,seen=%u,prefix_missing=%u,post_missing=%u,conflict=%u,duplicate=%u,first_ref=%u,wait_ns=%llu,max_gap_ns=%llu,startup=%u,sent=%u\n",
+    printf("C545D_NATIVE_LIVE_TRACK,track=%u,seen=%u,prefix_missing=%u,post_missing=%u,conflict=%u,duplicate=%u,first_ref=%u,wait_ns=%llu,max_gap_ns=%llu,startup=%u,sent=%llu\n",
       k,a[k].seen,a[k].prefix,a[k].post,a[k].conflict,a[k].duplicate,a[k].first_ref,
-      (unsigned long long)a[k].first_wait,(unsigned long long)a[k].max_gap,startup[k],sent[k]);
+      (unsigned long long)a[k].first_wait,(unsigned long long)a[k].max_gap,startup[k],(unsigned long long)sent[k]);
     if(pending[k])gst_sample_unref(pending[k]);if(caps[k])gst_caps_unref(caps[k]);
     if(sink[k])gst_object_unref(sink[k]);if(elem[k])gst_object_unref(elem[k]);
   }
@@ -838,6 +841,17 @@ static gboolean stopped(RetryStop *s){
 static void request_stop(RetryStop *s){
   g_mutex_lock(&s->lock);s->stopped=TRUE;g_cond_broadcast(&s->cond);g_mutex_unlock(&s->lock);
   g_cancellable_cancel(s->cancel);
+}
+/* The stop latch and epoch advance share one serialization point.
+ * This guards the transition, not a subsequent graph creation; a real
+ * operator stop must also be observed by startup and active admission. */
+static gboolean resume_unless_stopped(RetryStop *s,C545dEpochGate *life,guint64 gen){
+  g_mutex_lock(&s->lock);
+  gboolean ready=FALSE;
+  if(s->stopped)c545d_epoch_request(life,C545D_E_OPERATOR);
+  else ready=c545d_epoch_resume(life,gen);
+  g_mutex_unlock(&s->lock);
+  return ready;
 }
 static gboolean retry_wait(RetryStop *s,gint64 until){
   g_mutex_lock(&s->lock);
@@ -912,10 +926,16 @@ static gboolean stop_trial(void){
   GSocketConnection *conn=g_socket_client_connect_to_host(client,"127.0.0.1",554,s.cancel,&err);
   gboolean cancelled=!conn&&g_error_matches(err,G_IO_ERROR,G_IO_ERROR_CANCELLED);
   if(conn){g_io_stream_close(G_IO_STREAM(conn),NULL,NULL);g_object_unref(conn);}
-  g_clear_error(&err);g_object_unref(client);stop_clear(&s);
+  g_clear_error(&err);g_object_unref(client);
+  /* Exercise the already-latched cancellation at the actual resume gate.
+   * The fixture has no active recording graph; this is not an EOS test. */
+  C545dEpochGate life={0};life.generation=1;life.phase=C545D_E_SEALED;life.reason=C545D_E_TRANSPORT;
+  gboolean resume_blocked=!resume_unless_stopped(&s,&life,2)&&life.generation==1&&life.stop_latched&&!c545d_epoch_recoverable(&life);
+  fprintf(stderr,"C545D_NATIVE_STOP_RESUME_GATE,blocked=%u,generation=%llu\n",resume_blocked?1u:0u,(unsigned long long)life.generation);
+  stop_clear(&s);
   printf("C545D_NATIVE_STOP_TRIAL,backoff=%u,attempts=%u,latched=%u,pre_cancel=%u,latency_us=%lld\n",
     backoff?1u:0u,n,latched?1u:0u,cancelled?1u:0u,(long long)elapsed);
-  return backoff&&latched&&cancelled;
+  return backoff&&latched&&cancelled&&resume_blocked;
 }
 
 static gboolean census(guint epoch){
@@ -963,7 +983,7 @@ int main(int argc,char **argv){
     if(stopped(&stop)){
       c545d_epoch_request(&life,C545D_E_OPERATOR);ok=FALSE;break;
     }
-    if(recovery!=RECOVERY_READY||!c545d_epoch_resume(&life,n)){ok=FALSE;break;}
+    if(recovery!=RECOVERY_READY||!resume_unless_stopped(&stop,&life,n)){ok=FALSE;break;}
     fprintf(stderr,"C545D_NATIVE_GATE_RESUME,generation=%u,ready=1,publication=0\n",n);fflush(stderr);
     ok=epoch(next_paths[n-2],n,&life,multi&&n==3,n==3?stop_path:NULL);
   }
