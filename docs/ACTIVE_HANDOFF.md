@@ -3,9 +3,9 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `ffb4284727257494ae896b6a91208089825c97f6`
-- **PR updated at (UTC):** `2026-12-02T12:37:44Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/ffb4284727257494ae896b6a91208089825c97f6/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `8f89f984f9b35778e64e41a86a3b856d20cc3ec6`
+- **PR updated at (UTC):** `2026-12-02T12:38:19Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/8f89f984f9b35778e64e41a86a3b856d20cc3ec6/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
@@ -13,10 +13,13 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 | Workflow | Event | Outcome | Evidence |
 |---|---|---|---|
-| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46883018423](https://github.com/taku077/c545d-recorder/actions/runs/46883018423) (attempt 1) |
-| C545D live SR latch fault and same-process recovery (CI ONLY) | push | in_progress | [#46883011104](https://github.com/taku077/c545d-recorder/actions/runs/46883011104) (attempt 1) |
+| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46883115413](https://github.com/taku077/c545d-recorder/actions/runs/46883115413) (attempt 1) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-12-02 JST — fault cutoff and audio admission census
+- PR62 1621d5f4 ACTIVE_HANDOFF exact match. Reviewed fault branch: on first observed transport error/EOS/stall, no further live admission, unadmitted pending discarded, output EOS requested, input later set NULL. Existing logs from run46881476354 show zero pending discarded and accepted audio count consistent with decoded PCM count plus AAC startup padding, but actual upstream queue contents at cutoff were not measured. Do not claim audio source loss or a downstream encoder defect. No changes to fault drain or synchronization policy.
+- Added CI-only worker commit ffb42847, numeric C545D_NATIVE_FAULT_CUTOFF snapshot per track before EOS (last successfully mapped live PTS and input duration, input appsink queued buffer count/time, pending raw PTS, output appsrc queued count). GStreamer1.28+ appsink level getters verified official API https://gstreamer.freedesktop.org/documentation/applib/gstappsink.html ; readings are non-atomic and do not establish queued media trust or recoverability. Added C545D_NATIVE_AUDIO_ADMISSION census (8kHz mono S16LE actual startup batch and successful live sample counts, invalid size, last mapped audio PTS/duration). Startup count describes qualified batch; only successful full-drain epoch confirms it was all submitted. No retained payloads, new source queues, EOS ordering change, workflow change, or production change. Source blob a6549ff92e405f05b4403bd1c04c852f06f749d5 verified on PR. Windows compile/runtime not yet verified. Next check exact push CI and compare cutoff queued audio time to observed missing tail, sample totals vs independent decoded PCM, and mapped last PTS/duration vs decoded end; if queued media insufficient, investigate upstream jitterbuffer/decoder latency rather than blind post-error drain. Do not repeat same test without new purpose. External stop parent workflow remains blocked, not retried; unbounded recorder and GUI not yet integrated. No long run or user PC measurement. HOLD.
 
 ### UPDATE 2026-12-02 JST — third Windows multi-fragment PASS; decoded timeline and fault-tail audio coverage
 - PR62 ca768c1d ACTIVE_HANDOFF exact match. [run46881476354 job143461391496](https://github.com/taku077/c545d-recorder/actions/runs/46881476354/job/143461391496) SUCCESS on b3614bad. One PID2588, two recoveries, five MP4 independently decoded, frozen hash and file isolation gates passed. Admitted L/R/A174/174/264,165/165/250,163/163/273. Source-clock paired174/164/163, unpaired1/2/1, max15.037/10.7859/13.7375ms, outside66.666667ms0. Final three parts60/60/44 rows, both unique IDs0..162, missing/extra/invalid/reverse0, repeats1 each. First two epochs invalid0/0 and0/1. Initial A/V abs L-A29.051932/32.059665/28.682632ms and R-A44.088932/21.273765/42.420132ms. Post-cleanup private35737600/36728832/37179392 bytes, handles187/189/189; epoch3 vs1 +1441792B (+1408KiB), +2 handles; short only.
