@@ -11,6 +11,7 @@
 #include "c545d_native_graph_v2_ci.h"
 #include "c545d_native_drain_eos_ci.h"
 #include "c545d_native_retime_admission_ci.h"
+#include "c545d_native_tail_observer_ci.h"
 #include <gst/app/gstappsink.h>
 #include <stdio.h>
 #include "c545d_native_au_proof_ci.h"
@@ -362,6 +363,7 @@ static gboolean run(const gchar *path,gboolean fault_mode){
   SplitAudit split={0};guint64 next_sample=0;guint samples=0;guint64 elapsed=0;
   guint64 first=0,wall=gst_util_get_timestamp(),full_since[3]={0};
   GstSample *pending[3]={0};
+  TailTap tail[TAIL_TAPS]={0};
   Trace *tr=g_new0(Trace,2);AuTrace *au=g_new0(AuTrace,2);
   Decoded prev[2]={{0}};gboolean prior[2]={0};guint proven[2]={0},attempted[2]={0},disagree[2]={0};
   for(guint k=0;k<2;k++){g_mutex_init(&tr[k].lock);g_mutex_init(&au[k].lock);}
@@ -369,6 +371,9 @@ static gboolean run(const gchar *path,gboolean fault_mode){
   checkpoint("construct_end");if(!in||!out)goto done;
   w=gst_bin_get_by_name(GST_BIN(in),"w");t=gst_bin_get_by_name(GST_BIN(in),"t");mux=gst_bin_get_by_name(GST_BIN(out),"mux");
   if(!w||!t||!mux)goto done;
+  if(!tail_attach(&tail[0],out,"o0","src",0,0)||!tail_attach(&tail[1],out,"o1","src",0,1)||
+     !tail_attach(&tail[2],out,"m","sink_0",1,0)||!tail_attach(&tail[3],out,"m","sink_1",1,1)||
+     !tail_attach(&tail[4],out,"m","src",2,2))goto done;
   sr[0].new_manager=g_signal_connect(w,"new-manager",G_CALLBACK(sr_manager),&sr[0]);
   sr[1].new_manager=g_signal_connect(t,"new-manager",G_CALLBACK(sr_manager),&sr[1]);
   if(!sr[0].new_manager||!sr[1].new_manager)goto done;
@@ -593,7 +598,11 @@ done:
   }
   fflush(stderr);
   checkpoint("cleanup_input_begin");if(in)gst_element_set_state(in,GST_STATE_NULL);checkpoint("cleanup_input_end");
-  checkpoint("cleanup_output_begin");if(out)gst_element_set_state(out,GST_STATE_NULL);checkpoint("cleanup_output_end");
+  checkpoint("cleanup_output_begin");
+  gboolean tail_quiesced=out&&gst_element_set_state(out,GST_STATE_NULL)!=GST_STATE_CHANGE_FAILURE&&
+    gst_element_get_state(out,NULL,NULL,10*GST_SECOND)==GST_STATE_CHANGE_SUCCESS;
+  for(guint k=0;k<TAIL_TAPS;k++)tail_finish(&tail[k],tail_quiesced);
+  checkpoint("cleanup_output_end");
   for(guint k=0;k<2;k++)for(guint j=0;j<4;j++){
     MetaProbe *p=&probes[k][j];
     if(p->token)gst_pad_remove_probe(p->pad,p->token);
