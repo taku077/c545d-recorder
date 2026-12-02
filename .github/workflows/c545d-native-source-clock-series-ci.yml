@@ -4,6 +4,7 @@ on:
     branches: ['investigate/c545d-status-only-monitor-20261120']
     paths:
       - 'tests/c545d_native_source_clock_series_ci.c'
+      - 'tests/c545d_native_drain_eos_ci.h'
       - 'tests/c545d_native_sr_observe_ci.h'
       - 'tests/c545d_native_source_clock_server_ci.c'
       - 'tests/c545d_native_source_clock_ci.h'

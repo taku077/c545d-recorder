@@ -1,6 +1,6 @@
 /* Three concurrent real streaming branches. One stalls while the other
  * two drain startup, then all resume active retime and finish EOS. */
-#include "c545d_native_start_drain_ci.h"
+#include "c545d_native_drain_eos_ci.h"
 #include "c545d_native_retime_admission_ci.h"
 #include <stdio.h>
 #define STEP (20*GST_MSECOND)
@@ -41,6 +41,7 @@ static gboolean run(gboolean reject){
   const guint64 limits[3]={2,2,2},bytes[3]={256,256,256};
   gboolean ok=FALSE;guint stage=1,stalled=reject?2:0;
   guint expected[3]={7,7,7};
+  GstSample *pending[3]={0};gboolean eos[3]={0};
   guint64 now=gst_util_get_timestamp();start_init(&gate,1,now);
   caps=gst_caps_new_empty_simple("timestamp/x-ntp");if(!caps)goto done;
   for(guint i=0;i<6;i++)for(guint k=0;k<3;k++){
@@ -97,6 +98,12 @@ static gboolean run(gboolean reject){
        d.bytes!=384||d.cursor[2]!=3)goto done;
     gst_clear_buffer(&b);
     expected[1]=expected[2]=6;
+    if(c545d_drain_finish_eos(&d,&batch,src,pending,eos)!=C545D_DRAIN_WAIT||eos[0]||eos[1]||eos[2])goto done;
+    /* A pending unqualified sample must never be treated as drained. */
+    pending[1]=gst_sample_new(NULL,NULL,NULL,NULL);if(!pending[1])goto done;
+    C545dDrainResult blocked=c545d_drain_finish_eos(&d,&batch,src,pending,eos);
+    gst_sample_unref(pending[1]);pending[1]=NULL;
+    if(blocked!=C545D_DRAIN_ERROR||eos[0]||eos[1]||eos[2])goto done;
     /* Simulate the worker's admission freeze: only the approved startup
      * batch can be drained below; no further active row is supplied. */
   }
@@ -109,7 +116,9 @@ static gboolean run(gboolean reject){
   if(dr!=C545D_DRAIN_DONE||d.bytes)goto done;
   stage=5;
   if(reject){
-    for(guint k=0;k<3;k++)if(d.cursor[k]!=6||gst_app_src_end_of_stream(src[k])!=GST_FLOW_OK)goto done;
+    if(c545d_drain_finish_eos(&d,&batch,src,pending,eos)!=C545D_DRAIN_DONE||!eos[0]||!eos[1]||!eos[2])goto done;
+    if(c545d_drain_finish_eos(&d,&batch,src,pending,eos)!=C545D_DRAIN_DONE)goto done;
+    for(guint k=0;k<3;k++)if(d.cursor[k]!=6)goto done;
   }else for(guint k=0;k<3;k++){
     b=make(k,6,caps);if(!b)goto done;
     end=g_get_monotonic_time()+3*G_TIME_SPAN_SECOND;
@@ -141,6 +150,6 @@ int main(void){
      g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted"))return 2;
   gst_init(NULL,NULL);gboolean normal=run(FALSE),reject=run(TRUE);gst_deinit();if(!normal||!reject)return 3;
   puts("C545D_NATIVE_START_DRAIN_PASS,tracks=3,startup=18,active=3,stalled=1,other_tracks_drained=2,eos=1,real_camera=0,production_integrated=0");
-  puts("C545D_NATIVE_DOMAIN_DRAIN_FIXTURE_PASS,stalled_audio=1,remaining_rows=3,remaining_bytes=384,active_accepted=1,active_rejected=1,delivered=7/6/6,clock_unchanged=1,eos=1,publication=0");
+  puts("C545D_NATIVE_DOMAIN_DRAIN_FIXTURE_PASS,stalled_audio=1,remaining_rows=3,remaining_bytes=384,active_accepted=1,active_rejected=1,delivered=7/6/6,clock_unchanged=1,eos_wait=1,pending_rejected=1,eos_idempotent=1,eos=1,publication=0");
   return 0;
 }

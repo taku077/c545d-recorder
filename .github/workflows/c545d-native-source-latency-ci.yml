@@ -4,6 +4,7 @@ on:
     branches: ['investigate/c545d-status-only-monitor-20261120']
     paths:
       - 'tests/c545d_native_source_clock_series_ci.c'
+      - 'tests/c545d_native_drain_eos_ci.h'
       - 'tests/c545d_native_source_clock_latency_ci.h'
       - 'tests/c545d_native_sr_observe_ci.h'
       - 'tests/c545d_native_source_clock_latency_server_ci.c'
@@ -28,7 +29,7 @@ jobs:
         run: |
           $files=@(git diff-tree --no-commit-id --name-only -r HEAD)
           if($LASTEXITCODE -ne 0){throw 'GUARD_DIFF'}
-          $match=@($files|Where-Object {$_ -cin @('tests/c545d_native_source_clock_series_ci.c','tests/c545d_native_source_clock_latency_ci.h','tests/c545d_native_sr_observe_ci.h','tests/c545d_native_source_clock_latency_server_ci.c','tests/c545d_source_latency_correlation_ci.py','.github/workflows/c545d-native-source-latency-ci.yml')})
+          $match=@($files|Where-Object {$_ -cin @('tests/c545d_native_drain_eos_ci.h','tests/c545d_native_source_clock_series_ci.c','tests/c545d_native_source_clock_latency_ci.h','tests/c545d_native_sr_observe_ci.h','tests/c545d_native_source_clock_latency_server_ci.c','tests/c545d_source_latency_correlation_ci.py','.github/workflows/c545d-native-source-latency-ci.yml')})
           if($match.Count -gt 0){'run=yes' >> $env:GITHUB_OUTPUT}else{'run=no' >> $env:GITHUB_OUTPUT}
       - uses: actions/setup-python@v5
         if: steps.guard.outputs.run == 'yes'

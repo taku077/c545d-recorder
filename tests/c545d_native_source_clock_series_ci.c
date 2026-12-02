@@ -8,7 +8,7 @@
  * Common origin is fixed and the clock's last_ref/last_run are per track.
  * Short output; actual hour rollover not qualified. */
 #include "c545d_native_graph_v2_ci.h"
-#include "c545d_native_start_drain_ci.h"
+#include "c545d_native_drain_eos_ci.h"
 #include "c545d_native_retime_admission_ci.h"
 #include <gst/app/gstappsink.h>
 #include <stdio.h>
@@ -307,14 +307,14 @@ static gboolean run(const gchar *path,gboolean fault_mode){
      * completed while another track still holds qualified startup rows.
      * Freeze all live admission; drain only the already qualified batch.
      * Never enqueue the rejected sample or any later receiver samples. */
-    if(domain_stop&&!drain.bytes){
-      for(guint k=0;k<3;k++){
-        if(drain.cursor[k]!=startup[k]||pending[k])goto done;
-        if(!eos[k]&&gst_app_src_end_of_stream(src[k])!=GST_FLOW_OK)goto done;
-        eos[k]=TRUE;
+    if(domain_stop){
+      C545dDrainResult finish=c545d_drain_finish_eos(&drain,&batch,src,pending,eos);
+      if(finish==C545D_DRAIN_ERROR)goto done;
+      if(finish==C545D_DRAIN_DONE){
+        for(guint k=0;k<3;k++)if(drain.cursor[k]!=startup[k])goto done;
+        fprintf(stderr,"C545D_NATIVE_DOMAIN_DRAIN_DONE,remaining=0,live_admission=0,publication=0\n");fflush(stderr);
+        break;
       }
-      fprintf(stderr,"C545D_NATIVE_DOMAIN_DRAIN_DONE,remaining=0,live_admission=0,publication=0\n");fflush(stderr);
-      break;
     }
     for(guint k=0;!domain_stop&&k<3;k++){
       track=k;
