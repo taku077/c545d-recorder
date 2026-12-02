@@ -31,14 +31,15 @@ def rows(lines, pattern, prefix):
     return out
 
 
-def evidence(source, worker):
+def evidence(source, worker, *, startup_only=False):
     s = rows(source, SOURCE, 'C545D_AUDIO_ID_SOURCE,')
     a = rows(worker, ADMIT, 'C545D_AUDIO_ID_ADMITTED,')
     f = rows(worker, CLOSE, 'C545D_NATIVE_FRAGMENT_TIMING,')
     q = rows(worker, QUEUE, 'C545D_NATIVE_LIVE_QUEUE,track=2,')
     require(0 < len(s) <= MAX_IDS and [r[0] for r in s] == list(range(len(s))), 'source IDs')
     require(not any(x.startswith(('C545D_SYNC_SOURCE_ERROR,', 'C545D_SYNC_SOURCE_ATTACH_FAIL')) for x in source), 'source error')
-    require(len(q) == 1 and q[0][0] == q[0][1] and 0 < q[0][0] < q[0][2] == len(a) <= MAX_IDS, 'admitted census')
+    require(len(q) == 1 and q[0][0] == q[0][1] and 0 < q[0][0] <= q[0][2] == len(a) <= MAX_IDS, 'admitted census')
+    require((q[0][0] == q[0][2]) if startup_only else (q[0][0] < q[0][2]), 'admission scope')
     require(not any(x.startswith('C545D_AUDIO_ID_ADMITTED_OVERFLOW,') for x in worker), 'admission overflow')
     require([r[1] for r in a] == list(range(len(a))) and all(r[0] == 3 for r in a), 'admission rows')
     require([r[2] for r in a] == [0]*q[0][0] + [1]*(len(a)-q[0][0]), 'admission phase')
@@ -104,6 +105,12 @@ def selftest():
     w=[f'C545D_AUDIO_ID_ADMITTED,generation={g},row={r},phase={p},id={i},pts_ns={t},duration_ns={d}' for g,r,p,i,t,d in a]
     w+=['C545D_NATIVE_FRAGMENT_TIMING,generation=3,id=0,offset_ns=0,duration_ns=4000000000,last_running_ns=4000000000,valid=1','C545D_NATIVE_LIVE_QUEUE,track=2,startup=2,cursor=2,sent=4,eos=1,level=0,bytes=0,pending=0']
     assert evidence(s,w)[1]==a
+    startup=[x.replace('phase=1,','phase=0,').replace('startup=2,cursor=2,','startup=4,cursor=4,') for x in w]
+    assert len(evidence(s,startup,startup_only=True)[1])==4
+    for fixture,mode in ((startup,False),(w,True)):
+        try:evidence(s,fixture,startup_only=mode)
+        except ValueError:continue
+        raise AssertionError('wrong admission scope accepted')
     def mapped(ids):
         return {ANCHOR+i*6+j:x for i,x in enumerate(waveform(ids)) for j in range(6)}
     pcm=mapped([7,8,9,10]);assert inspect_windows(a,pcm)['matched']==4
@@ -113,17 +120,17 @@ def selftest():
         try:evidence(s,bad)
         except ValueError:continue
         raise AssertionError('bad evidence accepted')
-    print('C545D_AUDIO_ADMITTED_SELFTEST_PASS,positive=2,negative=6,publication=0')
+    print('C545D_AUDIO_ADMITTED_SELFTEST_PASS,positive=3,negative=8,publication=0')
 
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--selftest',action='store_true');p.add_argument('--ffprobe',default='ffprobe');p.add_argument('--ffmpeg',default='ffmpeg');p.add_argument('root',nargs='?');a=p.parse_args()
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--selftest',action='store_true');p.add_argument('--startup-only',action='store_true');p.add_argument('--ffprobe',default='ffprobe');p.add_argument('--ffmpeg',default='ffmpeg');p.add_argument('root',nargs='?');a=p.parse_args()
     if a.selftest:selftest();return
     if not a.root:p.error('synthetic fixture root required')
     root=pathlib.Path(a.root)
     def log(name):
         f=root/name;require(f.stat().st_size<=8*1024*1024,'log bound');return f.read_text(encoding='utf-8-sig').splitlines()
-    source,admitted,fragments=evidence(log('server.stdout'),log('worker.stderr'))
+    source,admitted,fragments=evidence(log('server.stdout'),log('worker.stderr'),startup_only=a.startup_only)
     samples,counts,overlaps=read_parts(root,fragments,a.ffprobe,a.ffmpeg)
     v=inspect_windows(admitted,samples)
     holes=max(samples)-min(samples)+1-len(samples) if samples else None
