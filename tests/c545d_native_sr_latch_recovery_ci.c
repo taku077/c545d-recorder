@@ -364,6 +364,23 @@ static gboolean check_caps(GstCaps *caps,guint k){
     gst_structure_get_int(s,"rate",&x)&&gst_structure_get_int(s,"channels",&y)&&x==8000&&y==1;
 }
 static void checkpoint(const gchar *phase){fprintf(stderr,"C545D_NATIVE_LIVE_CHECKPOINT,%s\n",phase);fflush(stderr);}
+/* Numeric-only snapshot of currently queued input. These reads are not
+ * atomic across streaming threads, and do not prove the buffers qualified. */
+static void cutoff_snapshot(GstElement *sink[3],GstSample *pending[3],GstAppSrc *src[3],
+    guint64 generation,const guint sent[3],const guint64 last_pts[3],const guint64 last_dur[3]){
+  for(guint k=0;k<3;k++){
+    GstAppSink *as=GST_APP_SINK(sink[k]);
+    guint64 queued=gst_app_sink_get_current_level_buffers(as);
+    guint64 queued_time=gst_app_sink_get_current_level_time(as);
+    GstBuffer *p=pending[k]?gst_sample_get_buffer(pending[k]):NULL;
+    fprintf(stderr,"C545D_NATIVE_FAULT_CUTOFF,generation=%llu,track=%u,sent=%u,last_mapped_pts_ns=%llu,last_duration_ns=%llu,input_queued=%llu,input_time_ns=%llu,pending=%u,pending_raw_pts_ns=%llu,output_queued=%llu,atomic=0\n",
+      (unsigned long long)generation,k,sent[k],(unsigned long long)last_pts[k],
+      (unsigned long long)last_dur[k],(unsigned long long)queued,(unsigned long long)queued_time,
+      p?1u:0u,(unsigned long long)(p?GST_BUFFER_PTS(p):GST_CLOCK_TIME_NONE),
+      (unsigned long long)gst_app_src_get_current_level_buffers(src[k]));
+  }
+  fflush(stderr);
+}
 static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C545dEpochGate *life,gboolean multi,const gchar *stop_path){
   if(stop_path&&(!multi||g_file_test(stop_path,G_FILE_TEST_EXISTS)))return FALSE;
   if(multi&&(fault_mode||generation!=3))return FALSE;
@@ -379,6 +396,9 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   gboolean ok=FALSE,active=FALSE,gate_started=FALSE,started_output=FALSE,eos[3]={0};
   guint64 progress_at=0,last_sample[3]={0};gboolean announced_drain=FALSE,armed=FALSE;
   guint fault=0,discarded=0,stop_discarded=0;
+  guint64 last_pts[3]={GST_CLOCK_TIME_NONE,GST_CLOCK_TIME_NONE,GST_CLOCK_TIME_NONE};
+  guint64 last_dur[3]={GST_CLOCK_TIME_NONE,GST_CLOCK_TIME_NONE,GST_CLOCK_TIME_NONE};
+  guint64 audio_live_samples=0,audio_start_samples=0,audio_size_invalid=0;
   gboolean stop_ready=FALSE,operator_stop=FALSE;
   const guint extra[3]={15*HOUR_RUN_SECONDS,15*HOUR_RUN_SECONDS,25*HOUR_RUN_SECONDS};
   SrState sr[2]={0};Attr attr[2]={0};for(guint k=0;k<2;k++){g_mutex_init(&sr[k].lock);g_mutex_init(&attr[k].lock);attr[k].sr=&sr[k];}
@@ -447,6 +467,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     }
     if(fault){
       checkpoint("fault_detected");
+      cutoff_snapshot(sink,pending,src,generation,sent,last_pts,last_dur);
       if(!c545d_epoch_request(life,C545D_E_TRANSPORT))goto done;
       /* Stop admission at the observed fault boundary. Preserve ALL already
        * admitted rows, explicitly count unadmitted pending samples. Input
@@ -580,6 +601,15 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
           break;
         }
         if(!c545d_epoch_accept(life,generation,k))goto done;
+        /* clock commits only after successful enqueue; duration is taken
+         * from the borrowed input, not a transferred buffer reference. */
+        last_pts[k]=clock.last_run[k]>=drain.origin?clock.last_run[k]-drain.origin:GST_CLOCK_TIME_NONE;
+        last_dur[k]=GST_BUFFER_DURATION(b);
+        if(k==2){
+          gsize n=gst_buffer_get_size(b);
+          if(!n||(n%2))audio_size_invalid++;
+          else audio_live_samples+=n/2;
+        }
         full_since[k]=0;sent[k]++;
       }
       gst_sample_unref(pending[k]);pending[k]=NULL;progress=TRUE;
@@ -590,6 +620,12 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
       if(reason==RT_OK){
         inferred=batch.inferred;
         for(guint k=0;k<3;k++)startup[k]=batch.n[k];
+        for(guint j=0;j<batch.n[2];j++){
+          GstBuffer *ab=batch.buf[2][j];
+          gsize n=ab?gst_buffer_get_size(ab):0;
+          if(!n||(n%2))audio_size_invalid++;
+          else audio_start_samples+=n/2;
+        }
         if(!c545d_drain_init(&drain,&batch))goto done;
         /* Startup rows are qualified once, not counted again on transfer. */
         for(guint k=0;k<3;k++)for(guint j=0;j<startup[k];j++)
@@ -665,6 +701,9 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     (unsigned long long)generation,(guint)life->phase,(unsigned long long)life->accepted[0],(unsigned long long)life->accepted[1],(unsigned long long)life->accepted[2],
     (unsigned long long)life->closed_fragments,c545d_epoch_recoverable(life)?1u:0u,ok?1u:0u);fflush(stderr);
 done:
+  fprintf(stderr,"C545D_NATIVE_AUDIO_ADMISSION,generation=%llu,startup_samples_8k=%llu,live_samples_8k=%llu,invalid_size=%llu,last_mapped_pts_ns=%llu,last_duration_ns=%llu,pass=%u\n",
+    (unsigned long long)generation,(unsigned long long)audio_start_samples,(unsigned long long)audio_live_samples,
+    (unsigned long long)audio_size_invalid,(unsigned long long)last_pts[2],(unsigned long long)last_dur[2],ok?1u:0u);
   if(stop_path){fprintf(stderr,"C545D_NATIVE_OPERATOR_STOP,ready=%u,observed=%u,unadmitted_discarded=%u,pass=%u\n",stop_ready?1u:0u,operator_stop?1u:0u,stop_discarded,ok?1u:0u);fflush(stderr);}
   fprintf(stderr,"C545D_NATIVE_DOMAIN_RESULT,observed=%u,track=%u,discarded=%u,eos=%u,pass=%u\n",domain_stop?1u:0u,domain_track,discarded,split.eos?1u:0u,ok?1u:0u);fflush(stderr);
   fprintf(stderr,"C545D_NATIVE_HOUR_RESULT,elapsed_ns=%llu,samples=%u,opened=%u,closed=%u,first_close_ns=%llu,last_close_ns=%llu,pass=%u\n",
