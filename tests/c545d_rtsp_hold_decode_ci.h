@@ -162,11 +162,18 @@ static GstFlowReturn receive(GstAppSink *sink,gpointer data){
     guint64 reference=lo;
     if(rt->full){
       guint k=o->track,i=o->n;
-      reference=rt->ref[k][i];
-      gboolean inferred=rt->inferred[k][i];
+      /* Startup inference is fixed once. Subsequent observed reference
+       * is admitted from the actual decoded buffer, not a future table.
+       * The finite baseline oracle remains separate and compares all rows. */
+      gboolean suffix=o->cadence_start&&i>=o->cadence_start;
+      if(suffix){
+        if(!cadence_commit||refs!=1||lo!=hi||rt->ref[k][i]||rt->inferred[k][i])rc=RT_DOMAIN;
+        reference=lo;
+      }else reference=rt->ref[k][i];
+      gboolean inferred=!suffix&&rt->inferred[k][i];
       guint64 pts;
       RtClock next=rt->clock;
-      if((inferred?refs!=0:(refs!=1||lo!=hi||lo!=reference))||
+      if(rc!=RT_OK||(inferred?refs!=0:(refs!=1||lo!=hi||lo!=reference))||
          GST_BUFFER_FLAG_IS_SET(b,GST_BUFFER_FLAG_CORRUPTED)||GST_BUFFER_FLAG_IS_SET(b,GST_BUFFER_FLAG_GAP)||
          (i&&GST_BUFFER_FLAG_IS_SET(b,GST_BUFFER_FLAG_DISCONT))||
          (GST_BUFFER_DTS_IS_VALID(b)&&GST_BUFFER_DTS(b)!=old))rc=RT_DOMAIN;

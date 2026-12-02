@@ -878,15 +878,16 @@ static gboolean full_epoch_replay(Input shadow[TRACKS],Output original[TRACKS],E
   /* Actually use the earlier fixed clock for the output trial. The
    * decoded schedule must agree; inferred rows retain the early plan.
    * No re-anchoring after learning the suffix. */
-  /* The early graph has already mapped actual prefix buffers. Never
-   * reset its per-track last-ref/last-run state; extend only the suffix
-   * schedule under the same mutex used by the decoder callbacks. */
+  /* Keep the finite planner solely as an independent oracle. Do not
+   * prepopulate any suffix timestamp in the actual output graph. */
   g_mutex_lock(&early->rt->lock);
-  for(guint k=0;k<TRACKS;k++)for(guint i=startup->n[k];i<count(k);i++){
-    early->rt->ref[k][i]=rt->ref[k][i];
-    early->rt->inferred[k][i]=rt->inferred[k][i];
+  gboolean empty_suffix=TRUE;
+  for(guint k=0;k<TRACKS;k++)for(guint i=startup->n[k];i<N;i++){
+    if(early->rt->ref[k][i]||early->rt->inferred[k][i])empty_suffix=FALSE;
   }
   g_mutex_unlock(&early->rt->lock);
+  if(!empty_suffix)goto done;
+  g_print("C545D_SUFFIX_PLAN_ISOLATED,rows=272,preloaded=0,finite_oracle=1,publication=0\n");
   for(guint k=0;k<TRACKS;k++)for(guint i=0;i<startup->n[k];i++)
     rt->ref[k][i]=startup->ref[k][i];
   g_print("C545D_COMPRESSED_START_FIXED,rows=168,anchor_unchanged=1,publication=0\n");

@@ -238,6 +238,7 @@ jobs:
             }
             if(@(Get-Content $out|Where-Object {$_ -cmatch '^C545D_SHADOW_RETIRE_PREFIX,rows=168,bytes=[1-9][0-9]*,publication=0$'}).Count -ne 1){throw 'RETIRE_PREFIX_CENSUS'}
             if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_FULL_EPOCH_PASS,rows=440,common_anchor=1,gate_ns=500000,physical_sync_proof=0,publication=0'}).Count -ne 1){throw 'FULL_EPOCH_MARKER'}
+            if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_SUFFIX_PLAN_ISOLATED,rows=272,preloaded=0,finite_oracle=1,publication=0'}).Count -ne 1){throw 'SUFFIX_PLAN_ISOLATION'}
             foreach($track in 0,1,2){
               $n=if($track -eq 2){124}else{74}
               $total=if($track -eq 2){200}else{120}
