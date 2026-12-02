@@ -3,9 +3,9 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `a03905738a6dbfc5a0cad040be0a526e22e4b729`
-- **PR updated at (UTC):** `2026-12-02T13:09:01Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/a03905738a6dbfc5a0cad040be0a526e22e4b729/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `c22f37bae56d7ecf94a364e7ffd6ce2536fb715b`
+- **PR updated at (UTC):** `2026-12-02T13:09:31Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/c22f37bae56d7ecf94a364e7ffd6ce2536fb715b/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
@@ -13,7 +13,8 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 | Workflow | Event | Outcome | Evidence |
 |---|---|---|---|
-| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46888428127](https://github.com/taku077/c545d-recorder/actions/runs/46888428127) (attempt 1) |
+| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46888513896](https://github.com/taku077/c545d-recorder/actions/runs/46888513896) (attempt 1) |
+| C545D live SR latch fault and same-process recovery (CI ONLY) | push | in_progress | [#46888510258](https://github.com/taku077/c545d-recorder/actions/runs/46888510258) (attempt 1) |
 
 ## Current development findings from the active PR
 
