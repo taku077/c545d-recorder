@@ -3,9 +3,9 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `c8a223274ad328a2f5890fb6703ee8b6eccb9c24`
-- **PR updated at (UTC):** `2026-12-02T10:04:41Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/c8a223274ad328a2f5890fb6703ee8b6eccb9c24/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `91c2a2c301768190e2f57307dda86cc34ea94f31`
+- **PR updated at (UTC):** `2026-12-02T10:04:56Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/91c2a2c301768190e2f57307dda86cc34ea94f31/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
@@ -13,10 +13,13 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 | Workflow | Event | Outcome | Evidence |
 |---|---|---|---|
-| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46857474626](https://github.com/taku077/c545d-recorder/actions/runs/46857474626) (attempt 1) |
-| C545D live SR latch fault and same-process recovery (CI ONLY) | push | in_progress | [#46857469261](https://github.com/taku077/c545d-recorder/actions/runs/46857469261) (attempt 1) |
+| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46857517312](https://github.com/taku077/c545d-recorder/actions/runs/46857517312) (attempt 1) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-12-02 JST — full decoder recovery PASS; strict sender join wired
+- Restored opt-in reader run [46856919327 job143375749466](https://github.com/taku077/c545d-recorder/actions/runs/46856919327/job/143375749466) SUCCESS, two outages, three MP4, original marker gates and frozen DLL gates pass. Decoded video rows per track per epoch175/172/153; unique L/R174/174,170/169,151/151; invalid0/0,0/2,1/0, repeats1/1,2/1,1/2, reverse0 all. Invalid positions ONLY terminal: epoch2 R rows170/171 at11.333/11.400s, epoch3 L row152 at10.133s. Not proof of source loss, not causal proof of compositor/EOS; no independent source clock rows retained in that CI log. Existing marker residuals LR/LA/RA ns -17943900/30875532/48819432, -18795900/30805232/49601132, -18086700/32199032/50285732, all below one frame. Short diagnostic does not establish long physical sync.
+- Wired standalone strict identity helper into restored recovery workflow at c8a22327: save existing numeric decoded lines and compare to local synthetic source log, preserve all old gates. No long run, no production code or timing policy changes. New CI result and offline selftest pending, verify actual results. Next evaluate unmatched source evidence and tail-only invalid vs genuine recording loss, not repeatedly launch same test without evidence. Release HOLD; no host action.
 
 ### UPDATE 2026-12-02 JST — shared reader regressions PASS; isolated strict identity join
 - PR62 86ebdb73 confirmed; main ACTIVE_HANDOFF was still at f302ad43, checked live PR and branch correction instead. Shared short reader regressions all four SUCCESS: [AU evidence run46856652274](https://github.com/taku077/c545d-recorder/actions/runs/46856652274/job/143374875149), [cancellable reconnect46856652244](https://github.com/taku077/c545d-recorder/actions/runs/46856652244/job/143374874864), [autonomous reconnect46856652188](https://github.com/taku077/c545d-recorder/actions/runs/46856652188/job/143374875110), [short marker46856652149](https://github.com/taku077/c545d-recorder/actions/runs/46856652149/job/143374874991). Restored opt-in full-reader recovery run46856919327 job143375749466 still in progress at lookup; no runtime conclusion yet.
@@ -52,9 +55,6 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 ### UPDATE 2026-12-02 JST — shared EOS gate all three CI PASS; extend to SR-latch recovery worker
 - Resumed PR62 docs HEAD9a3bf012 ACTIVE_HANDOFF exact match. Code b9b5aa1f all3 jobs SUCCESS: [stalled audio143343741773](https://github.com/taku077/c545d-recorder/actions/runs/46847592078/job/143343741773) actual shared gate WAIT with384B/3 rows, pending rejected, EOS idempotent, delivered7/6/6; [injected latency143343740881](https://github.com/taku077/c545d-recorder/actions/runs/46847591975/job/143343740881) right domain stop sent244/244/383, discarded1, all EOS and empty queues, MP4 independent decode; [series143343739683](https://github.com/taku077/c545d-recorder/actions/runs/46847591998/job/143343739683) right domain stop sent87/87/119 discarded1 all EOS/empty queues. Both actual RTSP stops had zero approved residual; stalled audio is independent native fixture. 65min rolling job143333200231 still running at initial lookup, no rerun.
 - Existing separate SR-latch same-process recovery worker still had obsolete global drain.bytes rejection and immediate EOS. Reuse tested shared gate there: freeze admission, discard pending unapproved samples, stop input, drain approved batch, then EOS and check mux closure/queues. Domain stop gets explicit safe-stop evidence but remains FAILURE of the existing transport recovery qualification (do not pretend TCP outage/reconnect or uninterrupted recording occurred); normal transport fault/recovery and all existing gates unchanged. Header trigger added; short recovery CI only. No new timing heuristic or production/host changes. Pending runtime. Next inspect recovery outcome and long rolling evidence. Sources https://gstreamer.freedesktop.org/documentation/applib/gstappsrc.html and https://gstreamer.freedesktop.org/documentation/additional/design/states.html . HOLD.
-
-### UPDATE 2026-12-02 JST — previous deterministic stalled audio regression PASS
-- [code660581a9 run46847162592 job143342281680](https://github.com/taku077/c545d-recorder/actions/runs/46847162592/job/143342281680) completed SUCCESS. Normal 18 startup +3 active rows and stalled audio fault fixture both PASS; retained3 audio rows/384B, active accepted1/rejected1, exact7/6/6 delivered, clock unchanged, EOS and zero queues. This test simulates freeze and uses shared drain/retime admission, not full RTSP+MP4 worker. New shared EOS gate code b9b5aa1f has its own queued short regressions [46847592078](https://github.com/taku077/c545d-recorder/actions/runs/46847592078), [46847591975](https://github.com/taku077/c545d-recorder/actions/runs/46847591975), [46847591998](https://github.com/taku077/c545d-recorder/actions/runs/46847591998); no verdict yet. 65min job143333200231 still in progress at final lookup; no additional hour test. No production/host changes, HOLD.
 
 Older UPDATE sections remain at the exact-commit source link above; do not treat their omission here as forgotten validation.
 
