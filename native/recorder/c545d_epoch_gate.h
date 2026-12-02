@@ -11,7 +11,7 @@
 typedef enum { C545D_E_ACTIVE, C545D_E_DRAINING, C545D_E_SEALED,
                C545D_E_FAILED } C545dEpochPhase;
 typedef enum { C545D_E_NONE, C545D_E_TRANSPORT, C545D_E_DOMAIN,
-               C545D_E_OPERATOR } C545dEpochReason;
+               C545D_E_STALL, C545D_E_OPERATOR } C545dEpochReason;
 typedef struct {
     uint64_t generation, accepted[3], closed_fragments, opened_fragments;
     unsigned eos_mask;
