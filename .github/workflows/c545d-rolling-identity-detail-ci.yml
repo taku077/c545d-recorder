@@ -4,6 +4,7 @@ on:
     branches: ['investigate/c545d-status-only-monitor-20261120']
     paths:
       - 'tests/c545d_rtsp_rolling_identity_detail_ci.py'
+      - 'tests/c545d_native_strict_id_audit_ci.py'
       - '.github/workflows/c545d-rolling-identity-detail-ci.yml'
   workflow_dispatch:
 permissions:
@@ -18,3 +19,6 @@ jobs:
           persist-credentials: false
       - name: Verify diagnostic with synthetic logs
         run: python3 tests/c545d_rtsp_rolling_identity_detail_ci.py --selftest
+
+      - name: Verify strict short MP4 sender-clock audit
+        run: python3 tests/c545d_native_strict_id_audit_ci.py --selftest
