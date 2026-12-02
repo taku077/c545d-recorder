@@ -14,6 +14,7 @@
 #include "c545d_native_tail_observer_ci.h"
 #include "../native/recorder/c545d_bus_gate.h"
 #include "../native/recorder/c545d_retry_policy.h"
+#include "../native/recorder/c545d_track_progress.h"
 #include <gst/app/gstappsink.h>
 #include <stdio.h>
 #include "c545d_native_au_proof_ci.h"
@@ -401,6 +402,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   guint stage=1,track=3,reason=RT_OK,sent[3]={0},startup[3]={0},inferred=0;
   gboolean ok=FALSE,active=FALSE,gate_started=FALSE,started_output=FALSE,eos[3]={0};
   guint64 progress_at=0,last_sample[3]={0};gboolean announced_drain=FALSE,armed=FALSE;
+  C545dTrackProgress track_progress={0};gboolean watchdog_stop=FALSE;unsigned watchdog_mask=0;
   guint fault=0,discarded=0,stop_discarded=0;
   guint64 last_pts[3]={GST_CLOCK_TIME_NONE,GST_CLOCK_TIME_NONE,GST_CLOCK_TIME_NONE};
   guint64 last_dur[3]={GST_CLOCK_TIME_NONE,GST_CLOCK_TIME_NONE,GST_CLOCK_TIME_NONE};
@@ -536,6 +538,33 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
       if(finish==C545D_DRAIN_DONE)break;
       g_usleep(1000);continue;
     }
+    /* Independent successful-admission watchdog. Other tracks cannot
+     * mask a stalled track. Finite fixture EOS tracks are excluded. */
+    if(active&&!drain.bytes&&!domain_stop&&!operator_stop&&!watchdog_stop){
+      uint64_t counts[3]={sent[0],sent[1],sent[2]};
+      unsigned mask=0,full=0;
+      for(guint k=0;k<3;k++)if(!eos[k]){
+        mask|=1u<<k;
+        if(full_since[k]&&now-full_since[k]>3*GST_SECOND)full|=1u<<k;
+      }
+      if(!c545d_track_poll(&track_progress,now,counts,mask,5*GST_SECOND,&watchdog_mask))goto done;
+      watchdog_mask|=full;
+      if(watchdog_mask){
+        if(!c545d_epoch_request(life,C545D_E_STALL))goto done;
+        watchdog_stop=TRUE;
+        fprintf(stderr,"C545D_NATIVE_TRACK_STALL,generation=%llu,mask=%u,full_mask=%u,publication=0\n",
+          (unsigned long long)generation,watchdog_mask,full);fflush(stderr);
+        for(guint k=0;k<3;k++)if(pending[k]){
+          gst_sample_unref(pending[k]);pending[k]=NULL;discarded++;
+        }
+        if(gst_element_set_state(in,GST_STATE_NULL)==GST_STATE_CHANGE_FAILURE)goto done;
+      }
+    }
+    if(watchdog_stop){
+      C545dDrainResult finish=c545d_drain_finish_eos(&drain,&batch,src,pending,eos);
+      if(finish!=C545D_DRAIN_DONE)goto done;
+      break;
+    }
     if(domain_stop){
       C545dDrainResult finish=c545d_drain_finish_eos(&drain,&batch,src,pending,eos);
       if(finish==C545D_DRAIN_ERROR)goto done;
@@ -597,7 +626,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         if(ar==C545D_RT_FULL){
           if(k==2)audio_full_attempts++;
           if(!full_since[k])full_since[k]=now;
-          if(now-full_since[k]>3*GST_SECOND)goto done;
+          if(drain.bytes&&now-full_since[k]>3*GST_SECOND)goto done;
           continue;
         }
         if(ar!=C545D_RT_PUSHED){
@@ -673,13 +702,13 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     }
   }
   track=3;
-  if(!active||drain.bytes||!eos[0]||!eos[1]||!eos[2]||(stop_path&&!operator_stop)||(fault_mode&&!fault&&!domain_stop)){
+  if(!active||drain.bytes||!eos[0]||!eos[1]||!eos[2]||(stop_path&&!operator_stop)||(fault_mode&&!fault&&!domain_stop&&!watchdog_stop)){
     stage=active?(drain.bytes?5:6):4;reason=RT_WAIT;goto done;
   }
   stage=7;
   /* A finite normal trial may close one track while others still admit.
    * Reflect the common drain boundary only after all actual EOS calls. */
-  if(!domain_stop&&!fault&&!c545d_epoch_request(life,C545D_E_OPERATOR))goto done;
+  if(!domain_stop&&!fault&&!watchdog_stop&&!c545d_epoch_request(life,C545D_E_OPERATOR))goto done;
   for(guint k=0;k<3;k++){
     if(pending[k]||drain.cursor[k]!=startup[k]||life->accepted[k]!=sent[k]||
        !c545d_epoch_track_eos(life,generation,k))goto done;
@@ -693,6 +722,14 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   }
   checkpoint("output_eos_wait_end");
   elapsed=gst_util_get_timestamp()-wall;
+  if(watchdog_stop){
+    gboolean safe=split.eos&&split.opened&&split.opened==split.closed&&!drain.bytes;
+    for(guint k=0;k<3;k++)if(!eos[k]||pending[k]||drain.cursor[k]!=startup[k]||
+      gst_app_src_get_current_level_buffers(src[k])||gst_app_src_get_current_level_bytes(src[k]))safe=FALSE;
+    fprintf(stderr,"C545D_NATIVE_TRACK_STALL_DRAIN,mask=%u,eos_and_queues_ok=%u,recoverable=0,publication=0\n",
+      watchdog_mask,safe?1u:0u);fflush(stderr);
+    goto done; /* Not a passed recording or qualified transport recovery. */
+  }
   if(domain_stop){
     gboolean safe=split.eos&&split.opened==1&&split.closed==1&&!drain.bytes;
     for(guint k=0;k<3;k++)if(!eos[k]||pending[k]||drain.cursor[k]!=startup[k]||
