@@ -18,16 +18,21 @@ static gboolean video_mark(GstSample *s,guint64 t,Mark m[3]){
     m[k].count++;
     guint center=0;
     for(guint j=340;j<360;j++)for(guint i=620;i<640;i++)center+=y[j*stride+k*1280+i];
-    if(center<400*180||m[k].found)continue;
-    guint id=0;
+    /* Decode every synthetic barcode for separate whole-file evidence.
+     * Invalid non-marker rows are reported, not silently treated as proof. */
+    guint id=0;gboolean valid=TRUE;
     for(guint bit=0;bit<12;bit++){
       guint x=k*1280+(bit+2)*1280/16,yy=3*720/32,sum=0;
       for(gint dy=-2;dy<=2;dy++)for(gint dx=-2;dx<=2;dx++)sum+=y[((gint)yy+dy)*stride+(gint)x+dx];
       guint v=sum>=25*180?1:sum<=25*70?0:2;
-      if(v==2||(bit==0&&v!=1)||(bit==11&&v!=0)){ok=FALSE;break;}
+      if(v==2||(bit==0&&v!=1)||(bit==11&&v!=0)){valid=FALSE;break;}
       if(bit>0&&bit<11&&v==1)id|=1u<<(bit-1);
     }
-    if(!ok||id<k*512||id>=k*512+330){ok=FALSE;break;}
+    valid=valid&&id>=k*512&&id<k*512+330;
+    printf("C545D_NATIVE_DECODE_ID,track=%u,row=%u,id=%d,pts_ns=%llu\\n",
+      k,m[k].count-1,valid?(gint)(id-k*512):-1,(unsigned long long)t);
+    if(center<400*180||m[k].found)continue;
+    if(!valid){ok=FALSE;break;}
     m[k].found=TRUE;m[k].id=id-k*512;m[k].pts=t;
   }
   gst_video_frame_unmap(&vf);return ok;
