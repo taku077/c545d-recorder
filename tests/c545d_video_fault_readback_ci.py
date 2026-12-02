@@ -14,6 +14,7 @@ STRIP_H = 8
 STRIP_BYTES = WIDTH * STRIP_H
 LIMIT = 330
 QUEUE = re.compile(r'C545D_NATIVE_LIVE_QUEUE,track=([01]),startup=(\d+),cursor=(\d+),sent=(\d+),eos=1,level=0,bytes=0,pending=0')
+ADMIT = re.compile(r'C545D_VIDEO_ID_ADMITTED,generation=3,track=([01]),row=(\d+),phase=([01]),id=(-?\d+),pts_ns=(\d+)')
 CLOSE = re.compile(r'C545D_NATIVE_FRAGMENT_TIMING,generation=3,id=(\d+),offset_ns=(\d+),duration_ns=(\d+),last_running_ns=(\d+),valid=1')
 
 
@@ -37,7 +38,7 @@ def barcode(strip, track):
     return value if 0 <= value < LIMIT else -1
 
 
-def census(parts, expected):
+def census(parts, expected, *, actual_ids=None):
     require(len(expected) == 2 and all(type(n) is int and 0 < n <= LIMIT for n in expected), 'expected bound')
     require(0 < len(parts) <= 4 and all(0 < len(p) <= 330 for p in parts), 'fragment bound')
     seq = [[], []]; invalid = [0, 0]
@@ -48,32 +49,51 @@ def census(parts, expected):
                 if i < 0: invalid[k] += 1
                 else: seq[k].append(i)
     counts = [collections.Counter(s) for s in seq]
-    missing = [sorted(set(range(n))-set(c)) for n,c in zip(expected, counts)]
-    extra = [sorted(set(c)-set(range(n))) for n,c in zip(expected, counts)]
+    targets = [list(range(n)) for n in expected] if actual_ids is None else actual_ids
+    require(len(targets)==2 and all(len(ids)==n and all(type(i) is int and 0<=i<LIMIT for i in ids)
+            and all(x<y for x,y in zip(ids,ids[1:])) for n,ids in zip(expected,targets)), 'expected ID evidence')
+    missing = [sorted(set(ids)-set(c)) for ids,c in zip(targets, counts)]
+    extra = [sorted(set(c)-set(ids)) for ids,c in zip(targets, counts)]
     reverse = [sum(a>b for a,b in zip(s,s[1:])) for s in seq]
     repeats = [sum(c.values())-len(c) for c in counts]
     return dict(expected=expected, unique=[len(c) for c in counts], missing=missing,
                 extra=extra, reverse=reverse, repeats=repeats, invalid=invalid,
                 frame_counts=[len(p) for p in parts],
-                prefix_id_census_pass=int(not any(missing+extra+reverse)),
+                prefix_id_census_pass=int(actual_ids is None and not any(missing+extra+reverse)),
+                admitted_id_coverage_pass=int(actual_ids is not None and not any(missing+extra+reverse)),
+                expected_id_basis='actual_admitted' if actual_ids is not None else 'prefix_count',
                 exact_admission_identity_proof=0, physical_sync_proof=0, publication=0)
 
 
-def evidence(lines):
-    queues = {}; fragments = []
+def evidence(lines, *, exact=False):
+    queues = {}; starts = {}; fragments = []; admitted = [[], []]
     for line in lines:
         if line.startswith(('C545D_NATIVE_LIVE_QUEUE,track=0,','C545D_NATIVE_LIVE_QUEUE,track=1,')):
             m=QUEUE.fullmatch(line); require(m is not None,'queue evidence')
             k,start,cursor,sent=map(int,m.groups())
             require(k not in queues and 0 < start == cursor <= sent <= LIMIT,'queue census')
-            queues[k]=sent
+            queues[k]=sent; starts[k]=start
         if line.startswith('C545D_NATIVE_FRAGMENT_TIMING,'):
             m=CLOSE.fullmatch(line);require(m is not None,'fragment evidence')
             i,off,dur,last=map(int,m.groups())
             require(i==len(fragments) and dur>0 and off<=last<off+dur+1 and (not fragments or off>fragments[-1][1]),'fragment order')
             fragments.append((i,off,dur))
+        if exact and line.startswith('C545D_VIDEO_ID_ADMITTED_OVERFLOW,'):
+            raise ValueError('admitted ID overflow')
+        if exact and line.startswith('C545D_VIDEO_ID_ADMITTED,'):
+            m=ADMIT.fullmatch(line); require(m is not None,'admitted ID format')
+            k,row,phase,identity,pts=map(int,m.groups())
+            a=admitted[k]
+            require(row==len(a)<LIMIT and 0<=identity<LIMIT and 0<=pts<30_000_000_000,'admitted ID range/order')
+            require(not a or (a[-1][1]<identity and a[-1][2]<pts),'admitted ID/PTS order')
+            a.append((phase,identity,pts))
     require(set(queues)=={0,1} and 0<len(fragments)<=4,'complete evidence')
-    return [queues[0],queues[1]],fragments
+    expected=[queues[0],queues[1]]
+    if exact:
+        for k in (0,1):
+            require(len(admitted[k])==queues[k] and [r[0] for r in admitted[k]]==[0]*starts[k]+[1]*(queues[k]-starts[k]),'admission phase census')
+        return expected,fragments,[[r[1] for r in a] for a in admitted]
+    return expected,fragments
 
 
 def read_video(path, ffprobe='ffprobe', ffmpeg='ffmpeg'):
@@ -87,7 +107,7 @@ def read_video(path, ffprobe='ffprobe', ffmpeg='ffmpeg'):
     return [tuple(barcode(raw[i:i+STRIP_BYTES],k) for k in (0,1)) for i in range(0,len(raw),STRIP_BYTES)]
 
 
-def selftest():
+def selftest(ffprobe='ffprobe',ffmpeg='ffmpeg'):
     def frame(pair):
         y=bytearray([16])*(WIDTH*HEIGHT)
         for k,i in enumerate(pair):
@@ -101,8 +121,8 @@ def selftest():
     with tempfile.TemporaryDirectory(prefix='c545d-video-control-') as d:
         def encode(name,pairs):
             p=pathlib.Path(d)/name
-            subprocess.run(['ffmpeg','-nostdin','-v','error','-y','-f','rawvideo','-pix_fmt','yuv420p','-s','2560x720','-r','15','-i','pipe:0','-c:v','libx264','-preset','medium','-qp','24',str(p)],input=b''.join(map(frame,pairs)),timeout=30,check=True)
-            return read_video(p)
+            subprocess.run([ffmpeg,'-nostdin','-v','error','-y','-f','rawvideo','-pix_fmt','yuv420p','-s','2560x720','-r','15','-i','pipe:0','-c:v','libx264','-preset','medium','-qp','24',str(p)],input=b''.join(map(frame,pairs)),timeout=30,check=True)
+            return read_video(p,ffprobe,ffmpeg)
         a=encode('a.mp4',[(0,0),(1,1)])
         b=encode('b.mp4',[(2,2),(3,3)])
         assert a==[(0,0),(1,1)] and b==[(2,2),(3,3)]
@@ -118,19 +138,29 @@ def selftest():
         try:evidence(bad)
         except ValueError:continue
         raise AssertionError('invalid evidence accepted')
-    print('C545D_VIDEO_FAULT_SELFTEST_PASS,positive=2,negative=6,publication=0')
+    admitted=[f'C545D_VIDEO_ID_ADMITTED,generation=3,track={k},row={i},phase={int(i>=2)},id={i+5+k},pts_ns={i*66666667}' for k in (0,1) for i in range(4)]
+    expected,_,ids=evidence(log+admitted,exact=True)
+    assert ids==[[5,6,7,8],[6,7,8,9]]
+    assert census([[(5,6),(6,7)],[(7,8),(8,9)]],expected,actual_ids=ids)['admitted_id_coverage_pass']
+    assert not census([[(0,0),(1,1),(2,2),(3,3)]],expected,actual_ids=ids)['admitted_id_coverage_pass']
+    for bad in (admitted[:-1],admitted+[admitted[0]], [admitted[0].replace('id=5','id=-1')]+admitted[1:], [admitted[0].replace('phase=0','phase=1')]+admitted[1:]):
+        try:evidence(log+bad,exact=True)
+        except ValueError:continue
+        raise AssertionError('invalid exact evidence accepted')
+    print('C545D_VIDEO_FAULT_SELFTEST_PASS,positive=4,negative=11,publication=0')
 
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--selftest',action='store_true');p.add_argument('--ffprobe',default='ffprobe');p.add_argument('--ffmpeg',default='ffmpeg');p.add_argument('root',nargs='?');a=p.parse_args()
-    if a.selftest:selftest();return
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--selftest',action='store_true');p.add_argument('--exact-admission',action='store_true');p.add_argument('--ffprobe',default='ffprobe');p.add_argument('--ffmpeg',default='ffmpeg');p.add_argument('root',nargs='?');a=p.parse_args()
+    if a.selftest:selftest(a.ffprobe,a.ffmpeg);return
     if not a.root:p.error('synthetic fixture root required')
     root=pathlib.Path(a.root);log=root/'worker.stderr';require(log.stat().st_size<=8*1024*1024,'log bound')
-    expected,fragments=evidence(log.read_text(encoding='utf-8-sig').splitlines())
+    e=evidence(log.read_text(encoding='utf-8-sig').splitlines(),exact=a.exact_admission)
+    expected,fragments=e[:2]; ids=e[2] if a.exact_admission else None
     files=sorted(root.glob('segment-*.mp4'));require([p.name for p in files]==[f'segment-{i:010d}.mp4' for i,_,_ in fragments],'file census')
-    v=census([read_video(f,a.ffprobe,a.ffmpeg) for f in files],expected)
+    v=census([read_video(f,a.ffprobe,a.ffmpeg) for f in files],expected,actual_ids=ids)
     print('C545D_VIDEO_FAULT_READBACK,'+json.dumps(v),flush=True)
-    if not v['prefix_id_census_pass']:raise SystemExit(3)
+    if not v['admitted_id_coverage_pass' if a.exact_admission else 'prefix_id_census_pass']:raise SystemExit(3)
 
 
 if __name__=='__main__':main()

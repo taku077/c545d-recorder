@@ -13,6 +13,7 @@ on:
       - 'tests/c545d_audio_identity_ci.h'
       - 'tests/c545d_audio_identity_ci.c'
       - 'tests/c545d_audio_admitted_readback_ci.py'
+      - 'tests/c545d_video_fault_readback_ci.py'
       - 'tests/c545d_audio_marker_oracle_ci.py'
       - 'tests/c545d_native_hour_source_ci.h'
       - 'tests/c545d_native_hour_server_ci.c'
@@ -388,6 +389,8 @@ jobs:
               $ffmpeg=Get-Command (Join-Path $bin 'ffmpeg.exe') -ErrorAction Stop
               $ffprobe=Get-Command (Join-Path $bin 'ffprobe.exe') -ErrorAction Stop
             }
+            python tests/c545d_video_fault_readback_ci.py --selftest --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source
+            if($LASTEXITCODE -ne 0){throw 'VIDEO_FAULT_SELFTEST_FAILED'}
             function Get-StallInventoryStatus($file){
               $inventory=& $ffprobe.Source -v error -count_packets -count_frames -show_entries 'format=format_name,duration:stream=index,codec_type,codec_name,nb_read_packets,nb_read_frames' -of json $file.FullName
               $probeExit=$LASTEXITCODE
@@ -423,7 +426,8 @@ jobs:
               @{id=6; mode='--stall-right'},
               @{id=7; mode='--stall-audio'},
               @{id=8; mode='--stall-audio-hourly'},
-              @{id=9; mode='--stall-audio'}
+              @{id=9; mode='--stall-audio'},
+              @{id=10; mode='--stop-startup-drain'}
             )){
               $phase=$case.id
               $dir=Join-Path $root "phase-$phase"
@@ -435,7 +439,7 @@ jobs:
               $phaseWorker=$null
               $savedAudioId=[Environment]::GetEnvironmentVariable('C545D_CI_AUDIO_IDENTITY','Process')
               try{
-                $audioIdMode=if($phase -eq 9){'1'}else{$null}
+                $audioIdMode=if($phase -in @(9,10)){'1'}else{$null}
                 [Environment]::SetEnvironmentVariable('C545D_CI_AUDIO_IDENTITY',$audioIdMode,'Process')
                 $phaseServer=Start-Process -FilePath $serverExe -ArgumentList 'server' -PassThru -RedirectStandardOutput $phaseSource -RedirectStandardError "$phaseSource.err"
                 $deadline=[DateTime]::UtcNow.AddSeconds(30)
@@ -448,7 +452,7 @@ jobs:
                 $phaseArgument=if($phase -eq 4){$request}else{$dir}
                 $readyMarker=if($phase -eq 4){'retry_stop_ready'}else{'operator_stop_ready'}
                 $phaseWorker=Start-FrozenWorker ('"'+$phaseArgument+'" '+$case.mode) $phaseOut $phaseErr
-                if($phase -ge 5){
+                if($phase -ge 5 -and $phase -le 9){
                   if(!$phaseWorker.WaitForExit(45000)){throw 'STALL_FIXTURE_DEADLINE'}
                   $track=if($phase -ge 8){2}else{$phase-5}
                   $mask=1 -shl $track
@@ -472,6 +476,8 @@ jobs:
                   if($phase -eq 9){
                     python tests/c545d_audio_admitted_readback_ci.py --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $dir
                     if($LASTEXITCODE -ne 0){throw 'AUDIO_ADMITTED_IDENTITY_READBACK'}
+                    python tests/c545d_video_fault_readback_ci.py --exact-admission --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $dir
+                    if($LASTEXITCODE -ne 0){throw 'VIDEO_ADMITTED_IDENTITY_READBACK'}
                     Write-Output "C545D_AUDIO_ID_DIAGNOSTIC_PASS,phase=9,files=$closed,normal_av_pass=0,publication=0"
                     continue
                   }
@@ -496,7 +502,8 @@ jobs:
                   if($phaseWorker.ExitCode -ne 0 -or @($phaseDiag|Where-Object {$_ -ceq 'C545D_NATIVE_RETRY_READY_STOP,ready=1,blocked=1,attempts=1'}).Count -ne 1){throw 'RETRY_READY_STOP'}
                   continue
                 }
-                if($phaseWorker.ExitCode -ne 0 -or @($phaseDiag|Where-Object {$_ -ceq "C545D_NATIVE_STOP_PHASE,phase=$phase,pass=1"}).Count -ne 1){throw 'STOP_PHASE_EXIT'}
+                $workerPhase=if($phase -eq 10){2}else{$phase}
+                if($phaseWorker.ExitCode -ne 0 -or @($phaseDiag|Where-Object {$_ -ceq "C545D_NATIVE_STOP_PHASE,phase=$workerPhase,pass=1"}).Count -ne 1){throw 'STOP_PHASE_EXIT'}
                 $observed=[Array]::IndexOf($phaseDiag,'C545D_NATIVE_LIVE_CHECKPOINT,operator_stop_observed')
                 if($observed -le [Array]::IndexOf($phaseDiag,'C545D_NATIVE_LIVE_CHECKPOINT,operator_stop_ready')){throw 'STOP_PHASE_ORDER'}
                 if(@($phaseDiag|Where-Object {$_ -cmatch '^C545D_NATIVE_(GATE_RESUME|RECONNECT_ATTEMPT|RECONNECT_READY),'}).Count){throw 'STOP_PHASE_IMPLICIT_RESTART'}
@@ -511,8 +518,16 @@ jobs:
                   foreach($k in @(0,1,2)){
                     $queue=@($phaseDiag|Where-Object {$_ -cmatch "^C545D_NATIVE_LIVE_QUEUE,track=$k,startup=[0-9]+,cursor=[0-9]+,sent=[1-9][0-9]*,eos=1,level=0,bytes=0,pending=0$"})
                     if($queue.Count -ne 1 -or $queue[0] -cnotmatch ',startup=([0-9]+),cursor=([0-9]+),sent=([0-9]+),'){throw 'STOP_PHASE_QUEUE'}
-                    if($Matches[1] -cne $Matches[2] -or ($phase -eq 2 -and $Matches[1] -cne $Matches[3])){throw 'STOP_PHASE_STARTUP_CENSUS'}
+                    if($Matches[1] -cne $Matches[2] -or ($workerPhase -eq 2 -and $Matches[1] -cne $Matches[3])){throw 'STOP_PHASE_STARTUP_CENSUS'}
                   }
+                  if($phase -eq 10){
+                    if((Get-StallInventoryStatus $phaseFiles[0]) -cne 'av'){throw 'STARTUP_ID_INVENTORY'}
+                    python tests/c545d_audio_admitted_readback_ci.py --startup-only --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $dir
+                    if($LASTEXITCODE -ne 0){throw 'STARTUP_AUDIO_ADMITTED_READBACK'}
+                    python tests/c545d_video_fault_readback_ci.py --exact-admission --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $dir
+                    if($LASTEXITCODE -ne 0){throw 'STARTUP_VIDEO_ADMITTED_READBACK'}
+                    Write-Output 'C545D_STARTUP_ID_DIAGNOSTIC_PASS,phase=10,normal_av_pass=0,publication=0'
+                  }else{
                   $phaseReadback=Join-Path $dir 'readback.txt'
                   $marks=@(& $decoder $phaseFiles[0].FullName ids)
                   if($LASTEXITCODE -ne 0){
@@ -522,6 +537,7 @@ jobs:
                   $marks|Set-Content -LiteralPath $phaseReadback -Encoding utf8
                   python tests/c545d_native_multi_id_audit_ci.py --single-fragment --expected $phaseLeft $phaseRight $phaseSource $phaseReadback
                   if($LASTEXITCODE -ne 0){throw 'STOP_PHASE_MP4_IDENTITY'}
+                  }
                   $priorHashes[$phaseFiles[0].FullName]=(Get-FileHash -LiteralPath $phaseFiles[0].FullName).Hash
                 }
                 foreach($old in $priorHashes.Keys){

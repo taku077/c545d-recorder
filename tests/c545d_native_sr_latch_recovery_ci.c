@@ -65,6 +65,28 @@ static void audio_identity_admitted(GstBuffer *b,guint64 generation,guint64 row,
     (unsigned long long)pts,(unsigned long long)duration);
   fflush(stderr);
 }
+/* Same finite opt-in diagnostic as audio; compare actual admitted video IDs.
+ * The borrowed buffer is still owned by its caller. No reference retained. */
+static void video_identity_admitted(GstBuffer *b,GstCaps *caps,guint k,
+    guint64 generation,guint64 row,guint phase,guint64 pts){
+  if(g_strcmp0(g_getenv("C545D_CI_AUDIO_IDENTITY"),"1"))return;
+  if(row>=330){
+    if(row==330){
+      fprintf(stderr,"C545D_VIDEO_ID_ADMITTED_OVERFLOW,track=%u,generation=%llu\n",
+        k,(unsigned long long)generation);fflush(stderr);
+    }
+    return;
+  }
+  guint v=0;gint id=-1;
+  GstSample *sample=b&&caps?gst_sample_new(b,caps,NULL,NULL):NULL;
+  if(sample){
+    if(barcode(sample,k,&v))id=(gint)(v-k*512);
+    gst_sample_unref(sample);
+  }
+  fprintf(stderr,"C545D_VIDEO_ID_ADMITTED,generation=%llu,track=%u,row=%llu,phase=%u,id=%d,pts_ns=%llu\n",
+    (unsigned long long)generation,k,(unsigned long long)row,phase,id,(unsigned long long)pts);
+  fflush(stderr);
+}
 #define HOUR_RUN_SECONDS 8u
 /* Independent numeric stage census; no media retained. Parser-header repair is fixture-only.
  * Only first 8 conflicts per pad logged, with totals retained. */
@@ -760,7 +782,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
           if(!n||(n%2))audio_size_invalid++;
           else audio_live_samples+=n/2;
           audio_identity_admitted(b,generation,sent[k],1,last_pts[k],last_dur[k]);
-        }
+        }else video_identity_admitted(b,caps[k],k,generation,sent[k],1,last_pts[k]);
         full_since[k]=0;sent[k]++;
       }
       gst_sample_unref(pending[k]);pending[k]=NULL;progress=TRUE;
@@ -781,6 +803,10 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         /* Startup rows are qualified once, not counted again on transfer. */
         for(guint k=0;k<3;k++)for(guint j=0;j<startup[k];j++)
           if(!c545d_epoch_accept(life,generation,k))goto done;
+        for(guint k=0;k<2;k++)for(guint j=0;j<startup[k];j++){
+          GstBuffer *vb=batch.buf[k][j];
+          video_identity_admitted(vb,caps[k],k,generation,j,0,GST_BUFFER_PTS(vb)-drain.origin);
+        }
         for(guint j=0;j<startup[2];j++){
           GstBuffer *ab=batch.buf[2][j];
           audio_identity_admitted(ab,generation,j,0,GST_BUFFER_PTS(ab)-drain.origin,GST_BUFFER_DURATION(ab));
