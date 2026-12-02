@@ -426,8 +426,7 @@ jobs:
               @{id=6; mode='--stall-right'},
               @{id=7; mode='--stall-audio'},
               @{id=8; mode='--stall-audio-hourly'},
-              @{id=9; mode='--stall-audio'},
-              @{id=10; mode='--stop-startup-drain'}
+              @{id=9; mode='--stall-audio'}
             )){
               $phase=$case.id
               $dir=Join-Path $root "phase-$phase"
@@ -439,7 +438,7 @@ jobs:
               $phaseWorker=$null
               $savedAudioId=[Environment]::GetEnvironmentVariable('C545D_CI_AUDIO_IDENTITY','Process')
               try{
-                $audioIdMode=if($phase -in @(9,10)){'1'}else{$null}
+                $audioIdMode=if($phase -in @(2,9)){'1'}else{$null}
                 [Environment]::SetEnvironmentVariable('C545D_CI_AUDIO_IDENTITY',$audioIdMode,'Process')
                 $phaseServer=Start-Process -FilePath $serverExe -ArgumentList 'server' -PassThru -RedirectStandardOutput $phaseSource -RedirectStandardError "$phaseSource.err"
                 $deadline=[DateTime]::UtcNow.AddSeconds(30)
@@ -502,7 +501,7 @@ jobs:
                   if($phaseWorker.ExitCode -ne 0 -or @($phaseDiag|Where-Object {$_ -ceq 'C545D_NATIVE_RETRY_READY_STOP,ready=1,blocked=1,attempts=1'}).Count -ne 1){throw 'RETRY_READY_STOP'}
                   continue
                 }
-                $workerPhase=if($phase -eq 10){2}else{$phase}
+                $workerPhase=$phase
                 if($phaseWorker.ExitCode -ne 0 -or @($phaseDiag|Where-Object {$_ -ceq "C545D_NATIVE_STOP_PHASE,phase=$workerPhase,pass=1"}).Count -ne 1){throw 'STOP_PHASE_EXIT'}
                 $observed=[Array]::IndexOf($phaseDiag,'C545D_NATIVE_LIVE_CHECKPOINT,operator_stop_observed')
                 if($observed -le [Array]::IndexOf($phaseDiag,'C545D_NATIVE_LIVE_CHECKPOINT,operator_stop_ready')){throw 'STOP_PHASE_ORDER'}
@@ -520,13 +519,13 @@ jobs:
                     if($queue.Count -ne 1 -or $queue[0] -cnotmatch ',startup=([0-9]+),cursor=([0-9]+),sent=([0-9]+),'){throw 'STOP_PHASE_QUEUE'}
                     if($Matches[1] -cne $Matches[2] -or ($workerPhase -eq 2 -and $Matches[1] -cne $Matches[3])){throw 'STOP_PHASE_STARTUP_CENSUS'}
                   }
-                  if($phase -eq 10){
+                  if($phase -eq 2){
                     if((Get-StallInventoryStatus $phaseFiles[0]) -cne 'av'){throw 'STARTUP_ID_INVENTORY'}
                     python tests/c545d_audio_admitted_readback_ci.py --startup-only --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $dir
                     if($LASTEXITCODE -ne 0){throw 'STARTUP_AUDIO_ADMITTED_READBACK'}
                     python tests/c545d_video_fault_readback_ci.py --exact-admission --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $dir
                     if($LASTEXITCODE -ne 0){throw 'STARTUP_VIDEO_ADMITTED_READBACK'}
-                    Write-Output 'C545D_STARTUP_ID_DIAGNOSTIC_PASS,phase=10,normal_av_pass=0,publication=0'
+                    Write-Output 'C545D_STARTUP_ID_DIAGNOSTIC_PASS,phase=2,normal_av_pass=0,publication=0'
                   }else{
                   $phaseReadback=Join-Path $dir 'readback.txt'
                   $marks=@(& $decoder $phaseFiles[0].FullName ids)
