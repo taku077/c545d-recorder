@@ -4,6 +4,7 @@ on:
     branches: ['investigate/c545d-status-only-monitor-20261120']
     paths:
       - 'tests/c545d_native_sr_latch_recovery_ci.c'
+      - 'tests/c545d_native_drain_eos_ci.h'
       - '.github/workflows/c545d-native-sr-latch-recovery-ci.yml'
   workflow_dispatch:
 permissions:

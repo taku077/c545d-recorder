@@ -9,7 +9,7 @@
  * Common origin is fixed and the clock's last_ref/last_run are per track.
  * Short output; actual hour rollover not qualified. */
 #include "c545d_native_graph_v2_ci.h"
-#include "c545d_native_start_drain_ci.h"
+#include "c545d_native_drain_eos_ci.h"
 #include "c545d_native_retime_admission_ci.h"
 #include <gst/app/gstappsink.h>
 #include <stdio.h>
@@ -395,13 +395,13 @@ static gboolean run(const gchar *path,gboolean fault_mode){
   next_sample=60*GST_SECOND;samples=1;
   while(gst_util_get_timestamp()-wall<150*GST_SECOND){
     guint64 now=gst_util_get_timestamp();gboolean progress=FALSE;
-    msg=gst_bus_pop_filtered(ib,GST_MESSAGE_ERROR|GST_MESSAGE_EOS);
+    msg=domain_stop?NULL:gst_bus_pop_filtered(ib,GST_MESSAGE_ERROR|GST_MESSAGE_EOS);
     if(msg){
       if(!fault_mode||!armed||drain.bytes)goto done;
       fault=GST_MESSAGE_TYPE(msg)==GST_MESSAGE_ERROR?1:2;
       gst_message_unref(msg);msg=NULL;
     }
-    if(fault_mode&&armed&&!fault){
+    if(!domain_stop&&fault_mode&&armed&&!fault){
       for(guint k=0;k<3;k++){
         if(gst_app_sink_is_eos(GST_APP_SINK(sink[k]))){fault=3;break;}
         if(last_sample[k]&&now-last_sample[k]>3*GST_SECOND){fault=4;break;}
@@ -437,7 +437,16 @@ static gboolean run(const gchar *path,gboolean fault_mode){
       }
       if(dr==C545D_DRAIN_DONE&&!announced_drain){announced_drain=TRUE;checkpoint("startup_drained");}
     }
-    for(guint k=0;k<3;k++){
+    if(domain_stop){
+      C545dDrainResult finish=c545d_drain_finish_eos(&drain,&batch,src,pending,eos);
+      if(finish==C545D_DRAIN_ERROR)goto done;
+      if(finish==C545D_DRAIN_DONE){
+        for(guint k=0;k<3;k++)if(drain.cursor[k]!=startup[k])goto done;
+        fprintf(stderr,"C545D_RECOVERY_DOMAIN_DRAIN_DONE,remaining=0,live_admission=0,publication=0\n");fflush(stderr);
+        break;
+      }
+    }
+    for(guint k=0;!domain_stop&&k<3;k++){
       track=k;
       if(active){
         if(drain.cursor[k]!=startup[k]||eos[k])continue;
@@ -492,17 +501,18 @@ static gboolean run(const gchar *path,gboolean fault_mode){
           continue;
         }
         if(ar!=C545D_RT_PUSHED){
-          if(ar!=C545D_RT_REJECT||why!=RT_DOMAIN||drain.bytes)goto done;
+          if(ar!=C545D_RT_REJECT||why!=RT_DOMAIN)goto done;
           NtpAudit n;
           if(audit_ntp(b,&n)!=RT_DOMAIN)goto done;
           report_meta(b,k,4,a[k].seen,&n);
           domain_stop=TRUE;domain_track=k;
           checkpoint("domain_stop_admission");
+          fprintf(stderr,"C545D_RECOVERY_DOMAIN_DRAIN_BEGIN,track=%u,remaining_bytes=%llu,publication=0\n",k,(unsigned long long)drain.bytes);fflush(stderr);
           for(guint j=0;j<3;j++){
             if(pending[j]){gst_sample_unref(pending[j]);pending[j]=NULL;discarded++;}
-            if(!eos[j]&&gst_app_src_end_of_stream(src[j])!=GST_FLOW_OK)goto done;
-            eos[j]=TRUE;
           }
+          if(gst_element_set_state(in,GST_STATE_NULL)==GST_STATE_CHANGE_FAILURE)goto done;
+          progress=TRUE;
           break;
         }
         full_since[k]=0;sent[k]++;
@@ -529,7 +539,7 @@ static gboolean run(const gchar *path,gboolean fault_mode){
         fprintf(stderr,"C545D_NATIVE_LIVE_STARTUP,rows=%u/%u/%u,bytes=%llu\n",startup[0],startup[1],startup[2],(unsigned long long)drain.bytes);fflush(stderr);
       }else if(reason!=RT_WAIT)goto done;
     }
-    if(fault_mode&&active&&!drain.bytes&&!armed&&sent[0]>=startup[0]+extra[0]&&
+    if(!domain_stop&&fault_mode&&active&&!drain.bytes&&!armed&&sent[0]>=startup[0]+extra[0]&&
        sent[1]>=startup[1]+extra[1]&&sent[2]>=startup[2]+extra[2]){
       armed=TRUE;checkpoint("fault_armed");
     }
@@ -543,7 +553,7 @@ static gboolean run(const gchar *path,gboolean fault_mode){
     }
   }
   track=3;
-  if(!active||drain.bytes||!eos[0]||!eos[1]||!eos[2]||(fault_mode&&!fault)){
+  if(!active||drain.bytes||!eos[0]||!eos[1]||!eos[2]||(fault_mode&&!fault&&!domain_stop)){
     stage=active?(drain.bytes?5:6):4;reason=RT_WAIT;goto done;
   }
   stage=7;
@@ -556,7 +566,15 @@ static gboolean run(const gchar *path,gboolean fault_mode){
   }
   checkpoint("output_eos_wait_end");
   elapsed=gst_util_get_timestamp()-wall;
-  if(domain_stop||!split.eos||split.opened!=1||split.closed!=1||
+  if(domain_stop){
+    gboolean safe=split.eos&&split.opened==1&&split.closed==1&&!drain.bytes;
+    for(guint k=0;k<3;k++)if(!eos[k]||pending[k]||drain.cursor[k]!=startup[k]||
+      gst_app_src_get_current_level_buffers(src[k])||gst_app_src_get_current_level_bytes(src[k]))safe=FALSE;
+    fprintf(stderr,"C545D_RECOVERY_DOMAIN_SAFE_STOP,ok=%u,eos=%u,transport_recovery_qualified=0,publication=0\n",safe,split.eos);fflush(stderr);
+    /* A safe close is not a successful transport-fault recovery trial. */
+    goto done;
+  }
+  if(!split.eos||split.opened!=1||split.closed!=1||
      split.last_close<7*GST_SECOND||(!fault_mode&&discarded)||
      !hour_census(elapsed,sent,src))goto done;
   stage=8;ok=TRUE;
