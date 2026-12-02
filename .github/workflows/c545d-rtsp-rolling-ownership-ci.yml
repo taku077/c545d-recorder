@@ -15,6 +15,19 @@ jobs:
   graph:
     runs-on: windows-2022
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - seconds: 45
+            mode: auto
+          - seconds: 300
+            mode: auto
+          - seconds: 300
+            mode: none
+    env:
+      C545D_CI_ROLLING_SECONDS: ${{ matrix.seconds }}
+      C545D_CI_ROLLING_MODE: ${{ matrix.mode }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -92,7 +105,8 @@ jobs:
           & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_rtsp_rolling_ownership_ci.c "/Fe:$exe" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib psapi.lib
           if($LASTEXITCODE -ne 0){throw 'ROLLING_COMPILE'}
           $srv=Join-Path $env:RUNNER_TEMP 'rolling-server.exe'
-          & cl.exe /nologo /W4 /MD /O2 /TC /DC545D_CI_RTSP_STEADY "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_source_clock_latency_server_ci.c "/Fe:$srv" /link "/LIBPATH:$sdk/lib" gstrtspserver-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+          $serverDefines=@();if($env:C545D_CI_ROLLING_SECONDS -ceq '45'){$serverDefines+= '/DC545D_CI_RTSP_STEADY'}
+          & cl.exe /nologo /W4 /MD /O2 /TC @serverDefines "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_source_clock_latency_server_ci.c "/Fe:$srv" /link "/LIBPATH:$sdk/lib" gstrtspserver-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
           if($LASTEXITCODE -ne 0){throw 'SERVER_COMPILE'}
           $root=Join-Path $env:RUNNER_TEMP ('rolling-'+[guid]::NewGuid().ToString('N'))
           New-Item -ItemType Directory -Path $root|Out-Null
@@ -107,10 +121,14 @@ jobs:
             }
             $out=Join-Path $root 'worker.stdout'
             $worker=Start-Process -FilePath $exe -PassThru -RedirectStandardOutput $out -RedirectStandardError "$out.err"
-            if(!$worker.WaitForExit(120000)){throw 'ROLLING_TIMEOUT'}
+            if(!$worker.WaitForExit(([int]$env:C545D_CI_ROLLING_SECONDS+75)*1000)){throw 'ROLLING_TIMEOUT'}
             $rows=@(Get-Content $out);$rows|Write-Output
             if($worker.ExitCode -ne 0 -or @($rows|Where-Object {$_ -ceq 'C545D_ROLLING_RESULT,ok=1,rtsp=1,decoder_restarts=0,sync_qualified=0,publication=0'}).Count -ne 1){throw 'ROLLING_FAILURE'}
             if(@($rows|Where-Object {$_ -clike 'C545D_ROLLING_TRACK,*'}).Count -ne 3){throw 'ROLLING_COVERAGE'}
+            foreach($track in 0,1,2){
+              $n=[int]$env:C545D_CI_ROLLING_SECONDS*$(if($track -eq 2){25}else{15})
+              if(@($rows|Where-Object {$_ -clike "C545D_ROLLING_CLOCK,track=$track,rows=$n,*"}).Count -ne 1 -or @($rows|Where-Object {$_ -clike "C545D_ROLLING_TRACK,track=$track,received=$n,retired=$n,decoded=$n,*"}).Count -ne 1){throw "ROLLING_CLOCK_CENSUS_$track"}
+            }
             if(@($rows|Where-Object {$_ -ceq 'C545D_ROLLING_SELFTEST_PASS,unqualified=1,failed_pushes=4,slot_cap=1,byte_cap=1,wrap=1,shared_memory_lifetime=1,cleanup=1,publication=0'}).Count -ne 1){throw 'ROLLING_SELFTEST'}
             foreach($entry in $frozenIdentity.files.PSObject.Properties){
               if((Get-FileHash -LiteralPath (Join-Path $workerDir $entry.Name)).Hash -cne $entry.Value){throw 'STAGED_DLL_CHANGED'}

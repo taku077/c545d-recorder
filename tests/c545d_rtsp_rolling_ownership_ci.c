@@ -15,7 +15,10 @@ typedef struct {
   guint64 last_in,last_out;
   GstElement *p,*src,*sink;GstBus *bus;GstCaps *caps;
   GChecksum *input,*output;FeedCensus feed;
-  guint delivered,decoded;guint64 samples;gint bad;
+  guint delivered,decoded,track;guint64 samples;gint bad;
+  guint refs_one,refs_none,refs_other,ref_pairs,ref_bad,pts_pairs,pts_bad;
+  guint64 previous_ref,max_ref_step,max_pts_step;
+  gboolean previous_ref_valid;
 } Track;
 static gboolean digest(GChecksum *sum,GstBuffer *b){
   GstMapInfo m=GST_MAP_INFO_INIT;guint8 h[16];
@@ -28,12 +31,33 @@ static GstPadProbeReturn delivered(GstPad *pad,GstPadProbeInfo *info,gpointer da
   if(!b||!digest(t->output,b)){g_atomic_int_set(&t->bad,1);return GST_PAD_PROBE_DROP;}
   t->delivered++;return GST_PAD_PROBE_OK;
 }
+/* Diagnostic only: never infer missing metadata or equate its cadence
+ * with independent source-clock accuracy. Fixed-state counters. */
+static guint64 distance(guint64 a,guint64 b){return a>b?a-b:b-a;}
+static void observe_decoded(Track *t,GstBuffer *b,guint64 pts){
+  guint64 nominal=t->track==2?40000000u:66666667u;
+  if(t->decoded){
+    guint64 e=distance(pts-t->last_out,nominal);
+    t->pts_pairs++;t->pts_bad+=e>500000u;t->max_pts_step=MAX(t->max_pts_step,e);
+  }
+  gpointer it=NULL;GstMeta *m;guint n=0;guint64 ref=GST_CLOCK_TIME_NONE;
+  while((m=gst_buffer_iterate_meta_filtered(b,&it,GST_REFERENCE_TIMESTAMP_META_API_TYPE))){
+    GstReferenceTimestampMeta *v=(GstReferenceTimestampMeta*)m;n++;ref=v->timestamp;
+  }
+  gboolean valid=n==1&&ref&&GST_CLOCK_TIME_IS_VALID(ref);
+  if(!n)t->refs_none++;else if(valid)t->refs_one++;else t->refs_other++;
+  if(valid&&t->previous_ref_valid){
+    guint64 e=ref>t->previous_ref?distance(ref-t->previous_ref,nominal):G_MAXUINT64;
+    t->ref_pairs++;t->ref_bad+=e>500000u;t->max_ref_step=MAX(t->max_ref_step,e);
+  }
+  t->previous_ref=ref;t->previous_ref_valid=valid;
+}
 static GstFlowReturn decoded(GstAppSink *sink,gpointer data){
   Track *t=data;GstSample *s=gst_app_sink_pull_sample(sink);
   if(!s){g_atomic_int_set(&t->bad,1);return GST_FLOW_ERROR;}
   GstBuffer *b=gst_sample_get_buffer(s);guint64 pts=b?GST_BUFFER_PTS(b):GST_CLOCK_TIME_NONE;
   gboolean ok=b&&GST_CLOCK_TIME_IS_VALID(pts)&&(!t->decoded||pts>t->last_out);
-  if(ok){t->last_out=pts;t->decoded++;t->samples+=gst_buffer_get_size(b);}
+  if(ok){observe_decoded(t,b,pts);t->last_out=pts;t->decoded++;t->samples+=gst_buffer_get_size(b);}
   gst_sample_unref(s);
   if(!ok){g_atomic_int_set(&t->bad,1);return GST_FLOW_ERROR;}return GST_FLOW_OK;
 }
@@ -72,28 +96,40 @@ static gboolean rolling_accept_sample(Track *t,guint k,GstSample *s){
 }
 static void resource(guint second,Track t[3]){
   PROCESS_MEMORY_COUNTERS_EX m={0};DWORD h=0;m.cb=sizeof m;
-  if(GetProcessMemoryInfo(GetCurrentProcess(),(PROCESS_MEMORY_COUNTERS*)&m,sizeof m)&&GetProcessHandleCount(GetCurrentProcess(),&h))
-    g_print("C545D_ROLLING_RESOURCE,second=%u,private=%llu,handles=%lu,owned=%u,retired=%u,publication=0\n",second,(unsigned long long)m.PrivateUsage,(unsigned long)h,t[0].ring.n+t[1].ring.n+t[2].ring.n,t[0].ring.retired+t[1].ring.retired+t[2].ring.retired);
+  FILETIME created,exited,kernel,user;ULARGE_INTEGER k={0},u={0};
+  if(GetProcessMemoryInfo(GetCurrentProcess(),(PROCESS_MEMORY_COUNTERS*)&m,sizeof m)&&GetProcessHandleCount(GetCurrentProcess(),&h)&&GetProcessTimes(GetCurrentProcess(),&created,&exited,&kernel,&user)){
+    k.LowPart=kernel.dwLowDateTime;k.HighPart=kernel.dwHighDateTime;
+    u.LowPart=user.dwLowDateTime;u.HighPart=user.dwHighDateTime;
+    g_print("C545D_ROLLING_RESOURCE,second=%u,private=%llu,handles=%lu,owned=%u,retired=%u,cpu_100ns=%llu,publication=0\n",second,(unsigned long long)m.PrivateUsage,(unsigned long)h,t[0].ring.n+t[1].ring.n+t[2].ring.n,t[0].ring.retired+t[1].ring.retired+t[2].ring.retired,(unsigned long long)(k.QuadPart+u.QuadPart));
+  }
 }
 int main(void){
   if(g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||g_strcmp0(g_getenv("RUNNER_OS"),"Windows")||g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted"))return 3;
+  const gchar *duration=g_getenv("C545D_CI_ROLLING_SECONDS"),*mode=g_getenv("C545D_CI_ROLLING_MODE");
+  if(g_strcmp0(duration,"45")&&g_strcmp0(duration,"300"))return 3;
+  if(g_strcmp0(mode,"auto")&&g_strcmp0(mode,"none"))return 3;
+  guint seconds=!strcmp(duration,"300")?300:45;
   gst_init(NULL,NULL);if(!rolling_selftest())return 5;
+  g_print("C545D_ROLLING_CASE,seconds=%u,mode=%s,fault_injection=0,publication=0\n",seconds,mode);
   GError *err=NULL;Track t[3]={{0}};GstElement *sinks[3]={0};GstBus *bus=NULL;gboolean ok=FALSE;
-  GstElement *p=gst_parse_launch(
-    "rtspsrc location=rtsp://127.0.0.1:554/stream1 protocols=tcp latency=200 add-reference-timestamp-meta=true name=w "
+  const gchar *phase="PARSE";
+  gchar *desc=g_strdup_printf(
+    "rtspsrc location=rtsp://127.0.0.1:554/stream1 protocols=tcp latency=200 buffer-mode=%s add-reference-timestamp-meta=true name=w "
     "w. ! application/x-rtp,media=video,encoding-name=H264 ! rtph264depay ! h264parse ! video/x-h264,stream-format=byte-stream,alignment=au ! appsink name=l sync=false max-buffers=8 drop=false "
     "w. ! application/x-rtp,media=audio,encoding-name=PCMA ! rtppcmadepay ! appsink name=a sync=false max-buffers=8 drop=false "
-    "rtspsrc location=rtsp://127.0.0.1:554/stream6 protocols=tcp latency=200 add-reference-timestamp-meta=true name=t "
+    "rtspsrc location=rtsp://127.0.0.1:554/stream6 protocols=tcp latency=200 buffer-mode=%s add-reference-timestamp-meta=true name=t "
     "t. ! application/x-rtp,media=video,encoding-name=H264 ! rtph264depay ! h264parse ! video/x-h264,stream-format=byte-stream,alignment=au ! appsink name=r sync=false max-buffers=8 drop=false "
-    "t. ! application/x-rtp,media=audio ! fakesink sync=false async=false",&err);
+    "t. ! application/x-rtp,media=audio ! fakesink sync=false async=false",mode,mode);
+  GstElement *p=gst_parse_launch(desc,&err);g_free(desc);
   const gchar *names[]={"l","r","a"};
   if(!p||err)goto done;
   for(guint k=0;k<3;k++){
-    t[k].goal=k<2?675:1125;t[k].input=g_checksum_new(G_CHECKSUM_SHA256);t[k].output=g_checksum_new(G_CHECKSUM_SHA256);
+    t[k].track=k;t[k].goal=seconds*(k<2?15:25);t[k].input=g_checksum_new(G_CHECKSUM_SHA256);t[k].output=g_checksum_new(G_CHECKSUM_SHA256);
     sinks[k]=gst_bin_get_by_name(GST_BIN(p),names[k]);if(!sinks[k])goto done;
   }
   bus=gst_element_get_bus(p);if(!bus||gst_element_set_state(p,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;
-  gint64 start=g_get_monotonic_time(),deadline=start+55*G_TIME_SPAN_SECOND;guint next=0;
+  phase="RECEIVE";
+  gint64 start=g_get_monotonic_time(),deadline=start+(seconds+10)*G_TIME_SPAN_SECOND;guint next=0;
   while(g_get_monotonic_time()<deadline){
     gboolean all=TRUE;
     GstMessage *m=gst_bus_pop_filtered(bus,GST_MESSAGE_ERROR|GST_MESSAGE_EOS);if(m){gst_message_unref(m);goto done;}
@@ -113,12 +149,15 @@ int main(void){
     if(all)break;
   }
   for(guint k=0;k<3;k++)if(t[k].ring.received!=t[k].goal)goto done;
+  phase="STOP_RECEIVER";
   gst_element_set_state(p,GST_STATE_NULL);
   if(gst_element_get_state(p,NULL,NULL,10*GST_SECOND)!=GST_STATE_CHANGE_SUCCESS)goto done;
+  phase="DRAIN";
   for(guint k=0;k<3;k++){
     while(t[k].ring.n)if(!push_head(&t[k]))goto done;
     if(gst_app_src_end_of_stream(GST_APP_SRC(t[k].src))!=GST_FLOW_OK)goto done;
   }
+  phase="DECODE_EOS";
   for(guint k=0;k<3;k++){
     Track *x=&t[k];GstMessage *m=gst_bus_timed_pop_filtered(x->bus,20*GST_SECOND,GST_MESSAGE_ERROR|GST_MESSAGE_EOS);
     gboolean eos=m&&GST_MESSAGE_TYPE(m)==GST_MESSAGE_EOS;if(m)gst_message_unref(m);
@@ -127,10 +166,13 @@ int main(void){
        !feed_census_done(GST_APP_SRC(x->src),&x->feed,x->goal,0,k))goto done;
     if(!rolling_empty(&x->ring))goto done;
     if(k==2&&x->samples!=(guint64)x->goal*640)goto done;
+    if(x->refs_one+x->refs_none+x->refs_other!=x->decoded||x->pts_pairs+1!=x->decoded||x->ref_pairs>x->refs_one||x->ref_bad>x->ref_pairs)goto done;
+    g_print("C545D_ROLLING_CLOCK,track=%u,rows=%u,ref_one=%u,ref_none=%u,ref_other=%u,ref_pairs=%u,ref_outside=%u,ref_max_step_ns=%llu,pts_pairs=%u,pts_outside=%u,pts_max_step_ns=%llu,independent_truth=0,publication=0\n",k,x->decoded,x->refs_one,x->refs_none,x->refs_other,x->ref_pairs,x->ref_bad,(unsigned long long)x->max_ref_step,x->pts_pairs,x->pts_bad,(unsigned long long)x->max_pts_step);
     g_print("C545D_ROLLING_TRACK,track=%u,received=%u,retired=%u,decoded=%u,peak_slots=%u,peak_bytes=%llu,final_slots=0,wraps=%u,identity=1,eos=1,publication=0\n",k,x->ring.received,x->ring.retired,x->decoded,x->ring.peak,(unsigned long long)x->ring.peak_bytes,x->ring.retired/SLOTS);
   }
   ok=TRUE;
 done:
+  if(!ok)g_print("C545D_ROLLING_REJECT,phase=%s,left=%u,right=%u,audio=%u,publication=0\n",phase,t[0].ring.received,t[1].ring.received,t[2].ring.received);
   if(p)gst_element_set_state(p,GST_STATE_NULL);
   if(p&&gst_element_get_state(p,NULL,NULL,10*GST_SECOND)!=GST_STATE_CHANGE_SUCCESS)return 4;
   for(guint k=0;k<3;k++)if(t[k].p){
