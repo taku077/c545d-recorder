@@ -408,7 +408,8 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   guint64 last_pts[3]={GST_CLOCK_TIME_NONE,GST_CLOCK_TIME_NONE,GST_CLOCK_TIME_NONE};
   guint64 last_dur[3]={GST_CLOCK_TIME_NONE,GST_CLOCK_TIME_NONE,GST_CLOCK_TIME_NONE};
   guint64 audio_live_samples=0,audio_start_samples=0,audio_size_invalid=0;
-  gboolean stop_ready=FALSE,operator_stop=FALSE;
+  gboolean stop_ready=FALSE,operator_stop=FALSE,stop_before_activation=FALSE,stop_media_sealed=FALSE;
+  guint64 stop_progress_at=0;
   const guint extra[3]={15*HOUR_RUN_SECONDS,15*HOUR_RUN_SECONDS,25*HOUR_RUN_SECONDS};
   SrState sr[2]={0};Attr attr[2]={0};for(guint k=0;k<2;k++){g_mutex_init(&sr[k].lock);g_mutex_init(&attr[k].lock);attr[k].sr=&sr[k];}
   MetaProbe probes[2][4]={0};gboolean domain_stop=FALSE;guint domain_track=3;
@@ -471,7 +472,20 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     audio_peak_buffers=MAX(audio_peak_buffers,gst_app_src_get_current_level_buffers(src[2]));
     audio_peak_bytes=MAX(audio_peak_bytes,gst_app_src_get_current_level_bytes(src[2]));
     if(audio_peak_buffers>limits[2]||audio_peak_bytes>bytes[2])goto done;
-    msg=domain_stop?NULL:gst_bus_pop_filtered(ib,GST_MESSAGE_ERROR|GST_MESSAGE_EOS);
+    /* Poll the existing private hosted request before pulling more input.
+     * An early request cancels unqualified startup, not a successful MP4.
+     * Output bus errors are still handled during qualified drain. */
+    if(stop_path&&!domain_stop&&!watchdog_stop&&!operator_stop&&g_file_test(stop_path,G_FILE_TEST_EXISTS)){
+      if(!c545d_epoch_request(life,C545D_E_OPERATOR))goto done;
+      operator_stop=TRUE;stop_progress_at=now;
+      for(guint k=0;k<3;k++)if(pending[k]){
+        gst_sample_unref(pending[k]);pending[k]=NULL;stop_discarded++;
+      }
+      checkpoint("operator_stop_observed");
+      if(!active){stop_before_activation=TRUE;goto done;}
+      if(gst_element_set_state(in,GST_STATE_NULL)==GST_STATE_CHANGE_FAILURE)goto done;
+    }
+    msg=(domain_stop||operator_stop)?NULL:gst_bus_pop_filtered(ib,GST_MESSAGE_ERROR|GST_MESSAGE_EOS);
     if(msg){
       if(!fault_mode||!armed||drain.bytes)goto done;
       fault=GST_MESSAGE_TYPE(msg)==GST_MESSAGE_ERROR?1:2;
@@ -516,28 +530,21 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
       }
       if(dr==C545D_DRAIN_DONE&&!announced_drain){announced_drain=TRUE;checkpoint("startup_drained");}
     }
-    /* Hosted fixture: a private file created by the parent is an explicit
-     * stop request, not a finite frame-count termination. Keep admission
-     * running until the request is observed, then freeze all three tracks. */
-    if(stop_path&&!domain_stop&&!operator_stop){
-      if(!stop_ready&&active&&!drain.bytes&&split.closed>=1&&
-         sent[0]>=startup[0]+extra[0]&&sent[1]>=startup[1]+extra[1]&&sent[2]>=startup[2]+extra[2]){
-        stop_ready=TRUE;checkpoint("operator_stop_ready");
-      }
-      if(g_file_test(stop_path,G_FILE_TEST_EXISTS)){
-        if(!stop_ready||!c545d_epoch_request(life,C545D_E_OPERATOR))goto done;
-        operator_stop=TRUE;
-        for(guint k=0;k<3;k++)if(pending[k]){
-          gst_sample_unref(pending[k]);pending[k]=NULL;stop_discarded++;
-        }
-        checkpoint("operator_stop_observed");
-        if(gst_element_set_state(in,GST_STATE_NULL)==GST_STATE_CHANGE_FAILURE)goto done;
-      }
+    /* Readiness is a coverage condition for the hosted trial, not a
+     * requirement for honoring an operator stop. Qualified startup rows
+     * continue draining, but no new live data can be admitted. */
+    if(stop_path&&!domain_stop&&!operator_stop&&!stop_ready&&active&&!drain.bytes&&split.closed>=1&&
+       sent[0]>=startup[0]+extra[0]&&sent[1]>=startup[1]+extra[1]&&sent[2]>=startup[2]+extra[2]){
+      stop_ready=TRUE;checkpoint("operator_stop_ready");
     }
     if(operator_stop){
       C545dDrainResult finish=c545d_drain_finish_eos(&drain,&batch,src,pending,eos);
       if(finish==C545D_DRAIN_ERROR)goto done;
       if(finish==C545D_DRAIN_DONE)break;
+      if(progress)stop_progress_at=gst_util_get_timestamp();
+      else if(gst_util_get_timestamp()-stop_progress_at>5*GST_SECOND){
+        checkpoint("operator_drain_timeout");goto done;
+      }
       g_usleep(1000);continue;
     }
     /* Independent successful-admission watchdog. Other tracks cannot
@@ -741,8 +748,9 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     /* A safe close is not a successful transport-fault recovery trial. */
     goto done;
   }
-  if(!split.eos||split.opened!=split.closed||(multi?split.closed<2:split.closed!=1)||
-     split.last_close<7*GST_SECOND||(!fault_mode&&discarded)||
+  if(!split.eos||!split.closed||split.opened!=split.closed||
+     (!operator_stop&&((multi?split.closed<2:split.closed!=1)||split.last_close<7*GST_SECOND))||
+     (!fault_mode&&discarded)||
      !hour_census(elapsed,sent,src))goto done;
   stage=8;ok=TRUE;
   for(guint k=0;k<3;k++)if(gst_app_src_get_current_level_buffers(src[k])||gst_app_src_get_current_level_bytes(src[k]))ok=FALSE;
@@ -753,6 +761,9 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     ok=c545d_epoch_seal(life,generation,TRUE,quiesced)&&
       c545d_epoch_recoverable(life)==(fault_mode!=FALSE);
   }
+  /* Report an early, safely finalized stop separately from the required
+   * multi-fragment coverage. It must not satisfy the hosted test gate. */
+  if(operator_stop){stop_media_sealed=ok;ok=ok&&stop_ready&&split.closed>=2&&split.last_close>=7*GST_SECOND;}
   fprintf(stderr,"C545D_NATIVE_GATE_SEAL,generation=%llu,phase=%u,admitted=%llu/%llu/%llu,closed=%llu,recoverable=%u,pass=%u\n",
     (unsigned long long)generation,(guint)life->phase,(unsigned long long)life->accepted[0],(unsigned long long)life->accepted[1],(unsigned long long)life->accepted[2],
     (unsigned long long)life->closed_fragments,c545d_epoch_recoverable(life)?1u:0u,ok?1u:0u);fflush(stderr);
@@ -763,6 +774,10 @@ done:
   fprintf(stderr,"C545D_NATIVE_AUDIO_ADMISSION,generation=%llu,startup_samples_8k=%llu,live_samples_8k=%llu,invalid_size=%llu,last_mapped_pts_ns=%llu,last_duration_ns=%llu,pass=%u\n",
     (unsigned long long)generation,(unsigned long long)audio_start_samples,(unsigned long long)audio_live_samples,
     (unsigned long long)audio_size_invalid,(unsigned long long)last_pts[2],(unsigned long long)last_dur[2],ok?1u:0u);
+  if(stop_path){
+    fprintf(stderr,"C545D_NATIVE_OPERATOR_OUTCOME,before_activation=%u,media_sealed=%u,trial_coverage=%u,publication=0\n",
+      stop_before_activation?1u:0u,stop_media_sealed?1u:0u,ok?1u:0u);
+  }
   if(stop_path){fprintf(stderr,"C545D_NATIVE_OPERATOR_STOP,ready=%u,observed=%u,unadmitted_discarded=%u,pass=%u\n",stop_ready?1u:0u,operator_stop?1u:0u,stop_discarded,ok?1u:0u);fflush(stderr);}
   fprintf(stderr,"C545D_NATIVE_DOMAIN_RESULT,observed=%u,track=%u,discarded=%u,eos=%u,pass=%u\n",domain_stop?1u:0u,domain_track,discarded,split.eos?1u:0u,ok?1u:0u);fflush(stderr);
   fprintf(stderr,"C545D_NATIVE_HOUR_RESULT,elapsed_ns=%llu,samples=%u,opened=%u,closed=%u,first_close_ns=%llu,last_close_ns=%llu,pass=%u\n",
