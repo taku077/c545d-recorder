@@ -13,7 +13,7 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 | Workflow | Event | Outcome | Evidence |
 |---|---|---|---|
-| Same-SHA CI not found | - | unknown | - |
+| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46888428127](https://github.com/taku077/c545d-recorder/actions/runs/46888428127) (attempt 1) |
 
 ## Current development findings from the active PR
 
