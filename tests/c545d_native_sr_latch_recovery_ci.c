@@ -13,6 +13,7 @@
 #include "c545d_native_retime_admission_ci.h"
 #include "c545d_native_tail_observer_ci.h"
 #include "../native/recorder/c545d_bus_gate.h"
+#include "../native/recorder/c545d_retry_policy.h"
 #include <gst/app/gstappsink.h>
 #include <stdio.h>
 #include "c545d_native_au_proof_ci.h"
@@ -820,25 +821,28 @@ static gboolean probe(RetryStop *s){
   if(conn){ok=g_io_stream_close(G_IO_STREAM(conn),NULL,NULL);g_object_unref(conn);}
   g_clear_error(&err);g_object_unref(client);return ok&&!stopped(s);
 }
+/* Zero budget/limit is reserved for the continuous recorder policy.
+ * Hosted fixtures retain a finite 90s/64-attempt qualification budget. */
 static RecoveryResult wait_recovery(RetryStop *s,guint delay,guint *attempts){
-  gint64 end=g_get_monotonic_time()+90*G_TIME_SPAN_SECOND;
-  guint attempt=0,failed=0;
+  C545dRetryPolicy policy={0};
+  guint64 failed=0;
   *attempts=0;
-  while(!stopped(s)&&g_get_monotonic_time()<end&&attempt<64){
-    attempt++;*attempts=attempt;
+  if(!c545d_retry_init(&policy,g_get_monotonic_time(),90*G_TIME_SPAN_SECOND,64,delay,4000))
+    return RECOVERY_FAILED;
+  while(!stopped(s)&&c545d_retry_attempt(&policy,g_get_monotonic_time())){
+    *attempts=(guint)policy.attempts;
     gboolean connected=probe(s);
     if(stopped(s))return RECOVERY_STOPPED;
-    fprintf(stderr,"C545D_NATIVE_RECONNECT_ATTEMPT,attempt=%u,connected=%u,delay_ms=%u\n",attempt,connected?1u:0u,connected?0u:delay);
+    fprintf(stderr,"C545D_NATIVE_RECONNECT_ATTEMPT,attempt=%u,connected=%u,delay_ms=%u\n",*attempts,connected?1u:0u,connected?0u:policy.delay_ms);
     fflush(stderr);
     if(connected){
-      fprintf(stderr,"C545D_NATIVE_RECONNECT_READY,failed=%u,attempts=%u\n",failed,attempt);
+      fprintf(stderr,"C545D_NATIVE_RECONNECT_READY,failed=%u,attempts=%u\n",(guint)failed,*attempts);
       fflush(stderr);return RECOVERY_READY;
     }
     failed++;
-    gint64 now=g_get_monotonic_time();
-    if(now>=end)break;
-    if(!retry_wait(s,MIN(end,now+(gint64)delay*1000)))return RECOVERY_STOPPED;
-    delay=MIN(delay*2,4000u);
+    int64_t until=0;
+    if(!c545d_retry_backoff(&policy,g_get_monotonic_time(),&until))break;
+    if(!retry_wait(s,(gint64)until))return RECOVERY_STOPPED;
   }
   return stopped(s)?RECOVERY_STOPPED:RECOVERY_FAILED;
 }
