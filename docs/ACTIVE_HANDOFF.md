@@ -3,9 +3,9 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `4bbf35066f1a407e58b25ca5c96f621ec11d1355`
-- **PR updated at (UTC):** `2026-12-02T07:55:14Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/4bbf35066f1a407e58b25ca5c96f621ec11d1355/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `64bd22d6024dba6af11f703b44e3d6b2384c67e9`
+- **PR updated at (UTC):** `2026-12-02T07:55:46Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/64bd22d6024dba6af11f703b44e3d6b2384c67e9/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
@@ -13,10 +13,12 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 | Workflow | Event | Outcome | Evidence |
 |---|---|---|---|
-| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46836662032](https://github.com/taku077/c545d-recorder/actions/runs/46836662032) (attempt 1) |
-| C545D rolling compressed RTSP ownership (CI ONLY) | push | in_progress | [#46836658799](https://github.com/taku077/c545d-recorder/actions/runs/46836658799) (attempt 1) |
+| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46836736427](https://github.com/taku077/c545d-recorder/actions/runs/46836736427) (attempt 1) |
 
 ## Current development findings from the active PR
+
+### UPDATE 2026-12-02 JST — final prior Auto result
+- [run46836215108 Auto job143305190491](https://github.com/taku077/c545d-recorder/actions/runs/46836215108/job/143305190491) completed FAILURE at COMPRESSED_START_PLAN_REJECT rows46/46/77, capture169/440 held4; adjacent normal SR mixed reference span30001ns observed on right AU before reject. Exact startup predicate causing rejection not yet established; no suffix isolation or decoder cadence verdict for Auto. None job SUCCESS as below. New normal rolling matrix [run46836658799](https://github.com/taku077/c545d-recorder/actions/runs/46836658799) launched at code4bbf3506; prioritize normal path evidence, no relaxation of startup gates, no host action or publication.
 
 ### UPDATE 2026-12-02 JST — suffix table isolation None PASS; independent normal RTSP matrix expanded
 - Resumed PR62 86bd45f3 exact ACTIVE_HANDOFF matched. [run46836215108 None job143305189792](https://github.com/taku077/c545d-recorder/actions/runs/46836215108/job/143305189792) SUCCESS all strict gates including fault evidence; actual suffix table empty272, decoded cadence120/120/200 PASS, full epoch440, MP4 EOS. Independent video120/120 each max70279/92500ns, audio199/200 missing1 max102467ns. Auto still running at lookup. No continuous upstream repair proof.
