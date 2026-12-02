@@ -6,6 +6,8 @@ on:
       - 'tests/c545d_native_sr_latch_recovery_ci.c'
       - 'tests/c545d_session_ci.c'
       - 'native/recorder/c545d_session.h'
+      - 'native/recorder/c545d_track_progress.h'
+      - 'tests/c545d_native_tail_observer_ci.h'
       - 'tests/c545d_native_drain_eos_ci.h'
       - 'tests/c545d_native_short_content_ci.c'
       - '.github/workflows/c545d-native-sr-latch-recovery-ci.yml'
@@ -356,6 +358,39 @@ jobs:
             # processes. Keep the previous session's files for isolation checks.
             if(!$worker.HasExited){throw 'PREVIOUS_SESSION_RUNNING'}
             $phaseFailures=@()
+            $ffmpeg=Get-Command ffmpeg.exe -ErrorAction SilentlyContinue
+            $ffprobe=Get-Command ffprobe.exe -ErrorAction SilentlyContinue
+            if(!$ffmpeg -or !$ffprobe){
+              # Pinned, hash-verified synthetic-test dependency; no Chocolatey feed or shim.
+              # Source: Microsoft winget-pkgs Gyan.FFmpeg 7.1.1 installer manifest.
+              $archive=Join-Path $env:RUNNER_TEMP 'c545d-ffmpeg-7.1.1.zip'
+              $toolsDir=Join-Path $env:RUNNER_TEMP 'c545d-ffmpeg-7.1.1'
+              $url='https://github.com/GyanD/codexffmpeg/releases/download/7.1.1/ffmpeg-7.1.1-full_build.zip'
+              $sha='D760E1B3574402ED18B4865851F87D87E73965A982E6453212DF8621FED1C508'
+              & curl.exe --fail --location --retry 2 --retry-delay 2 --max-time 180 --output $archive $url
+              if($LASTEXITCODE -ne 0){throw 'PINNED_FFMPEG_DOWNLOAD_FAILED'}
+              if((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $sha){throw 'PINNED_FFMPEG_HASH_MISMATCH'}
+              Expand-Archive -LiteralPath $archive -DestinationPath $toolsDir
+              $bin=Join-Path $toolsDir 'ffmpeg-7.1.1-full_build\bin'
+              $ffmpeg=Get-Command (Join-Path $bin 'ffmpeg.exe') -ErrorAction Stop
+              $ffprobe=Get-Command (Join-Path $bin 'ffprobe.exe') -ErrorAction Stop
+            }
+            function Write-StallInventory($file){
+              $inventory=& $ffprobe.Source -v error -count_packets -count_frames -show_entries 'format=format_name,duration:stream=index,codec_type,codec_name,nb_read_packets,nb_read_frames' -of json $file.FullName
+              $probeExit=$LASTEXITCODE
+              Write-Output "C545D_STALL_CONTAINER,file=$($file.Name),probe_rc=$probeExit,json=$($inventory -join '')"
+              if($probeExit -ne 0){return}
+              $streams=($inventory -join "`n"|ConvertFrom-Json).streams
+              foreach($kind in @('video','audio')){
+                $stream=@($streams|Where-Object {$_.codec_type -ceq $kind})
+                if(!$stream.Count){
+                  Write-Output "C545D_STALL_TRACK,file=$($file.Name),type=$kind,present=0"
+                  continue
+                }
+                & $ffmpeg.Source -nostdin -v error -xerror -i $file.FullName -map "0:$($stream[0].index)" -f null -
+                Write-Output "C545D_STALL_TRACK,file=$($file.Name),type=$kind,present=1,decode_rc=$LASTEXITCODE"
+              }
+            }
             foreach($case in @(
               @{id=1; mode='--stop-before-clock'},
               @{id=2; mode='--stop-startup-drain'},
@@ -397,6 +432,7 @@ jobs:
                   $files=@(Get-ChildItem -LiteralPath $dir -Filter '*.mp4' -File)
                   if($files.Count -ne $closed){throw 'STALL_FRAGMENT_CENSUS'}
                   foreach($file in $files){
+                    Write-StallInventory $file
                     & $decoder $file.FullName ids-only | Where-Object {$_ -cmatch '^C545D_NATIVE_DECODE_(MARK|TIMING),'}
                     if($LASTEXITCODE -ne 0){throw 'STALL_MP4_DECODE'}
                   }

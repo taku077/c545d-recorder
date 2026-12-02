@@ -17,9 +17,11 @@ typedef struct {
   GstPad *pad;gulong token;
   guint stage,track;
   guint64 n;
+  gint emitted; /* Short fixture count, atomic while graph is running. */
   TailRow rows[TAIL_ROWS];
 } TailTap;
 static void tail_read(GstPad *pad,GstBuffer *b,TailTap *t){
+  g_atomic_int_inc(&t->emitted);
   TailRow row={0};row.id[0]=row.id[1]=-1;
   row.reason[0]=row.reason[1]=4;
   row.pts=GST_BUFFER_PTS(b);row.duration=GST_BUFFER_DURATION(b);

@@ -412,6 +412,8 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   guint64 sent[3]={0};
   gboolean ok=FALSE,active=FALSE,gate_started=FALSE,started_output=FALSE,eos[3]={0};
   guint64 progress_at=0,last_sample[3]={0};gboolean announced_drain=FALSE,armed=FALSE;
+  C545dTrackInput input_progress[3]={0};
+  gint output_count=0;guint64 output_at=0;
   C545dTrackProgress track_progress={0};gboolean watchdog_stop=FALSE;unsigned watchdog_mask=0;
   guint fault=0,discarded=0,stop_discarded=0;
   guint64 last_pts[3]={GST_CLOCK_TIME_NONE,GST_CLOCK_TIME_NONE,GST_CLOCK_TIME_NONE};
@@ -599,8 +601,15 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         if(full_since[k]&&now-full_since[k]>3*GST_SECOND)full|=1u<<k;
       }
       if(!c545d_track_poll(&track_progress,now,counts,mask,5*GST_SECOND,&watchdog_mask))goto done;
-      watchdog_mask|=full;
-      if(watchdog_mask){
+      gint emitted=g_atomic_int_get(&tail[4].emitted);
+      if(emitted!=output_count){output_count=emitted;output_at=now;}
+      if(watchdog_mask||full){
+        C545dTrackCause cause=c545d_track_cause(input_progress,now,mask,watchdog_mask,full,
+          3*GST_SECOND,5*GST_SECOND);
+        fprintf(stderr,"C545D_NATIVE_STALL_EVIDENCE,admission=%u,full=%u,withheld=%u,appsink_silent=%u,output_frames=%d,output_idle_ns=%llu\n",
+          watchdog_mask,full,cause.withheld,cause.starved,output_count,
+          (unsigned long long)(output_at?now-output_at:0));
+        watchdog_mask=cause.withheld?cause.withheld:cause.starved;
         if(!c545d_epoch_request(life,C545D_E_STALL))goto done;
         watchdog_stop=TRUE;
         fprintf(stderr,"C545D_NATIVE_TRACK_STALL,generation=%llu,mask=%u,full_mask=%u,publication=0\n",
@@ -640,7 +649,11 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
            * Withheld samples have not entered output admission. */
           if(pending[k]){gst_sample_unref(pending[k]);pending[k]=NULL;}
           GstSample *withheld=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),0);
-          if(withheld)gst_sample_unref(withheld);
+          if(withheld){
+            input_progress[k].pulled_at=now;
+            input_progress[k].pulls_after_offer++;
+            gst_sample_unref(withheld);
+          }
           continue;
         }
         if(!fault_mode&&!stop_path&&stall_track==3&&sent[k]>=startup[k]+extra[k]){
@@ -659,6 +672,8 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         if(!have[k]){segs[k]=*seg;have[k]=TRUE;}
         if(!gate_started){first=gst_util_get_timestamp();start_init(&gate,1,first);gate_started=TRUE;}
         last_sample[k]=gst_util_get_timestamp();
+        input_progress[k].pulled_at=now;
+        input_progress[k].pulls_after_offer++;
         observe(&a[k],b,last_sample[k]-first);
         pending[k]=sample;sample=NULL;
       }
@@ -688,6 +703,8 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         if(sent[k]==G_MAXUINT64||life->accepted[k]==G_MAXUINT64)goto done;
         if(c545d_session_stopped(session))break;
         stage=6;RtResult why;GstFlowReturn flow;
+        input_progress[k].offered_at=now;
+        input_progress[k].pulls_after_offer=0;
         C545dRtAdmission ar=c545d_retime_admit(&clock,k,1,&segs[k],b,drain.origin,src[k],limits[k],bytes[k],&why,&flow);
         reason=why;
         if(ar==C545D_RT_FULL){
