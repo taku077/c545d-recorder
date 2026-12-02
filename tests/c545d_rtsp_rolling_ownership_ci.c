@@ -137,12 +137,18 @@ static void resource(guint second,Track t[3]){
     g_print("C545D_ROLLING_RESOURCE,second=%u,private=%llu,handles=%lu,owned=%u,retired=%u,cpu_100ns=%llu,publication=0\n",second,(unsigned long long)m.PrivateUsage,(unsigned long)h,t[0].ring.n+t[1].ring.n+t[2].ring.n,t[0].ring.retired+t[1].ring.retired+t[2].ring.retired,(unsigned long long)(k.QuadPart+u.QuadPart));
   }
 }
+static void cleanup_resource(const gchar *phase){
+  PROCESS_MEMORY_COUNTERS_EX m={0};DWORD h=0;m.cb=sizeof m;
+  if(GetProcessMemoryInfo(GetCurrentProcess(),(PROCESS_MEMORY_COUNTERS*)&m,sizeof m)&&GetProcessHandleCount(GetCurrentProcess(),&h))
+    g_print("C545D_ROLLING_CLEANUP,phase=%s,private=%llu,handles=%lu,publication=0\n",phase,(unsigned long long)m.PrivateUsage,(unsigned long)h);
+}
+
 int main(int argc,char **argv){
   if(g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||g_strcmp0(g_getenv("RUNNER_OS"),"Windows")||g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted"))return 3;
   const gchar *duration=g_getenv("C545D_CI_ROLLING_SECONDS"),*mode=g_getenv("C545D_CI_ROLLING_MODE");
-  if(g_strcmp0(duration,"45")&&g_strcmp0(duration,"300"))return 3;
+  if(g_strcmp0(duration,"45")&&g_strcmp0(duration,"300")&&g_strcmp0(duration,"3900"))return 3;
   if(g_strcmp0(mode,"auto")&&g_strcmp0(mode,"none"))return 3;
-  guint seconds=!strcmp(duration,"300")?300:45;
+  guint seconds=(guint)g_ascii_strtoull(duration,NULL,10);
   gboolean record=argc==2;
   if(argc!=1&&!record)return 3;
   gst_init(NULL,NULL);if(!rolling_selftest())return 5;
@@ -270,5 +276,6 @@ done:
   }
   if(record_bus)gst_object_unref(record_bus);if(mux)gst_object_unref(mux);if(record_graph)gst_object_unref(record_graph);
   if(bus)gst_object_unref(bus);if(p)gst_object_unref(p);if(err)g_error_free(err);
+  if(record&&ok){cleanup_resource("unref");g_usleep(5*G_USEC_PER_SEC);cleanup_resource("settled");}
   g_print("C545D_ROLLING_RESULT,ok=%u,rtsp=1,decoder_restarts=0,sync_qualified=0,publication=0\n",ok);return ok?0:1;
 }

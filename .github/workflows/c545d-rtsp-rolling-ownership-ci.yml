@@ -9,6 +9,8 @@ on:
       - 'tests/c545d_bounded_appsrc_ci.h'
       - 'tests/c545d_native_graph_v2_ci.h'
       - 'tests/c545d_rtsp_rolling_readback_ci.c'
+      - 'tests/c545d_native_source_clock_latency_server_ci.c'
+      - 'tests/c545d_rtsp_rolling_identity_ci.py'
   workflow_dispatch:
 permissions:
   contents: read
@@ -16,7 +18,7 @@ permissions:
 jobs:
   graph:
     runs-on: windows-2022
-    timeout-minutes: 20
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
@@ -28,6 +30,9 @@ jobs:
             mode: auto
             record: 'yes'
           - seconds: 300
+            mode: none
+            record: 'yes'
+          - seconds: 3900
             mode: none
             record: 'yes'
     env:
@@ -111,11 +116,11 @@ jobs:
           & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_rtsp_rolling_ownership_ci.c "/Fe:$exe" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib psapi.lib
           if($LASTEXITCODE -ne 0){throw 'ROLLING_COMPILE'}
           $reader=Join-Path $workerDir 'rolling-reader.exe'
-          & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_rtsp_rolling_readback_ci.c "/Fe:$reader" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+          & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_rtsp_rolling_readback_ci.c "/Fe:$reader" /link "/LIBPATH:$sdk/lib" gstvideo-1.0.lib gstapp-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
           if($LASTEXITCODE -ne 0){throw 'READBACK_COMPILE'}
           $srv=Join-Path $env:RUNNER_TEMP 'rolling-server.exe'
-          $serverDefines=@();if($env:C545D_CI_ROLLING_SECONDS -ceq '45'){$serverDefines+= '/DC545D_CI_RTSP_STEADY'}
-          & cl.exe /nologo /W4 /MD /O2 /TC @serverDefines "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_source_clock_latency_server_ci.c "/Fe:$srv" /link "/LIBPATH:$sdk/lib" gstrtspserver-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+          $serverDefines=@();if($env:C545D_CI_ROLLING_SECONDS -ceq '45'){$serverDefines+= '/DC545D_CI_RTSP_STEADY'}else{$serverDefines+= '/DC545D_CI_ROLLING_ID'}
+          & cl.exe /nologo /W4 /MD /O2 /TC @serverDefines "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_source_clock_latency_server_ci.c "/Fe:$srv" /link "/LIBPATH:$sdk/lib" gstvideo-1.0.lib gstrtspserver-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
           if($LASTEXITCODE -ne 0){throw 'SERVER_COMPILE'}
           $root=Join-Path $env:RUNNER_TEMP ('rolling-'+[guid]::NewGuid().ToString('N'))
           New-Item -ItemType Directory -Path $root|Out-Null
@@ -150,20 +155,34 @@ jobs:
                 $pattern='^C545D_ROLLING_RATE,track='+$track+',input='+$n+',output=[1-9][0-9]*,duplicate=[0-9]+,drop=[0-9]+,census=1,source_identity=0,publication=0$'
                 if(@($rows|Where-Object {$_ -cmatch $pattern}).Count -ne 1){throw "ROLLING_RATE_CENSUS_$track"}
               }
-              $files=@(Get-ChildItem -LiteralPath $root -Filter 'record-*.mp4')
-              if($files.Count -ne 1 -or $files[0].Length -le 0){throw 'RECORD_FILE_CENSUS'}
+              $seconds=[int]$env:C545D_CI_ROLLING_SECONDS
+              $expectedParts=if($seconds -eq 3900){2}else{1}
+              $files=@(Get-ChildItem -LiteralPath $root -Filter 'record-*.mp4'|Sort-Object Name)
+              if($files.Count -ne $expectedParts -or @($files|Where-Object {$_.Length -le 0}).Count){throw 'RECORD_FILE_CENSUS'}
               if(!$server.HasExited){$server.Kill();$server.WaitForExit(5000)|Out-Null}
-              $readout=@(& $reader $files[0].FullName);$rc=$LASTEXITCODE
-              $readout|Write-Output
-              if($rc -ne 0 -or @($readout|Where-Object {$_ -ceq 'C545D_ROLLING_MP4_READBACK_RESULT,ok=1,format=1,source_identity=0,physical_sync_proof=0,publication=0'}).Count -ne 1){throw 'RECORD_READBACK'}
-              # Fail incomplete recordings, but report exact cadence and counts;
-              # this broad gross-duration check is not a sync qualification.
-              foreach($track in 0,1){
-                $pattern='^C545D_ROLLING_MP4_READBACK,track='+$track+',rows=([0-9]+),samples=([0-9]+),first_ns=([0-9]+),end_ns=([0-9]+),'
-                $line=@($readout|Where-Object {$_ -cmatch $pattern})
-                if($line.Count -ne 1 -or $line[0] -cnotmatch $pattern){throw 'READBACK_CENSUS'}
-                $span=[long]$Matches[4]-[long]$Matches[3]
-                if($span -lt 299000000000L -or $span -gt 301000000000L){throw 'READBACK_GROSS_DURATION'}
+              $readpaths=@()
+              for($part=0;$part -lt $files.Count;$part++){
+                $readpath=Join-Path $root "read-$part.txt"
+                & $reader $files[$part].FullName ids | Out-File -LiteralPath $readpath -Encoding utf8
+                $rc=$LASTEXITCODE
+                $readout=@(Get-Content -LiteralPath $readpath|Where-Object {$_ -cnotlike 'C545D_ROLLING_MP4_ID,*'})
+                $readout|Write-Output
+                if($rc -ne 0 -or @($readout|Where-Object {$_ -ceq 'C545D_ROLLING_MP4_READBACK_RESULT,ok=1,format=1,source_identity=0,physical_sync_proof=0,publication=0'}).Count -ne 1){throw 'RECORD_READBACK'}
+                $target=if($expectedParts -eq 2 -and $part -eq 0){3600}else{300}
+                foreach($track in 0,1){
+                  $pattern='^C545D_ROLLING_MP4_READBACK,track='+$track+',rows=([0-9]+),samples=([0-9]+),first_ns=([0-9]+),end_ns=([0-9]+),'
+                  $line=@($readout|Where-Object {$_ -cmatch $pattern})
+                  if($line.Count -ne 1 -or $line[0] -cnotmatch $pattern){throw 'READBACK_CENSUS'}
+                  $span=[long]$Matches[4]-[long]$Matches[3]
+                  if([math]::Abs($span-[long]$target*1000000000L) -gt 1000000000L){throw 'READBACK_GROSS_DURATION'}
+                  Write-Output "C545D_ROLLING_PART,part=$part,track=$track,span_ns=$span,target_s=$target,publication=0"
+                }
+                $readpaths+=$readpath
+              }
+              python tests/c545d_rtsp_rolling_identity_ci.py $seconds $log @readpaths
+              if($LASTEXITCODE -ne 0){throw 'IDENTITY_AUDIT'}
+              foreach($phase in 'unref','settled'){
+                if(@($rows|Where-Object {$_ -clike "C545D_ROLLING_CLEANUP,phase=$phase,*"}).Count -ne 1){throw 'CLEANUP_CENSUS'}
               }
             }
             foreach($entry in $frozenIdentity.files.PSObject.Properties){
