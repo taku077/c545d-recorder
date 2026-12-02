@@ -6,7 +6,7 @@
 #include <gst/video/video.h>
 #include <stdio.h>
 typedef struct {guint count,id;guint64 pts;gboolean found;} Mark;
-static gboolean report_all_ids=FALSE;
+static gboolean report_all_ids=FALSE,ids_only=FALSE;
 static gboolean video_mark(GstSample *s,guint64 t,Mark m[3]){
   GstVideoInfo vi;GstVideoFrame vf={0};
   if(!gst_video_info_from_caps(&vi,gst_sample_get_caps(s))||
@@ -32,7 +32,7 @@ static gboolean video_mark(GstSample *s,guint64 t,Mark m[3]){
     valid=valid&&id>=k*512&&id<k*512+330;
     if(report_all_ids)printf("C545D_NATIVE_DECODE_ID,track=%u,row=%u,id=%d,pts_ns=%llu\n",
       k,m[k].count-1,valid?(gint)(id-k*512):-1,(unsigned long long)t);
-    if(center<400*180||m[k].found)continue;
+    if(ids_only||center<400*180||m[k].found)continue;
     if(!valid){ok=FALSE;break;}
     m[k].found=TRUE;m[k].id=id-k*512;m[k].pts=t;
   }
@@ -82,7 +82,8 @@ static gboolean run(const gchar *path,Mark m[3]){
     }
     if(gst_app_sink_is_eos(GST_APP_SINK(sink[0]))&&gst_app_sink_is_eos(GST_APP_SINK(sink[1]))){
       msg=gst_bus_timed_pop_filtered(bus,GST_SECOND,GST_MESSAGE_EOS|GST_MESSAGE_ERROR);
-      ok=msg&&GST_MESSAGE_TYPE(msg)==GST_MESSAGE_EOS&&m[0].found&&m[1].found&&m[2].found;break;
+      ok=msg&&GST_MESSAGE_TYPE(msg)==GST_MESSAGE_EOS&&
+        (ids_only?(m[0].count&&m[1].count&&m[2].count):(m[0].found&&m[1].found&&m[2].found));break;
     }
   }
 done:
@@ -92,9 +93,9 @@ done:
   if(p)gst_object_unref(p);if(err)g_error_free(err);return ok;
 }
 int main(int argc,char **argv){
-  if((argc!=2&&(argc!=3||g_strcmp0(argv[2],"ids")))||g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||g_strcmp0(g_getenv("RUNNER_OS"),"Windows")||
+  if((argc!=2&&(argc!=3||(g_strcmp0(argv[2],"ids")&&g_strcmp0(argv[2],"ids-only"))))||g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||g_strcmp0(g_getenv("RUNNER_OS"),"Windows")||
      g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted"))return 2;
-  report_all_ids=argc==3;
+  report_all_ids=argc==3;ids_only=report_all_ids&&!g_strcmp0(argv[2],"ids-only");
   gst_init(NULL,NULL);Mark m[3]={{0}};gboolean ok=run(argv[1],m);
   for(guint k=0;k<3;k++)printf("C545D_NATIVE_DECODE_MARK,track=%u,found=%u,ordinal=%u,pts_ns=%llu,buffers=%u\n",
     k,m[k].found?1u:0u,m[k].id,(unsigned long long)m[k].pts,m[k].count);
