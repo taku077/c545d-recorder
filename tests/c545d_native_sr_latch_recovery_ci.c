@@ -383,7 +383,8 @@ static void cutoff_snapshot(GstElement *sink[3],GstSample *pending[3],GstAppSrc 
   }
   fflush(stderr);
 }
-typedef enum { STOP_AFTER_SPLIT, STOP_BEFORE_CLOCK, STOP_STARTUP_DRAIN, STOP_BEFORE_SPLIT, STALL_LEFT, STALL_RIGHT, STALL_AUDIO } StopPhase;
+typedef enum { STOP_AFTER_SPLIT, STOP_BEFORE_CLOCK, STOP_STARTUP_DRAIN, STOP_BEFORE_SPLIT,
+               STALL_LEFT, STALL_RIGHT, STALL_AUDIO, STALL_AUDIO_HOURLY } StopPhase;
 
 static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C545dSession *session,gboolean multi,const gchar *stop_path,StopPhase stop_phase){
   C545dEpochGate *life=&session->epoch;
@@ -421,7 +422,8 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   guint64 phase_hold_at=0;
   gboolean stall_injected=FALSE,stall_drained=FALSE;
   guint64 stall_baseline[3]={0};
-  guint stall_track=stop_phase>=STALL_LEFT?(guint)(stop_phase-STALL_LEFT):3;
+  guint stall_track=stop_phase==STALL_AUDIO_HOURLY?2:
+    stop_phase>=STALL_LEFT?(guint)(stop_phase-STALL_LEFT):3;
   const guint extra[3]={15*HOUR_RUN_SECONDS,15*HOUR_RUN_SECONDS,25*HOUR_RUN_SECONDS};
   SrState sr[2]={0};Attr attr[2]={0};for(guint k=0;k<2;k++){g_mutex_init(&sr[k].lock);g_mutex_init(&attr[k].lock);attr[k].sr=&sr[k];}
   MetaProbe probes[2][4]={0};gboolean domain_stop=FALSE;guint domain_track=3;
@@ -496,8 +498,11 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     if(stop_path&&stop_phase!=STOP_AFTER_SPLIT&&!operator_stop){
       gboolean at_boundary=stop_phase==STOP_BEFORE_CLOCK||
         (stop_phase==STOP_STARTUP_DRAIN&&active&&drain.bytes&&(sent[0]||sent[1]||sent[2]))||
+        /* The short-content oracle's first audio marker arrives just after
+         * 2s. Keep 2.5s of live media for readback, below the 4s split. */
         (stop_phase==STOP_BEFORE_SPLIT&&active&&!drain.bytes&&split.opened==1&&!split.closed&&
-         sent[0]>startup[0]&&sent[1]>startup[1]&&sent[2]>startup[2]);
+         sent[0]>startup[0]&&sent[1]>startup[1]&&sent[2]>startup[2]&&
+         GST_CLOCK_TIME_IS_VALID(last_pts[2])&&last_pts[2]>=2500*GST_MSECOND);
       if(at_boundary&&!stop_ready){
         stop_ready=TRUE;phase_hold_at=now;
         fprintf(stderr,"C545D_NATIVE_STOP_BOUNDARY,phase=%u,remaining=%llu,sent=%llu/%llu/%llu,opened=%u,closed=%u\n",
@@ -904,7 +909,8 @@ done:
   gboolean clean=c545d_session_finish_graph(session,ok);
   if(stall_track<3){
     gboolean pass=stall_drained&&!clean&&session->state==C545D_SESSION_FAILED&&
-      !c545d_epoch_recoverable(life)&&input_stopped&&tail_quiesced;
+      !c545d_epoch_recoverable(life)&&input_stopped&&tail_quiesced&&
+      gst_element_get_state(in,NULL,NULL,10*GST_SECOND)==GST_STATE_CHANGE_SUCCESS;
     fprintf(stderr,"C545D_NATIVE_STALL_FIXTURE,track=%u,mask=%u,closed=%u,pass=%u\n",
       stall_track,watchdog_mask,split.closed,pass?1u:0u);
     return pass;
@@ -1062,6 +1068,7 @@ int main(int argc,char **argv){
     else if(!g_strcmp0(argv[2],"--stall-left"))phase=STALL_LEFT;
     else if(!g_strcmp0(argv[2],"--stall-right"))phase=STALL_RIGHT;
     else if(!g_strcmp0(argv[2],"--stall-audio"))phase=STALL_AUDIO;
+    else if(!g_strcmp0(argv[2],"--stall-audio-hourly"))phase=STALL_AUDIO_HOURLY;
     else if(g_strcmp0(argv[2],"--multi-final")&&g_strcmp0(argv[2],"--operator-stop-final"))return 2;
     if(phase!=STOP_AFTER_SPLIT){
       gchar *path=g_build_filename(argv[1],"segment-%010d.mp4",NULL);
@@ -1069,7 +1076,8 @@ int main(int argc,char **argv){
       C545dSession session={0};c545d_session_init(&session);
       gst_init(NULL,NULL);
       gboolean ok=c545d_epoch_begin(&session.epoch,3)&&census(0)&&
-        run(path,FALSE,3,&session,TRUE,request,phase)&&(phase>=STALL_LEFT||session.epoch.stop_latched)&&
+        run(path,FALSE,3,&session,phase!=STALL_AUDIO_HOURLY,request,phase)&&
+        (phase>=STALL_LEFT||session.epoch.stop_latched)&&
         !c545d_epoch_recoverable(&session.epoch)&&census(3);
       c545d_session_clear(&session);
       gst_deinit();g_free(path);g_free(request);

@@ -363,7 +363,8 @@ jobs:
               @{id=4; mode='--stop-retry-ready'},
               @{id=5; mode='--stall-left'},
               @{id=6; mode='--stall-right'},
-              @{id=7; mode='--stall-audio'}
+              @{id=7; mode='--stall-audio'},
+              @{id=8; mode='--stall-audio-hourly'}
             )){
               $phase=$case.id
               $dir=Join-Path $root "phase-$phase"
@@ -387,7 +388,7 @@ jobs:
                 $phaseWorker=Start-FrozenWorker ('"'+$phaseArgument+'" '+$case.mode) $phaseOut $phaseErr
                 if($phase -ge 5){
                   if(!$phaseWorker.WaitForExit(45000)){throw 'STALL_FIXTURE_DEADLINE'}
-                  $track=$phase-5
+                  $track=if($phase -eq 8){2}else{$phase-5}
                   $mask=1 -shl $track
                   $phaseDiag=@(Get-Content -LiteralPath $phaseErr)
                   $stall=@($phaseDiag|Where-Object {$_ -cmatch "^C545D_NATIVE_STALL_FIXTURE,track=$track,mask=$mask,closed=([1-9][0-9]*),pass=1$"})
@@ -399,7 +400,7 @@ jobs:
                     & $decoder $file.FullName ids-only | Where-Object {$_ -cmatch '^C545D_NATIVE_DECODE_(MARK|TIMING),'}
                     if($LASTEXITCODE -ne 0){throw 'STALL_MP4_DECODE'}
                   }
-                  Write-Output "C545D_NATIVE_STALL_READBACK_PASS,track=$track,mask=$mask,files=$closed"
+                  Write-Output "C545D_NATIVE_STALL_READBACK_PASS,phase=$phase,track=$track,mask=$mask,files=$closed"
                   continue
                 }
                 $deadline=[DateTime]::UtcNow.AddSeconds(40)
@@ -439,7 +440,10 @@ jobs:
                   }
                   $phaseReadback=Join-Path $dir 'readback.txt'
                   $marks=@(& $decoder $phaseFiles[0].FullName ids)
-                  if($LASTEXITCODE -ne 0){throw 'STOP_PHASE_MP4_DECODE'}
+                  if($LASTEXITCODE -ne 0){
+                    $marks|Where-Object {$_ -cmatch '^C545D_NATIVE_DECODE_(MARK|TIMING),'}
+                    throw 'STOP_PHASE_MP4_DECODE'
+                  }
                   $marks|Set-Content -LiteralPath $phaseReadback -Encoding utf8
                   python tests/c545d_native_multi_id_audit_ci.py --single-fragment --expected $phaseLeft $phaseRight $phaseSource $phaseReadback
                   if($LASTEXITCODE -ne 0){throw 'STOP_PHASE_MP4_IDENTITY'}
