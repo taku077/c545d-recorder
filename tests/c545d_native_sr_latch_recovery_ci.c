@@ -12,6 +12,7 @@
 #include "c545d_native_drain_eos_ci.h"
 #include "c545d_native_retime_admission_ci.h"
 #include "c545d_native_tail_observer_ci.h"
+#include "../native/recorder/c545d_bus_gate.h"
 #include <gst/app/gstappsink.h>
 #include <stdio.h>
 #include "c545d_native_au_proof_ci.h"
@@ -276,16 +277,25 @@ static gboolean meta_attach(MetaProbe *p,GstElement *bin,const gchar *name,const
 }
 
 typedef struct {guint opened,closed;guint64 first_close,last_close;gboolean eos;} SplitAudit;
-static gboolean output_message(GstMessage *m,SplitAudit *a){
-  if(GST_MESSAGE_TYPE(m)==GST_MESSAGE_ERROR)return FALSE;
-  if(GST_MESSAGE_TYPE(m)==GST_MESSAGE_EOS)a->eos=TRUE;
+static gboolean output_message(GstMessage *m,SplitAudit *a,C545dEpochGate *life,C545dBusGate *busgate){
+  const guint64 gen=life->generation;
+  if(GST_MESSAGE_TYPE(m)==GST_MESSAGE_ERROR)
+    return c545d_bus_event(busgate,life,gen,GST_MESSAGE_SRC(m),C545D_BUS_ERROR,0,NULL,0);
+  if(GST_MESSAGE_TYPE(m)==GST_MESSAGE_EOS){
+    if(!c545d_bus_event(busgate,life,gen,GST_MESSAGE_SRC(m),C545D_BUS_EOS,0,NULL,0))return FALSE;
+    a->eos=TRUE;
+  }
   if(GST_MESSAGE_TYPE(m)==GST_MESSAGE_ELEMENT){
     const GstStructure *s=gst_message_get_structure(m);
     if(s&&(gst_structure_has_name(s,"splitmuxsink-fragment-opened")||
            gst_structure_has_name(s,"splitmuxsink-fragment-closed"))){
-      guint64 t=GST_CLOCK_TIME_NONE;
-      if(!gst_structure_get_uint64(s,"running-time",&t)||!GST_CLOCK_TIME_IS_VALID(t))return FALSE;
-      if(gst_structure_has_name(s,"splitmuxsink-fragment-opened"))a->opened++;
+      guint64 t=GST_CLOCK_TIME_NONE;guint id=0;
+      gboolean opened=gst_structure_has_name(s,"splitmuxsink-fragment-opened");
+      const gchar *location=gst_structure_get_string(s,"location");
+      if(!gst_structure_get_uint(s,"fragment-id",&id)||!gst_structure_get_uint64(s,"running-time",&t)||!GST_CLOCK_TIME_IS_VALID(t)||!location){c545d_epoch_fail(life);return FALSE;}
+      if(!c545d_bus_event(busgate,life,gen,GST_MESSAGE_SRC(m),opened?C545D_BUS_OPEN:C545D_BUS_CLOSE,id,location,t))return FALSE;
+      fprintf(stderr,"C545D_NATIVE_GATE_FRAGMENT,generation=%llu,id=%u,opened=%u\n",(unsigned long long)gen,id,opened?1u:0u);
+      if(opened)a->opened++;
       else{
         if(a->closed&&t<=a->last_close)return FALSE;
         if(!a->closed)a->first_close=t;
@@ -344,7 +354,7 @@ static gboolean check_caps(GstCaps *caps,guint k){
     gst_structure_get_int(s,"rate",&x)&&gst_structure_get_int(s,"channels",&y)&&x==8000&&y==1;
 }
 static void checkpoint(const gchar *phase){fprintf(stderr,"C545D_NATIVE_LIVE_CHECKPOINT,%s\n",phase);fflush(stderr);}
-static gboolean run(const gchar *path,gboolean fault_mode){
+static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation){
   checkpoint("construct_begin");
   GstElement *in=build_input(),*out=build_output(),*w=NULL,*t=NULL,*mux=NULL,*sink[3]={0},*elem[3]={0};
   GstAppSrc *src[3]={0};GstBus *ib=NULL,*ob=NULL;GstMessage *msg=NULL;
@@ -360,7 +370,8 @@ static gboolean run(const gchar *path,gboolean fault_mode){
   const guint extra[3]={15*HOUR_RUN_SECONDS,15*HOUR_RUN_SECONDS,25*HOUR_RUN_SECONDS};
   SrState sr[2]={0};Attr attr[2]={0};for(guint k=0;k<2;k++){g_mutex_init(&sr[k].lock);g_mutex_init(&attr[k].lock);attr[k].sr=&sr[k];}
   MetaProbe probes[2][4]={0};gboolean domain_stop=FALSE;guint domain_track=3;
-  SplitAudit split={0};guint64 next_sample=0;guint samples=0;guint64 elapsed=0;
+  SplitAudit split={0};C545dEpochGate life={0};C545dBusGate busgate={0};
+  guint64 next_sample=0;guint samples=0;guint64 elapsed=0;
   guint64 first=0,wall=gst_util_get_timestamp(),full_since[3]={0};
   GstSample *pending[3]={0};
   TailTap tail[TAIL_TAPS]={0};
@@ -371,6 +382,10 @@ static gboolean run(const gchar *path,gboolean fault_mode){
   checkpoint("construct_end");if(!in||!out)goto done;
   w=gst_bin_get_by_name(GST_BIN(in),"w");t=gst_bin_get_by_name(GST_BIN(in),"t");mux=gst_bin_get_by_name(GST_BIN(out),"mux");
   if(!w||!t||!mux)goto done;
+  if(!g_str_has_suffix(path,"%010d.mp4")||!c545d_epoch_begin(&life,generation))goto done;
+  gchar *prefix=g_strndup(path,strlen(path)-strlen("%010d.mp4"));
+  gboolean bound=c545d_bus_bind(&busgate,&life,out,mux,prefix);g_free(prefix);
+  if(!bound)goto done;
   if(!tail_attach(&tail[0],out,"o0","src",0,0)||!tail_attach(&tail[1],out,"o1","src",0,1)||
      !tail_attach(&tail[2],out,"m","sink_0",1,0)||!tail_attach(&tail[3],out,"m","sink_1",1,1)||
      !tail_attach(&tail[4],out,"m","src",2,2))goto done;
@@ -414,6 +429,7 @@ static gboolean run(const gchar *path,gboolean fault_mode){
     }
     if(fault){
       checkpoint("fault_detected");
+      if(!c545d_epoch_request(&life,C545D_E_TRANSPORT))goto done;
       /* Stop admission at the observed fault boundary. Preserve ALL already
        * admitted rows, explicitly count unadmitted pending samples. Input
        * queues are not drained and their lost media is not claimed recovered. */
@@ -425,7 +441,7 @@ static gboolean run(const gchar *path,gboolean fault_mode){
       break;
     }
     while((msg=gst_bus_pop(ob))!=NULL){
-      gboolean good=output_message(msg,&split);gst_message_unref(msg);msg=NULL;
+      gboolean good=output_message(msg,&split,&life,&busgate);gst_message_unref(msg);msg=NULL;
       if(!good||split.eos)goto done;
     }
     elapsed=now-wall;
@@ -511,6 +527,7 @@ static gboolean run(const gchar *path,gboolean fault_mode){
           if(audit_ntp(b,&n)!=RT_DOMAIN)goto done;
           report_meta(b,k,4,a[k].seen,&n);
           domain_stop=TRUE;domain_track=k;
+          if(!c545d_epoch_request(&life,C545D_E_DOMAIN))goto done;
           checkpoint("domain_stop_admission");
           fprintf(stderr,"C545D_RECOVERY_DOMAIN_DRAIN_BEGIN,track=%u,remaining_bytes=%llu,publication=0\n",k,(unsigned long long)drain.bytes);fflush(stderr);
           for(guint j=0;j<3;j++){
@@ -520,6 +537,7 @@ static gboolean run(const gchar *path,gboolean fault_mode){
           progress=TRUE;
           break;
         }
+        if(!c545d_epoch_accept(&life,generation,k))goto done;
         full_since[k]=0;sent[k]++;
       }
       gst_sample_unref(pending[k]);pending[k]=NULL;progress=TRUE;
@@ -531,6 +549,9 @@ static gboolean run(const gchar *path,gboolean fault_mode){
         inferred=batch.inferred;
         for(guint k=0;k<3;k++)startup[k]=batch.n[k];
         if(!c545d_drain_init(&drain,&batch))goto done;
+        /* Startup rows are qualified once, not counted again on transfer. */
+        for(guint k=0;k<3;k++)for(guint j=0;j<startup[k];j++)
+          if(!c545d_epoch_accept(&life,generation,k))goto done;
         gst_app_src_set_caps(src[2],caps[2]);
         checkpoint("output_play_begin");if(gst_element_set_state(out,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;checkpoint("output_play_end");
         /* Startup evidence is no longer consumed. Remove probes before
@@ -562,12 +583,19 @@ static gboolean run(const gchar *path,gboolean fault_mode){
     stage=active?(drain.bytes?5:6):4;reason=RT_WAIT;goto done;
   }
   stage=7;
+  /* A finite normal trial may close one track while others still admit.
+   * Reflect the common drain boundary only after all actual EOS calls. */
+  if(!domain_stop&&!fault&&!c545d_epoch_request(&life,C545D_E_OPERATOR))goto done;
+  for(guint k=0;k<3;k++){
+    if(pending[k]||drain.cursor[k]!=startup[k]||life.accepted[k]!=sent[k]||
+       !c545d_epoch_track_eos(&life,generation,k))goto done;
+  }
   checkpoint("input_stop_begin");if(gst_element_set_state(in,GST_STATE_NULL)==GST_STATE_CHANGE_FAILURE)goto done;checkpoint("input_stop_end");
   checkpoint("output_eos_wait_begin");
   guint64 eos_deadline=gst_util_get_timestamp()+60*GST_SECOND;
   while(!split.eos&&gst_util_get_timestamp()<eos_deadline){
     msg=gst_bus_timed_pop(ob,GST_SECOND);
-    if(msg){gboolean good=output_message(msg,&split);gst_message_unref(msg);msg=NULL;if(!good)goto done;}
+    if(msg){gboolean good=output_message(msg,&split,&life,&busgate);gst_message_unref(msg);msg=NULL;if(!good)goto done;}
   }
   checkpoint("output_eos_wait_end");
   elapsed=gst_util_get_timestamp()-wall;
@@ -584,6 +612,16 @@ static gboolean run(const gchar *path,gboolean fault_mode){
      !hour_census(elapsed,sent,src))goto done;
   stage=8;ok=TRUE;
   for(guint k=0;k<3;k++)if(gst_app_src_get_current_level_buffers(src[k])||gst_app_src_get_current_level_bytes(src[k]))ok=FALSE;
+  if(ok){
+    gboolean quiesced=gst_element_get_state(in,NULL,NULL,10*GST_SECOND)==GST_STATE_CHANGE_SUCCESS&&
+      gst_element_set_state(out,GST_STATE_NULL)!=GST_STATE_CHANGE_FAILURE&&
+      gst_element_get_state(out,NULL,NULL,10*GST_SECOND)==GST_STATE_CHANGE_SUCCESS;
+    ok=c545d_epoch_seal(&life,generation,TRUE,quiesced)&&
+      c545d_epoch_recoverable(&life)==(fault_mode!=FALSE);
+  }
+  fprintf(stderr,"C545D_NATIVE_GATE_SEAL,generation=%llu,phase=%u,admitted=%llu/%llu/%llu,closed=%llu,recoverable=%u,pass=%u\n",
+    (unsigned long long)generation,(guint)life.phase,(unsigned long long)life.accepted[0],(unsigned long long)life.accepted[1],(unsigned long long)life.accepted[2],
+    (unsigned long long)life.closed_fragments,c545d_epoch_recoverable(&life)?1u:0u,ok?1u:0u);fflush(stderr);
 done:
   fprintf(stderr,"C545D_NATIVE_DOMAIN_RESULT,observed=%u,track=%u,discarded=%u,eos=%u,pass=%u\n",domain_stop?1u:0u,domain_track,discarded,split.eos?1u:0u,ok?1u:0u);fflush(stderr);
   fprintf(stderr,"C545D_NATIVE_HOUR_RESULT,elapsed_ns=%llu,samples=%u,opened=%u,closed=%u,first_close_ns=%llu,last_close_ns=%llu,pass=%u\n",
@@ -754,7 +792,7 @@ static gboolean epoch(const gchar *path,guint n){
   if(!proof_selftest()||!au_proof_selftest())return FALSE;
   fprintf(stderr,"C545D_NATIVE_AU_SELFTEST_PASS,negative=11,wrap=1\n");fflush(stderr);
   puts("C545D_NATIVE_START_PROOF_SELFTEST_PASS,negative=9,wrap=1");
-  if(!run(path,n<3)||!census(n))return FALSE;
+  if(!run(path,n<3,n)||!census(n))return FALSE;
   puts("C545D_NATIVE_SR_LATCH_RECOVERY_EPOCH_PASS,tracks=3,rtsp=1,eos=1,real_camera=0,production_integrated=0");
   fprintf(stderr,"C545D_NATIVE_SAME_PROCESS_DONE,epoch=%u,pid=%lu\n",n,(unsigned long)GetCurrentProcessId());
   fflush(stderr);return TRUE;
@@ -765,9 +803,9 @@ int main(int argc,char **argv){
   if(!g_strcmp0(argv[1],"--stop-test")){
     gst_init(NULL,NULL);gboolean ok=frozen_modules(3)&&stop_trial();gst_deinit();return ok?0:4;
   }
-  gchar *first=g_build_filename(argv[1],"fault","segment-%03d.mp4",NULL);
-  gchar *second=g_build_filename(argv[1],"fault2","segment-%03d.mp4",NULL);
-  gchar *third=g_build_filename(argv[1],"normal","segment-%03d.mp4",NULL);
+  gchar *first=g_build_filename(argv[1],"fault","segment-%010d.mp4",NULL);
+  gchar *second=g_build_filename(argv[1],"fault2","segment-%010d.mp4",NULL);
+  gchar *third=g_build_filename(argv[1],"normal","segment-%010d.mp4",NULL);
   setvbuf(stdout,NULL,_IONBF,0);checkpoint("gst_init_begin");gst_init(NULL,NULL);checkpoint("gst_init_end");
   gboolean ok=census(0)&&epoch(first,1);
   RetryStop stop={0};stop_init(&stop);guint attempts=0;
