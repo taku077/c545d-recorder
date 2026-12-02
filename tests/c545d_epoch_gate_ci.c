@@ -13,7 +13,7 @@ static void finish(C545dEpochGate *g) {
     assert(c545d_epoch_seal(g,g->generation,true,true));
 }
 int main(void) {
-    C545dEpochGate g;
+    C545dEpochGate g={0};
     assert(!c545d_epoch_begin(&g,0));
     assert(c545d_epoch_begin(&g,1));
     assert(!c545d_epoch_accept(&g,2,0));
@@ -31,9 +31,19 @@ int main(void) {
     finish(&g);
     assert(g.closed_fragments==8761 && g.accepted[0]==8760);
     assert(c545d_epoch_recoverable(&g));
+    assert(!c545d_epoch_begin(&g,2));
+    assert(!c545d_epoch_resume(&g,1));
+    assert(c545d_epoch_resume(&g,2));
+    assert(!c545d_epoch_accept(&g,1,0));
+    assert(c545d_epoch_fragment(&g,2,true));
+    assert(c545d_epoch_request(&g,C545D_E_TRANSPORT));
+    finish(&g);
     assert(c545d_epoch_request(&g,C545D_E_OPERATOR));
     assert(!c545d_epoch_recoverable(&g));
+    assert(!c545d_epoch_resume(&g,3));
+    assert(!c545d_epoch_begin(&g,3));
     for(unsigned reason=C545D_E_TRANSPORT;reason<=C545D_E_OPERATOR;reason++) {
+        g=(C545dEpochGate){0};
         assert(c545d_epoch_begin(&g,reason+1));
         assert(!c545d_epoch_fragment(&g,1,true));
         assert(c545d_epoch_fragment(&g,g.generation,true));
@@ -41,6 +51,7 @@ int main(void) {
         finish(&g);
         assert(c545d_epoch_recoverable(&g)==(reason==C545D_E_TRANSPORT));
     }
+    g=(C545dEpochGate){0};
     assert(c545d_epoch_begin(&g,5));
     g.accepted[0]=UINT64_MAX;
     assert(!c545d_epoch_accept(&g,5,0));
