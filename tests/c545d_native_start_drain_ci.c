@@ -6,7 +6,7 @@
 #define STEP (20*GST_MSECOND)
 #define REF0 (100*GST_SECOND)
 #define RUN0 (2*GST_SECOND)
-typedef struct { guint k;gint seen,bad,entered,release; } Audit;
+typedef struct { guint k;gboolean stall;gint seen,bad,entered,release; } Audit;
 static guint64 offset(guint k){return k*5*GST_MSECOND;}
 static guint64 bias(guint k){return k*17*GST_MSECOND;}
 static GstPadProbeReturn probe(GstPad *pad,GstPadProbeInfo *info,gpointer data){
@@ -15,7 +15,7 @@ static GstPadProbeReturn probe(GstPad *pad,GstPadProbeInfo *info,gpointer data){
   NtpAudit n;(void)pad;
   if(!b||GST_BUFFER_PTS(b)!=pts||GST_BUFFER_DTS(b)!=pts||GST_BUFFER_DURATION(b)!=STEP||
      gst_buffer_get_size(b)!=128||audit_ntp(b,&n)!=RT_OK||n.count!=1)g_atomic_int_set(&a->bad,1);
-  if(a->k==0&&seq==0){
+  if(a->stall&&seq==0){
     gint64 end=g_get_monotonic_time()+10*G_TIME_SPAN_SECOND;
     g_atomic_int_set(&a->entered,1);
     while(!g_atomic_int_get(&a->release)&&g_get_monotonic_time()<end)g_usleep(1000);
@@ -33,13 +33,14 @@ static GstBuffer *make(guint k,guint i,GstCaps *caps){
   }
   return b;
 }
-static gboolean run(void){
+static gboolean run(gboolean reject){
   GError *err=NULL;GstElement *p=NULL,*elem[3]={0},*sink[3]={0};GstAppSrc *src[3]={0};
   GstPad *pad[3]={0};GstBus *bus=NULL;GstMessage *msg=NULL;GstCaps *caps=NULL;GstBuffer *b=NULL;
   Audit a[3]={{0}};StartGate gate={0};StartBatch batch={0};RtClock clock={0};C545dDrain d={0};
   GstSegment seg;gst_segment_init(&seg,GST_FORMAT_TIME);
   const guint64 limits[3]={2,2,2},bytes[3]={256,256,256};
-  gboolean ok=FALSE;guint stage=1;
+  gboolean ok=FALSE;guint stage=1,stalled=reject?2:0;
+  guint expected[3]={7,7,7};
   guint64 now=gst_util_get_timestamp();start_init(&gate,1,now);
   caps=gst_caps_new_empty_simple("timestamp/x-ntp");if(!caps)goto done;
   for(guint i=0;i<6;i++)for(guint k=0;k<3;k++){
@@ -59,24 +60,47 @@ static gboolean run(void){
     elem[k]=gst_bin_get_by_name(GST_BIN(p),sn);sink[k]=gst_bin_get_by_name(GST_BIN(p),fn);
     if(!elem[k]||!sink[k])goto done;
     src[k]=GST_APP_SRC(elem[k]);pad[k]=gst_element_get_static_pad(sink[k],"sink");if(!pad[k])goto done;
-    a[k].k=k;gst_pad_add_probe(pad[k],GST_PAD_PROBE_TYPE_BUFFER,probe,&a[k],NULL);
+    a[k].k=k;a[k].stall=k==stalled;gst_pad_add_probe(pad[k],GST_PAD_PROBE_TYPE_BUFFER,probe,&a[k],NULL);
   }
   bus=gst_element_get_bus(p);
   if(!bus||gst_element_set_state(p,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;
   stage=3;
   if(c545d_drain_step(&d,&batch,src,limits,bytes)!=C545D_DRAIN_WAIT)goto done;
   gint64 end=g_get_monotonic_time()+3*G_TIME_SPAN_SECOND;
-  while(!g_atomic_int_get(&a[0].entered)&&g_get_monotonic_time()<end)g_usleep(1000);
-  if(!g_atomic_int_get(&a[0].entered))goto done;
+  while(!g_atomic_int_get(&a[stalled].entered)&&g_get_monotonic_time()<end)g_usleep(1000);
+  if(!g_atomic_int_get(&a[stalled].entered))goto done;
   end=g_get_monotonic_time()+3*G_TIME_SPAN_SECOND;
-  while((d.cursor[1]<6||d.cursor[2]<6)&&g_get_monotonic_time()<end){
+  while((d.cursor[(stalled+1)%3]<6||d.cursor[(stalled+2)%3]<6)&&g_get_monotonic_time()<end){
     if(c545d_drain_step(&d,&batch,src,limits,bytes)!=C545D_DRAIN_WAIT)goto done;
     g_usleep(1000);
   }
-  if(d.cursor[0]!=3||d.cursor[1]!=6||d.cursor[2]!=6||d.bytes!=384||
-     gst_app_src_get_current_level_buffers(src[0])!=2||
-     !batch.buf[0][3]||GST_BUFFER_PTS(batch.buf[0][3])!=RUN0+3*STEP)goto done;
-  stage=4;g_atomic_int_set(&a[0].release,1);
+  if(d.cursor[stalled]!=3||d.cursor[(stalled+1)%3]!=6||d.cursor[(stalled+2)%3]!=6||d.bytes!=384||
+     gst_app_src_get_current_level_buffers(src[stalled])!=2||
+     !batch.buf[stalled][3]||GST_BUFFER_PTS(batch.buf[stalled][3])!=RUN0+offset(stalled)+3*STEP)goto done;
+  if(reject){
+    /* Left active row accepted while audio startup is still blocked.
+     * Right active row carries two competing references; actual retime
+     * admission must reject without advancing its clock or queue. */
+    b=make(0,6,caps);if(!b)goto done;
+    end=g_get_monotonic_time()+3*G_TIME_SPAN_SECOND;
+    C545dRtAdmission ar=C545D_RT_FULL;RtResult why;GstFlowReturn flow;
+    while(ar==C545D_RT_FULL&&g_get_monotonic_time()<end){
+      ar=c545d_retime_admit(&clock,0,1,&seg,b,d.origin,src[0],limits[0],bytes[0],&why,&flow);g_usleep(1000);
+    }
+    if(ar!=C545D_RT_PUSHED)goto done;
+    gst_clear_buffer(&b);
+    b=make(1,6,caps);
+    if(!b||!gst_buffer_add_reference_timestamp_meta(b,caps,REF0+offset(1)+6*STEP+1399113u,GST_CLOCK_TIME_NONE))goto done;
+    guint64 last_ref=clock.last_ref[1],last_run=clock.last_run[1];guint seen=clock.seen;
+    ar=c545d_retime_admit(&clock,1,1,&seg,b,d.origin,src[1],limits[1],bytes[1],&why,&flow);
+    if(ar!=C545D_RT_REJECT||why!=RT_DOMAIN||clock.last_ref[1]!=last_ref||clock.last_run[1]!=last_run||clock.seen!=seen||
+       d.bytes!=384||d.cursor[2]!=3)goto done;
+    gst_clear_buffer(&b);
+    expected[1]=expected[2]=6;
+    /* Simulate the worker's admission freeze: only the approved startup
+     * batch can be drained below; no further active row is supplied. */
+  }
+  stage=4;g_atomic_int_set(&a[stalled].release,1);
   end=g_get_monotonic_time()+3*G_TIME_SPAN_SECOND;
   C545dDrainResult dr=C545D_DRAIN_WAIT;
   while(dr==C545D_DRAIN_WAIT&&g_get_monotonic_time()<end){
@@ -84,7 +108,9 @@ static gboolean run(void){
   }
   if(dr!=C545D_DRAIN_DONE||d.bytes)goto done;
   stage=5;
-  for(guint k=0;k<3;k++){
+  if(reject){
+    for(guint k=0;k<3;k++)if(d.cursor[k]!=6||gst_app_src_end_of_stream(src[k])!=GST_FLOW_OK)goto done;
+  }else for(guint k=0;k<3;k++){
     b=make(k,6,caps);if(!b)goto done;
     end=g_get_monotonic_time()+3*G_TIME_SPAN_SECOND;
     C545dRtAdmission ar=C545D_RT_FULL;RtResult why;GstFlowReturn flow;
@@ -97,10 +123,11 @@ static gboolean run(void){
   stage=6;
   msg=gst_bus_timed_pop_filtered(bus,5*GST_SECOND,GST_MESSAGE_EOS|GST_MESSAGE_ERROR);
   if(!msg||GST_MESSAGE_TYPE(msg)!=GST_MESSAGE_EOS)goto done;
-  for(guint k=0;k<3;k++)if(g_atomic_int_get(&a[k].seen)!=7||g_atomic_int_get(&a[k].bad))goto done;
+  for(guint k=0;k<3;k++)if(g_atomic_int_get(&a[k].seen)!=(gint)expected[k]||g_atomic_int_get(&a[k].bad)||
+    gst_app_src_get_current_level_buffers(src[k])||gst_app_src_get_current_level_bytes(src[k]))goto done;
   ok=TRUE;
 done:
-  g_atomic_int_set(&a[0].release,1);
+  g_atomic_int_set(&a[stalled].release,1);
   if(p)gst_element_set_state(p,GST_STATE_NULL);
   gst_clear_buffer(&b);start_batch_clear(&batch);start_clear(&gate);
   if(caps)gst_caps_unref(caps);if(msg)gst_message_unref(msg);if(bus)gst_object_unref(bus);
@@ -112,7 +139,8 @@ done:
 int main(void){
   if(g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||g_strcmp0(g_getenv("RUNNER_OS"),"Windows")||
      g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted"))return 2;
-  gst_init(NULL,NULL);gboolean ok=run();gst_deinit();if(!ok)return 3;
+  gst_init(NULL,NULL);gboolean normal=run(FALSE),reject=run(TRUE);gst_deinit();if(!normal||!reject)return 3;
   puts("C545D_NATIVE_START_DRAIN_PASS,tracks=3,startup=18,active=3,stalled=1,other_tracks_drained=2,eos=1,real_camera=0,production_integrated=0");
+  puts("C545D_NATIVE_DOMAIN_DRAIN_FIXTURE_PASS,stalled_audio=1,remaining_rows=3,remaining_bytes=384,active_accepted=1,active_rejected=1,delivered=7/6/6,clock_unchanged=1,eos=1,publication=0");
   return 0;
 }

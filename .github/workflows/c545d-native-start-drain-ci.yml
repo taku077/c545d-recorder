@@ -50,5 +50,5 @@ jobs:
           if($LASTEXITCODE -ne 0){throw 'COMPILE'}
           $rows=@(& $exe)
           if($LASTEXITCODE -ne 0){throw 'START_DRAIN_CONTRACT'}
-          if($rows.Count -ne 1 -or $rows[0] -cne 'C545D_NATIVE_START_DRAIN_PASS,tracks=3,startup=18,active=3,stalled=1,other_tracks_drained=2,eos=1,real_camera=0,production_integrated=0'){throw 'START_DRAIN_MARKER'}
+          if($rows.Count -ne 2 -or $rows[0] -cne 'C545D_NATIVE_START_DRAIN_PASS,tracks=3,startup=18,active=3,stalled=1,other_tracks_drained=2,eos=1,real_camera=0,production_integrated=0' -or $rows[1] -cne 'C545D_NATIVE_DOMAIN_DRAIN_FIXTURE_PASS,stalled_audio=1,remaining_rows=3,remaining_bytes=384,active_accepted=1,active_rejected=1,delivered=7/6/6,clock_unchanged=1,eos=1,publication=0'){throw 'START_DRAIN_MARKER'}
           $rows
