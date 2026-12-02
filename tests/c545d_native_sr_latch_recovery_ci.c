@@ -13,7 +13,7 @@
 #include "c545d_native_retime_admission_ci.h"
 #include "c545d_native_tail_observer_ci.h"
 #include "../native/recorder/c545d_bus_gate.h"
-#include "../native/recorder/c545d_retry_policy.h"
+#include "../native/recorder/c545d_session.h"
 #include "../native/recorder/c545d_track_progress.h"
 #include <gst/app/gstappsink.h>
 #include <stdio.h>
@@ -383,11 +383,17 @@ static void cutoff_snapshot(GstElement *sink[3],GstSample *pending[3],GstAppSrc 
   }
   fflush(stderr);
 }
-typedef enum { STOP_AFTER_SPLIT, STOP_BEFORE_CLOCK, STOP_STARTUP_DRAIN, STOP_BEFORE_SPLIT } StopPhase;
+typedef enum { STOP_AFTER_SPLIT, STOP_BEFORE_CLOCK, STOP_STARTUP_DRAIN, STOP_BEFORE_SPLIT, STALL_LEFT, STALL_RIGHT, STALL_AUDIO } StopPhase;
 
-static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C545dEpochGate *life,gboolean multi,const gchar *stop_path,StopPhase stop_phase){
+static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C545dSession *session,gboolean multi,const gchar *stop_path,StopPhase stop_phase){
+  C545dEpochGate *life=&session->epoch;
   if(stop_path&&((!multi&&stop_phase==STOP_AFTER_SPLIT)||g_file_test(stop_path,G_FILE_TEST_EXISTS)))return FALSE;
   if(multi&&(fault_mode||generation!=3))return FALSE;
+  if(!c545d_session_claim_graph(session,generation))return FALSE;
+  if(c545d_session_stopped(session)){
+    c545d_epoch_request(life,C545D_E_OPERATOR);
+    return c545d_session_finish_graph(session,TRUE);
+  }
   checkpoint("construct_begin");
   GstElement *in=build_input(),*out=build_output(),*w=NULL,*t=NULL,*mux=NULL,*sink[3]={0},*elem[3]={0};
   GstAppSrc *src[3]={0};GstBus *ib=NULL,*ob=NULL;GstMessage *msg=NULL;
@@ -412,6 +418,10 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   guint64 audio_live_samples=0,audio_start_samples=0,audio_size_invalid=0;
   gboolean stop_ready=FALSE,operator_stop=FALSE,stop_before_activation=FALSE,stop_media_sealed=FALSE;
   guint64 stop_progress_at=0;
+  guint64 phase_hold_at=0;
+  gboolean stall_injected=FALSE,stall_drained=FALSE;
+  guint64 stall_baseline[3]={0};
+  guint stall_track=stop_phase>=STALL_LEFT?(guint)(stop_phase-STALL_LEFT):3;
   const guint extra[3]={15*HOUR_RUN_SECONDS,15*HOUR_RUN_SECONDS,25*HOUR_RUN_SECONDS};
   SrState sr[2]={0};Attr attr[2]={0};for(guint k=0;k<2;k++){g_mutex_init(&sr[k].lock);g_mutex_init(&attr[k].lock);attr[k].sr=&sr[k];}
   MetaProbe probes[2][4]={0};gboolean domain_stop=FALSE;guint domain_track=3;
@@ -465,11 +475,14 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     if(!meta_attach(&probes[k][0],in,dep,"sink",k,0)||!meta_attach(&probes[k][1],in,dep,"src",k,1)||
        !meta_attach(&probes[k][2],in,parser,"src",k,2)||!meta_attach(&probes[k][3],in,decoder,"src",k,3))goto done;
   }
+  if(c545d_session_stopped(session)){
+    stop_before_activation=c545d_epoch_request(life,C545D_E_OPERATOR);
+    goto done;
+  }
   ib=gst_element_get_bus(in);ob=gst_element_get_bus(out);
   stage=2;checkpoint("input_play_begin");if(!ib||!ob||gst_element_set_state(in,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;checkpoint("input_play_end");
   if(!hour_census(0,sent,src))goto done;
   next_sample=60*GST_SECOND;samples=1;
-  guint64 phase_hold_at=0;
   while(gst_util_get_timestamp()-wall<150*GST_SECOND){
     guint64 now=gst_util_get_timestamp();gboolean progress=FALSE;
     audio_peak_buffers=MAX(audio_peak_buffers,gst_app_src_get_current_level_buffers(src[2]));
@@ -480,7 +493,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
      * Output bus errors are still handled during qualified drain. */
     /* Hold only the fixture producer at a measured boundary. The parent
      * must still create the request, and the regular stop path handles it. */
-    if(stop_phase!=STOP_AFTER_SPLIT&&!operator_stop){
+    if(stop_path&&stop_phase!=STOP_AFTER_SPLIT&&!operator_stop){
       gboolean at_boundary=stop_phase==STOP_BEFORE_CLOCK||
         (stop_phase==STOP_STARTUP_DRAIN&&active&&drain.bytes&&(sent[0]||sent[1]||sent[2]))||
         (stop_phase==STOP_BEFORE_SPLIT&&active&&!drain.bytes&&split.opened==1&&!split.closed&&
@@ -492,12 +505,14 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
           (unsigned long long)sent[1],(unsigned long long)sent[2],split.opened,split.closed);
         fflush(stderr);checkpoint("operator_stop_ready");
       }
-      if(stop_ready&&!g_file_test(stop_path,G_FILE_TEST_EXISTS)){
+      if(stop_ready&&!c545d_session_stopped(session)&&!g_file_test(stop_path,G_FILE_TEST_EXISTS)){
         if(now-phase_hold_at>10*GST_SECOND)goto done;
         g_usleep(1000);continue;
       }
     }
-    if(stop_path&&!domain_stop&&!watchdog_stop&&!operator_stop&&g_file_test(stop_path,G_FILE_TEST_EXISTS)){
+    if(stop_path&&g_file_test(stop_path,G_FILE_TEST_EXISTS)&&!c545d_session_stopped(session))
+      c545d_session_request_stop(session,session->id);
+    if(!domain_stop&&!watchdog_stop&&!operator_stop&&c545d_session_stopped(session)){
       if(!c545d_epoch_request(life,C545D_E_OPERATOR))goto done;
       operator_stop=TRUE;stop_progress_at=now;
       for(guint k=0;k<3;k++)if(pending[k]){
@@ -605,11 +620,25 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         break;
       }
     }
+    if(stall_track<3&&!stall_injected&&active&&!drain.bytes&&
+       sent[0]>startup[0]+10&&sent[1]>startup[1]+10&&sent[2]>startup[2]+10){
+      memcpy(stall_baseline,sent,sizeof sent);
+      stall_injected=TRUE;
+      fprintf(stderr,"C545D_NATIVE_STALL_INJECTED,track=%u\n",stall_track);fflush(stderr);
+    }
     for(guint k=0;!domain_stop&&k<3;k++){
       track=k;
       if(active){
         if(drain.cursor[k]!=startup[k]||eos[k])continue;
-        if(!fault_mode&&!stop_path&&sent[k]>=startup[k]+extra[k]){
+        if(stall_injected&&k==stall_track){
+          /* Drain the fixture input to keep independent branches runnable.
+           * Withheld samples have not entered output admission. */
+          if(pending[k]){gst_sample_unref(pending[k]);pending[k]=NULL;}
+          GstSample *withheld=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),0);
+          if(withheld)gst_sample_unref(withheld);
+          continue;
+        }
+        if(!fault_mode&&!stop_path&&stall_track==3&&sent[k]>=startup[k]+extra[k]){
           if(gst_app_src_end_of_stream(src[k])!=GST_FLOW_OK)goto done;
           eos[k]=TRUE;progress=TRUE;continue;
         }
@@ -652,6 +681,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         if(reason!=RT_OK)goto done;
       }else{
         if(sent[k]==G_MAXUINT64||life->accepted[k]==G_MAXUINT64)goto done;
+        if(c545d_session_stopped(session))break;
         stage=6;RtResult why;GstFlowReturn flow;
         C545dRtAdmission ar=c545d_retime_admit(&clock,k,1,&segs[k],b,drain.origin,src[k],limits[k],bytes[k],&why,&flow);
         reason=why;
@@ -760,6 +790,10 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
       gst_app_src_get_current_level_buffers(src[k])||gst_app_src_get_current_level_bytes(src[k]))safe=FALSE;
     fprintf(stderr,"C545D_NATIVE_TRACK_STALL_DRAIN,mask=%u,eos_and_queues_ok=%u,recoverable=0,publication=0\n",
       watchdog_mask,safe?1u:0u);fflush(stderr);
+    if(stall_injected&&safe&&watchdog_mask==(1u<<stall_track)){
+      stall_drained=TRUE;
+      for(guint k=0;k<3;k++)if(k!=stall_track&&sent[k]<=stall_baseline[k])stall_drained=FALSE;
+    }
     goto done; /* Not a passed recording or qualified transport recovery. */
   }
   if(domain_stop){
@@ -825,8 +859,8 @@ done:
     gst_element_get_state(out,NULL,NULL,10*GST_SECOND)==GST_STATE_CHANGE_SUCCESS;
   for(guint k=0;k<TAIL_TAPS;k++)tail_finish(&tail[k],tail_quiesced);
   checkpoint("cleanup_output_end");
-  if(stop_phase==STOP_BEFORE_CLOCK){
-    ok=stop_before_activation&&stop_ready&&life->stop_latched&&!split.opened&&
+  if(stop_before_activation){
+    ok=(stop_phase!=STOP_BEFORE_CLOCK||stop_ready)&&life->stop_latched&&!split.opened&&
       !life->accepted[0]&&!life->accepted[1]&&!life->accepted[2]&&tail_quiesced&&input_stopped&&
       gst_element_get_state(in,NULL,NULL,10*GST_SECOND)==GST_STATE_CHANGE_SUCCESS;
     fprintf(stderr,"C545D_NATIVE_PRE_CLOCK_CANCEL,graphs_null=%u,admitted=0,opened=%u,pass=%u\n",
@@ -867,108 +901,69 @@ done:
   if(in)gst_object_unref(in);if(out)gst_object_unref(out);
   printf("C545D_NATIVE_LIVE_RESULT,stage=%u,track=%u,reason=%u,activated=%u,inferred=%u,eos=%u,pass=%u\n",
     stage,track,reason,active?1u:0u,inferred,split.eos?1u:0u,ok?1u:0u);
-  return ok;
+  gboolean clean=c545d_session_finish_graph(session,ok);
+  if(stall_track<3){
+    gboolean pass=stall_drained&&!clean&&session->state==C545D_SESSION_FAILED&&
+      !c545d_epoch_recoverable(life)&&input_stopped&&tail_quiesced;
+    fprintf(stderr,"C545D_NATIVE_STALL_FIXTURE,track=%u,mask=%u,closed=%u,pass=%u\n",
+      stall_track,watchdog_mask,split.closed,pass?1u:0u);
+    return pass;
+  }
+  return clean;
 }
 
-/* Reuse the independently qualified cancellable recovery controller. */
-#include <gio/gio.h>
-/* CI-only loopback TCP readiness probe. A successful TCP connect is
- * NOT RTSP readiness: the subsequent epoch still has all media gates.
- * No external readiness file, no forced process restart. */
-/* CI-only cancellation latch: owner joins any stop requester before clear.
- * Wake the monotonic backoff without polling; cancel GIO outside the lock. */
-typedef struct { GMutex lock; GCond cond; GCancellable *cancel; gboolean stopped,waiting; } RetryStop;
-typedef enum { RECOVERY_READY, RECOVERY_STOPPED, RECOVERY_FAILED } RecoveryResult;
-static void stop_init(RetryStop *s){
-  g_mutex_init(&s->lock);g_cond_init(&s->cond);s->cancel=g_cancellable_new();
-}
-static void stop_clear(RetryStop *s){
-  g_clear_object(&s->cancel);g_cond_clear(&s->cond);g_mutex_clear(&s->lock);
-}
-static gboolean stopped(RetryStop *s){
-  g_mutex_lock(&s->lock);gboolean v=s->stopped;g_mutex_unlock(&s->lock);return v;
-}
-static void request_stop(RetryStop *s){
-  g_mutex_lock(&s->lock);s->stopped=TRUE;g_cond_broadcast(&s->cond);g_mutex_unlock(&s->lock);
-  g_cancellable_cancel(s->cancel);
-}
-/* The stop latch and epoch advance share one serialization point.
- * This guards the transition, not a subsequent graph creation; a real
- * operator stop must also be observed by startup and active admission. */
-static gboolean resume_unless_stopped(RetryStop *s,C545dEpochGate *life,guint64 gen){
-  g_mutex_lock(&s->lock);
-  gboolean ready=FALSE;
-  if(s->stopped)c545d_epoch_request(life,C545D_E_OPERATOR);
-  else ready=c545d_epoch_resume(life,gen);
-  g_mutex_unlock(&s->lock);
-  return ready;
-}
-static gboolean retry_wait(RetryStop *s,gint64 until){
-  g_mutex_lock(&s->lock);
-  s->waiting=TRUE;g_cond_broadcast(&s->cond);
-  while(!s->stopped&&g_get_monotonic_time()<until)
-    if(!g_cond_wait_until(&s->cond,&s->lock,until))break;
-  s->waiting=FALSE;
-  gboolean keep=!s->stopped;g_mutex_unlock(&s->lock);return keep;
-}
-static gboolean probe(RetryStop *s){
-  if(stopped(s))return FALSE;
-  GSocketClient *client=g_socket_client_new();GError *err=NULL;
+/* Fixture-specific transport endpoint, diagnostics and retry budget. */
+static gboolean probe(GCancellable *cancel,gpointer data){
+  (void)data;
+  GSocketClient *client=g_socket_client_new();
   g_socket_client_set_enable_proxy(client,FALSE);
   g_socket_client_set_timeout(client,1);
-  GSocketConnection *conn=g_socket_client_connect_to_host(client,"127.0.0.1",554,s->cancel,&err);
+  GSocketConnection *conn=g_socket_client_connect_to_host(client,"127.0.0.1",554,cancel,NULL);
   gboolean ok=conn!=NULL;
-  /* Always attempt cleanup even when the operation has been cancelled. */
   if(conn){ok=g_io_stream_close(G_IO_STREAM(conn),NULL,NULL);g_object_unref(conn);}
-  g_clear_error(&err);g_object_unref(client);return ok&&!stopped(s);
+  g_object_unref(client);return ok;
 }
-/* Zero budget/limit is reserved for the continuous recorder policy.
- * Hosted fixtures retain a finite 90s/64-attempt qualification budget. */
-static RecoveryResult wait_recovery(RetryStop *s,guint delay,guint *attempts){
+
+static void log_probe(uint64_t attempts,gboolean connected,uint32_t delay,gpointer data){
+  (void)data;
+  fprintf(stderr,"C545D_NATIVE_RECONNECT_ATTEMPT,attempt=%llu,connected=%u,delay_ms=%u\n",
+    (unsigned long long)attempts,connected?1u:0u,delay);
+  if(connected)
+    fprintf(stderr,"C545D_NATIVE_RECONNECT_READY,failed=%llu,attempts=%llu\n",
+      (unsigned long long)(attempts-1),(unsigned long long)attempts);
+  fflush(stderr);
+}
+
+static C545dSessionRetry wait_recovery(C545dSession *s,guint delay,guint *attempts){
   C545dRetryPolicy policy={0};
-  guint64 failed=0;
-  *attempts=0;
   if(!c545d_retry_init(&policy,g_get_monotonic_time(),90*G_TIME_SPAN_SECOND,64,delay,4000))
-    return RECOVERY_FAILED;
-  while(!stopped(s)&&c545d_retry_attempt(&policy,g_get_monotonic_time())){
-    *attempts=(guint)policy.attempts;
-    gboolean connected=probe(s);
-    if(stopped(s))return RECOVERY_STOPPED;
-    fprintf(stderr,"C545D_NATIVE_RECONNECT_ATTEMPT,attempt=%u,connected=%u,delay_ms=%u\n",*attempts,connected?1u:0u,connected?0u:policy.delay_ms);
-    fflush(stderr);
-    if(connected){
-      fprintf(stderr,"C545D_NATIVE_RECONNECT_READY,failed=%u,attempts=%u\n",(guint)failed,*attempts);
-      fflush(stderr);return RECOVERY_READY;
-    }
-    failed++;
-    int64_t until=0;
-    if(!c545d_retry_backoff(&policy,g_get_monotonic_time(),&until))break;
-    if(!retry_wait(s,(gint64)until))return RECOVERY_STOPPED;
-  }
-  return stopped(s)?RECOVERY_STOPPED:RECOVERY_FAILED;
+    return C545D_RETRY_FAILED;
+  C545dSessionRetry result=c545d_session_retry(s,&policy,probe,log_probe,NULL);
+  *attempts=(guint)policy.attempts;
+  return result;
 }
 /* Independent CI stop arm after both servers have exited. Synchronize on
  * actual backoff entry, not a guessed sleep; use the maximum fixture delay. */
-typedef struct {RetryStop *s;gboolean observed;gint64 requested_at;} StopTrial;
+typedef struct {C545dSession *s;gboolean observed;gint64 requested_at;} StopTrial;
 static gpointer stop_thread(gpointer arg){
-  StopTrial *t=arg;RetryStop *s=t->s;
+  StopTrial *t=arg;C545dSession *s=t->s;
   gint64 deadline=g_get_monotonic_time()+5*G_TIME_SPAN_SECOND;
   g_mutex_lock(&s->lock);
   while(!s->waiting&&!s->stopped)
     if(!g_cond_wait_until(&s->cond,&s->lock,deadline))break;
   t->observed=s->waiting;g_mutex_unlock(&s->lock);
-  t->requested_at=g_get_monotonic_time();request_stop(s);return NULL;
+  t->requested_at=g_get_monotonic_time();c545d_session_request_stop(s,s->id);return NULL;
 }
 static gboolean stop_trial(void){
-  RetryStop s={0};stop_init(&s);
+  C545dSession s={0};c545d_session_init(&s);
   StopTrial t={&s,FALSE,0};
   GThread *thread=g_thread_new("stop-fixture",stop_thread,&t);
-  guint n=0;RecoveryResult rc=wait_recovery(&s,4000,&n);
+  guint n=0;C545dSessionRetry rc=wait_recovery(&s,4000,&n);
   gint64 returned=g_get_monotonic_time();g_thread_join(thread);
   gint64 elapsed=returned-t.requested_at;
-  gboolean backoff=t.observed&&rc==RECOVERY_STOPPED&&n==1&&elapsed>=0&&elapsed<=G_TIME_SPAN_SECOND;
+  gboolean backoff=t.observed&&rc==C545D_RETRY_STOPPED&&n==1&&elapsed>=0&&elapsed<=G_TIME_SPAN_SECOND;
   /* Once stopped, a fresh retry call must not issue another probe. */
-  guint again=99;gboolean latched=wait_recovery(&s,250,&again)==RECOVERY_STOPPED&&again==0;
+  guint again=99;gboolean latched=wait_recovery(&s,250,&again)==C545D_RETRY_STOPPED&&again==0;
   /* Exercise actual GIO API with a pre-cancelled token. No claim about
    * cancellation of an in-flight DNS/TCP operation on a physical network. */
   GSocketClient *client=g_socket_client_new();GError *err=NULL;
@@ -979,10 +974,10 @@ static gboolean stop_trial(void){
   g_clear_error(&err);g_object_unref(client);
   /* Exercise the already-latched cancellation at the actual resume gate.
    * The fixture has no active recording graph; this is not an EOS test. */
-  C545dEpochGate life={0};life.generation=1;life.phase=C545D_E_SEALED;life.reason=C545D_E_TRANSPORT;
-  gboolean resume_blocked=!resume_unless_stopped(&s,&life,2)&&life.generation==1&&life.stop_latched&&!c545d_epoch_recoverable(&life);
-  fprintf(stderr,"C545D_NATIVE_STOP_RESUME_GATE,blocked=%u,generation=%llu\n",resume_blocked?1u:0u,(unsigned long long)life.generation);
-  stop_clear(&s);
+  s.epoch=(C545dEpochGate){.generation=1,.phase=C545D_E_SEALED,.reason=C545D_E_TRANSPORT};
+  gboolean resume_blocked=!c545d_session_resume(&s,2)&&s.epoch.generation==1&&s.epoch.stop_latched&&!c545d_epoch_recoverable(&s.epoch);
+  fprintf(stderr,"C545D_NATIVE_STOP_RESUME_GATE,blocked=%u,generation=%llu\n",resume_blocked?1u:0u,(unsigned long long)s.epoch.generation);
+  c545d_session_clear(&s);
   printf("C545D_NATIVE_STOP_TRIAL,backoff=%u,attempts=%u,latched=%u,pre_cancel=%u,latency_us=%lld\n",
     backoff?1u:0u,n,latched?1u:0u,cancelled?1u:0u,(long long)elapsed);
   return backoff&&latched&&cancelled&&resume_blocked;
@@ -991,22 +986,22 @@ static gboolean stop_trial(void){
 /* Stop after an actual successful loopback probe, before epoch advancement. */
 static gboolean stop_ready_trial(const gchar *path){
   if(g_file_test(path,G_FILE_TEST_EXISTS))return FALSE;
-  RetryStop stop={0};stop_init(&stop);
+  C545dSession stop={0};c545d_session_init(&stop);
   guint attempts=0;
-  gboolean ready=wait_recovery(&stop,250,&attempts)==RECOVERY_READY;
+  gboolean ready=wait_recovery(&stop,250,&attempts)==C545D_RETRY_READY;
   gboolean blocked=FALSE;
   if(ready){
     checkpoint("retry_stop_ready");
     gint64 deadline=g_get_monotonic_time()+10*G_TIME_SPAN_SECOND;
     while(!g_file_test(path,G_FILE_TEST_EXISTS)&&g_get_monotonic_time()<deadline)g_usleep(1000);
     if(g_file_test(path,G_FILE_TEST_EXISTS)){
-      request_stop(&stop);
-      C545dEpochGate life={.generation=1,.phase=C545D_E_SEALED,.reason=C545D_E_TRANSPORT};
-      blocked=!resume_unless_stopped(&stop,&life,2)&&life.generation==1&&
-        life.stop_latched&&!c545d_epoch_recoverable(&life);
+      c545d_session_request_stop(&stop,stop.id);
+      stop.epoch=(C545dEpochGate){.generation=1,.phase=C545D_E_SEALED,.reason=C545D_E_TRANSPORT};
+      blocked=!c545d_session_resume(&stop,2)&&stop.epoch.generation==1&&
+        stop.epoch.stop_latched&&!c545d_epoch_recoverable(&stop.epoch);
     }
   }
-  stop_clear(&stop);
+  c545d_session_clear(&stop);
   fprintf(stderr,"C545D_NATIVE_RETRY_READY_STOP,ready=%u,blocked=%u,attempts=%u\n",
     ready?1u:0u,blocked?1u:0u,attempts);
   return ready&&blocked;
@@ -1023,16 +1018,33 @@ static gboolean census(guint epoch){
     (unsigned long long)m.PrivateUsage,(unsigned long long)m.WorkingSetSize);
   fflush(stderr);return TRUE;
 }
-static gboolean epoch(const gchar *path,guint n,C545dEpochGate *life,gboolean multi,const gchar *stop_path){
+static gboolean epoch(const gchar *path,guint n,C545dSession *session,gboolean multi,const gchar *stop_path){
   if(multi&&n!=3)return FALSE;
   if(!proof_selftest()||!au_proof_selftest())return FALSE;
   fprintf(stderr,"C545D_NATIVE_AU_SELFTEST_PASS,negative=11,wrap=1\n");fflush(stderr);
   puts("C545D_NATIVE_START_PROOF_SELFTEST_PASS,negative=9,wrap=1");
-  if(!run(path,n<3,n,life,multi,stop_path,STOP_AFTER_SPLIT)||!census(n)){c545d_epoch_fail(life);return FALSE;}
+  if(!run(path,n<3,n,session,multi,stop_path,STOP_AFTER_SPLIT)||!census(n)){c545d_epoch_fail(&session->epoch);return FALSE;}
   puts("C545D_NATIVE_SR_LATCH_RECOVERY_EPOCH_PASS,tracks=3,rtsp=1,eos=1,real_camera=0,production_integrated=0");
   fprintf(stderr,"C545D_NATIVE_SAME_PROCESS_DONE,epoch=%u,pid=%lu\n",n,(unsigned long)GetCurrentProcessId());
   fflush(stderr);return TRUE;
 }
+typedef struct {
+  const gchar *paths[3],*stop_path;
+  gboolean multi;
+} RecoveryFixture;
+
+static gboolean recovery_graph(C545dSession *session,uint64_t generation,gpointer data){
+  RecoveryFixture *fixture=data;
+  if(generation>G_N_ELEMENTS(fixture->paths))return FALSE;
+  if(generation>1){
+    fprintf(stderr,"C545D_NATIVE_GATE_RESUME,generation=%llu,ready=1,publication=0\n",
+      (unsigned long long)generation);fflush(stderr);
+  }
+  gboolean final=generation==G_N_ELEMENTS(fixture->paths);
+  return epoch(fixture->paths[generation-1],(guint)generation,session,fixture->multi&&final,
+    final?fixture->stop_path:NULL);
+}
+
 int main(int argc,char **argv){
   if((argc!=2&&argc!=3)||g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||g_strcmp0(g_getenv("RUNNER_OS"),"Windows")||
      g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted"))return 2;
@@ -1047,15 +1059,19 @@ int main(int argc,char **argv){
     if(!g_strcmp0(argv[2],"--stop-before-clock"))phase=STOP_BEFORE_CLOCK;
     else if(!g_strcmp0(argv[2],"--stop-startup-drain"))phase=STOP_STARTUP_DRAIN;
     else if(!g_strcmp0(argv[2],"--stop-before-split"))phase=STOP_BEFORE_SPLIT;
+    else if(!g_strcmp0(argv[2],"--stall-left"))phase=STALL_LEFT;
+    else if(!g_strcmp0(argv[2],"--stall-right"))phase=STALL_RIGHT;
+    else if(!g_strcmp0(argv[2],"--stall-audio"))phase=STALL_AUDIO;
     else if(g_strcmp0(argv[2],"--multi-final")&&g_strcmp0(argv[2],"--operator-stop-final"))return 2;
     if(phase!=STOP_AFTER_SPLIT){
       gchar *path=g_build_filename(argv[1],"segment-%010d.mp4",NULL);
-      gchar *request=g_build_filename(argv[1],"stop.request",NULL);
-      C545dEpochGate life={0};
+      gchar *request=phase<STALL_LEFT?g_build_filename(argv[1],"stop.request",NULL):NULL;
+      C545dSession session={0};c545d_session_init(&session);
       gst_init(NULL,NULL);
-      gboolean ok=c545d_epoch_begin(&life,3)&&census(0)&&
-        run(path,FALSE,3,&life,TRUE,request,phase)&&life.stop_latched&&
-        !c545d_epoch_recoverable(&life)&&census(3);
+      gboolean ok=c545d_epoch_begin(&session.epoch,3)&&census(0)&&
+        run(path,FALSE,3,&session,TRUE,request,phase)&&(phase>=STALL_LEFT||session.epoch.stop_latched)&&
+        !c545d_epoch_recoverable(&session.epoch)&&census(3);
+      c545d_session_clear(&session);
       gst_deinit();g_free(path);g_free(request);
       fprintf(stderr,"C545D_NATIVE_STOP_PHASE,phase=%u,pass=%u\n",(guint)phase,ok?1u:0u);
       return ok?0:5;
@@ -1074,22 +1090,13 @@ int main(int argc,char **argv){
   gchar *third=g_build_filename(argv[1],"normal","segment-%010d.mp4",NULL);
   gchar *stop_path=external_stop?g_build_filename(argv[1],"normal","stop.request",NULL):NULL;
   setvbuf(stdout,NULL,_IONBF,0);checkpoint("gst_init_begin");gst_init(NULL,NULL);checkpoint("gst_init_end");
-  C545dEpochGate life={0};
-  gboolean ok=c545d_epoch_begin(&life,1)&&census(0)&&epoch(first,1,&life,FALSE,NULL);
-  RetryStop stop={0};stop_init(&stop);guint attempts=0;
-  const gchar *next_paths[2]={second,third};
-  for(guint n=2;ok&&n<=3;n++){
-    if(!c545d_epoch_recoverable(&life)){ok=FALSE;break;}
-    RecoveryResult recovery=wait_recovery(&stop,250,&attempts);
-    if(stopped(&stop)){
-      c545d_epoch_request(&life,C545D_E_OPERATOR);ok=FALSE;break;
-    }
-    if(recovery!=RECOVERY_READY||!resume_unless_stopped(&stop,&life,n)){ok=FALSE;break;}
-    fprintf(stderr,"C545D_NATIVE_GATE_RESUME,generation=%u,ready=1,publication=0\n",n);fflush(stderr);
-    ok=epoch(next_paths[n-2],n,&life,multi&&n==3,n==3?stop_path:NULL);
-  }
-  if(ok)ok=life.phase==C545D_E_SEALED&&life.generation==3&&life.stop_latched&&!c545d_epoch_recoverable(&life);
-  stop_clear(&stop);
+  C545dSession stop={0};c545d_session_init(&stop);
+  RecoveryFixture fixture={{first,second,third},stop_path,multi};
+  gboolean ok=census(0)&&c545d_session_run(&stop,recovery_graph,probe,log_probe,&fixture,
+    90*G_TIME_SPAN_SECOND,64);
+  if(ok)ok=stop.epoch.phase==C545D_E_SEALED&&stop.epoch.generation==3&&
+    stop.epoch.stop_latched&&!c545d_epoch_recoverable(&stop.epoch);
+  c545d_session_clear(&stop);
   checkpoint("gst_deinit_begin");gst_deinit();checkpoint("gst_deinit_end");
   g_free(first);g_free(second);g_free(third);g_free(stop_path);
   if(!ok)return 3;

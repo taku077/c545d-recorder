@@ -4,6 +4,8 @@ on:
     branches: ['investigate/c545d-status-only-monitor-20261120']
     paths:
       - 'tests/c545d_native_sr_latch_recovery_ci.c'
+      - 'tests/c545d_session_ci.c'
+      - 'native/recorder/c545d_session.h'
       - 'tests/c545d_native_drain_eos_ci.h'
       - 'tests/c545d_native_short_content_ci.c'
       - '.github/workflows/c545d-native-sr-latch-recovery-ci.yml'
@@ -104,6 +106,11 @@ jobs:
               foreach($key in $settings.Keys){[Environment]::SetEnvironmentVariable($key,$saved[$key],'Process')}
             }
           }
+          $sessionTest=Join-Path $env:RUNNER_TEMP 'c545d-session-ci.exe'
+          & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_session_ci.c "/Fe:$sessionTest" /link "/LIBPATH:$sdk/lib" gio-2.0.lib gobject-2.0.lib glib-2.0.lib
+          if($LASTEXITCODE -ne 0){throw 'SESSION_TEST_COMPILE'}
+          & $sessionTest
+          if($LASTEXITCODE -ne 0){throw 'SESSION_TEST_FAILED'}
           & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_sr_latch_recovery_ci.c "/Fe:$exe" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib gio-2.0.lib psapi.lib
           if($LASTEXITCODE -ne 0){throw 'COMPILE'}
           $serverExe=Join-Path $env:RUNNER_TEMP 'native-rtsp-server.exe'
@@ -353,7 +360,10 @@ jobs:
               @{id=1; mode='--stop-before-clock'},
               @{id=2; mode='--stop-startup-drain'},
               @{id=3; mode='--stop-before-split'},
-              @{id=4; mode='--stop-retry-ready'}
+              @{id=4; mode='--stop-retry-ready'},
+              @{id=5; mode='--stall-left'},
+              @{id=6; mode='--stall-right'},
+              @{id=7; mode='--stall-audio'}
             )){
               $phase=$case.id
               $dir=Join-Path $root "phase-$phase"
@@ -375,6 +385,23 @@ jobs:
                 $phaseArgument=if($phase -eq 4){$request}else{$dir}
                 $readyMarker=if($phase -eq 4){'retry_stop_ready'}else{'operator_stop_ready'}
                 $phaseWorker=Start-FrozenWorker ('"'+$phaseArgument+'" '+$case.mode) $phaseOut $phaseErr
+                if($phase -ge 5){
+                  if(!$phaseWorker.WaitForExit(45000)){throw 'STALL_FIXTURE_DEADLINE'}
+                  $track=$phase-5
+                  $mask=1 -shl $track
+                  $phaseDiag=@(Get-Content -LiteralPath $phaseErr)
+                  $stall=@($phaseDiag|Where-Object {$_ -cmatch "^C545D_NATIVE_STALL_FIXTURE,track=$track,mask=$mask,closed=([1-9][0-9]*),pass=1$"})
+                  if($phaseWorker.ExitCode -ne 0 -or $stall.Count -ne 1 -or $stall[0] -cnotmatch ',closed=([1-9][0-9]*),'){throw 'STALL_FIXTURE_GATE'}
+                  $closed=[int]$Matches[1]
+                  $files=@(Get-ChildItem -LiteralPath $dir -Filter '*.mp4' -File)
+                  if($files.Count -ne $closed){throw 'STALL_FRAGMENT_CENSUS'}
+                  foreach($file in $files){
+                    & $decoder $file.FullName ids-only | Where-Object {$_ -cmatch '^C545D_NATIVE_DECODE_(MARK|TIMING),'}
+                    if($LASTEXITCODE -ne 0){throw 'STALL_MP4_DECODE'}
+                  }
+                  Write-Output "C545D_NATIVE_STALL_READBACK_PASS,track=$track,mask=$mask,files=$closed"
+                  continue
+                }
                 $deadline=[DateTime]::UtcNow.AddSeconds(40)
                 $phaseReady=$false
                 while([DateTime]::UtcNow -lt $deadline -and !$phaseWorker.HasExited -and !$phaseServer.HasExited){
