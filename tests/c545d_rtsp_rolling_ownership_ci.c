@@ -60,7 +60,7 @@ static gboolean push_head(Track *t){
    * A real integration must supply the existing strict admission result. */
   return rolling_retire(&t->ring,TRUE,push_owned,t);
 }
-static gboolean accept(Track *t,guint k,GstSample *s){
+static gboolean rolling_accept_sample(Track *t,guint k,GstSample *s){
   GstBuffer *b=gst_sample_get_buffer(s);GstCaps *caps=gst_sample_get_caps(s);
   if(!b||!caps||!GST_BUFFER_PTS_IS_VALID(b)||GST_BUFFER_FLAG_IS_SET(b,GST_BUFFER_FLAG_CORRUPTED)||
      (t->ring.received&&GST_BUFFER_PTS(b)<=t->last_in))return FALSE;
@@ -103,7 +103,7 @@ int main(void){
       all=FALSE;
       GstSample *s=gst_app_sink_try_pull_sample(GST_APP_SINK(sinks[k]),5*GST_MSECOND);
       if(!s)continue;
-      gboolean accepted=accept(x,k,s);gst_sample_unref(s);if(!accepted)goto done;
+      gboolean accepted=rolling_accept_sample(x,k,s);gst_sample_unref(s);if(!accepted)goto done;
       /* Hold roughly one second, then retire every accepted head in order. */
       guint hold=k<2?15:25;
       if(x->ring.n>hold&&!push_head(x))goto done;
