@@ -11,6 +11,10 @@
 | [PLAN.md](PLAN.md) | P0〜P6、フェーズ完了条件、利用枠節約方針 |
 | [OPERATIONS.md](OPERATIONS.md) | Cloud環境、証拠保全、運用、リリース・rollback |
 | [PROMPTS.md](PROMPTS.md) | Codexへ貼る短い初回・段階別指示 |
+| [CODEX_START.md](CODEX_START.md) | 初回導入手順・モデル・消費枠管理（2026-12-03） |
+| [INTERFACES.md](INTERFACES.md) | 既存GUI/設定/命名契約・異常処理表 |
+| [TEST_MATRIX.md](TEST_MATRIX.md) | 要求・試験対応表と具体的な停止試験 |
+| [DECISIONS.md](DECISIONS.md) | 設計判断・依存ライブラリー台帳 |
 | [AI_TRANSFER_START_HERE.md](../AI_TRANSFER_START_HERE.md) | 旧引継ぎ入口、詳細なソースマップ |
 
 読み取り専用のP0から開始。詳細仕様と設計は現行成果をもとにしたレビュー用初版であり、確定仕様と提案/TBDを区別している。受入基準の数値や実装方式の最終承認は今後の課題。従来の設計・データを破棄しない。全文履歴は必要な項目を検索して読む。まず EVIDENCE E10 の期限付き成果物の保全を優先。
