@@ -8,6 +8,7 @@ import re
 SOURCE = re.compile(r"C545D_FRAME_SOURCE,track=([01]),id=(\d+),marker=[0-4],offset_ns=(\d+),pts_ns=(\d+)")
 ROW = re.compile(r"C545D_NATIVE_DECODE_ID,track=([01]),row=(\d+),id=(-?\d+),pts_ns=(\d+)")
 MARK = re.compile(r"C545D_NATIVE_DECODE_MARK,track=([012]),found=([01]),ordinal=\d+,pts_ns=\d+,buffers=(\d+)")
+TIMING = re.compile(r"C545D_NATIVE_DECODE_TIMING,track=([02]),buffers=(\d+),units=(\d+),first_ns=(\d+),last_ns=(\d+),end_ns=(\d+),gap_ns=(\d+),overlap_ns=(\d+),invalid_duration=(\d+)")
 LIMIT = 66_666_667
 
 
@@ -39,6 +40,7 @@ def audit(source, parts, expected):
     for index, lines in enumerate(parts):
         rows = [[], []]
         marks = {}
+        timing = {}
         for line in lines:
             if line.startswith("C545D_NATIVE_DECODE_ID,"):
                 m = ROW.fullmatch(line)
@@ -48,6 +50,18 @@ def audit(source, parts, expected):
                 if not -1 <= i < 330 or row != len(rows[t]) or (rows[t] and pts <= rows[t][-1][1]):
                     raise ValueError("decoded row order or range")
                 rows[t].append((i, pts))
+            elif line.startswith("C545D_NATIVE_DECODE_TIMING,"):
+                m = TIMING.fullmatch(line)
+                if not m:
+                    raise ValueError("decoded timing format")
+                t, n, units, first, last_pts, end, gap, overlap, bad = map(int, m.groups())
+                if t in timing or not n or not units or first > last_pts or bad > n:
+                    raise ValueError("decoded timing census")
+                if not bad and end <= last_pts:
+                    raise ValueError("decoded timing end")
+                timing[t] = dict(buffers=n, units=units, first_ns=first, last_ns=last_pts,
+                                 end_ns=end, gap_ns=gap, overlap_ns=overlap,
+                                 invalid_duration=bad)
             elif line.startswith("C545D_NATIVE_DECODE_MARK,"):
                 m = MARK.fullmatch(line)
                 if not m:
@@ -60,6 +74,15 @@ def audit(source, parts, expected):
             raise ValueError("part census")
         rec = {"part": index, "rows": len(rows[0]), "first_pts_ns": rows[0][0][1],
                "last_pts_ns": rows[0][-1][1], "previous_ids": last.copy(), "edges": []}
+        if timing:
+            if set(timing) != {0, 2} or any(timing[t]["buffers"] != marks[t] for t in (0, 2)):
+                raise ValueError("decoded timing coverage")
+            if (timing[0]["units"] != len(rows[0]) or timing[0]["first_ns"] != rec["first_pts_ns"]
+                    or timing[0]["last_ns"] != rec["last_pts_ns"]):
+                raise ValueError("video timing census")
+            rec["timing"] = timing
+        else:
+            rec["timing"] = None
         for t in (0, 1):
             ids = [i for i, _ in rows[t] if i >= 0]
             rec["edges"].append([ids[0], ids[-1]] if ids else None)
@@ -84,7 +107,10 @@ def audit(source, parts, expected):
                 extra=extra, repeats=[sum(c.values())-len(c) for c in counts], invalid=invalid,
                 reverse=reverse, paired=paired, unpaired=total-paired, outside_one_frame=outside,
                 max_abs_ns=max_abs, admitted_count_id_census_pass=int(not any(missing+extra+reverse)),
-                source_evidence_complete=int(paired == total), global_mux_timeline_proof=0,
+                source_evidence_complete=int(paired == total),
+                decoded_timing_complete=int(all(r["timing"] is not None and
+                    all(not x["invalid_duration"] for x in r["timing"].values()) for r in records)),
+                global_mux_timeline_proof=0,
                 audio_sync_proof=0, physical_sync_proof=0, publication=0)
 
 
@@ -111,7 +137,22 @@ def selftest():
         except ValueError:
             continue
         raise AssertionError("invalid fixture accepted")
-    print("C545D_MULTI_ID_SELFTEST_PASS,positive=4,negative=5,publication=0")
+    def timed(p):
+        n = 2
+        return p + [
+            f"C545D_NATIVE_DECODE_TIMING,track=0,buffers={n},units={n},first_ns=0,last_ns={LIMIT},end_ns={2*LIMIT},gap_ns=0,overlap_ns=0,invalid_duration=0",
+            f"C545D_NATIVE_DECODE_TIMING,track=2,buffers={n},units=6400,first_ns=0,last_ns={LIMIT},end_ns={2*LIMIT},gap_ns=0,overlap_ns=0,invalid_duration=0"]
+    v = audit(source,[timed(a),timed(b)],[4,4])
+    assert v["decoded_timing_complete"] == 1 and v["parts"][1]["timing"][2]["units"] == 6400
+    assert not v["global_mux_timeline_proof"] and not v["audio_sync_proof"]
+    assert not audit(source,[timed(a),b],[4,4])["decoded_timing_complete"]
+    try:
+        audit(source,[timed(a),timed(b)[:-1]],[4,4])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("incomplete timing census accepted")
+    print("C545D_MULTI_ID_SELFTEST_PASS,positive=6,negative=6,publication=0")
 
 
 def main():
