@@ -21,6 +21,7 @@ on:
       - 'tests/c545d_rtsp_ordinary_mixed_saved_ci.py'
       - 'tests/c545d_rtsp_ordinary_mixed_saved_ci.json'
       - 'tests/c545d_bounded_appsrc_ci.h'
+      - 'tests/c545d_rolling_ring_ci.h'
       - '.github/workflows/c545d-rtsp-compressed-hold-ci.yml'
 permissions:
   contents: read
@@ -223,6 +224,13 @@ jobs:
             if($early.Count -ne 1 -or $early[0] -cnotmatch '^C545D_EARLY_PRIVATE_DRAIN,captured=([0-9]+),mapped_left=([0-9]+),mapped_right=([0-9]+),mapped_audio=([0-9]+),publication=0$'){throw 'EARLY_DRAIN_MARKER'}
             if([int]$Matches[1] -lt 168 -or [int]$Matches[1] -ge 440 -or [int]$Matches[2] -lt 1 -or [int]$Matches[2] -gt 46 -or [int]$Matches[3] -lt 1 -or [int]$Matches[3] -gt 46 -or [int]$Matches[4] -lt 1 -or [int]$Matches[4] -gt 76){throw 'EARLY_DRAIN_CENSUS'}
             if(@(Get-Content $out|Where-Object {$_ -ceq 'C545D_EARLY_PRIVATE_DRAIN_CONTINUED,rows=440,decoder_restarts=0,publication=0'}).Count -ne 1){throw 'EARLY_DRAIN_CONTINUATION_MARKER'}
+            foreach($track in 0,1,2){
+              $n=if($track -eq 2){124}else{74}
+              $limit=if($track -eq 2){26}else{16}
+              $pattern='^C545D_QUALIFIED_SUFFIX_RING,track='+$track+',rows='+$n+',retired='+$n+',peak_slots=([1-9][0-9]*),peak_bytes=([1-9][0-9]*),final_slots=0,finite_plan=1,publication=0$'
+              $ring=@(Get-Content $out|Where-Object {$_ -cmatch $pattern})
+              if($ring.Count -ne 1 -or $ring[0] -cnotmatch $pattern -or [int]$Matches[1] -gt $limit -or [long]$Matches[2] -gt 8MB){throw "QUALIFIED_SUFFIX_RING_$track"}
+            }
             foreach($kind in @('CAPTURE_RETIRE_ALL','SHADOW_RETIRE_ALL')){
               if(@(Get-Content $out|Where-Object {$_ -cmatch ('^C545D_'+$kind+',rows=440,bytes=[1-9][0-9]*,owned_slots=0,publication=0$')}).Count -ne 1){throw "RETIRE_CENSUS_$kind"}
             }

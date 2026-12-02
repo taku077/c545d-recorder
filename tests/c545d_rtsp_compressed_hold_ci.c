@@ -6,6 +6,7 @@
 #include "c545d_rtsp_hold_fault_observe_ci.h"
 #include "c545d_rtsp_hold_shadow_ci.h"
 #include "c545d_rtsp_recovery_saved_ci.h"
+#include "c545d_rolling_ring_ci.h"
 
 static gboolean charge_buffer(GstBuffer *b,guint64 remaining,guint64 *out){
   guint64 total=0;
@@ -149,6 +150,61 @@ static gboolean early_feed(EarlyDrain *e,Input x[TRACKS],const guint end[TRACKS]
     e->cursor[k]++;
   }
 }
+/* The existing full-epoch planner must have admitted the complete
+ * suffix before this finite bridge is called. This is NOT yet a live
+ * rolling timestamp planner. Preserve original fixture ownership until
+ * successful handoff; the staging ring owns only a bounded extra ref. */
+typedef struct {EarlyDrain *e;guint track;gint64 deadline;} QualifiedPush;
+static FeedResult qualified_push(GstBuffer *b,gpointer data){
+  QualifiedPush *p=data;
+  return bounded_feed_census(GST_APP_SRC(p->e->graph[p->track].src),b,p->deadline,&p->e->rt->cancel,&p->e->queue[p->track]);
+}
+static gboolean qualified_suffix_feed(EarlyDrain *e,Input x[TRACKS],const guint end[TRACKS],gint64 deadline){
+  RollingRing ring[TRACKS]={0};
+  guint staged[TRACKS],first[TRACKS];gboolean ok=FALSE;
+  for(guint k=0;k<TRACKS;k++){
+    staged[k]=first[k]=e->cursor[k];
+    if(first[k]>end[k]||end[k]>x[k].n)goto done;
+  }
+  for(;;){
+    /* Fill each staging window in FIFO order. Cap failure with existing
+     * entries means drain first; an oversized head fails closed. */
+    for(guint k=0;k<TRACKS;k++){
+      guint limit=k==2?26:16;
+      while(staged[k]<end[k]&&ring[k].n<limit){
+        GstBuffer *b=x[k].b[staged[k]];
+        if(!b||!GST_BUFFER_PTS_IS_VALID(b))goto done;
+        if(!rolling_add(&ring[k],b)){
+          if(!ring[k].n)goto done;
+          break;
+        }
+        staged[k]++;
+      }
+    }
+    guint k=TRACKS;guint64 earliest=GST_CLOCK_TIME_NONE;
+    for(guint j=0;j<TRACKS;j++)if(ring[j].n){
+      GstBuffer *b=ring[j].slot[ring[j].head];
+      if(e->cursor[j]>=staged[j]||b!=x[j].b[e->cursor[j]])goto done;
+      if(GST_BUFFER_PTS(b)<earliest){k=j;earliest=GST_BUFFER_PTS(b);}
+    }
+    if(k==TRACKS)break;
+    QualifiedPush p={e,k,deadline};
+    if(!rolling_retire(&ring[k],TRUE,qualified_push,&p))goto done;
+    if(!input_retire(&x[k],e->cursor[k],&e->retired_rows,&e->retired_bytes))goto done;
+    e->cursor[k]++;
+  }
+  for(guint k=0;k<TRACKS;k++){
+    if(staged[k]!=end[k]||e->cursor[k]!=end[k]||
+       ring[k].received!=end[k]-first[k]||!rolling_empty(&ring[k]))goto done;
+    g_print("C545D_QUALIFIED_SUFFIX_RING,track=%u,rows=%u,retired=%u,peak_slots=%u,peak_bytes=%" G_GUINT64_FORMAT ",final_slots=0,finite_plan=1,publication=0\n",
+      k,ring[k].received,ring[k].retired,ring[k].peak,ring[k].peak_bytes);
+  }
+  ok=TRUE;
+done:
+  for(guint k=0;k<TRACKS;k++)rolling_clear(&ring[k]);
+  return ok;
+}
+
 static gboolean early_open(EarlyDrain *e,Input x[TRACKS],const CompressedStart *startup){
   e->rt->clock=startup->clock;e->rt->full=TRUE;
   memcpy(e->rt->ref,startup->ref,sizeof e->rt->ref);
@@ -820,7 +876,7 @@ static gboolean full_epoch_replay(Input shadow[TRACKS],Output original[TRACKS],E
   }
   if(early->retired_rows!=168)goto done;
   g_print("C545D_SHADOW_RETIRE_PREFIX,rows=%u,bytes=%" G_GUINT64_FORMAT ",publication=0\n",early->retired_rows,early->retired_bytes);
-  if(!early_feed(early,shadow,end,g_get_monotonic_time()+5*G_TIME_SPAN_SECOND,TRUE))goto done;
+  if(!qualified_suffix_feed(early,shadow,end,g_get_monotonic_time()+5*G_TIME_SPAN_SECOND))goto done;
   for(guint k=0;k<TRACKS;k++)for(guint i=0;i<shadow[k].n;i++)if(shadow[k].b[i])goto done;
   if(early->retired_rows!=440)goto done;
   g_print("C545D_SHADOW_RETIRE_ALL,rows=%u,bytes=%" G_GUINT64_FORMAT ",owned_slots=0,publication=0\n",early->retired_rows,early->retired_bytes);
