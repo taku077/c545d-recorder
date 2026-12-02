@@ -857,7 +857,8 @@ done:
   }
   fflush(stderr);
   checkpoint("cleanup_input_begin");
-  gboolean input_stopped=in&&gst_element_set_state(in,GST_STATE_NULL)!=GST_STATE_CHANGE_FAILURE;
+  gboolean input_stopped=in&&gst_element_set_state(in,GST_STATE_NULL)!=GST_STATE_CHANGE_FAILURE&&
+    gst_element_get_state(in,NULL,NULL,10*GST_SECOND)==GST_STATE_CHANGE_SUCCESS;
   checkpoint("cleanup_input_end");
   checkpoint("cleanup_output_begin");
   gboolean tail_quiesced=out&&gst_element_set_state(out,GST_STATE_NULL)!=GST_STATE_CHANGE_FAILURE&&
@@ -866,8 +867,7 @@ done:
   checkpoint("cleanup_output_end");
   if(stop_before_activation){
     ok=(stop_phase!=STOP_BEFORE_CLOCK||stop_ready)&&life->stop_latched&&!split.opened&&
-      !life->accepted[0]&&!life->accepted[1]&&!life->accepted[2]&&tail_quiesced&&input_stopped&&
-      gst_element_get_state(in,NULL,NULL,10*GST_SECOND)==GST_STATE_CHANGE_SUCCESS;
+      !life->accepted[0]&&!life->accepted[1]&&!life->accepted[2]&&tail_quiesced&&input_stopped;
     fprintf(stderr,"C545D_NATIVE_PRE_CLOCK_CANCEL,graphs_null=%u,admitted=0,opened=%u,pass=%u\n",
       ok?1u:0u,split.opened,ok?1u:0u);
   }
@@ -909,8 +909,7 @@ done:
   gboolean clean=c545d_session_finish_graph(session,ok);
   if(stall_track<3){
     gboolean pass=stall_drained&&!clean&&session->state==C545D_SESSION_FAILED&&
-      !c545d_epoch_recoverable(life)&&input_stopped&&tail_quiesced&&
-      gst_element_get_state(in,NULL,NULL,10*GST_SECOND)==GST_STATE_CHANGE_SUCCESS;
+      !c545d_epoch_recoverable(life)&&input_stopped&&tail_quiesced;
     fprintf(stderr,"C545D_NATIVE_STALL_FIXTURE,track=%u,mask=%u,closed=%u,pass=%u\n",
       stall_track,watchdog_mask,split.closed,pass?1u:0u);
     return pass;
