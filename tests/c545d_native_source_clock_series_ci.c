@@ -261,13 +261,13 @@ static gboolean run(const gchar *path,gboolean fault_mode){
   next_sample=60*GST_SECOND;samples=1;
   while(gst_util_get_timestamp()-wall<150*GST_SECOND){
     guint64 now=gst_util_get_timestamp();gboolean progress=FALSE;
-    msg=gst_bus_pop_filtered(ib,GST_MESSAGE_ERROR|GST_MESSAGE_EOS);
+    msg=domain_stop?NULL:gst_bus_pop_filtered(ib,GST_MESSAGE_ERROR|GST_MESSAGE_EOS);
     if(msg){
       if(!fault_mode||!armed||drain.bytes)goto done;
       fault=GST_MESSAGE_TYPE(msg)==GST_MESSAGE_ERROR?1:2;
       gst_message_unref(msg);msg=NULL;
     }
-    if(fault_mode&&armed&&!fault){
+    if(!domain_stop&&fault_mode&&armed&&!fault){
       for(guint k=0;k<3;k++){
         if(gst_app_sink_is_eos(GST_APP_SINK(sink[k]))){fault=3;break;}
         if(last_sample[k]&&now-last_sample[k]>3*GST_SECOND){fault=4;break;}
@@ -303,7 +303,20 @@ static gboolean run(const gchar *path,gboolean fault_mode){
       }
       if(dr==C545D_DRAIN_DONE&&!announced_drain){announced_drain=TRUE;checkpoint("startup_drained");}
     }
-    for(guint k=0;k<3;k++){
+    /* A domain rejection can occur after one track's startup cursor
+     * completed while another track still holds qualified startup rows.
+     * Freeze all live admission; drain only the already qualified batch.
+     * Never enqueue the rejected sample or any later receiver samples. */
+    if(domain_stop&&!drain.bytes){
+      for(guint k=0;k<3;k++){
+        if(drain.cursor[k]!=startup[k]||pending[k])goto done;
+        if(!eos[k]&&gst_app_src_end_of_stream(src[k])!=GST_FLOW_OK)goto done;
+        eos[k]=TRUE;
+      }
+      fprintf(stderr,"C545D_NATIVE_DOMAIN_DRAIN_DONE,remaining=0,live_admission=0,publication=0\n");fflush(stderr);
+      break;
+    }
+    for(guint k=0;!domain_stop&&k<3;k++){
       track=k;
       if(active){
         if(drain.cursor[k]!=startup[k]||eos[k])continue;
@@ -358,17 +371,20 @@ static gboolean run(const gchar *path,gboolean fault_mode){
           continue;
         }
         if(ar!=C545D_RT_PUSHED){
-          if(ar!=C545D_RT_REJECT||why!=RT_DOMAIN||drain.bytes)goto done;
+          if(ar!=C545D_RT_REJECT||why!=RT_DOMAIN)goto done;
           NtpAudit n;
           if(audit_ntp(b,&n)!=RT_DOMAIN)goto done;
           report_meta(b,k,4,a[k].seen,&n);
           domain_stop=TRUE;domain_track=k;
           checkpoint("domain_stop_admission");
+          fprintf(stderr,"C545D_NATIVE_DOMAIN_DRAIN_BEGIN,track=%u,remaining_bytes=%llu,remaining_rows=%u/%u/%u,publication=0\n",k,(unsigned long long)drain.bytes,startup[0]-drain.cursor[0],startup[1]-drain.cursor[1],startup[2]-drain.cursor[2]);fflush(stderr);
           for(guint j=0;j<3;j++){
             if(pending[j]){gst_sample_unref(pending[j]);pending[j]=NULL;discarded++;}
-            if(!eos[j]&&gst_app_src_end_of_stream(src[j])!=GST_FLOW_OK)goto done;
-            eos[j]=TRUE;
           }
+          /* Stop receiver immediately; only approved startup copies remain.
+           * The next loop drains those via the normal bounded feeder. */
+          if(gst_element_set_state(in,GST_STATE_NULL)==GST_STATE_CHANGE_FAILURE)goto done;
+          progress=TRUE;
           break;
         }
         full_since[k]=0;sent[k]++;
@@ -395,7 +411,7 @@ static gboolean run(const gchar *path,gboolean fault_mode){
         fprintf(stderr,"C545D_NATIVE_LIVE_STARTUP,rows=%u/%u/%u,bytes=%llu\n",startup[0],startup[1],startup[2],(unsigned long long)drain.bytes);fflush(stderr);
       }else if(reason!=RT_WAIT)goto done;
     }
-    if(fault_mode&&active&&!drain.bytes&&!armed&&sent[0]>=startup[0]+extra[0]&&
+    if(!domain_stop&&fault_mode&&active&&!drain.bytes&&!armed&&sent[0]>=startup[0]+extra[0]&&
        sent[1]>=startup[1]+extra[1]&&sent[2]>=startup[2]+extra[2]){
       armed=TRUE;checkpoint("fault_armed");
     }
