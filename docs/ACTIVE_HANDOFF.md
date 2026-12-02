@@ -3,9 +3,9 @@
 **Read this before the old main-branch HANDOFF_CURRENT.** The experiment branch is not installed on the user's recording PC.
 
 - **Active PR:** [#62](https://github.com/taku077/c545d-recorder/pull/62) / state `open`
-- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `74b4f087f051a4f60844e50cd5a96cacd6697810`
-- **PR updated at (UTC):** `2026-12-02T09:59:43Z`
-- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/74b4f087f051a4f60844e50cd5a96cacd6697810/docs/HANDOFF_CURRENT.md)
+- **Exact branch HEAD:** `investigate/c545d-status-only-monitor-20261120` / `dd7447e04f4b7cb203d56ab6d26213e28aaa6bf2`
+- **PR updated at (UTC):** `2026-12-02T09:59:58Z`
+- **Verified snapshot source:** [HANDOFF_CURRENT.md at that commit](https://github.com/taku077/c545d-recorder/blob/dd7447e04f4b7cb203d56ab6d26213e28aaa6bf2/docs/HANDOFF_CURRENT.md)
 
 ## CI runs at exactly this HEAD
 
@@ -13,13 +13,13 @@ Handoff refresh success is not recorder-test success. This is a snapshot; verify
 
 | Workflow | Event | Outcome | Evidence |
 |---|---|---|---|
-| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46856614365](https://github.com/taku077/c545d-recorder/actions/runs/46856614365) (attempt 1) |
-| C545D native worker short MP4 source marker comparison (CI ONLY) | push | in_progress | [#46856610422](https://github.com/taku077/c545d-recorder/actions/runs/46856610422) (attempt 1) |
-| C545D native worker disconnect and fresh epoch recovery (CI ONLY) | push | in_progress | [#46856610394](https://github.com/taku077/c545d-recorder/actions/runs/46856610394) (attempt 1) |
-| C545D native worker AU evidence and decoded marker comparison (CI ONLY) | push | in_progress | [#46856610366](https://github.com/taku077/c545d-recorder/actions/runs/46856610366) (attempt 1) |
-| C545D native worker cancellable reconnect (CI ONLY) | push | in_progress | [#46856610240](https://github.com/taku077/c545d-recorder/actions/runs/46856610240) (attempt 1) |
-| C545D native worker same-process disconnect recovery (CI ONLY) | push | in_progress | [#46856610154](https://github.com/taku077/c545d-recorder/actions/runs/46856610154) (attempt 1) |
-| C545D native worker autonomous reconnect (CI ONLY) | push | in_progress | [#46856610114](https://github.com/taku077/c545d-recorder/actions/runs/46856610114) (attempt 1) |
+| C545D active development handoff auto-refresh | pull_request_target | in_progress | [#46856657815](https://github.com/taku077/c545d-recorder/actions/runs/46856657815) (attempt 1) |
+| C545D native worker AU evidence and decoded marker comparison (CI ONLY) | push | in_progress | [#46856652274](https://github.com/taku077/c545d-recorder/actions/runs/46856652274) (attempt 1) |
+| C545D native worker cancellable reconnect (CI ONLY) | push | in_progress | [#46856652244](https://github.com/taku077/c545d-recorder/actions/runs/46856652244) (attempt 1) |
+| C545D native worker autonomous reconnect (CI ONLY) | push | in_progress | [#46856652188](https://github.com/taku077/c545d-recorder/actions/runs/46856652188) (attempt 1) |
+| C545D native worker short MP4 source marker comparison (CI ONLY) | push | in_progress | [#46856652149](https://github.com/taku077/c545d-recorder/actions/runs/46856652149) (attempt 1) |
+| C545D native worker same-process disconnect recovery (CI ONLY) | push | in_progress | [#46856652088](https://github.com/taku077/c545d-recorder/actions/runs/46856652088) (attempt 1) |
+| C545D native worker disconnect and fresh epoch recovery (CI ONLY) | push | in_progress | [#46856652015](https://github.com/taku077/c545d-recorder/actions/runs/46856652015) (attempt 1) |
 
 ## Current development findings from the active PR
 
