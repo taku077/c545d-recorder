@@ -15,7 +15,8 @@ typedef struct {
 } TailRow;
 typedef struct {
   GstPad *pad;gulong token;
-  guint stage,track,n;
+  guint stage,track;
+  guint64 n;
   TailRow rows[TAIL_ROWS];
 } TailTap;
 static void tail_read(GstPad *pad,GstBuffer *b,TailTap *t){
@@ -74,12 +75,12 @@ static gboolean tail_attach(TailTap *t,GstElement *out,const gchar *name,const g
 static void tail_finish(TailTap *t,gboolean quiesced){
   if(t->token)gst_pad_remove_probe(t->pad,t->token);
   if(quiesced&&t->token){
-    guint first=t->n>TAIL_ROWS?t->n-TAIL_ROWS:0;
-    fprintf(stderr,"C545D_NATIVE_TAIL_CENSUS,stage=%u,track=%u,total=%u,retained=%u\n",t->stage,t->track,t->n,t->n-first);
-    for(guint i=first;i<t->n;i++){
+    guint64 first=t->n>TAIL_ROWS?t->n-TAIL_ROWS:0;
+    fprintf(stderr,"C545D_NATIVE_TAIL_CENSUS,stage=%u,track=%u,total=%llu,retained=%u\n",t->stage,t->track,(unsigned long long)t->n,(guint)(t->n-first));
+    for(guint64 i=first;i<t->n;i++){
       const TailRow *r=&t->rows[i%TAIL_ROWS];
-      fprintf(stderr,"C545D_NATIVE_TAIL_ROW,stage=%u,track=%u,row=%u,pts_ns=%llu,duration_ns=%llu,left=%d,right=%d,left_reason=%u,right_reason=%u\n",
-        t->stage,t->track,i,(unsigned long long)r->pts,(unsigned long long)r->duration,r->id[0],r->id[1],r->reason[0],r->reason[1]);
+      fprintf(stderr,"C545D_NATIVE_TAIL_ROW,stage=%u,track=%u,row=%llu,pts_ns=%llu,duration_ns=%llu,left=%d,right=%d,left_reason=%u,right_reason=%u\n",
+        t->stage,t->track,(unsigned long long)i,(unsigned long long)r->pts,(unsigned long long)r->duration,r->id[0],r->id[1],r->reason[0],r->reason[1]);
     }
   }
   if(t->pad)gst_object_unref(t->pad);
