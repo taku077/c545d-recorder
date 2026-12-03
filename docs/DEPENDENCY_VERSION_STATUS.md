@@ -20,3 +20,6 @@ The official 1.28.8 and 1.28.9 videorate.c blobs both d0c1dcfa5a904d568d4063c1f8
 ## Verified stock Windows SDK A/B
 
 [Run 47089487216](https://github.com/taku077/c545d-recorder/actions/runs/47089487216) passed both jobs. Full 146-bin-DLL inventory per version is recorded in STOCK_SDK_1288_1289_DLL_INVENTORY.json. 143 hashes changed, three identical. Six frozen reference DLL hashes all differ; no reuse approval. Actual runner PowerShell 7.6.10 is newer than the prior upstream lookup value; latest-support table must be rechecked, not treated as authoritative. x264 stock file version 0.164.14. zlib/intl resource version absent. New read-only dual static ABI scan is pending; dynamic/CRT/Windows10/media/resource tests still required. Official stock SDKs are not the patched candidate.
+
+## Upstream-first reconciliation (2026-12-03)
+See [UPSTREAM_FIX_RECONCILIATION.md](UPSTREAM_FIX_RECONCILIATION.md). Official stable and post-release development fixes must be reviewed independently; existing DLL compatibility is only a comparison control, not adoption approval. New upstream videorate series directly overlaps T07; GLib latest source retains relevant core patterns, pending per-patch and runtime review.

@@ -1,0 +1,90 @@
+name: C545D upstream fix applicability preflight (CI ONLY)
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-upstream-fix-applicability-ci.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  videorate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test ordered upstream changes against stable source without building or installing
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="$RUNNER_TEMP/upstream-gst"
+          git init -q "$repo"
+          git -C "$repo" remote add origin https://github.com/GStreamer/gstreamer.git
+          git -C "$repo" fetch --no-tags --depth=2 origin refs/tags/1.28.9
+          git -C "$repo" checkout --detach FETCH_HEAD
+          path=subprojects/gst-plugins-base/gst/videorate/gstvideorate.c
+          test "$(git -C "$repo" hash-object "$path")" = d0c1dcfa5a904d568d4063c1f893aa2b2541a2e0
+          commits=(
+            8926268b12c756f105f8e930ff5ec5cf5be3d1c5
+            6816c4076fd498eabaa30fe4d08954383efe54de
+            6f1a3b784c1d6667e8689c1d4ff30ea0b18796b4
+            822d9c77582f8ed5c07892df983adf6950229af9
+            76e0251bbb576c0d8d7dba050fea5d3c28ffeb88
+            12f0495448950de11f4b9cab3f2d30cb17f1b32f
+            e80a1327fda2445f75ae6417c2b950aa9f3a69c2
+            dcd21378be7edd301ef6bc525c2deb6d174dfc85
+            dff0f05722c1c850be8efdc523ca38065e14656e
+            4c756e495dce9ba752be6c32c85894bf07057513
+          )
+          for c in "${commits[@]}"; do
+            git -C "$repo" fetch --no-tags --depth=2 origin "$c"
+            test "$(git -C "$repo" rev-parse FETCH_HEAD)" = "$c"
+            git -C "$repo" diff --binary "$c^" "$c" > "$RUNNER_TEMP/upstream.patch"
+            if ! git -C "$repo" apply --check "$RUNNER_TEMP/upstream.patch"; then
+              echo "C545D_UPSTREAM_BACKPORT_REVIEW,commit=$c,applied=0,build=0,release_approved=0"
+              exit 1
+            fi
+            git -C "$repo" apply "$RUNNER_TEMP/upstream.patch"
+            echo "C545D_UPSTREAM_BACKPORT_APPLIED,commit=$c,source_only=1"
+          done
+          git -C "$repo" diff --check
+          echo "C545D_UPSTREAM_BACKPORT_SOURCE_PASS,commits=10,blob=$(git -C "$repo" hash-object "$path"),build=0,release_approved=0"
+  glib:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check old and latest GLib core patch anchors in disposable source copies
+        shell: bash
+        run: |
+          set -euo pipefail
+          failed=0
+          for version in 2.82.4 2.90.2; do
+            repo="$RUNNER_TEMP/glib-$version"
+            git clone --depth=1 --branch "$version" https://github.com/GNOME/glib.git "$repo"
+            case "$version" in
+              2.82.4) app=f2b9cf346a18e4a525885fbd49f8bf77dc973bb5; reg=bd83b38b5ec0de126e94fd3b8b2372c492f0fc5d;;
+              2.90.2) app=cee2cb6677bfc788a905fd8bf416fb9fb324b3cf; reg=02bf3d5739cd74917d8dee5a70a992b8586cb3c7;;
+            esac
+            test "$(git -C "$repo" hash-object gio/gwin32appinfo.c)" = "$app"
+            test "$(git -C "$repo" hash-object gio/gwin32registrykey.c)" = "$reg"
+            if python3 tests/patch_glib_appinfo_weak_backrefs.py "$repo/gio/gwin32appinfo.c"; then
+              echo "C545D_UPSTREAM_GLIB_PATCH,version=$version,patch=weak_backref,applies=1,build=0"
+            else
+              echo "C545D_UPSTREAM_GLIB_PATCH,version=$version,patch=weak_backref,applies=0,review=1,build=0"
+              failed=1
+            fi
+            if python3 tests/patch_glib_registry_owned_path.py "$repo/gio/gwin32registrykey.c"; then
+              echo "C545D_UPSTREAM_GLIB_PATCH,version=$version,patch=utf16,applies=1,build=0"
+            else
+              echo "C545D_UPSTREAM_GLIB_PATCH,version=$version,patch=utf16,applies=0,review=1,build=0"
+              failed=1
+            fi
+            git -C "$repo" diff --check
+          done
+          echo "C545D_UPSTREAM_GLIB_PREFLIGHT_COMPLETE,review=$failed,build=0,release_approved=0"
+          exit "$failed"
