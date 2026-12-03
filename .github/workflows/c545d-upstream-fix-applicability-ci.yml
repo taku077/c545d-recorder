@@ -10,7 +10,7 @@ permissions:
 jobs:
   videorate:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -41,9 +41,21 @@ jobs:
             4c756e495dce9ba752be6c32c85894bf07057513
           )
           for c in "${commits[@]}"; do
-            git -C "$repo" fetch --no-tags --depth=2 origin "$c"
-            test "$(git -C "$repo" rev-parse FETCH_HEAD)" = "$c"
-            git -C "$repo" diff --binary "$c^" "$c" > "$RUNNER_TEMP/upstream.patch"
+            # Each fetch gets an independent shallow object store. Never mutate the
+            # stable checkout's shallow boundary during patch application.
+            fetchrepo="$RUNNER_TEMP/gst-commit-$c"
+            git init -q "$fetchrepo"
+            git -C "$fetchrepo" remote add origin https://github.com/GStreamer/gstreamer.git
+            if ! git -C "$fetchrepo" fetch --no-tags --depth=2 origin "$c"; then
+              echo "C545D_UPSTREAM_FETCH_FAILURE,commit=$c,applied=0,build=0"
+              exit 1
+            fi
+            test "$(git -C "$fetchrepo" rev-parse FETCH_HEAD)" = "$c"
+            git -C "$fetchrepo" cat-file -e "$c^{commit}"
+            git -C "$fetchrepo" cat-file -e "$c^1^{commit}"
+            git -C "$fetchrepo" diff --binary "$c^1" "$c" > "$RUNNER_TEMP/upstream.patch"
+            test -s "$RUNNER_TEMP/upstream.patch"
+            rm -rf -- "$fetchrepo"
             if ! git -C "$repo" apply --check --verbose "$RUNNER_TEMP/upstream.patch"; then
               echo "C545D_UPSTREAM_BACKPORT_REVIEW,commit=$c,applied=0,build=0,release_approved=0"
               exit 1
