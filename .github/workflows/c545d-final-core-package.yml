@@ -1,0 +1,367 @@
+name: C545D final bounded core GIO package candidate
+
+on:
+  push:
+    branches: ['release/final-core-gio-20261203']
+    paths: ['.github/workflows/c545d-final-core-package.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-msvc-and-compare-sdk:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Install native build dependencies and fetch exact upstream GLib tag
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $ProgressPreference='SilentlyContinue'
+          py -m pip install --disable-pip-version-check "meson>=1.4,<1.10" ninja
+          if ($LASTEXITCODE -ne 0) { throw 'Could not install native Meson tools' }
+          $glib=Join-Path $env:RUNNER_TEMP 'glib-2.82.4'
+          git clone --depth 1 --branch 2.82.4 https://github.com/GNOME/glib.git $glib
+          if ($LASTEXITCODE -ne 0 -or (git -C $glib rev-parse HEAD).Trim() -cne 'ca20e4ac71864f08e980dc044ac96c06d5482b37') { throw 'GLib exact upstream source checkout failed' }
+          New-Item -ItemType Directory -Path artifacts -Force | Out-Null
+          "GLIB_SOURCE_COMMIT=$((git -C $glib rev-parse HEAD).Trim())" | Out-File -FilePath artifacts/abi_inventory.txt -Encoding ascii
+          py tests/patch_glib_appinfo_weak_backrefs.py "$glib/gio/gwin32appinfo.c"
+          if ($LASTEXITCODE -ne 0) { throw 'AppInfo weakref source patch failed' }
+          py tests/patch_glib_registry_owned_path.py "$glib/gio/gwin32registrykey.c"
+          if ($LASTEXITCODE -ne 0) { throw 'Win32 UTF16 source patch failed' }
+          # Keep the official SDK's existing, internal GIO export visible only
+          # in this MSVC compatibility build; do not add a stub implementation.
+          py tests/patch_glib_msvc_gio_sdk_export.py "$glib/gio/meson.build"
+          if ($LASTEXITCODE -ne 0) { throw 'MSVC SDK GIO export parity patch failed' }
+          git -C $glib diff --check
+          if ($LASTEXITCODE -ne 0) { throw 'Combined source patch whitespace verification failed' }
+          $changed=@(git -C $glib diff --name-only)
+          $expected=@('gio/gwin32appinfo.c','gio/gwin32registrykey.c','gio/meson.build')
+          if ($changed.Count -ne 3 -or @($changed | Where-Object {$_ -notin $expected}).Count) {
+            throw "Unexpected modified GLib sources: $($changed -join ',')"
+          }
+          # This is intentionally a CORE-ONLY DLL. Any diagnostic bypass
+          # flag or native PackageCatalog CI hook makes it unshippable.
+          foreach($p in @("$glib/gio/gwin32appinfo.c","$glib/gio/gwin32registrykey.c","$glib/gio/meson.build")){
+            if(Select-String -LiteralPath $p -Pattern 'C545D_DIAG_|C545D_CI_FORCE_|C545D_DIAG_APPINFO_' -Quiet){
+              throw "Release-candidate source contains CI-only bypasses: $p"
+            }
+          }
+          'RC_SOURCE_CORE_ONLY=1; NO_C545D_DIAGNOSTIC_ENV_GATES=1' | Add-Content artifacts/abi_inventory.txt
+      - name: Install official GStreamer 1.28.8 MSVC SDK before dependency selection
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $ProgressPreference='SilentlyContinue'
+          $url='https://gstreamer.freedesktop.org/data/pkg/windows/1.28.8/msvc/gstreamer-1.0-msvc-x86_64-1.28.8.exe'
+          $installer=Join-Path $env:RUNNER_TEMP 'gstreamer-sdk.exe'
+          Invoke-WebRequest -Uri $url -OutFile $installer -TimeoutSec 180
+          if ((Get-Item $installer).Length -lt 15000000) { throw 'Official SDK download incomplete' }
+          $sdkRoot=Join-Path $env:RUNNER_TEMP 'gst-1.28.8'
+          $p=Start-Process -FilePath $installer -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/TYPE=devel',"/DIR=$sdkRoot") -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "GStreamer SDK installation failed: $($p.ExitCode)" }
+          if (-not (Test-Path (Join-Path $sdkRoot 'bin\gio-2.0-0.dll'))) {
+            throw 'Official GIO DLL missing from SDK'
+          }
+          $reference=Get-Content docs/CORE_GIO_SDK_1288_REFERENCE.json -Raw|ConvertFrom-Json
+          foreach($entry in $reference.dll_sha256.PSObject.Properties){
+            if((Get-FileHash (Join-Path "$sdkRoot/bin" $entry.Name)).Hash -cne $entry.Value){throw 'Pinned SDK dependency mismatch'}
+          }
+          $zlibLibs=@(Get-ChildItem (Join-Path $sdkRoot 'lib') -File -Filter '*z*.lib' |
+            Where-Object { $_.Name -match '^(z|zlib)[-.0-9]*\.lib$' } |
+            Select-Object -ExpandProperty Name)
+          "SDK_ZLIB_IMPORT_LIBS=$($zlibLibs -join ',')" | Add-Content artifacts/abi_inventory.txt
+          "SDK_ZLIB_PC_PRESENT=$(Test-Path (Join-Path $sdkRoot 'lib\pkgconfig\zlib.pc'))" |
+            Add-Content artifacts/abi_inventory.txt
+          "SDK_ZLIB_HEADER_PRESENT=$(Test-Path (Join-Path $sdkRoot 'include\zlib.h'))" |
+            Add-Content artifacts/abi_inventory.txt
+      - name: Build combined fix in MSVC x64 environment
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $src=Join-Path $env:RUNNER_TEMP 'glib-2.82.4'
+          $build=Join-Path $env:RUNNER_TEMP 'glib-combined-build'
+          $sdkRoot=Join-Path $env:RUNNER_TEMP 'gst-1.28.8'
+          # Resolve zlib against the official MSVC SDK instead of building a
+          # fallback that imports non-SDK z.dll. No installed DLL is modified.
+          $env:LIB="$sdkRoot\lib;$env:LIB"
+          $env:INCLUDE="$sdkRoot\include;$env:INCLUDE"
+          $env:PKG_CONFIG_PATH="$sdkRoot\lib\pkgconfig;$env:PKG_CONFIG_PATH"
+          $env:CMAKE_PREFIX_PATH="$sdkRoot;$env:CMAKE_PREFIX_PATH"
+          $env:PATH="$sdkRoot\bin;$env:PATH"
+          py -m mesonbuild.mesonmain setup $build $src --backend=ninja -Dtests=false -Dinstalled_tests=false -Ddocumentation=false -Dman=false -Dintrospection=disabled -Dlibmount=disabled -Dselinux=disabled -Dnls=disabled -Dauto_features=disabled -Ddefault_library=shared -Dbuildtype=release
+          if ($LASTEXITCODE -ne 0) { throw 'MSVC GLib configure failed' }
+          py -m mesonbuild.mesonmain compile -C $build -j 4
+          if ($LASTEXITCODE -ne 0) { throw 'MSVC combined GLib compile failed' }
+          $gio=@(Get-ChildItem -LiteralPath $build -Recurse -Filter gio-2.0-0.dll -File)
+          if ($gio.Count -ne 1) { throw "Expected exactly one compiled GIO DLL; got $($gio.Count)" }
+          "BUILD_ARCH=MSVC_x64" | Add-Content artifacts/abi_inventory.txt
+          "BUILT_GIO_VERSION=$($gio[0].VersionInfo.FileVersion)" | Add-Content artifacts/abi_inventory.txt
+          "BUILT_GIO_SHA256=$((Get-FileHash $gio[0].FullName -Algorithm SHA256).Hash)" | Add-Content artifacts/abi_inventory.txt
+      - name: Compare public GIO DLL exports with official GStreamer 1.28.8 SDK
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $ProgressPreference='SilentlyContinue'
+          $sdkRoot=Join-Path $env:RUNNER_TEMP 'gst-1.28.8'
+          $sdkGio=Join-Path $sdkRoot 'bin\gio-2.0-0.dll'
+          if (-not (Test-Path $sdkGio)) { throw 'Official GIO DLL missing from SDK' }
+          $build=Join-Path $env:RUNNER_TEMP 'glib-combined-build'
+          $built=@(Get-ChildItem $build -Recurse -File -Filter gio-2.0-0.dll)
+          if ($built.Count -ne 1) { throw 'Compiled GIO DLL not uniquely found' }
+          "OFFICIAL_SDK_GIO_VERSION=$((Get-Item $sdkGio).VersionInfo.FileVersion)" | Add-Content artifacts/abi_inventory.txt
+          $r=@(& dumpbin.exe /nologo /exports $sdkGio)
+          if ($LASTEXITCODE -ne 0) { throw 'dumpbin failed on official SDK DLL' }
+          $p=@(& dumpbin.exe /nologo /exports $built[0].FullName)
+          if ($LASTEXITCODE -ne 0) { throw 'dumpbin failed on compiled DLL' }
+          function ExportNames([string[]]$lines) {
+            $out=New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+            foreach($line in $lines) {
+              if($line -match '^\s*\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]+\s+(\S+)') {
+                [void]$out.Add($Matches[1])
+              }
+            }
+            return ,$out
+          }
+          $reference=ExportNames $r
+          $candidate=ExportNames $p
+          if ($reference.Count -lt 500 -or $candidate.Count -lt 500) {
+            throw "Unable to parse all GIO export symbols: SDK=$($reference.Count) candidate=$($candidate.Count)"
+          }
+          $missing=@($reference | Where-Object {-not $candidate.Contains($_)} | Sort-Object)
+          "SDK_EXPORT_COUNT=$($reference.Count)" | Add-Content artifacts/abi_inventory.txt
+          "CANDIDATE_EXPORT_COUNT=$($candidate.Count)" | Add-Content artifacts/abi_inventory.txt
+          "SDK_EXPORTS_MISSING_FROM_CANDIDATE=$($missing.Count)" | Add-Content artifacts/abi_inventory.txt
+          if ($missing.Count -gt 0) {
+            $missing | Select-Object -First 40 | Out-File artifacts/missing_public_exports.txt -Encoding ascii
+            throw "MSVC ABI blocker: $($missing.Count) SDK public exports missing in combined build"
+          }
+          if($reference.Count -ne 2047 -or $candidate.Count -ne 2047) {
+            throw "Release candidate requires official 1.28.8 exact 2047/2047 GIO export inventory"
+          }
+          'RC_EXACT_EXPORTS=2047; SOURCE_REPLAYABLE=1' | Add-Content artifacts/abi_inventory.txt
+          'MSVC_COMPILE_AND_EXPORT_SUBSET_PASS; RUNTIME_ABI_NOT_YET_CERTIFIED' | Add-Content artifacts/abi_inventory.txt
+          Get-Content artifacts/abi_inventory.txt
+      - name: Verify official SDK-linked client actually loads candidate GIO DLL
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $sdk=Join-Path $env:RUNNER_TEMP 'gst-1.28.8'
+          $build=Join-Path $env:RUNNER_TEMP 'glib-combined-build'
+          $overlay=Join-Path $env:RUNNER_TEMP 'c545d-gio-overlay'
+          New-Item -ItemType Directory -Path $overlay -Force | Out-Null
+          $candidate=@(Get-ChildItem -LiteralPath $build -Recurse -File -Filter gio-2.0-0.dll)
+          if ($candidate.Count -ne 1) { throw 'Expected exactly one candidate GIO DLL' }
+          $target=Join-Path $overlay 'gio-2.0-0.dll'
+          Copy-Item -LiteralPath $candidate[0].FullName -Destination $target -Force
+          $exe=Join-Path $overlay 'gio_msvc_sdk_overlay_smoke.exe'
+          $inc=@("/I$sdk\include\glib-2.0","/I$sdk\lib\glib-2.0\include")
+          & cl.exe @(@('/nologo','/W4','/MD','/O2','/TC')+$inc+
+            @('tests/gio_msvc_sdk_overlay_smoke.c',"/Fe:$exe",
+              '/link',"/LIBPATH:$sdk\lib",'gio-2.0.lib',
+              'gobject-2.0.lib','glib-2.0.lib'))
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path $exe)) {
+            throw 'Official MSVC SDK client compile/link failed'
+          }
+          $env:PATH="$overlay;$sdk\bin;$env:PATH"
+          $env:C545D_EXPECTED_GIO_DLL=$target
+          # SDK-linked executable; record dependent DLL names before loading.
+          $candDeps=@(& dumpbin.exe /nologo /dependents $target)
+          $sdkDeps=@(& dumpbin.exe /nologo /dependents (Join-Path $sdk 'bin\gio-2.0-0.dll'))
+          $candNames=@($candDeps | ForEach-Object {
+            if ($_ -match '^\s+([A-Za-z0-9_.-]+\.dll)\s*$') { $Matches[1].ToLowerInvariant() }
+          } | Sort-Object -Unique)
+          $sdkNames=@($sdkDeps | ForEach-Object {
+            if ($_ -match '^\s+([A-Za-z0-9_.-]+\.dll)\s*$') { $Matches[1].ToLowerInvariant() }
+          } | Sort-Object -Unique)
+          "CANDIDATE_DEPENDENTS=$($candNames -join ',')" | Add-Content artifacts/abi_inventory.txt
+          "SDK_DEPENDENTS=$($sdkNames -join ',')" | Add-Content artifacts/abi_inventory.txt
+          $extra=@($candNames | Where-Object { $_ -notin $sdkNames })
+          "CANDIDATE_ONLY_DLL_DEPENDENTS=$($extra -join ',')" | Add-Content artifacts/abi_inventory.txt
+          if($extra.Count){throw 'Unexpected GIO direct dependency'}
+          foreach ($name in $candNames) {
+            $foundInSdk=Test-Path (Join-Path $sdk "bin\$name")
+            $foundInOverlay=Test-Path (Join-Path $overlay $name)
+            $foundInWindows=Test-Path (Join-Path $env:windir "System32\$name")
+            if (-not ($foundInSdk -or $foundInOverlay -or $foundInWindows)) {
+              "DEPENDENCY_MISSING_IN_SDK=$name" | Add-Content artifacts/abi_inventory.txt
+            }
+          }
+          Get-Content artifacts/abi_inventory.txt
+          & $exe
+          if ($LASTEXITCODE -ne 0) {
+            throw "SDK overlay runtime smoke failed: $LASTEXITCODE"
+          }
+          'SDK_LINKED_CLIENT_CANDIDATE_RUNTIME_PASS; MULTITHREAD_ABI_NOT_YET_CERTIFIED' |
+            Add-Content artifacts/abi_inventory.txt
+          Get-Content artifacts/abi_inventory.txt
+      - name: Camera-free two-video RTP decode plus AAC MP4 media integration under patched GIO
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          & ./tests/Assert-GStreamerOverlayMedia.ps1 `
+            -SdkRoot (Join-Path $env:RUNNER_TEMP 'gst-1.28.8') `
+            -OverlayDir (Join-Path $env:RUNNER_TEMP 'c545d-gio-overlay')
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate GIO media integration test failed' }
+      - name: Camera-free repeated MP4 splitmuxsink EOS and per-fragment AV regression
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          & ./tests/Assert-GStreamerOverlaySplitMux.ps1 `
+            -SdkRoot (Join-Path $env:RUNNER_TEMP 'gst-1.28.8') `
+            -OverlayDir (Join-Path $env:RUNNER_TEMP 'c545d-gio-overlay')
+          if ($LASTEXITCODE -ne 0) { throw 'Patched GIO splitmuxsink segmentation test failed' }
+      - name: Materialize a reproducible CI-only core candidate with provenance
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $build=Join-Path $env:RUNNER_TEMP 'glib-combined-build'
+          $glib=Join-Path $env:RUNNER_TEMP 'glib-2.82.4'
+          $sdk=Join-Path $env:RUNNER_TEMP 'gst-1.28.8'
+          $target=@(Get-ChildItem $build -Recurse -File -Filter 'gio-2.0-0.dll')
+          if($target.Count -ne 1){throw 'Candidate GIO binary not uniquely found'}
+          $out=Join-Path (Resolve-Path artifacts).Path 'core-only-rc'
+          New-Item -ItemType Directory -Path $out -Force | Out-Null
+          Copy-Item $target[0].FullName (Join-Path $out 'gio-2.0-0.dll')
+          $rc=Join-Path $out 'gio-2.0-0.dll'
+          $ref=Join-Path $sdk 'bin\gio-2.0-0.dll'
+          $sourceSha=(git -C $glib rev-parse HEAD).Trim()
+          $projectSha=(git rev-parse HEAD).Trim()
+          if($sourceSha.Length -ne 40 -or $projectSha.Length -ne 40){throw 'Missing exact source provenance'}
+          $manifest=@(
+            'C545D_RELEASE_CANDIDATE_STATUS=CI_TEST_ONLY_NOT_APPROVED_FOR_HOST',
+            'C545D_RECORDING_PC_APPLIED=NO',
+            'GLIB_SOURCE_TAG=2.82.4',
+            "GLIB_SOURCE_SHA=$sourceSha",
+            "REPO_SHA=$projectSha",
+            'PATCHES=weak_backrefs,registry_owned_utf16,official_sdk_export_visibility',
+            'EXCLUDED=CI_DIAGNOSTIC_UWP_API,WINRT_MONITOR,CACHE_EVENT_BRIDGE,LAZY_RESCAN,SYNTHETIC_FAULT_INJECTION',
+            'OFFICIAL_GSTREAMER_SDK=1.28.8-msvc-x86_64',
+            "REFERENCE_GIO_SHA256=$((Get-FileHash $ref -Algorithm SHA256).Hash)",
+            "CANDIDATE_GIO_SHA256=$((Get-FileHash $rc -Algorithm SHA256).Hash)",
+            'GIO_EXPORTS_REFERENCE=2047',
+            'GIO_EXPORTS_CANDIDATE=2047',
+            'SDK_LINKED_CLIENT_AND_MEDIA_AND_SPLITMUX_GATE=PASS',
+            'WINDOWS10_TAPO_LONGRUN=NOT_TESTED'
+          )
+          $manifest | Set-Content -LiteralPath (Join-Path $out 'manifest.txt') -Encoding ascii
+          if((Get-Item $rc).Length -lt 1000000){throw 'Candidate GIO binary unexpectedly small'}
+          Write-Host 'C545D_CORE_ONLY_RC_CI_PASS,patched_source_files=3,export_match=2047,media_eos=1,diagnostic_switches=0,host_installed=0'
+      - name: Reuse old recorder two-RTSP regression with same-run rebuilt DLL
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $sdk=Join-Path $env:RUNNER_TEMP 'gst-1.28.8'
+          $candidate=(Resolve-Path artifacts/core-only-rc/gio-2.0-0.dll).Path
+          $new=(Get-FileHash $candidate).Hash
+          $old='67B9F7246E4744FEF7EE1EAD3BED4CE2179C6F0465EC68A92D01DD12B4A3CCAD'
+          $manifest=Get-Content artifacts/core-only-rc/manifest.txt
+          if($manifest -cnotcontains "CANDIDATE_GIO_SHA256=$new" -or $manifest -cnotcontains 'GLIB_SOURCE_SHA=ca20e4ac71864f08e980dc044ac96c06d5482b37'){throw 'Same-run build identity mismatch'}
+          foreach($path in @('tests/Assert-C545DRecorderLiveLoopbackCI.ps1','tools/New-C545DIsolatedProductionMirrorCI.ps1','docs/CORE_GIO_SDK_1288_REFERENCE.json')){
+            $p=(Resolve-Path $path).Path
+            $txt=[IO.File]::ReadAllText($p)
+            if([regex]::Matches($txt,$old).Count -ne 1){throw 'Historical hash pin mismatch'}
+            [IO.File]::WriteAllText($p,$txt.Replace($old,$new))
+          }
+          $rows=@(& pwsh -NoProfile -NonInteractive -File tests/Assert-C545DRecorderLiveLoopbackCI.ps1 -SdkRoot $sdk -CandidateDll $candidate -ReferenceManifest (Resolve-Path docs/CORE_GIO_SDK_1288_REFERENCE.json).Path)
+          $code=$LASTEXITCODE
+          $pass='C545D_RECORDER_REAL_SOURCE_LOCAL_RTSP_CI_PASS,real_recorder=1,rtsp_two_mounts=1,mp4_h264_aac=1,mp4_decodable=1,inflight_stop_marker=1,source_eos=1,gui_ctrl_c_tested=0,real_tapo_tested=0,real_hourly_split_tested=0,install_approved=0,owned_rollback=1'
+          foreach($row in $rows){if($row -ceq $pass -or $row -cmatch '^C545D_RECORDER_LIVE_RTSP_FAIL,phase=[A-Z_]+,reason=[A-Z_]+,real_camera=0,host_modified=0$'){Write-Host $row}}
+          if($code -ne 0 -or @($rows|Where-Object {$_ -ceq $pass}).Count -ne 1){throw 'Old recorder loopback failed'}
+          git restore -- tests/Assert-C545DRecorderLiveLoopbackCI.ps1 tools/New-C545DIsolatedProductionMirrorCI.ps1 docs/CORE_GIO_SDK_1288_REFERENCE.json
+          if($LASTEXITCODE -ne 0){throw 'CI pin restoration failed'}
+      - name: Assemble final-scope app-local candidate without modifying installed GStreamer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $zip=Join-Path $env:RUNNER_TEMP 'rc35.zip'
+          Invoke-WebRequest 'https://github.com/taku077/c545d-recorder/releases/download/c545d-stage2-rc-35/C545D_Recorder_EXE_Win10_x64.zip' -OutFile $zip -TimeoutSec 90
+          if((Get-FileHash $zip).Hash -cne 'CFAA66094DCA722149FE4732F4233B39E89DF16839A7F731ABD49AE9347749FC'){throw 'RC35 asset identity mismatch'}
+          $out=Join-Path $env:RUNNER_TEMP 'final-recorder-candidate'
+          Expand-Archive -LiteralPath $zip -DestinationPath $out
+          foreach($name in @('C545D_Recorder.exe','Record.ps1','RecordGUIWorker.ps1','CommonSettings.ps1')){
+            if(!(Test-Path (Join-Path $out $name) -PathType Leaf)){throw "RC35 missing $name"}
+          }
+          foreach($name in @('Record.ps1','RecordGUIWorker.ps1','CommonSettings.ps1')){
+            $a=[IO.File]::ReadAllText((Join-Path $out $name)).Replace([string][char]13,'')
+            $b=[IO.File]::ReadAllText((Resolve-Path $name).Path).Replace([string][char]13,'')
+            if($a -cne $b){throw "Old released recorder source mismatch $name"}
+          }
+          $sdk=Join-Path $env:RUNNER_TEMP 'gst-1.28.8'
+          $runtime=Join-Path $out 'runtime'
+          Copy-Item -LiteralPath $sdk -Destination $runtime -Recurse
+          $candidate=(Resolve-Path artifacts/core-only-rc/gio-2.0-0.dll).Path
+          $target=Join-Path $runtime 'bin/gio-2.0-0.dll'
+          $official=(Get-FileHash (Join-Path $sdk 'bin/gio-2.0-0.dll')).Hash
+          Copy-Item -LiteralPath $candidate -Destination $target -Force
+          $new=(Get-FileHash $candidate).Hash
+          if((Get-FileHash $target).Hash -cne $new -or (Get-FileHash (Join-Path $sdk 'bin/gio-2.0-0.dll')).Hash -cne $official){throw 'App-local copy identity mismatch'}
+          $p=Join-Path $out 'Record.ps1'
+          $txt=[IO.File]::ReadAllText($p)
+          $old='$bin = Find-GstBin'
+          if([regex]::Matches($txt,[regex]::Escape($old)).Count -ne 1){throw 'Runtime selection anchor mismatch'}
+          $replacement=@'
+          $bin = Join-Path $PSScriptRoot 'runtime\bin'
+          if (!(Test-Path -LiteralPath (Join-Path $bin 'gst-launch-1.0.exe') -PathType Leaf)) { throw 'Private runtime missing; use previous release' }
+          $runtimeRoot = Split-Path -Parent $bin
+          $env:GST_PLUGIN_PATH = ''
+          $env:GST_PLUGIN_PATH_1_0 = ''
+          $env:GST_PLUGIN_SYSTEM_PATH = Join-Path $runtimeRoot 'lib\gstreamer-1.0'
+          $env:GST_PLUGIN_SYSTEM_PATH_1_0 = $env:GST_PLUGIN_SYSTEM_PATH
+          $env:GST_REGISTRY = Join-Path $PSScriptRoot 'gst-private-registry.bin'
+          '@
+          $txt=$txt.Replace($old,$replacement)
+          [IO.File]::WriteAllText($p,$txt,(New-Object Text.UTF8Encoding($true)))
+          $tokens=$null;$errors=$null
+          [void][Management.Automation.Language.Parser]::ParseFile($p,[ref]$tokens,[ref]$errors)
+          if($errors.Count){throw 'Packaged recorder syntax invalid'}
+          $env:PATH=(Join-Path $runtime 'bin')+';'+$env:PATH
+          $env:GST_PLUGIN_SYSTEM_PATH_1_0=Join-Path $runtime 'lib/gstreamer-1.0'
+          $env:GST_PLUGIN_PATH_1_0=''
+          $env:GST_REGISTRY=Join-Path $env:RUNNER_TEMP 'final-private-registry.bin'
+          $env:GST_PLUGIN_SCANNER=Join-Path $runtime 'libexec/gstreamer-1.0/gst-plugin-scanner.exe'
+          foreach($element in @('rtspsrc','avdec_h264','compositor','x264enc','splitmuxsink','mp4mux')){
+            & (Join-Path $runtime 'bin/gst-inspect-1.0.exe') $element|Out-Null
+            if($LASTEXITCODE -ne 0){throw "Private runtime missing $element"}
+          }
+          $core=Join-Path $out 'core-gio-source'
+          New-Item -ItemType Directory -Path $core|Out-Null
+          Copy-Item artifacts/core-only-rc/manifest.txt $core
+          Copy-Item docs/CORE_GIO_SDK_1288_REFERENCE.json $core
+          $src=Join-Path $env:RUNNER_TEMP 'glib-2.82.4'
+          git -C $src archive --format=zip ("--output="+(Join-Path $core 'glib-2.82.4-original-source.zip')) HEAD
+          if($LASTEXITCODE -ne 0){throw 'GLib corresponding source archive failed'}
+          git -C $src diff --binary ("--output="+(Join-Path $core 'core-gio.patch'))
+          if($LASTEXITCODE -ne 0){throw 'GLib patch export failed'}
+          Copy-Item -LiteralPath (Join-Path $src 'COPYING') -Destination $core
+          New-Item -ItemType Directory -Path (Join-Path $out 'diagnostics') -Force|Out-Null
+          Copy-Item diagnostics/C545D-WeeklyObserver.ps1 (Join-Path $out 'diagnostics')
+          Copy-Item START_WEEKLY_OBSERVER.cmd,EXPORT_WEEKLY_REPORT.cmd $out
+          @('C545D final-scope integrated candidate; CI artifact ONLY, not authorized for host install.',
+            'RC35 recorder/GUI retained; only Record.ps1 runtime selection changed.',
+            'Private GStreamer 1.28.8 runtime plus core-only GIO; system runtime unchanged.',
+            'Win10 real camera and exact packaged GUI run not yet qualified.',
+            'Use the previous working release if this candidate cannot be verified.',
+            'No new sync architecture, diagnostic DLL or T07 experiment included.')|Set-Content (Join-Path $out 'FINAL_CANDIDATE_STATUS.txt') -Encoding utf8
+          Get-FileHash (Join-Path $out 'Record.ps1'),$target,(Join-Path $out 'C545D_Recorder.exe')|ConvertTo-Json|Set-Content (Join-Path $out 'FINAL_BUILD_HASHES.json')
+          Compress-Archive -Path "$out/*" -DestinationPath artifacts/C545D_final_scope_CI_candidate.zip
+          Write-Host 'C545D_FINAL_SCOPE_CANDIDATE_PACKAGED,old_recorder=1,core_rebuilt=1,private_runtime=1,observer=1,install_approved=0'
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: C545D-final-scope-CI-candidate
+          path: artifacts/C545D_final_scope_CI_candidate.zip
+          retention-days: 90
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: c545d-core-only-gio-2824-msvc-ci-not-for-install
+          path: artifacts/core-only-rc/
+          retention-days: 90
+          if-no-files-found: error
