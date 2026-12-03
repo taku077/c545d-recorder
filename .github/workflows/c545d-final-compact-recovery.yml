@@ -1,0 +1,214 @@
+name: C545D final compact recovery
+on:
+  push:
+    branches: ['release/final-core-gio-20261203']
+    paths: ['.github/workflows/c545d-final-compact-recovery.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify-and-package:
+    runs-on: windows-2022
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 66331fc166748db5771fb9fab1003676266aa0e4
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - uses: actions/download-artifact@v4
+        with:
+          name: c545d-core-only-gio-2824-msvc-ci-not-for-install
+          repository: taku077/c545d-recorder
+          run-id: 47119039599
+          github-token: ${{ github.token }}
+          path: core
+      - name: Recover exact old release, prepare optional isolated GIO overlay
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:RUNNER_ENVIRONMENT -cne 'github-hosted'){throw 'CI only'}
+          $zip=Join-Path $env:RUNNER_TEMP 'rc35.zip'
+          Invoke-WebRequest 'https://github.com/taku077/c545d-recorder/releases/download/c545d-stage2-rc-35/C545D_Recorder_EXE_Win10_x64.zip' -OutFile $zip -TimeoutSec 90
+          if((Get-FileHash $zip).Hash -cne 'CFAA66094DCA722149FE4732F4233B39E89DF16839A7F731ABD49AE9347749FC'){throw 'RC35 identity mismatch'}
+          $sdk=Join-Path $env:LOCALAPPDATA 'Programs/gstreamer/1.0/msvc_x86_64'
+          if(Test-Path $sdk){throw 'Unexpected preinstalled SDK'}
+          $installer=Join-Path $env:RUNNER_TEMP 'sdk.exe'
+          Invoke-WebRequest 'https://gstreamer.freedesktop.org/data/pkg/windows/1.28.8/msvc/gstreamer-1.0-msvc-x86_64-1.28.8.exe' -OutFile $installer -TimeoutSec 180
+          $p=Start-Process $installer -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/TYPE=devel',"/DIR=$sdk") -PassThru -Wait
+          if($p.ExitCode -ne 0){throw 'SDK install failed'}
+          $bin=Join-Path $sdk 'bin'
+          $ref=Get-Content docs/CORE_GIO_SDK_1288_REFERENCE.json -Raw|ConvertFrom-Json
+          foreach($e in $ref.dll_sha256.PSObject.Properties){if((Get-FileHash (Join-Path $bin $e.Name)).Hash -cne $e.Value){throw 'SDK hash mismatch'}}
+          $dll=(Resolve-Path core/gio-2.0-0.dll).Path
+          if((Get-FileHash $dll).Hash -cne '662FFD54C128D5BA226DD9048AF1C390BA27141C69754936A9D6DCF598CC5455'){throw 'GIO identity mismatch'}
+          $out=Join-Path $env:RUNNER_TEMP 'compact-recovery'
+          Expand-Archive $zip $out
+          $fix=Join-Path $out 'gio-fix'
+          New-Item -ItemType Directory $fix|Out-Null
+          $names=@('gst-launch-1.0.exe','gst-inspect-1.0.exe','gst-discoverer-1.0.exe')
+          foreach($name in $names){Copy-Item (Join-Path $bin $name) $fix}
+          Copy-Item $dll $fix
+          Copy-Item core/manifest.txt $fix
+          $pin=[ordered]@{}
+          foreach($e in $ref.dll_sha256.PSObject.Properties){$pin[$e.Name]=$e.Value}
+          foreach($name in ($names+@('gstreamer-1.0-0.dll'))){$pin[$name]=(Get-FileHash (Join-Path $bin $name)).Hash}
+          $fixpin=[ordered]@{}
+          foreach($name in ($names+@('gio-2.0-0.dll'))){$fixpin[$name]=(Get-FileHash (Join-Path $fix $name)).Hash}
+          $stock=Join-Path $out 'Record.ps1'
+          $text=[IO.File]::ReadAllText($stock)
+          $anchor='$bin = Find-GstBin'
+          if([regex]::Matches($text,[regex]::Escape($anchor)).Count -ne 1){throw 'Recorder anchor mismatch'}
+          # Standard EXE follows the original runtime path. Only the separate
+          # explicit opt-in CMD can request the narrow, fingerprinted overlay.
+          $block=@'
+          if ($env:C545D_CORE_GIO -ceq 'on') {
+              $stockBin = $bin
+              $privateBin = Join-Path $PSScriptRoot 'gio-fix'
+              $pins = Get-Content -LiteralPath (Join-Path $privateBin 'pins.json') -Raw | ConvertFrom-Json
+              $compatible = $true
+              foreach ($entry in $pins.stock.PSObject.Properties) {
+                  $file = Join-Path $stockBin $entry.Name
+                  if (!(Test-Path -LiteralPath $file -PathType Leaf) -or (Get-FileHash -LiteralPath $file).Hash -cne $entry.Value) { $compatible = $false; break }
+              }
+              foreach ($entry in $pins.overlay.PSObject.Properties) {
+                  $file = Join-Path $privateBin $entry.Name
+                  if (!(Test-Path -LiteralPath $file -PathType Leaf) -or (Get-FileHash -LiteralPath $file).Hash -cne $entry.Value) { $compatible = $false; break }
+              }
+              $root = Split-Path -Parent $stockBin
+              $plugins = Join-Path $root 'lib\gstreamer-1.0'
+              $scanner = Join-Path $root 'libexec\gstreamer-1.0\gst-plugin-scanner.exe'
+              if ($compatible -and (Test-Path -LiteralPath $plugins -PathType Container) -and (Test-Path -LiteralPath $scanner -PathType Leaf)) {
+                  $env:PATH = "$stockBin;$env:PATH"
+                  $env:GST_PLUGIN_PATH = ''
+                  $env:GST_PLUGIN_PATH_1_0 = ''
+                  $env:GST_PLUGIN_SYSTEM_PATH = $plugins
+                  $env:GST_PLUGIN_SYSTEM_PATH_1_0 = $plugins
+                  $env:GST_PLUGIN_SCANNER = $scanner
+                  $env:GST_REGISTRY = Join-Path $PSScriptRoot 'gst-core-gio-registry.bin'
+                  $bin = $privateBin
+                  Write-Host 'C545D_CORE_GIO_SELECTED'
+              } else {
+                  Write-Warning 'C545D_CORE_GIO_NOT_ACTIVE: installed runtime differs; using original runtime.'
+              }
+          }
+          '@
+          [IO.File]::WriteAllText($stock,$text.Replace($anchor,$anchor+[Environment]::NewLine+$block),[Text.UTF8Encoding]::new($true))
+          @{stock=$pin;overlay=$fixpin}|ConvertTo-Json -Depth 4|Set-Content (Join-Path $fix 'pins.json') -Encoding UTF8
+          @('@echo off','setlocal','set "C545D_CORE_GIO=on"','start "" "%~dp0C545D_Recorder.exe"','endlocal')|Set-Content (Join-Path $out 'START_GIO_FIX.cmd') -Encoding ascii
+          # Keep the read-only diagnostic companion; no automatic diagnostics.
+          New-Item -ItemType Directory (Join-Path $out 'diagnostics') -Force|Out-Null
+          Copy-Item diagnostics/C545D-WeeklyObserver.ps1 (Join-Path $out 'diagnostics')
+          Copy-Item START_WEEKLY_OBSERVER.cmd,EXPORT_WEEKLY_REPORT.cmd $out
+          @('Normal: C545D_Recorder.exe (original installed runtime).','Optional: START_GIO_FIX.cmd (exact 1.28.8 only; otherwise original runtime).','Do not run two recorders simultaneously. Existing SDK and settings are not overwritten.','The repair prioritizes ordinary recording. Long-run physical sync and resource improvements are not certified.','GIO corresponding source: GLib 2.82.4 at ca20e4ac71864f08e980dc044ac96c06d5482b37; project source patches at 7826da583c0a318bfd26c803f02b63880c21dbb0.')|Set-Content (Join-Path $out 'RECOVERY_README.txt') -Encoding utf8
+          $tok=$null;$err=$null
+          [void][Management.Automation.Language.Parser]::ParseFile($stock,[ref]$tok,[ref]$err)
+          if($err.Count){throw 'Packaged Record.ps1 syntax invalid'}
+          $env:PATH="$bin;$env:PATH"
+          $serverExe=Join-Path $env:RUNNER_TEMP 'finite-rtsp.exe'
+          & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" /DC545D_CI_RTSP_STEADY=1 tests/c545d_ci_finite_rtsp_server.c "/Fe:$serverExe" /link "/LIBPATH:$sdk/lib" gstrtspserver-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+          if($LASTEXITCODE -ne 0){throw 'RTSP fixture compile failed'}
+          "C545D_RECOVERY_PACKAGE=$out" >> $env:GITHUB_ENV
+          "C545D_RECOVERY_SDK=$sdk" >> $env:GITHUB_ENV
+          "C545D_RECOVERY_SERVER=$serverExe" >> $env:GITHUB_ENV
+      - name: Run exact package GUI start, real two-RTSP recording, Stop and Quit in both modes
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:RUNNER_ENVIRONMENT -cne 'github-hosted'){throw 'CI only'}
+          $sdk=$env:C545D_RECOVERY_SDK
+          $bin=Join-Path $sdk 'bin'
+          $env:PATH="$bin;$env:PATH"
+          $env:GST_PLUGIN_SYSTEM_PATH_1_0=Join-Path $sdk 'lib\gstreamer-1.0'
+          $env:GST_PLUGIN_PATH_1_0=''
+          $env:GST_PLUGIN_SCANNER=Join-Path $sdk 'libexec\gstreamer-1.0\gst-plugin-scanner.exe'
+          $ps=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+          $button=(Resolve-Path tests/Invoke-C545DPackagedButtonCI.ps1).Path
+          $profile=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'C545D_GStreamer'
+          if(Test-Path $profile){throw 'Synthetic profile must be empty'}
+          function Wait-Condition([scriptblock]$test,[int]$seconds,[string]$failure){
+            $clock=[Diagnostics.Stopwatch]::StartNew()
+            do{if(& $test){return};Start-Sleep -Milliseconds 250}while($clock.Elapsed.TotalSeconds -lt $seconds)
+            throw $failure
+          }
+          foreach($mode in @('off','on')){
+            $env:C545D_CORE_GIO=$mode
+            $env:GST_REGISTRY=Join-Path $env:RUNNER_TEMP "compact-registry-$mode.bin"
+            $stage=Join-Path $env:RUNNER_TEMP ('c545d-ci-production-mirror-'+[guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory $stage|Out-Null
+            Copy-Item (Join-Path $env:C545D_RECOVERY_PACKAGE '*') $stage -Recurse
+            [IO.File]::WriteAllText((Join-Path $stage '.c545d-ci-owned'),'CI_MIRROR_ONLY_NOT_FOR_EXECUTION')
+            $output=Join-Path $stage 'output'
+            New-Item -ItemType Directory $output,$profile|Out-Null
+            @{camera_ip='127.0.0.1';camera_user='CI_SYNTHETIC_NO_AUTH';output_folder=$output}|ConvertTo-Json -Compress|Set-Content (Join-Path $profile 'settings.json') -Encoding UTF8
+            ConvertFrom-SecureString (ConvertTo-SecureString 'CI_DUMMY_NOT_REAL' -AsPlainText -Force)|Set-Content (Join-Path $profile 'camera_password.dpapi') -Encoding ASCII
+            $svrOut=Join-Path $stage 'server.stdout'
+            $svrErr=Join-Path $stage 'server.stderr'
+            $server=$null;$gui=$null;$worker=$null
+            try{
+              $server=Start-Process $env:C545D_RECOVERY_SERVER -ArgumentList 'server' -PassThru -RedirectStandardOutput $svrOut -RedirectStandardError $svrErr
+              Wait-Condition { (Test-Path $svrOut) -and ((Get-Content $svrOut -Raw) -match 'C545D_FINITE_RTSP_SERVER,ready=1,loopback_only=1') } 20 'RTSP_SERVER_NOT_READY'
+              $gui=Start-Process (Join-Path $stage 'C545D_Recorder.exe') -WorkingDirectory $stage -PassThru
+              function Click([string]$action){
+                $driver=Start-Process $ps -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"'+$button+'"'),'-TargetPid',$gui.Id,'-Action',$action,'-Stage',('"'+$stage+'"')) -WindowStyle Hidden -PassThru
+                if(!$driver.WaitForExit(25000)){ $driver.Kill();throw "BUTTON_TIMEOUT_$action" }
+                $rc=$driver.ExitCode
+                $driver.Dispose()
+                Get-Content (Join-Path $stage "ci-button-$action.txt")
+                if($rc -ne 0){throw "BUTTON_FAIL_$action"}
+              }
+              Click 'start'
+              Wait-Condition {
+                $media=Get-Content $svrOut -Raw
+                $media -match 'MEDIA_CONFIGURED,stream=stream1,' -and $media -match 'MEDIA_CONFIGURED,stream=stream6,'
+              } 65 'DUAL_RTSP_NOT_STARTED'
+              $child=@(Get-CimInstance Win32_Process -Filter ("ParentProcessId = "+$gui.Id)|Where-Object {$_.CommandLine -and $_.CommandLine.Contains((Join-Path $stage 'RecordGUIWorker.ps1'))})
+              if($child.Count -ne 1){throw 'WORKER_NOT_UNIQUE'}
+              $worker=Get-Process -Id $child[0].ProcessId
+              Wait-Condition { @(Get-ChildItem $output -Filter '*.mp4' -File|Where-Object Length -gt 30000).Count -gt 0 } 25 'MP4_NOT_WRITTEN'
+              $expected=if($mode -eq 'on'){Join-Path $stage 'gio-fix\gst-launch-1.0.exe'}else{Join-Path $bin 'gst-launch-1.0.exe'}
+              $gst=@(Get-Process -Name 'gst-launch-1.0' -ErrorAction SilentlyContinue|Where-Object {$_.Path -ieq $expected})
+              if($gst.Count -ne 1){throw 'WRONG_RECORDER_RUNTIME'}
+              $module=@($gst[0].Modules|Where-Object ModuleName -eq 'gio-2.0-0.dll')
+              $expectedDll=Join-Path (Split-Path $expected -Parent) 'gio-2.0-0.dll'
+              if($module.Count -ne 1 -or $module[0].FileName -ine $expectedDll){throw 'WRONG_GIO_MODULE'}
+              Start-Sleep -Seconds 4
+              Click 'stop'
+              if(!$worker.WaitForExit(30000)){throw 'WORKER_STOP_TIMEOUT'}
+              if($worker.ExitCode -ne 0){throw "WORKER_EXIT_$($worker.ExitCode)"}
+              Wait-Condition { @(Get-Process -Name 'gst-launch-1.0' -ErrorAction SilentlyContinue).Count -eq 0 } 10 'GST_LEFT_RUNNING'
+              $logs=@(Get-ChildItem (Join-Path $profile 'Logs') -Filter 'Recording_*.txt')
+              if($logs.Count -ne 1 -or (Get-Content $logs[0].FullName -Raw) -notmatch 'Recording stopped by GUI; GStreamer EOS completed\.'){throw 'EOS_NOT_PROVEN'}
+              $files=@(Get-ChildItem $output -Filter '*.mp4' -File)
+              if(!$files.Count){throw 'MP4_MISSING'}
+              foreach($file in $files){
+                $info=(& (Join-Path $bin 'gst-discoverer-1.0.exe') -v ([Uri]$file.FullName).AbsoluteUri 2>&1|Out-String)
+                if($LASTEXITCODE -ne 0 -or $info -notmatch '(?i)width:\s*2560' -or $info -notmatch '(?i)height:\s*720' -or $info -notmatch '(?i)aac|audio/mpeg'){throw 'MP4_CAPS_INVALID'}
+                & (Join-Path $bin 'gst-launch-1.0.exe') -q filesrc "location=$($file.FullName.Replace('\','/'))" '!' qtdemux name=d d.video_0 '!' queue '!' h264parse '!' avdec_h264 '!' fakesink sync=false d.audio_0 '!' queue '!' aacparse '!' avdec_aac '!' fakesink sync=false
+                if($LASTEXITCODE -ne 0){throw 'MP4_DECODE_FAILED'}
+              }
+              Click 'quit'
+              if(!$gui.WaitForExit(22000) -or $gui.ExitCode -ne 0){throw 'GUI_QUIT_FAILED'}
+              Wait-Condition { @(Get-ChildItem (Join-Path $profile 'Control') -Filter 'namer_*.ready' -ErrorAction SilentlyContinue).Count -eq 0 } 20 'NAMER_NOT_STOPPED'
+              Write-Host "C545D_COMPACT_RECOVERY_PASS,mode=$mode,start=1,dual_rtsp=1,gio_identity=1,stop_eos=1,mp4_decode=1,quit=1"
+            }finally{
+              if($gui){if(!$gui.HasExited){$gui.Kill()};$gui.Dispose()}
+              if($worker){if(!$worker.HasExited){$worker.Kill()};$worker.Dispose()}
+              if($server){if(!$server.HasExited){$server.Kill();[void]$server.WaitForExit(5000)};$server.Dispose()}
+            }
+            Remove-Item -LiteralPath $profile -Recurse -Force
+          }
+      - name: Export the verified compact package only
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          Compress-Archive -Path "$env:C545D_RECOVERY_PACKAGE/*" -DestinationPath C545D_Recorder_Recovery.zip
+          Write-Host "C545D_RECOVERY_ZIP_SHA256=$((Get-FileHash C545D_Recorder_Recovery.zip).Hash)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: C545D-compact-recovery-verified
+          path: C545D_Recorder_Recovery.zip
+          retention-days: 90
+          if-no-files-found: error
