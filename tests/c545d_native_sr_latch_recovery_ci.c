@@ -1646,6 +1646,16 @@ done:
   if(stall_track<3){
     gboolean pass=stall_drained&&!clean&&session->state==C545D_SESSION_FAILED&&
       !c545d_epoch_recoverable(life)&&input_stopped&&tail_quiesced;
+    /* Separate bounded admission progress from drain and graph teardown.
+     * Numeric diagnostics only; the original acceptance predicate is unchanged. */
+    guint progress_mask=0;
+    for(guint k=0;k<3;k++)if(k!=stall_track&&sent[k]>stall_baseline[k])progress_mask|=1u<<k;
+    fprintf(stderr,"C545D_NATIVE_STALL_PREDICATES,track=%u,injected=%u,drained=%u,progress_mask=%u,required_mask=%u,baseline=%llu/%llu/%llu,sent=%llu/%llu/%llu,clean=%u,session_failed=%u,recoverable=%u,input_null=%u,output_null=%u,guarded=%u,publication=0\n",
+      stall_track,stall_injected?1u:0u,stall_drained?1u:0u,progress_mask,7u^(1u<<stall_track),
+      (unsigned long long)stall_baseline[0],(unsigned long long)stall_baseline[1],(unsigned long long)stall_baseline[2],
+      (unsigned long long)sent[0],(unsigned long long)sent[1],(unsigned long long)sent[2],
+      clean?1u:0u,session->state==C545D_SESSION_FAILED?1u:0u,c545d_epoch_recoverable(life)?1u:0u,
+      input_stopped?1u:0u,tail_quiesced?1u:0u,lead_enabled?1u:0u);
     fprintf(stderr,"C545D_NATIVE_STALL_FIXTURE,track=%u,mask=%u,closed=%u,pass=%u\n",
       stall_track,watchdog_mask,split.closed,pass?1u:0u);
     return pass;
