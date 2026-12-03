@@ -1,0 +1,17 @@
+name: C545D guarded stall recording comparison (CI ONLY)
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-guarded-stall-graph-ci.yml'
+      - 'tests/c545d_lead_policy_ci.h'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  guarded:
+    uses: ./.github/workflows/c545d-stock-1289-frozen-recorder-ci.yml
+    with:
+      guarded_stall: true
+      upstream_candidate: false
