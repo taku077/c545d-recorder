@@ -1,5 +1,5 @@
 /* Hosted-only actual GStreamer 1.28.8 gap replay. No camera, mux or recorder.
- * Compare the exact historical admission PTS against eight finite modes.
+ * Compare the exact historical admission PTS against ten finite modes.
  * Separate graph EOS is an experiment, not authorization to restart a camera. */
 #include <gst/gst.h>
 #include <gst/app/gstappsrc.h>
@@ -19,6 +19,8 @@ typedef struct {
   guint out_eos[MAX_OUT], probe_id[MAX_OUT], probe_epoch[MAX_OUT];
   guint64 probe_pts[MAX_OUT];
   guint probe_total, eos_events, probe_invalid;
+  guint segment_matches, segment_invalid, end_matches, grid_invalid;
+  guint64 stop_abs[2], end_abs[2];
 } Result;
 
 static guint64 pts(guint side,guint id){
@@ -33,10 +35,15 @@ static gboolean selected(guint side,guint id,gboolean gap){
 /* Observe the serialized downstream EOS at videorate's sink, before it
  * processes the event. Its src buffer probe records whether that event has
  * arrived. No buffer modification, retained reference or EOS injection. */
-typedef struct { Result *r; guint epoch; gboolean eos_seen; guint64 origin; } Probe;
+typedef struct { Result *r; guint epoch; gboolean eos_seen; guint64 origin; guint64 stop; } Probe;
 static GstPadProbeReturn observe_eos(GstPad *pad,GstPadProbeInfo *info,gpointer data){
   (void)pad; Probe *p=data;
   GstEvent *e=GST_PAD_PROBE_INFO_EVENT(info);
+  if(e&&GST_EVENT_TYPE(e)==GST_EVENT_SEGMENT&&GST_CLOCK_TIME_IS_VALID(p->stop)){
+    const GstSegment *seg=NULL;gst_event_parse_segment(e,&seg);
+    if(seg&&seg->format==GST_FORMAT_TIME&&seg->stop==p->stop&&seg->rate==1.0&&seg->start==0)p->r->segment_matches++;
+    else p->r->segment_invalid++;
+  }
   if(e&&GST_EVENT_TYPE(e)==GST_EVENT_EOS){p->eos_seen=TRUE;p->r->eos_events++;}
   return GST_PAD_PROBE_OK;
 }
@@ -52,26 +59,33 @@ static GstPadProbeReturn observe_buffer(GstPad *pad,GstPadProbeInfo *info,gpoint
   return GST_PAD_PROBE_OK;
 }
 static gboolean collect(guint side,gboolean gap,guint64 cap,gboolean drop_only,
-    guint lo,guint hi,gboolean rebase,guint64 closing_cap,Result *r){
+    guint lo,guint hi,gboolean rebase,guint64 closing_cap,gboolean bounded,Result *r){
   guint64 origin=rebase?pts(side,lo):0;
+  guint n_input=0;for(guint i=lo;i<hi;i++)if(selected(side,i,gap))n_input++;
+  guint64 first_pts=pts(side,lo)-origin;
+  guint64 stop=bounded?first_pts+gst_util_uint64_scale(n_input,GST_SECOND,15):GST_CLOCK_TIME_NONE;
+  GstSegment segment;gst_segment_init(&segment,GST_FORMAT_TIME);segment.stop=stop;
+  guint epoch=lo?1u:0u, count=0;guint64 last_end=0;
   GError *error=NULL;
   gchar *description=g_strdup_printf(
-    "appsrc name=s format=time block=false caps=\"video/x-raw,format=GRAY8,width=16,height=16,framerate=15/1\" ! "
+    "appsrc name=s format=time block=false handle-segment-change=%s caps=\"video/x-raw,format=GRAY8,width=16,height=16,framerate=15/1\" ! "
     "videorate name=vr skip-to-first=true max-duplication-time=%" G_GUINT64_FORMAT
     " max-closing-segment-duplication-duration=%" G_GUINT64_FORMAT " drop-only=%s ! "
-    "appsink name=k sync=false async=false",cap,closing_cap,drop_only?"true":"false");
+    "appsink name=k sync=false async=false",bounded?"true":"false",cap,closing_cap,drop_only?"true":"false");
   GstElement *p=gst_parse_launch(description,&error);
   g_free(description);
   GstElement *s=NULL,*k=NULL,*vr=NULL;
   GstPad *vr_sink=NULL,*vr_src=NULL;
   gulong sink_probe=0,src_probe=0;
-  Probe probe={r,lo?1u:0u,FALSE,origin};
+  Probe probe={r,epoch,FALSE,origin,stop};
+  GstCaps *sample_caps=NULL;
   gboolean ok=FALSE;
   if(!p||error)goto done;
   s=gst_bin_get_by_name(GST_BIN(p),"s");
   k=gst_bin_get_by_name(GST_BIN(p),"k");
   vr=gst_bin_get_by_name(GST_BIN(p),"vr");
   if(!s||!k||!vr)goto done;
+  if(bounded){sample_caps=gst_app_src_get_caps(GST_APP_SRC(s));if(!sample_caps)goto done;}
   vr_sink=gst_element_get_static_pad(vr,"sink");vr_src=gst_element_get_static_pad(vr,"src");
   if(!vr_sink||!vr_src)goto done;
   sink_probe=gst_pad_add_probe(vr_sink,GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,observe_eos,&probe,NULL);
@@ -85,7 +99,12 @@ static gboolean collect(guint side,gboolean gap,guint64 cap,gboolean drop_only,
     if(gst_buffer_fill(b,0,bytes,sizeof bytes)!=sizeof bytes){gst_buffer_unref(b);goto done;}
     GST_BUFFER_PTS(b)=pts(side,i)-origin;
     GST_BUFFER_DURATION(b)=66666666;
-    if(gst_app_src_push_buffer(GST_APP_SRC(s),b)!=GST_FLOW_OK)goto done;
+    if(bounded){
+      GstSample *sample=gst_sample_new(b,sample_caps,&segment,NULL);gst_buffer_unref(b);
+      if(!sample)goto done;
+      GstFlowReturn flow=gst_app_src_push_sample(GST_APP_SRC(s),sample);gst_sample_unref(sample);
+      if(flow!=GST_FLOW_OK)goto done;
+    }else if(gst_app_src_push_buffer(GST_APP_SRC(s),b)!=GST_FLOW_OK)goto done;
   }
   if(gst_app_src_end_of_stream(GST_APP_SRC(s))!=GST_FLOW_OK)goto done;
   for(;;){
@@ -106,6 +125,14 @@ static gboolean collect(guint side,gboolean gap,guint64 cap,gboolean drop_only,
       valid=id<IDS&&id>=lo&&id<hi&&selected(side,id,gap);
       for(guint j=1;j<sizeof bytes&&valid;j++)valid=bytes[j]==id;
       if(valid){
+        if(bounded){
+          guint64 rel=ts-origin,dur=GST_BUFFER_DURATION(b);
+          guint64 expected=first_pts+gst_util_uint64_scale(count,GST_SECOND,15);
+          guint64 next=first_pts+gst_util_uint64_scale(count+1,GST_SECOND,15);
+          if(!GST_CLOCK_TIME_IS_VALID(dur)||dur==0||dur>=GST_CLOCK_TIME_NONE-ts||rel!=expected||dur!=next-expected||rel>=stop||dur>stop-rel)r->grid_invalid++;
+          else last_end=rel+dur;
+          count++;
+        }
         if(r->total){
           if(ts<=r->last||r->last_id>(gint)id)r->order_error++;
           else if(ts-r->last>r->max_gap)r->max_gap=ts-r->last;
@@ -117,6 +144,10 @@ static gboolean collect(guint side,gboolean gap,guint64 cap,gboolean drop_only,
     gst_sample_unref(sample);
     if(!valid)goto done;
   }
+  if(bounded){
+    r->stop_abs[epoch]=stop+origin;r->end_abs[epoch]=last_end+origin;
+    if(last_end==stop&&count==n_input)r->end_matches++;
+  }
   ok=TRUE;
 done:
   if(p){
@@ -127,6 +158,7 @@ done:
   if(src_probe)gst_pad_remove_probe(vr_src,src_probe);
   if(vr_sink)gst_object_unref(vr_sink);
   if(vr_src)gst_object_unref(vr_src);
+  if(sample_caps)gst_caps_unref(sample_caps);
   if(vr)gst_object_unref(vr);
   if(s)gst_object_unref(s);
   if(k)gst_object_unref(k);
@@ -141,12 +173,13 @@ static gboolean trial(guint side,guint mode,Result *r){
     /* Independent epochs. Modes5/7 rebase each to its first PTS (restore
      * absolute coordinate only for readback); modes6/7 restrict closing
      * duration. These are experiments, not changes to actual recorder. */
-    gboolean rebase=mode==5||mode==7;
+    gboolean rebase=mode==5||mode==7||mode==9;
+    gboolean bounded=mode>=8;
     guint64 close_cap=mode==6||mode==7?1:GST_SECOND;
-    return collect(side,TRUE,cap,FALSE,0,90,rebase,close_cap,r)&&
-           collect(side,TRUE,cap,FALSE,90,IDS,rebase,close_cap,r);
+    return collect(side,TRUE,cap,FALSE,0,90,rebase,close_cap,bounded,r)&&
+           collect(side,TRUE,cap,FALSE,90,IDS,rebase,close_cap,bounded,r);
   }
-  return collect(side,gap,cap,mode==3,0,IDS,FALSE,GST_SECOND,r);
+  return collect(side,gap,cap,mode==3,0,IDS,FALSE,GST_SECOND,FALSE,r);
 }
 int main(int argc,char **argv){
   guint major,minor,micro,nano;
@@ -171,7 +204,7 @@ int main(int argc,char **argv){
   if(factory)gst_object_unref(factory);
   if(!ok){gst_deinit();return 3;}
   guint candidate_mask[2]={0};gboolean baseline_ok=TRUE;
-  for(guint side=0;side<2;side++)for(guint mode=0;mode<8;mode++){
+  for(guint side=0;side<2;side++)for(guint mode=0;mode<10;mode++){
     Result first={0};
     for(guint repeat=0;repeat<10;repeat++){
       Result r={0};
@@ -189,7 +222,10 @@ int main(int argc,char **argv){
               memcmp(first.out_id,r.out_id,sizeof r.out_id)||
               memcmp(first.out_pts,r.out_pts,sizeof r.out_pts)||
               memcmp(first.out_epoch,r.out_epoch,sizeof r.out_epoch)||
-              memcmp(first.out_eos,r.out_eos,sizeof r.out_eos)){gst_deinit();return 5;}
+              memcmp(first.out_eos,r.out_eos,sizeof r.out_eos)||
+              first.segment_matches!=r.segment_matches||first.segment_invalid!=r.segment_invalid||
+              first.end_matches!=r.end_matches||first.grid_invalid!=r.grid_invalid||
+              memcmp(first.stop_abs,r.stop_abs,sizeof r.stop_abs)||memcmp(first.end_abs,r.end_abs,sizeof r.end_abs)){gst_deinit();return 5;}
     }
     guint missing=0,duplicates=0,missing_id=IDS;
     for(guint i=0;i<IDS;i++)if(selected(side,i,mode!=0)){
@@ -209,18 +245,20 @@ int main(int argc,char **argv){
           side,mode,first.out_epoch[j],j,first.out_id[j],first.out_pts[j],first.out_eos[j]);
       for(guint id=0;id<IDS;id++)if(selected(side,id,TRUE)&&!first.count[id])
         fprintf(stderr,"C545D_GAP_MISSING_DETAIL,side=%u,mode=%u,id=%u,publication=0\n",side,mode,id);
-      if(!missing&&!duplicates&&first.max_gap>300*GST_MSECOND)candidate_mask[side]|=1u<<mode;
+      gboolean boundary_ok=mode<8||(first.segment_matches==2&&!first.segment_invalid&&first.end_matches==2&&!first.grid_invalid);
+      if(mode>=8)fprintf(stderr,"C545D_GAP_BOUNDED,side=%u,mode=%u,segments=%u,invalid_segments=%u,end_matches=%u,grid_invalid=%u,stop0=%" G_GUINT64_FORMAT ",end0=%" G_GUINT64_FORMAT ",stop1=%" G_GUINT64_FORMAT ",end1=%" G_GUINT64_FORMAT ",publication=0\n",side,mode,first.segment_matches,first.segment_invalid,first.end_matches,first.grid_invalid,first.stop_abs[0],first.end_abs[0],first.stop_abs[1],first.end_abs[1]);
+      if(!missing&&!duplicates&&first.max_gap>300*GST_MSECOND&&boundary_ok)candidate_mask[side]|=1u<<mode;
     }
     if((mode==0&&(missing||duplicates))||
        (mode==1&&(missing!=1||missing_id!=(side?68u:69u)||duplicates))||
        (mode==2&&(missing||duplicates!=(side?21u:20u))))baseline_ok=FALSE;
   }
   guint common=candidate_mask[0]&candidate_mask[1];
-  fprintf(stderr,"C545D_GAP_COMPARISON_COMPLETE,trials=160,baseline_ok=%u,left_mask=%u,right_mask=%u,common_mask=%u,publication=0\n",
+  fprintf(stderr,"C545D_GAP_COMPARISON_COMPLETE,trials=200,baseline_ok=%u,left_mask=%u,right_mask=%u,common_mask=%u,publication=0\n",
     baseline_ok?1u:0u,candidate_mask[0],candidate_mask[1],common);
   gst_deinit();
   if(!baseline_ok)return 7;
   if(!common)return 6; /* finite negative result; keep ordinary regressions */
-  puts("C545D_GAP_WINDOWS_REPLAY_PASS,trials=160,publication=0");
+  puts("C545D_GAP_WINDOWS_REPLAY_PASS,trials=200,publication=0");
   return 0;
 }
