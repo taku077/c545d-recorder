@@ -1,0 +1,53 @@
+name: C545D guarded retime admission transaction (CI ONLY)
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-guarded-admission-ci.yml'
+      - 'tests/c545d_guarded_admission_ci.c'
+      - 'tests/c545d_lead_policy_ci.h'
+      - 'tests/c545d_native_retime_admission_ci.h'
+      - 'tests/c545d_native_admission_ci.h'
+      - 'tests/c545d_reference_normalize_ci.h'
+      - 'tests/c545d_reference_startup_ci.h'
+      - 'tests/c545d_reference_retime_model_ci.h'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Compare original and guarded real appsrc transactions on pinned SDK
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'
+          $sdk=Join-Path $env:RUNNER_TEMP 'gst-1.28.9'
+          $installer=Join-Path $env:RUNNER_TEMP 'sdk.exe'
+          Invoke-WebRequest 'https://gstreamer.freedesktop.org/data/pkg/windows/1.28.9/msvc/gstreamer-1.0-msvc-x86_64-1.28.9.exe' -OutFile $installer -TimeoutSec 180
+          if((Get-FileHash -LiteralPath $installer).Hash -cne 'CE4008705E8C6FE92803535B82FB3D6551E183F438E6EF26682AC4D0ACA61076'){throw 'SDK_HASH'}
+          $p=Start-Process $installer -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/TYPE=devel',"/DIR=$sdk") -PassThru -Wait
+          if($p.ExitCode -ne 0){throw 'SDK_INSTALL'}
+          $env:PATH="$sdk/bin;$env:PATH"
+          foreach($key in @('GST_TRACERS','GST_DEBUG','GST_PLUGIN_PATH','GST_PLUGIN_PATH_1_0','GST_PLUGIN_SYSTEM_PATH','GST_PLUGIN_SYSTEM_PATH_1_0')){Remove-Item "Env:$key" -ErrorAction SilentlyContinue}
+          $env:GST_REGISTRY=Join-Path $env:RUNNER_TEMP 'guarded-admission-registry.bin'
+          $env:GST_PLUGIN_SCANNER=Join-Path $sdk 'libexec/gstreamer-1.0/gst-plugin-scanner.exe'
+          $env:GST_PLUGIN_SYSTEM_PATH_1_0=Join-Path $sdk 'lib/gstreamer-1.0'
+          $inc=@("/I$sdk/include/gstreamer-1.0","/I$sdk/include/glib-2.0","/I$sdk/lib/glib-2.0/include")
+          foreach($test in @('c545d_native_retime_admission_ci','c545d_guarded_admission_ci')){
+            $exe=Join-Path $env:RUNNER_TEMP "$test.exe"
+            & cl.exe /nologo /W4 /MD /O2 /TC @inc "tests/$test.c" "/Fe:$exe" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+            if($LASTEXITCODE -ne 0){throw "COMPILE:$test"}
+            for($i=0;$i -lt 3;$i++){
+              & $exe
+              if($LASTEXITCODE -ne 0){throw "TRANSACTION:$test/$i"}
+            }
+          }
+          Write-Output 'C545D_GUARDED_ADMISSION_COMPLETE,legacy=3,guarded=3,publication=0'
