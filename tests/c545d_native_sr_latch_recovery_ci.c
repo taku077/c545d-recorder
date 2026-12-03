@@ -402,32 +402,41 @@ static GstBuffer *latch_parser(Attr *a,GstPad *pad,GstBuffer *b,guint track){
   gboolean conflict=rc!=RT_OK,good=FALSE,transition=FALSE;
   guint64 pts=GST_BUFFER_PTS(b),first=0,last=0,begin;
   guint rows=0,refs=0;GstBuffer *copy=NULL;
+  const gchar *reason="initial";guint64 bad_row=0,bad_span=0;
   gboolean vcl=latch_vcl(pad,b);
   g_mutex_lock(&a->lock);
   if(conflict)a->attempted++;
   begin=a->total>ATTR_CAP?a->total-ATTR_CAP:0;
+  reason="parser_shape";
   if(!vcl||!GST_CLOCK_TIME_IS_VALID(pts)||!audit.count||audit.invalid||audit.caps_diff||audit.duration_diff)goto done;
+  reason="noncontiguous_group";
   for(guint64 i=begin;i<a->total;i++){
     AttrRow *r=&a->rows[i%ATTR_CAP];
     if(r->pts!=pts)continue;
     if(!rows)first=i;else if(i!=last+1)goto done;
     rows++;last=i;
   }
+  reason="group_boundary";
   if(!rows||first<=begin)goto done;
   AttrRow *f=&a->rows[first%ATTR_CAP],*z=&a->rows[last%ATTR_CAP],*before=&a->rows[(first-1)%ATTR_CAP];
+  reason="previous_packet_boundary";
   if(!before->marker||before->ssrc!=f->ssrc||(guint16)(f->seq-before->seq)!=1||
      (guint32)(f->tick-before->tick)!=6000u||!z->marker||!f->valid||!f->version||!f->caps)goto done;
   for(guint64 i=first;i<=last;i++){
     AttrRow *r=&a->rows[i%ATTR_CAP],*p=&a->rows[(i?i-1:0)%ATTR_CAP];
+    bad_row=i-first;reason="packet_identity";
     if(!r->valid||!r->version||!r->caps||r->ssrc!=f->ssrc||r->tick!=f->tick||
        r->session!=f->session||r->dur!=f->dur||!gst_caps_is_equal(r->caps,f->caps)||
-       r->marker!=(i==last)||rt_distance(r->ref,f->ref)>500000u||
-       (i>first&&((guint16)(r->seq-p->seq)!=1||r->version<p->version)))goto done;
+       r->marker!=(i==last))goto done;
+    reason="packet_reference_span";bad_span=rt_distance(r->ref,f->ref);
+    if(bad_span>500000u)goto done;
+    reason="packet_sequence_or_version";
+    if(i>first&&((guint16)(r->seq-p->seq)!=1||r->version<p->version))goto done;
     if(r->version!=f->version)transition=TRUE;
     gpointer it=NULL;GstMeta *m;gboolean seen=FALSE;
     while((m=gst_buffer_iterate_meta_filtered(b,&it,GST_REFERENCE_TIMESTAMP_META_API_TYPE)))
       if(is_ntp_meta((GstReferenceTimestampMeta*)m)&&latch_meta_equal((GstReferenceTimestampMeta*)m,r)){seen=TRUE;break;}
-    if(!seen)goto done;
+    reason="packet_ref_not_in_au";if(!seen)goto done;
   }
   {gpointer it=NULL;GstMeta *m;
    while((m=gst_buffer_iterate_meta_filtered(b,&it,GST_REFERENCE_TIMESTAMP_META_API_TYPE))){
@@ -435,25 +444,27 @@ static GstBuffer *latch_parser(Attr *a,GstPad *pad,GstBuffer *b,guint track){
      if(!is_ntp_meta(r))continue;
      refs++;gboolean seen=FALSE;
      for(guint64 i=first;i<=last;i++)if(latch_meta_equal(r,&a->rows[i%ATTR_CAP])){seen=TRUE;break;}
-     if(!seen)goto done;
+     reason="au_ref_not_in_group";if(!seen)goto done;
    }}
   if(conflict){
     /* Require previous parsed AU with exact packet provenance. */
+    reason="previous_au_proof";
     if(!transition||refs<2||!a->have_prev||a->prev.pts>=pts||
        a->prev.pts!=before->pts||a->prev.ssrc!=f->ssrc||
        a->prev.session!=f->session||a->prev.seq!=before->seq||
        a->prev.tick!=before->tick||f->version<a->prev.version||
        !gst_caps_is_equal(f->caps,a->prev.caps)||f->ref<=a->prev.ref||
        rt_distance(f->ref-a->prev.ref,gst_util_uint64_scale(6000,GST_SECOND,90000))>500000u)goto done;
-    copy=latch_copy(b,f);if(!copy)goto done;
-    NtpAudit result;if(audit_ntp(copy,&result)!=RT_OK||result.count!=1){gst_buffer_unref(copy);copy=NULL;goto done;}
+    reason="header_copy";copy=latch_copy(b,f);if(!copy)goto done;
+    reason="post_copy_audit";NtpAudit result;if(audit_ntp(copy,&result)!=RT_OK||result.count!=1){gst_buffer_unref(copy);copy=NULL;goto done;}
   }
-  good=TRUE;
+  good=TRUE;reason="accepted";
   attr_prev_clear(a);a->prev=*z;a->prev.ref=f->ref;a->prev.caps=gst_caps_ref(z->caps);a->have_prev=TRUE;
 done:
   if(!good)attr_prev_clear(a);
   if(conflict){
     if(copy)a->fixed++;else a->rejected++;
+    if(a->attempted<=16)fprintf(stderr,"C545D_NATIVE_SR_LATCH_REASON,track=%u,reason=%s,row=%llu,packet_span_ns=%llu,au_span_ns=%llu,limit_ns=500000,publication=0\n",track,reason,(unsigned long long)bad_row,(unsigned long long)bad_span,(unsigned long long)audit.span);
     if(a->attempted<=16)fprintf(stderr,"C545D_NATIVE_SR_LATCH,track=%u,rows=%u,refs=%u,transition=%u,accepted=%u,span_ns=%llu\n",
       track,rows,refs,transition?1u:0u,copy?1u:0u,(unsigned long long)audit.span);
     fflush(stderr);
