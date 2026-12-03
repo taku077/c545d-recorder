@@ -20,11 +20,9 @@ def classify(offset, duration, packets, frames, last_audio_end, earlier_audio):
         return 'empty_audio_after_last_admitted_end'
     return 'empty_audio_unresolved'
 
-def decoded_interval(frames, time_base, kind):
+def decoded_intervals(frames, time_base, kind):
     require(kind in ('video', 'audio') and 0 < time_base <= 1, 'decoded time base')
     require(len(frames) <= (330 if kind == 'video' else 2048), 'decoded interval bound')
-    if not frames:
-        return None
     intervals = []
     for row in frames:
         pts = int(row['pts']) * time_base
@@ -40,6 +38,13 @@ def decoded_interval(frames, time_base, kind):
         require(-1 <= pts < 30 and pts + duration <= 31, 'decoded frame timing')
         require(not intervals or pts > intervals[-1][0], 'decoded PTS order')
         intervals.append((pts, pts + duration))
+    return intervals
+
+
+def decoded_interval(frames, time_base, kind):
+    intervals = decoded_intervals(frames, time_base, kind)
+    if not intervals:
+        return None
     gap = overlap = Fraction(0)
     end = intervals[0][1]
     for start, stop in intervals[1:]:
@@ -50,6 +55,40 @@ def decoded_interval(frames, time_base, kind):
 
 def ns(value):
     return round(value * 1_000_000_000)
+
+def media_coverage(video, audio):
+    """Exact union/intersection of decoded PTS intervals in one fragment.
+    Observational only: AAC padding and timeline alignment are not physical sync.
+    Negative PTS is retained; gaps and overlaps are not treated as coverage.
+    """
+    def union(rows):
+        out = []
+        for start, end in rows:
+            require(start < end, 'coverage interval')
+            require(not out or start >= out[-1][0], 'coverage order')
+            if out and start <= out[-1][1]:
+                out[-1] = (out[-1][0], max(end, out[-1][1]))
+            else:
+                out.append((start,end))
+        return out
+    v, a = union(video), union(audio)
+    total_v = sum((end-start for start,end in v), Fraction(0))
+    total_a = sum((end-start for start,end in a), Fraction(0))
+    overlap = Fraction(0)
+    i = j = 0
+    while i < len(v) and j < len(a):
+        lo = max(v[i][0],a[j][0])
+        hi = min(v[i][1],a[j][1])
+        overlap += max(Fraction(0),hi-lo)
+        if v[i][1] <= a[j][1]:
+            i += 1
+        else:
+            j += 1
+    require(0 <= overlap <= min(total_v,total_a), 'coverage conservation')
+    return dict(video_ns=ns(total_v),audio_ns=ns(total_a),
+                common_ns=ns(overlap),video_only_ns=ns(total_v-overlap),
+                audio_only_ns=ns(total_a-overlap))
+
 
 def stage_report(worker, ids):
     """Numeric fixed-capacity observations; no retained media."""
@@ -101,11 +140,13 @@ def inspect(root, ffprobe, ffmpeg, phase):
     print('C545D_FAULT_STAGE_REPORT,' + json.dumps(dict(phase=phase,stages=stages,publication=0)),flush=True)
     require(len(fragments) == len(video_fragments), 'fragment census')
     require(worker.count(f'C545D_NATIVE_STALL_FIXTURE,track=2,mask=4,closed={len(fragments)},pass=1') == 1, 'fault classification')
-    require(len(fragments) == 1 if phase == 8 else 2 <= len(fragments) <= 4, 'split coverage')
+    split_covered = len(fragments) == 1 if phase == 8 else 2 <= len(fragments) <= 4
+    require(1 <= len(fragments) <= 4, 'fragment count bounds')
     end = admitted[-1][4] + admitted[-1][5]
     files = sorted(root.glob('segment-*.mp4'))
     require([p.name for p in files] == [f'segment-{i:010d}.mp4' for i in range(len(fragments))], 'file census')
     out = []
+    coverage = []
     earlier_audio = False
     previous_end = 0
     for p, (_, i, offset, duration, _), (vi, vo, vd) in zip(files, fragments, video_fragments):
@@ -136,6 +177,7 @@ def inspect(root, ffprobe, ffmpeg, phase):
         # inferred content synchronization. Local frame PTS + fragment offset
         # follows the existing audio identity readback mapping.
         spans = {}
+        intervals = {}
         for kind, selector, expected_count in [('video','v:0',vf), ('audio','a:0',af)]:
             decoded = json.loads(subprocess.check_output([ffprobe, '-v', 'error',
                 '-select_streams', selector, '-show_streams', '-show_frames',
@@ -146,7 +188,9 @@ def inspect(root, ffprobe, ffmpeg, phase):
             require(len(stream) == 1 and len(frames) == expected_count, 'independent decoded census')
             require(stream[0].get('r_frame_rate') == '15/1' if kind == 'video'
                     else stream[0].get('sample_rate') == '48000', 'decoded rate')
-            t = decoded_interval(frames, Fraction(stream[0]['time_base']), kind)
+            tb = Fraction(stream[0]['time_base'])
+            intervals[kind] = decoded_intervals(frames, tb, kind)
+            t = decoded_interval(frames, tb, kind)
             spans[kind] = None if t is None else dict(first_ns=offset+ns(t[0]), end_ns=offset+ns(t[1]),
                 internal_gap_ns=ns(t[2]), internal_overlap_ns=ns(t[3]))
         ve = spans['video']['end_ns']
@@ -159,7 +203,14 @@ def inspect(root, ffprobe, ffmpeg, phase):
                         audio_frames=af, status=status, sha256=digest, admitted_audio_intersections=overlaps_admission,
                         decoded_video=spans['video'], decoded_audio=spans['audio'],
                         decoded_endpoint_delta_ns=None if ae is None else ve-ae))
+        coverage.append(dict(id=i,offset_ns=offset,admitted_audio_intersections=overlaps_admission,
+                             **media_coverage(intervals['video'],intervals['audio'])))
         earlier_audio |= af > 0
+    print('C545D_FAULT_SPLIT_COVERAGE,' + json.dumps(dict(phase=phase,split_covered=int(split_covered),
+          fragments=coverage,normal_av_pass=0,publication=0)),flush=True)
+    # Keep the old split-count gate; do not emit a candidate audit/manifest
+    # for a run which stopped before the required multi-file coverage.
+    require(split_covered, 'split coverage')
     require(not any(r['status'] == 'empty_audio_unresolved' for r in out), 'unresolved empty audio')
     audit = dict(phase=phase, audio_admitted=len(admitted), last_audio_end_ns=end,
         video_admitted=expected, fragments=out, empty_tail_frames=sum(r['video_frames'] for r in out if r['audio_frames']==0),
@@ -193,6 +244,19 @@ def selftest():
         except ValueError:
             continue
         raise AssertionError('invalid decoded interval accepted')
+    q = Fraction
+    assert media_coverage([(q(0),q(4))],[]) == dict(video_ns=4000000000,audio_ns=0,
+        common_ns=0,video_only_ns=4000000000,audio_only_ns=0)
+    assert media_coverage([(q(0),q(4))],[(q(1),q(2)),(q(3),q(4))])['video_only_ns']==2000000000
+    assert media_coverage([(q(0),q(2)),(q(1),q(3))],[(q(-1),q(1)),(q(1),q(4))]) == dict(
+        video_ns=3000000000,audio_ns=5000000000,common_ns=3000000000,video_only_ns=0,audio_only_ns=2000000000)
+    assert media_coverage([(q(0),q(1)),(q(2),q(3))],[(q(1),q(2))])['common_ns']==0
+    for rows in ([(q(1),q(1))],[(q(2),q(3)),(q(0),q(1))]):
+        try:
+            media_coverage(rows,[])
+        except ValueError:
+            continue
+        raise AssertionError('invalid coverage accepted')
     stage_lines = []
     for stage,track,side in ((0,0,0),(0,1,1),(1,0,0),(1,1,1),(2,2,0),(2,2,1)):
         stage_lines += [f'C545D_STAGE_ID_CENSUS,stage={stage},track={track},side={side},total=2,unique=2,repeats=0,invalid=0,overflow=0',
@@ -208,7 +272,7 @@ def selftest():
         except ValueError:
             continue
         raise AssertionError('invalid stage evidence accepted')
-    print('C545D_FAULT_TAIL_LIVE_SELFTEST_PASS,positive=10,negative=9,publication=0')
+    print('C545D_FAULT_TAIL_LIVE_SELFTEST_PASS,positive=14,negative=11,publication=0')
 
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
