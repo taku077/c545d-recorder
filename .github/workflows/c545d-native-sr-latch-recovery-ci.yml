@@ -8,6 +8,7 @@ on:
       - 'native/recorder/c545d_session.h'
       - 'native/recorder/c545d_track_progress.h'
       - 'tests/c545d_native_tail_observer_ci.h'
+      - 'tests/c545d_videorate_gap_windows_ci.c'
       - 'tests/c545d_native_drain_eos_ci.h'
       - 'tests/c545d_native_short_content_ci.c'
       - 'tests/c545d_audio_identity_ci.h'
@@ -123,6 +124,14 @@ jobs:
               foreach($key in $settings.Keys){[Environment]::SetEnvironmentVariable($key,$saved[$key],'Process')}
             }
           }
+          $gapTest=Join-Path $env:RUNNER_TEMP 'c545d-videorate-gap-ci.exe'
+          & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_videorate_gap_windows_ci.c "/Fe:$gapTest" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+          if($LASTEXITCODE -ne 0){throw 'GAP_REPLAY_COMPILE'}
+          $gapPlugin=Join-Path $sdk 'lib/gstreamer-1.0/gstvideorate.dll'
+          if(!(Test-Path -LiteralPath $gapPlugin -PathType Leaf)){throw 'GAP_REPLAY_PLUGIN'}
+          Write-Output "C545D_GAP_PLUGIN_SHA256,$((Get-FileHash -LiteralPath $gapPlugin).Hash)"
+          & $gapTest $gapPlugin
+          if($LASTEXITCODE -ne 0){throw "GAP_REPLAY_FAILED:$LASTEXITCODE"}
           $audioIdentityTest=Join-Path $env:RUNNER_TEMP 'c545d-audio-identity-ci.exe'
           & cl.exe /nologo /W4 /MD /O2 /TC tests/c545d_audio_identity_ci.c "/Fe:$audioIdentityTest"
           if($LASTEXITCODE -ne 0){throw 'AUDIO_IDENTITY_TEST_COMPILE'}
