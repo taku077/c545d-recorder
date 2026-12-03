@@ -481,7 +481,7 @@ jobs:
               $savedUpstreamTrack=[Environment]::GetEnvironmentVariable('C545D_CI_UPSTREAM_TRACK','Process')
               $savedUpstreamRequest=[Environment]::GetEnvironmentVariable('C545D_CI_UPSTREAM_REQUEST','Process')
               try{
-                $audioIdMode=if($phase -in @(2,9,11,12,13,16,17,18)){'1'}else{$null}
+                $audioIdMode=if($phase -in @(2,7,8,9,11,12,13,16,17,18)){'1'}else{$null}
                 [Environment]::SetEnvironmentVariable('C545D_CI_AUDIO_IDENTITY',$audioIdMode,'Process')
                 $sourceTarget=if($phase -in @(11,12,13)){[string]($phase-11)}else{$null}
                 $sourceRequest=if($phase -in @(11,12,13)){Join-Path $dir 'upstream.request'}else{$null}
@@ -591,8 +591,14 @@ jobs:
                   $closed=[int]$Matches[1]
                   $files=@(Get-ChildItem -LiteralPath $dir -Filter '*.mp4' -File)
                   if($files.Count -ne $closed){throw 'STALL_FRAGMENT_CENSUS'}
+                  $strictAudioEmpty=$false
                   foreach($file in $files){
                     $inventoryStatus=Get-StallInventoryStatus $file
+                    if($phase -eq 7 -and $inventoryStatus -ceq 'audio_empty'){
+                      # Retain strict failure, but collect independent evidence first.
+                      $strictAudioEmpty=$true
+                      continue
+                    }
                     if($phase -eq 9){
                       # Additional fault diagnostic, NOT a replacement for strict phases 5-8.
                       if($inventoryStatus -cne 'av' -and $inventoryStatus -cne 'audio_empty'){throw "AUDIO_ID_INVENTORY:$inventoryStatus"}
@@ -602,17 +608,22 @@ jobs:
                       if($LASTEXITCODE -ne 0){throw 'STALL_MP4_DECODE'}
                     }
                   }
-                  if($phase -eq 9){
+                  if($phase -in @(7,8,9)){
                     python tests/c545d_audio_admitted_readback_ci.py --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $dir
-                    if($LASTEXITCODE -ne 0){throw 'AUDIO_ADMITTED_IDENTITY_READBACK'}
+                    $tailAudioRC=$LASTEXITCODE
                     python tests/c545d_video_fault_readback_ci.py --exact-admission --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $dir
-                    if($LASTEXITCODE -ne 0){throw 'VIDEO_ADMITTED_IDENTITY_READBACK'}
+                    $tailVideoRC=$LASTEXITCODE
                     python tests/c545d_fault_tail_live_audit_ci.py --selftest
                     if($LASTEXITCODE -ne 0){throw 'FAULT_TAIL_LIVE_SELFTEST'}
-                    python tests/c545d_fault_tail_live_audit_ci.py --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $dir
-                    if($LASTEXITCODE -ne 0){throw 'FAULT_TAIL_LIVE_AUDIT'}
-                    Write-Output "C545D_AUDIO_ID_DIAGNOSTIC_PASS,phase=9,files=$closed,normal_av_pass=0,publication=0"
-                    continue
+                    python tests/c545d_fault_tail_live_audit_ci.py --phase $phase --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $dir
+                    $tailAuditRC=$LASTEXITCODE
+                    Write-Output "C545D_FAULT_TAIL_READBACK_STATUS,phase=$phase,audio_rc=$tailAudioRC,video_rc=$tailVideoRC,audit_rc=$tailAuditRC,strict_audio_empty=$([int]$strictAudioEmpty),normal_av_pass=0,publication=0"
+                    if($strictAudioEmpty){throw 'STALL_MP4_INVENTORY:audio_empty'}
+                    if($tailAudioRC -ne 0 -or $tailVideoRC -ne 0 -or $tailAuditRC -ne 0){throw 'FAULT_TAIL_INDEPENDENT_EVIDENCE'}
+                    if($phase -eq 9){
+                      Write-Output "C545D_AUDIO_ID_DIAGNOSTIC_PASS,phase=9,files=$closed,normal_av_pass=0,publication=0"
+                      continue
+                    }
                   }
                   Write-Output "C545D_NATIVE_STALL_READBACK_PASS,phase=$phase,track=$track,mask=$mask,files=$closed"
                   continue
@@ -688,7 +699,7 @@ jobs:
                 if($phaseServer){if(!$phaseServer.HasExited){$phaseServer.Kill();if(!$phaseServer.WaitForExit(5000)){throw 'STOP_PHASE_SERVER_CLEANUP'}};$phaseServer.Dispose()}
                 if(Test-Path -LiteralPath $phaseErr){Get-Content -LiteralPath $phaseErr}
                 if($phase -in @(11,12,13) -and (Test-Path -LiteralPath $phaseSource)){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_UPSTREAM_' -or $_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'}}
-                if($phase -in @(16,17,18) -and (Test-Path -LiteralPath $phaseSource)){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_AUDIO_ID_SOURCE,' -or $_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'}}
+                if($phase -in @(7,8,9,16,17,18) -and (Test-Path -LiteralPath $phaseSource)){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_AUDIO_ID_SOURCE,' -or $_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'}}
               }
             }
             # All owned fixture servers have exited. Separate stop trial uses
