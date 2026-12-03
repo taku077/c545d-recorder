@@ -1,0 +1,31 @@
+name: C545D guarded split boundary comparison (CI ONLY)
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-guarded-split-windows-ci.yml'
+      - 'tests/c545d_fault_tail_live_audit_ci.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  coverage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - shell: bash
+        run: |
+          set -euo pipefail
+          python3 tests/c545d_fault_tail_live_audit_ci.py --selftest
+          python3 tests/c545d_fault_manifest_candidate_ci.py
+  guarded:
+    needs: coverage
+    uses: ./.github/workflows/c545d-stock-1289-frozen-recorder-ci.yml
+    with:
+      guarded_stall: true
+      guarded_split_windows: true
+      upstream_candidate: false
