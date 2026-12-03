@@ -346,7 +346,7 @@ done:
   if(error)g_error_free(error);
   return ok;
 }
-static void transition_matrix(void){
+static gboolean transition_matrix(gboolean upstream_fixed){
   guint masks[2]={0};guint complete=0;
   for(guint side=0;side<2;side++)for(guint mode=0;mode<4;mode++){
     Transition first={0};gboolean stable=TRUE;
@@ -372,11 +372,13 @@ static void transition_matrix(void){
     fprintf(stderr,"C545D_GAP_TRANSITION,side=%u,mode=%u,stable=%u,total=%u,missing=%u,duplicates=%u,invalid=%u,segments=%u,eos=%u,gap=%u,end0=%" G_GUINT64_FORMAT ",end1=%" G_GUINT64_FORMAT ",pass=%u,publication=0\n",side,mode,stable?1u:0u,first.total,missing,dup,first.invalid,first.segments,first.eos,first.gap_preserved,first.end[0],first.end[1],pass?1u:0u);
   }
   fprintf(stderr,"C545D_GAP_TRANSITION_COMPLETE,trials_completed=%u,left_mask=%u,right_mask=%u,common_mask=%u,publication=0\n",complete,masks[0],masks[1],masks[0]&masks[1]);
-  /* Exploratory only. Do not replace the existing 200-trial gate or
-   * prevent the recorder regression on an unsuccessful alternative. */
+  /* Legacy callers still treat this as exploratory. For a candidate that
+   * claims the fixed EOS behavior, require every known-good transition. */
+  guint required=upstream_fixed?15u:12u;
+  return complete==80&&(masks[0]&required)==required&&(masks[1]&required)==required;
 }
 
-static void guard_matrix(void){
+static gboolean guard_matrix(gboolean upstream_fixed){
   guint complete=0,passed=0;
   for(guint side=0;side<2;side++)for(guint mode=4;mode<=6;mode++){
     guint pass_count=0,complete_count=0;Transition first={0};
@@ -392,7 +394,7 @@ static void guard_matrix(void){
       gboolean common=t.eos&&t.segments==2&&!t.invalid&&!missing&&t.gap_preserved&&
         !t.guard_invalid&&t.guard_eos==1&&t.guard_seen==t.total+t.guard_drops&&
         t.end[0]==expect0&&t.end[1]>=t.guard_input_end;
-      gboolean pass=common&&(mode==4?(t.guard_drops==1&&!dup&&t.end[1]==expect1):
+      gboolean pass=common&&(mode==4?(t.guard_drops==(upstream_fixed?0u:1u)&&!dup&&t.end[1]==expect1):
         mode==5?(t.guard_drops==0&&!dup&&t.end[1]==expect1):
         (t.guard_drops==0&&dup==1&&t.end[1]==expect1+66666667));
       if(pass){pass_count++;passed++;}
@@ -400,6 +402,7 @@ static void guard_matrix(void){
     fprintf(stderr,"C545D_GAP_GUARD,side=%u,mode=%u,completed=%u,passed=%u,first_drops=%u,first_invalid=%u,first_seen=%u,first_output=%u,first_input_end=%" G_GUINT64_FORMAT ",first_output_end=%" G_GUINT64_FORMAT ",publication=0\n",side,mode,complete_count,pass_count,first.guard_drops,first.guard_invalid,first.guard_seen,first.total,first.guard_input_end,first.end[1]);
   }
   fprintf(stderr,"C545D_GAP_GUARD_COMPLETE,completed=%u,passed=%u,publication=0\n",complete,passed);
+  return complete==60&&passed==60;
 }
 int main(int argc,char **argv){
   guint major,minor,micro,nano;
@@ -461,6 +464,9 @@ int main(int argc,char **argv){
   guint candidate_mask[2]={0};gboolean baseline_ok=TRUE;
 #ifdef C545D_UPSTREAM_COMPARE
   guint normal_pass=0, gap_preserve=0;
+  const gchar *expected_mode=g_getenv("C545D_UPSTREAM_EXPECT");
+  if(g_strcmp0(expected_mode,"stock")&&g_strcmp0(expected_mode,"candidate")){gst_deinit();return 2;}
+  gboolean upstream_fixed=!g_strcmp0(expected_mode,"candidate");
 #endif
   for(guint side=0;side<2;side++)for(guint mode=0;mode<10;mode++){
     Result first={0};
@@ -522,12 +528,16 @@ int main(int argc,char **argv){
   /* The legacy oracle intentionally requires stock bugs in modes1/2 and
    * guard mode4. Report it unchanged; do not require fixed code to reproduce
    * a bug. Independent normal-mode gate remains mandatory. */
-  transition_matrix();guard_matrix();
+  gboolean transition_ok=transition_matrix(upstream_fixed);
+  gboolean guard_ok=guard_matrix(upstream_fixed);
+  guint required=upstream_fixed?1008u:768u;
+  gboolean eos_ok=(common&required)==required;
+  fprintf(stderr,"C545D_UPSTREAM_EOS_INVARIANTS,mode=%s,transition=%u,guard=%u,split=%u,publication=0\n",expected_mode,transition_ok?1u:0u,guard_ok?1u:0u,eos_ok?1u:0u);
   fprintf(stderr,"C545D_UPSTREAM_GAP_COMPARE_COMPLETE,trials=200,normal_mask=%u,gap_preserve_mask=%u,legacy_baseline_ok=%u,common_mask=%u,publication=0\n",normal_pass,gap_preserve,baseline_ok?1u:0u,common);
   gst_deinit();
-  return normal_pass==3?0:9;
+  return normal_pass==3&&transition_ok&&guard_ok&&eos_ok?0:9;
   #else
-  if(baseline_ok&&common){transition_matrix();guard_matrix();}
+  if(baseline_ok&&common){transition_matrix(FALSE);guard_matrix(FALSE);}
   gst_deinit();
   if(!baseline_ok)return 7;
   if(!common)return 6; /* finite negative result; keep ordinary regressions */
