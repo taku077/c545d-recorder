@@ -112,26 +112,27 @@ int main(void){
   checks++;
   if(!guarded(&clock,&guard,0,&seg,held,GST_APP_SRC(src[0]),TRUE,1,guard.wait_limit,C545D_RT_DEFER,RT_OK))goto done;
   checks++;
-  if(!guarded(&clock,&guard,0,&seg,held,GST_APP_SRC(src[0]),TRUE,1,guard.wait_limit+1,C545D_RT_WAIT_EXPIRED,RT_OK))goto done;
+  /* Counterfactual expiration branch on copies, never commit or enqueue.
+   * The actual recovery branch below has NOT expired its original deadline. */
+  RtClock expired_clock=clock;C545dLeadGuard expired_guard=guard;
+  if(!guarded(&expired_clock,&expired_guard,0,&seg,held,GST_APP_SRC(src[0]),TRUE,1,guard.wait_limit+1,C545D_RT_WAIT_EXPIRED,RT_OK))goto done;
   checks++;
-  /* Expiration here is an observation only; real worker must stop, not retry
-   * an expired epoch. Separate synthetic recovery branch resets timer. */
   stage=3;
   for(guint k=1;k<3;k++){
     b=input(k,1,caps);if(!b||!guarded(&clock,&guard,k,&seg,b,GST_APP_SRC(src[k]),FALSE,0,1,C545D_RT_PUSHED,RT_OK))goto done;
     checks++;gst_clear_buffer(&b);
   }
-  if(!guarded(&clock,&guard,0,&seg,held,GST_APP_SRC(src[0]),TRUE,1,2,C545D_RT_FULL,RT_OK))goto done;
+  if(!guarded(&clock,&guard,0,&seg,held,GST_APP_SRC(src[0]),TRUE,1,guard.wait_limit,C545D_RT_FULL,RT_OK))goto done;
   checks++;
   stage=4;
   for(guint k=0;k<3;k++)g_atomic_int_set(&audit[k].release,1);
   for(guint k=0;k<3;k++)if(!wait_for(&audit[k],GST_APP_SRC(src[k]),TRUE))goto done;
-  if(!guarded(&clock,&guard,0,&seg,held,GST_APP_SRC(src[0]),TRUE,1,3,C545D_RT_PUSHED,RT_OK))goto done;
+  if(!guarded(&clock,&guard,0,&seg,held,GST_APP_SRC(src[0]),TRUE,1,guard.wait_limit,C545D_RT_PUSHED,RT_OK))goto done;
   checks++;
   /* Duplicate retry must reject without changing the clock or endpoints.
    * No queue snapshot assertion here until previous push has drained. */
   if(!wait_for(&audit[0],GST_APP_SRC(src[0]),TRUE)||
-     !guarded(&clock,&guard,0,&seg,held,GST_APP_SRC(src[0]),FALSE,0,4,C545D_RT_REJECT,RT_ORDER))goto done;
+     !guarded(&clock,&guard,0,&seg,held,GST_APP_SRC(src[0]),FALSE,0,guard.wait_limit,C545D_RT_REJECT,RT_ORDER))goto done;
   checks++;gst_clear_buffer(&held);
   stage=5;
   if(guard.committed_end[0]!=60*GST_MSECOND||guard.committed_end[1]!=45*GST_MSECOND||
