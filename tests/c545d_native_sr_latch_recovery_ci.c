@@ -598,7 +598,36 @@ static void cutoff_snapshot(GstElement *sink[3],GstSample *pending[3],GstAppSrc 
 }
 typedef enum { STOP_AFTER_SPLIT, STOP_BEFORE_CLOCK, STOP_STARTUP_DRAIN, STOP_BEFORE_SPLIT,
                STALL_LEFT, STALL_RIGHT, STALL_AUDIO, STALL_AUDIO_HOURLY, UPSTREAM_OBSERVE,
-               OUTPUT_ERROR_FIRST, OUTPUT_ERROR_SECOND } StopPhase;
+               OUTPUT_ERROR_FIRST, OUTPUT_ERROR_SECOND, DOMAIN_CONFLICT } StopPhase;
+
+/* Hosted-only fault injection on a private header of an actual received sample.
+ * Do not modify the original sample or payload. Verify the input was trusted
+ * by the NTP audit before introducing a second, conflicting reference. */
+static GstSample *domain_conflict_sample(GstSample *input){
+  GstBuffer *b=gst_sample_get_buffer(input);
+  NtpAudit before,after;
+  if(!b||audit_ntp(b,&before)!=RT_OK||!before.count)return NULL;
+  GstBuffer *copy=gst_buffer_copy(b);
+  if(!copy)return NULL;
+  gpointer iter=NULL;GstMeta *m;GstReferenceTimestampMeta *r=NULL;
+  while((m=gst_buffer_iterate_meta_filtered(copy,&iter,GST_REFERENCE_TIMESTAMP_META_API_TYPE))){
+    GstReferenceTimestampMeta *candidate=(GstReferenceTimestampMeta*)m;
+    if(is_ntp_meta(candidate)){r=candidate;break;}
+  }
+  GstSample *sample=NULL;
+  if(r&&GST_CLOCK_TIME_IS_VALID(r->timestamp)&&r->timestamp<GST_CLOCK_TIME_NONE-1&&
+     gst_buffer_add_reference_timestamp_meta(copy,r->reference,r->timestamp+1,r->duration)&&
+     audit_ntp(copy,&after)==RT_DOMAIN&&after.span==1&&after.count==before.count+1)
+    sample=gst_sample_new(copy,gst_sample_get_caps(input),gst_sample_get_segment(input),NULL);
+  gst_buffer_unref(copy);
+  return sample;
+}
+static gboolean domain_clock_same(const RtClock *a,const RtClock *b){
+  return a->ref_anchor==b->ref_anchor&&a->run_anchor==b->run_anchor&&
+    a->generation==b->generation&&a->seen==b->seen&&a->ready==b->ready&&
+    !memcmp(a->last_ref,b->last_ref,sizeof a->last_ref)&&
+    !memcmp(a->last_run,b->last_run,sizeof a->last_run);
+}
 
 /* Receiver sees no source injection target. Observe post-rtspsrc RTP at
  * the input queue boundary, not physical NIC or camera ingress. */
@@ -697,6 +726,8 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   const guint extra[3]={15*HOUR_RUN_SECONDS,15*HOUR_RUN_SECONDS,25*HOUR_RUN_SECONDS};
   SrState sr[2]={0};Attr attr[2]={0};for(guint k=0;k<2;k++){g_mutex_init(&sr[k].lock);g_mutex_init(&attr[k].lock);attr[k].sr=&sr[k];}
   MetaProbe probes[2][4]={0};gboolean domain_stop=FALSE;guint domain_track=3;
+  gboolean domain_trial=stop_phase==DOMAIN_CONFLICT,domain_injected=FALSE,domain_safe=FALSE;
+  RtClock domain_before={0};guint64 domain_sent[3]={0},domain_accepted[3]={0};
   SplitAudit split={0};C545dBusGate busgate={0};
   OutputErrorTrial output_trial={0};
   guint64 next_sample=0;guint samples=0;guint64 elapsed=0;
@@ -994,10 +1025,29 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         if(sent[k]==G_MAXUINT64||life->accepted[k]==G_MAXUINT64)goto done;
         if(c545d_session_stopped(session))break;
         stage=6;RtResult why;GstFlowReturn flow;
+        if(domain_trial&&!domain_injected&&k==0&&!drain.bytes&&
+           sent[0]>startup[0]+10&&sent[1]>startup[1]+10&&sent[2]>startup[2]+10){
+          NtpAudit audit;
+          if(audit_ntp(b,&audit)!=RT_OK)goto done;
+          if(audit.count){
+            GstSample *injected=domain_conflict_sample(pending[k]);
+            if(!injected)goto done;
+            domain_before=clock;
+            memcpy(domain_sent,sent,sizeof domain_sent);
+            memcpy(domain_accepted,life->accepted,sizeof domain_accepted);
+            gst_sample_unref(pending[k]);pending[k]=injected;
+            b=gst_sample_get_buffer(pending[k]);domain_injected=TRUE;
+            fprintf(stderr,"C545D_DOMAIN_CONFLICT_INJECTED,track=0,span_ns=1,publication=0\n");fflush(stderr);
+          }
+        }
         input_progress[k].offered_at=now;
         input_progress[k].pulls_after_offer=0;
         C545dRtAdmission ar=c545d_retime_admit(&clock,k,1,&segs[k],b,drain.origin,src[k],limits[k],bytes[k],&why,&flow);
         reason=why;
+        if(domain_trial&&domain_injected&&
+           (ar!=C545D_RT_REJECT||why!=RT_DOMAIN||!domain_clock_same(&clock,&domain_before)||
+            memcmp(sent,domain_sent,sizeof domain_sent)||
+            memcmp(life->accepted,domain_accepted,sizeof domain_accepted)))goto done;
         if(ar==C545D_RT_FULL){
           if(k==2)audio_full_attempts++;
           if(!full_since[k])full_since[k]=now;
@@ -1123,6 +1173,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     gboolean safe=split.eos&&split.opened==1&&split.closed==1&&!drain.bytes;
     for(guint k=0;k<3;k++)if(!eos[k]||pending[k]||drain.cursor[k]!=startup[k]||
       gst_app_src_get_current_level_buffers(src[k])||gst_app_src_get_current_level_bytes(src[k]))safe=FALSE;
+    domain_safe=safe;
     fprintf(stderr,"C545D_RECOVERY_DOMAIN_SAFE_STOP,ok=%u,eos=%u,transport_recovery_qualified=0,publication=0\n",safe,split.eos);fflush(stderr);
     /* A safe close is not a successful transport-fault recovery trial. */
     goto done;
@@ -1246,6 +1297,19 @@ done:
     g_free(after);g_free(output_trial.first_hash);g_free(output_trial.prefix);g_free(output_trial.absent);
     return pass;
   }
+  if(domain_trial){
+    gboolean unchanged=domain_injected&&domain_clock_same(&clock,&domain_before)&&
+      !memcmp(sent,domain_sent,sizeof domain_sent)&&
+      !memcmp(life->accepted,domain_accepted,sizeof domain_accepted);
+    gboolean pass=domain_injected&&domain_stop&&domain_track==0&&domain_safe&&unchanged&&
+      discarded>0&&!clean&&session->state==C545D_SESSION_FAILED&&life->reason==C545D_E_DOMAIN&&
+      !c545d_epoch_recoverable(life)&&input_stopped&&tail_quiesced&&split.closed==1&&
+      life->closed_fragments==1&&life->output_eos;
+    fprintf(stderr,"C545D_DOMAIN_CONFLICT_FIXTURE,injected=%u,observed=%u,unchanged=%u,safe=%u,graphs_null=%u,closed=%u,recoverable=%u,pass=%u,publication=0\n",
+      domain_injected?1u:0u,domain_stop?1u:0u,unchanged?1u:0u,domain_safe?1u:0u,
+      input_stopped&&tail_quiesced?1u:0u,split.closed,c545d_epoch_recoverable(life)?1u:0u,pass?1u:0u);fflush(stderr);
+    return pass;
+  }
   if(upstream){
     gboolean pass=upstream_safe&&!clean&&session->state==C545D_SESSION_FAILED&&
       !c545d_epoch_recoverable(life)&&input_stopped&&tail_quiesced;
@@ -1269,7 +1333,7 @@ typedef struct {const gchar *path;StopPhase phase;guint graphs,probes;gboolean d
 static gboolean output_driver_graph(C545dSession *s,uint64_t generation,gpointer data){
   OutputDriverTrial *d=data;d->graphs++;
   if(d->graphs!=1||generation!=1)return FALSE;
-  d->diagnostic=run(d->path,FALSE,generation,s,TRUE,NULL,d->phase);
+  d->diagnostic=run(d->path,FALSE,generation,s,d->phase!=DOMAIN_CONFLICT,NULL,d->phase);
   return d->diagnostic;
 }
 static gboolean output_driver_probe(GCancellable *cancel,gpointer data){
@@ -1281,7 +1345,8 @@ static gboolean output_driver_trial(const gchar *path,StopPhase phase){
   gboolean result=c545d_session_run(&session,output_driver_graph,output_driver_probe,NULL,&d,G_TIME_SPAN_SECOND,1);
   gboolean pass=!result&&d.diagnostic&&d.graphs==1&&!d.probes&&
     session.state==C545D_SESSION_FAILED&&session.epoch.generation==1&&!c545d_epoch_recoverable(&session.epoch);
-  fprintf(stderr,"C545D_OUTPUT_ERROR_DRIVER,graphs=%u,probes=%u,pass=%u,publication=0\n",d.graphs,d.probes,pass?1u:0u);
+  fprintf(stderr,"%s,graphs=%u,probes=%u,pass=%u,publication=0\n",
+    phase==DOMAIN_CONFLICT?"C545D_DOMAIN_CONFLICT_DRIVER":"C545D_OUTPUT_ERROR_DRIVER",d.graphs,d.probes,pass?1u:0u);
   fflush(stderr);c545d_session_clear(&session);return pass;
 }
 
@@ -1439,8 +1504,9 @@ int main(int argc,char **argv){
     else if(!g_strcmp0(argv[2],"--upstream-observe"))phase=UPSTREAM_OBSERVE;
     else if(!g_strcmp0(argv[2],"--output-error-first"))phase=OUTPUT_ERROR_FIRST;
     else if(!g_strcmp0(argv[2],"--output-error-second"))phase=OUTPUT_ERROR_SECOND;
+    else if(!g_strcmp0(argv[2],"--domain-conflict"))phase=DOMAIN_CONFLICT;
     else if(g_strcmp0(argv[2],"--multi-final")&&g_strcmp0(argv[2],"--operator-stop-final"))return 2;
-    if(phase==OUTPUT_ERROR_FIRST||phase==OUTPUT_ERROR_SECOND){
+    if(phase==OUTPUT_ERROR_FIRST||phase==OUTPUT_ERROR_SECOND||phase==DOMAIN_CONFLICT){
       gchar *path=g_build_filename(argv[1],"segment-%010d.mp4",NULL);
       gst_init(NULL,NULL);
       gboolean ok=census(0)&&output_driver_trial(path,phase)&&census(3);
