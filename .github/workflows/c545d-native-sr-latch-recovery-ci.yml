@@ -16,6 +16,7 @@ on:
       - 'tests/c545d_audio_admitted_readback_ci.py'
       - 'tests/c545d_fault_tail_live_audit_ci.py'
       - 'tests/c545d_fault_manifest_candidate_ci.py'
+      - 'tests/c545d_fault_manifest_reopen_ci.mjs'
       - 'tests/c545d_video_fault_readback_ci.py'
       - 'tests/c545d_audio_marker_oracle_ci.py'
       - 'tests/c545d_native_hour_source_ci.h'
@@ -643,6 +644,16 @@ jobs:
                     python tests/c545d_fault_tail_live_audit_ci.py --phase $phase --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source @manifestArgs $dir
                     $tailAuditRC=$LASTEXITCODE
                     Write-Output "C545D_FAULT_TAIL_READBACK_STATUS,phase=$phase,audio_rc=$tailAudioRC,video_rc=$tailVideoRC,audit_rc=$tailAuditRC,strict_audio_empty=$([int]$strictAudioEmpty),normal_av_pass=0,publication=0"
+                    if($tailAudioRC -eq 0 -and $tailVideoRC -eq 0 -and $tailAuditRC -eq 0){
+                      node tests/c545d_fault_manifest_reopen_ci.mjs --selftest
+                      if($LASTEXITCODE -ne 0){throw 'FAULT_MANIFEST_REOPEN_SELFTEST'}
+                      $reopenOutput=@(node tests/c545d_fault_manifest_reopen_ci.mjs $dir)
+                      $reopenRC=$LASTEXITCODE
+                      if($reopenRC -ne 0 -or $reopenOutput.Count -ne 1){throw 'FAULT_MANIFEST_REOPEN'}
+                      $reopened=$reopenOutput[0]|ConvertFrom-Json
+                      if($reopened.status -cne 'private_fault_candidate_reopened' -or $reopened.fragments -ne $closed -or $reopened.normal_av_pass -ne 0 -or $reopened.publication -ne 0 -or $reopened.recovery -ne 0){throw 'FAULT_MANIFEST_REOPEN_SCOPE'}
+                      Write-Output "C545D_FAULT_MANIFEST_REOPEN_PASS,phase=$phase,files=$closed,video_frames=$($reopened.video_frames),empty_audio_video_frames=$($reopened.empty_audio_video_frames),publication=0"
+                    }
                     if($strictAudioEmpty){throw 'STALL_MP4_INVENTORY:audio_empty'}
                     if($tailAudioRC -ne 0 -or $tailVideoRC -ne 0 -or $tailAuditRC -ne 0){throw 'FAULT_TAIL_INDEPENDENT_EVIDENCE'}
                     if($phase -eq 9){
