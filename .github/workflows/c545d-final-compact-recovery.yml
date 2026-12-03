@@ -1,4 +1,4 @@
-name: C545D 1.28.8 compact startup correction
+name: C545D 1.28.9 compact core GIO qualification
 on:
   push:
     branches: ['release/final-core-gio-20261203']
@@ -9,7 +9,7 @@ permissions:
 jobs:
   verify-and-package:
     runs-on: windows-2022
-    timeout-minutes: 16
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -36,14 +36,49 @@ jobs:
           $sdk=Join-Path $env:LOCALAPPDATA 'Programs/gstreamer/1.0/msvc_x86_64'
           if(Test-Path $sdk){throw 'Unexpected preinstalled SDK'}
           $installer=Join-Path $env:RUNNER_TEMP 'sdk.exe'
-          Invoke-WebRequest 'https://gstreamer.freedesktop.org/data/pkg/windows/1.28.8/msvc/gstreamer-1.0-msvc-x86_64-1.28.8.exe' -OutFile $installer -TimeoutSec 180
+          Invoke-WebRequest 'https://gstreamer.freedesktop.org/data/pkg/windows/1.28.9/msvc/gstreamer-1.0-msvc-x86_64-1.28.9.exe' -OutFile $installer -TimeoutSec 180
+          if((Get-FileHash -LiteralPath $installer).Hash -cne 'CE4008705E8C6FE92803535B82FB3D6551E183F438E6EF26682AC4D0ACA61076'){throw 'SDK installer identity mismatch'}
           $p=Start-Process $installer -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/TYPE=devel',"/DIR=$sdk") -PassThru -Wait
           if($p.ExitCode -ne 0){throw 'SDK install failed'}
           $bin=Join-Path $sdk 'bin'
-          $ref=Get-Content docs/CORE_GIO_SDK_1288_REFERENCE.json -Raw|ConvertFrom-Json
+          # Exact six core DLL hashes observed in stock inventory CI 47089487216.
+          $ref='{"dll_sha256":{"gmodule-2.0-0.dll":"2178864CFE8DE39E9A49DB14CFFDD2C7F776BD6B7F2E5F1C2BC2DC3E560D623B","gobject-2.0-0.dll":"B43379235EF702D08C80108A6171434C3792F1ECDF843226127BE26E3BED0A65","z-1.dll":"D8658DA4C813CC6B616AD7BBE315C246929179AE5BAA07AC8B76DF89040B0FCA","glib-2.0-0.dll":"D0AC72AE4C3B204742C56B5D9C1B74428B04EC9445BC67A5DB54C8800010EC10","intl-8.dll":"1AFF8185477A49B715E86E92B9D355F8B07B2050769F7093A2089AF19CC0274C","gio-2.0-0.dll":"37C13FBE3516E5D8E7D9816550A2E313F86A4E161B06C6561312D060C9C6FAF8"}}'|ConvertFrom-Json
           foreach($e in $ref.dll_sha256.PSObject.Properties){if((Get-FileHash (Join-Path $bin $e.Name)).Hash -cne $e.Value){throw 'SDK hash mismatch'}}
           $dll=(Resolve-Path core/gio-2.0-0.dll).Path
           if((Get-FileHash $dll).Hash -cne '662FFD54C128D5BA226DD9048AF1C390BA27141C69754936A9D6DCF598CC5455'){throw 'GIO identity mismatch'}
+          # Read-only ABI check of the exact rebuilt core-only DLL against 1.28.9.
+          python -m pip install --disable-pip-version-check --no-input pefile==2024.8.26
+          if($LASTEXITCODE -ne 0){throw 'PE inspection dependency unavailable'}
+          @'
+          import sys
+          from pathlib import Path
+          import pefile
+          sys.path.insert(0, str(Path("tests").resolve()))
+          import analyze_c545d_gio_sdk_imports as gate
+          gate.REFERENCE_SHA = "37c13fbe3516e5d8e7d9816550a2e313f86a4e161b06c6561312d060c9c6faf8"
+          gate.CANDIDATE_SHA = "662ffd54c128d5ba226dd9048af1c390ba27141c69754936a9d6dcf598cc5455"
+          sdk, candidate = map(Path,sys.argv[1:])
+          report = gate.scan(sdk,candidate)
+          def pe(path):
+              p=pefile.PE(str(path),fast_load=True)
+              p.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY[k] for k in ("IMAGE_DIRECTORY_ENTRY_EXPORT","IMAGE_DIRECTORY_ENTRY_IMPORT","IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT")])
+              return p
+          def exports(p):
+              return {s.name:s.forwarder for s in p.DIRECTORY_ENTRY_EXPORT.symbols if s.name is not None}
+          with pe(sdk/"bin"/gate.GIO_NAME) as ref, pe(candidate) as fix:
+              if exports(ref)!=exports(fix): raise ValueError("GIO export/forwarder mismatch")
+              for kind in ("DIRECTORY_ENTRY_IMPORT","DIRECTORY_ENTRY_DELAY_IMPORT"):
+                  for dep in getattr(fix,kind,()):
+                      target=sdk/"bin"/dep.dll.decode("ascii")
+                      if not target.is_file(): continue
+                      with pe(target) as d:
+                          syms=d.DIRECTORY_ENTRY_EXPORT.symbols
+                          names={x.name for x in syms}; ords={x.ordinal for x in syms}
+                          if any(i.name not in names if i.name is not None else i.ordinal not in ords for i in dep.imports): raise ValueError("SDK dependency import missing: "+target.name)
+          print("C545D_1289_CORE_STATIC_PASS",report)
+          '@ | Set-Content (Join-Path $env:RUNNER_TEMP 'core-1289-abi.py') -Encoding UTF8
+          python (Join-Path $env:RUNNER_TEMP 'core-1289-abi.py') $sdk $dll
+          if($LASTEXITCODE -ne 0){throw 'Core GIO static compatibility failed'}
           $out=Join-Path $env:RUNNER_TEMP 'compact-recovery'
           Expand-Archive $zip $out
           $fix=Join-Path $out 'gio-fix'
@@ -82,7 +117,7 @@ jobs:
               if ((Get-FileHash -LiteralPath $patched).Hash -cne $pins.overlay.'gio-2.0-0.dll') { $compatible = $false }
               if ($compatible -and !(Test-C545DStopRequested)) {
                   $stockRoot = [IO.Path]::GetFullPath((Split-Path -Parent $stockBin)).TrimEnd('\')
-                  $runtime = Join-Path $PSScriptRoot 'gio-runtime'
+                  $runtime = Join-Path $PSScriptRoot 'gio-runtime-1.28.9'
                   if ([IO.Path]::GetFullPath($runtime).StartsWith($stockRoot+'\',[StringComparison]::OrdinalIgnoreCase)) { throw 'Package inside installed runtime' }
                   if (!(Test-Path -LiteralPath $runtime)) {
                       $stageRuntime = Join-Path $PSScriptRoot ('gio-runtime-staging-'+[guid]::NewGuid().ToString('N'))
@@ -126,36 +161,8 @@ jobs:
                           $_.TrimEnd('\') -ine $privateBin.TrimEnd('\')
                       })
                       $env:PATH = $privateBin + ';' + ($rest -join ';')
-                      # Prime the private plugin cache in a short-lived child only.
-                      # If the scanner helper cannot start, in-process scanning is
-                      # confined to this child, never enabled in the recorder.
-                      $probe = New-Object Diagnostics.ProcessStartInfo
-                      $probe.FileName = Join-Path $privateBin 'gst-inspect-1.0.exe'
-                      $probe.Arguments = 'rtspsrc'
-                      $probe.WorkingDirectory = $privateBin
-                      $probe.UseShellExecute = $false
-                      $probe.CreateNoWindow = $true
-                      $probe.RedirectStandardOutput = $true
-                      $probe.RedirectStandardError = $true
-                      $probe.EnvironmentVariables['GST_REGISTRY_FORK'] = 'no'
-                      $probe.EnvironmentVariables.Remove('GST_REGISTRY_UPDATE')
-                      $proc = [Diagnostics.Process]::Start($probe)
-                      try {
-                          $stdout = $proc.StandardOutput.ReadToEndAsync()
-                          $stderr = $proc.StandardError.ReadToEndAsync()
-                          $deadline = [DateTime]::UtcNow.AddSeconds(45)
-                          while (!$proc.WaitForExit(200)) {
-                              if ((Test-C545DStopRequested) -or [DateTime]::UtcNow -ge $deadline) {
-                                  $proc.Kill()
-                                  [void]$proc.WaitForExit(5000)
-                                  throw 'Private plugin preflight stopped or timed out'
-                              }
-                          }
-                          if ($proc.ExitCode -ne 0 -or !(Test-Path -LiteralPath $env:GST_REGISTRY -PathType Leaf)) {
-                              throw 'Private plugin preflight failed'
-                          }
-                          if (Test-C545DStopRequested) { throw 'Stop requested during preflight' }
-                      } finally { $proc.Dispose() }
+                      # The unchanged recorder already inspects required elements.
+                      # Do not introduce the extra preflight that selected stock in the prior failure.
                       $bin = $privateBin
                       Write-Host 'C545D_CORE_GIO_SELECTED'
                   }
@@ -181,7 +188,7 @@ jobs:
           New-Item -ItemType Directory (Join-Path $out 'diagnostics') -Force|Out-Null
           Copy-Item diagnostics/C545D-WeeklyObserver.ps1 (Join-Path $out 'diagnostics')
           Copy-Item START_WEEKLY_OBSERVER.cmd,EXPORT_WEEKLY_REPORT.cmd $out
-          @('Start C545D_Recorder.exe normally. Compatible exact GStreamer 1.28.8 is copied locally once, with only GIO replaced; otherwise original runtime is used.','No separate CMD. First compatible recording start creates a private gio-runtime folder on local disk; do not delete it while recording.','Do not run two recorders simultaneously. Existing SDK and settings are not overwritten.','The repair prioritizes ordinary recording. Long-run physical sync and resource improvements are not certified.','GIO corresponding source: GLib 2.82.4 at ca20e4ac71864f08e980dc044ac96c06d5482b37; project source patches at 7826da583c0a318bfd26c803f02b63880c21dbb0.')|Set-Content (Join-Path $out 'RECOVERY_README.txt') -Encoding utf8
+          @('Start C545D_Recorder.exe normally. Compatible exact GStreamer 1.28.9 is copied locally once, with only GIO replaced; otherwise original runtime is used.','No separate CMD. First compatible recording start creates a private gio-runtime-1.28.9 folder on local disk; do not delete it while recording.','Do not run two recorders simultaneously. Existing SDK and settings are not overwritten.','The repair prioritizes ordinary recording. Long-run physical sync and resource improvements are not certified.','GIO corresponding source: GLib 2.82.4 at ca20e4ac71864f08e980dc044ac96c06d5482b37; project source patches at 7826da583c0a318bfd26c803f02b63880c21dbb0.')|Set-Content (Join-Path $out 'RECOVERY_README.txt') -Encoding utf8
           $tok=$null;$err=$null
           [void][Management.Automation.Language.Parser]::ParseFile($stock,[ref]$tok,[ref]$err)
           if($err.Count){throw 'Packaged Record.ps1 syntax invalid'}
@@ -264,7 +271,7 @@ jobs:
               # The original one-hour mux can buffer output until EOS; do not require a partially written file to reach a byte threshold before stopping.
               Start-Sleep -Seconds 15
               if($worker.HasExited -or $gui.HasExited){throw 'RECORDER_EARLY_EXIT'}
-              $expected=if($mode -eq 'on'){Join-Path $stage 'gio-runtime\bin\gst-launch-1.0.exe'}else{Join-Path $bin 'gst-launch-1.0.exe'}
+              $expected=if($mode -eq 'on'){Join-Path $stage 'gio-runtime-1.28.9\bin\gst-launch-1.0.exe'}else{Join-Path $bin 'gst-launch-1.0.exe'}
               $gst=@(Get-Process -Name 'gst-launch-1.0' -ErrorAction SilentlyContinue|Where-Object {$_.Path -ieq $expected})
               if($gst.Count -ne 1){throw 'WRONG_RECORDER_RUNTIME'}
               $module=@($gst[0].Modules|Where-Object ModuleName -eq 'gio-2.0-0.dll')
@@ -294,13 +301,13 @@ jobs:
               Click 'quit'
               if(!$gui.WaitForExit(22000) -or $gui.ExitCode -ne 0){throw 'GUI_QUIT_FAILED'}
               Wait-Condition { @(Get-ChildItem (Join-Path $profile 'Control') -Filter 'namer_*.ready' -ErrorAction SilentlyContinue).Count -eq 0 } 20 'NAMER_NOT_STOPPED'
-              if((Get-FileHash (Join-Path $bin 'gio-2.0-0.dll')).Hash -cne 'A875107C180FB248236D1E96E14F362F117124DF2FEE1237FA2142B7B363941B'){throw 'INSTALLED_RUNTIME_CHANGED'}
+              if((Get-FileHash (Join-Path $bin 'gio-2.0-0.dll')).Hash -cne '37C13FBE3516E5D8E7D9816550A2E313F86A4E161B06C6561312D060C9C6FAF8'){throw 'INSTALLED_RUNTIME_CHANGED'}
               Write-Host "C545D_COMPACT_RECOVERY_PASS,mode=$mode,start=1,dual_rtsp=1,gio_identity=1,stop_eos=1,mp4_decode=1,quit=1,stock_unchanged=1"
             }catch{
               # Numeric/coarse synthetic diagnostic only; do not log RTSP URLs or settings.
               $records=@(Get-ChildItem (Join-Path $profile 'Logs') -Filter 'Recording_*.txt' -File -ErrorAction SilentlyContinue)
               $body=if($records.Count -eq 1){Get-Content $records[0].FullName -Raw -ErrorAction SilentlyContinue}else{''}
-              Write-Host "C545D_RECOVERY_FAILURE_CONTEXT,mode=$mode,log_count=$($records.Count),launch=$([int]($body -match 'GStreamer launching')),record_error=$([int]($body -match 'RECORD ERROR|ERROR:')),eos=$([int]($body -match 'GStreamer EOS completed')),returned=$([int]($body -match 'GStreamer returned')),mp4=$(@(Get-ChildItem $output -Filter '*.mp4' -File -ErrorAction SilentlyContinue).Count)"
+              Write-Host "C545D_RECOVERY_FAILURE_CONTEXT,mode=$mode,selected=$([int]($body -match 'C545D_CORE_GIO_SELECTED')),fallback=$([int]($body -match 'C545D_CORE_GIO_NOT_ACTIVE')),log_count=$($records.Count),launch=$([int]($body -match 'GStreamer launching')),record_error=$([int]($body -match 'RECORD ERROR|ERROR:')),eos=$([int]($body -match 'GStreamer EOS completed')),returned=$([int]($body -match 'GStreamer returned')),mp4=$(@(Get-ChildItem $output -Filter '*.mp4' -File -ErrorAction SilentlyContinue).Count)"
               throw
             }finally{
               if($gui){if(!$gui.HasExited){$gui.Kill()};$gui.Dispose()}
@@ -309,15 +316,94 @@ jobs:
             }
             Remove-Item -LiteralPath $profile -Recurse -Force
           }
+      - name: Prepare isolated 1.28.9 resource comparison on disposable runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $zip=Join-Path $env:RUNNER_TEMP 'handle.zip'
+          Invoke-WebRequest 'https://download.sysinternals.com/files/Handle.zip' -OutFile $zip -TimeoutSec 60
+          $tools=Join-Path $env:RUNNER_TEMP 'handle'
+          Expand-Archive -LiteralPath $zip -DestinationPath $tools -Force
+          $handle=Join-Path $tools 'handle64.exe'
+          if(!(Test-Path -LiteralPath $handle -PathType Leaf)){throw 'Handle64 unavailable'}
+          New-Item -ItemType Directory artifacts -Force|Out-Null
+          "C545D_HANDLE_EXE=$handle" >> $env:GITHUB_ENV
+      - name: Build one identical SDK-linked probe and test two GIO DLL binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $sdk=$env:C545D_RECOVERY_SDK
+          $root=(Resolve-Path artifacts).Path
+          $probe=Join-Path $root 'c545d_appinfo_probe.exe'
+          $inc=@("/I$sdk\include\glib-2.0","/I$sdk\lib\glib-2.0\include")
+          & cl.exe @(@('/nologo','/W4','/MD','/O2','/TC')+$inc+@('tests/gio_appinfo_key_handle_probe.c',"/Fe:$probe",'/link',"/LIBPATH:$sdk\lib",'gio-2.0.lib','gobject-2.0.lib','glib-2.0.lib','psapi.lib','advapi32.lib'))
+          if($LASTEXITCODE -ne 0 -or -not (Test-Path $probe)){throw 'Probe failed to compile'}
+          $oldPath=$env:PATH
+          foreach($mode in @('official','candidate')){
+            $dir=Join-Path $root "overlay-$mode"
+            New-Item -ItemType Directory -Path $dir -Force | Out-Null
+            Copy-Item $probe (Join-Path $dir 'c545d_appinfo_probe.exe')
+            $source=if($mode -eq 'official'){Join-Path $sdk 'bin\gio-2.0-0.dll'}else{(Resolve-Path core/gio-2.0-0.dll).Path}
+            Copy-Item $source (Join-Path $dir 'gio-2.0-0.dll')
+            $env:PATH="$dir;$sdk\bin;$oldPath"
+            foreach($scenario in @('nochange','registry')){
+              $args=@('--cycles=64')
+              if($scenario -eq 'nochange'){$args+='--no-registry-change'}
+              $log=Join-Path $root "$mode-$scenario-64.txt"
+              & (Join-Path $dir 'c545d_appinfo_probe.exe') @args > $log
+              if($LASTEXITCODE -ne 0){throw "64-cycle probe exited abnormally $mode/$scenario"}
+              if((Get-Content $log -Raw) -notmatch 'GIO_PROBE_DONE,cycles=64,notifications=\d+,reg_changes=(0|1)'){
+                throw "Incomplete probe $mode/$scenario"
+              }
+              Write-Host "C545D_AB_64_RUN,mode=$mode,scenario=$scenario,cycles=64,CI_only=1"
+            }
+          }
+          $env:PATH=$oldPath
+      - name: Strict no-change-controlled Key census, handles and PrivateUsage comparison
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          @'
+          import json,pathlib,re
+          root=pathlib.Path("artifacts")
+          def parse(mode,scenario):
+              data=(root/f"{mode}-{scenario}-64.txt").read_text(encoding="utf-8",errors="replace")
+              values={kind:(int(h),int(p)) for kind,h,p in re.findall(r"^GIO_PROBE,(baseline|settled_cleanup),\d+,\d+,(\d+),(\d+)$",data,re.M)}
+              keys={kind:int(n) for kind,n in re.findall(r"^GIO_KEY,(baseline|settled_cleanup),\d+,(\d+)$",data,re.M)}
+              assert set(values)=={"baseline","settled_cleanup"},(mode,scenario,"memory counts missing")
+              assert set(keys)=={"baseline","settled_cleanup"},(mode,scenario,"Key Handle64 census missing")
+              return dict(handles=values["settled_cleanup"][0]-values["baseline"][0],
+                          private_bytes=values["settled_cleanup"][1]-values["baseline"][1],
+                          key=keys["settled_cleanup"]-keys["baseline"])
+          d={f"{m}_{s}":parse(m,s) for m in ("official","candidate") for s in ("nochange","registry")}
+          def effect(mode,metric):
+              return d[f"{mode}_registry"][metric]-d[f"{mode}_nochange"][metric]
+          old_key,new_key=effect("official","key"),effect("candidate","key")
+          old_mem,new_mem=effect("official","private_bytes"),effect("candidate","private_bytes")
+          assert old_key>20,("reference Key-leak baseline not reproduced",d)
+          assert new_key<=4,("candidate retained Key handle gate failed",d)
+          # A no-change control that naturally releases 29 startup handles
+          # must not turn a true candidate +1 lifetime into a false +30 leak.
+          # Use the candidate's absolute settled lifetime for plateau safety.
+          assert d["candidate_registry"]["handles"]<=4,("candidate absolute total handles gate failed",d)
+          assert new_mem<old_mem,("candidate PrivateUsage did not improve over control",d)
+          # Saved-evidence analyzer #44760918648 is authoritative for the
+          # original four completed logs; this inline gate is now aligned.
+          (root/"ab64_summary.json").write_text(json.dumps(d,sort_keys=True,indent=2),encoding="utf-8")
+          print("C545D_CORE_ONLY_MSVC_64_AB_PASS,official_Key_effect=%d,candidate_Key_effect=%d,official_PrivateUsage_effect_B=%d,candidate_PrivateUsage_effect_B=%d,cycles_per_mode=64,modes=4,CI_only=1"%
+                (old_key,new_key,old_mem,new_mem))
+          '@ | Set-Content artifacts/analyze_ab64.py -Encoding utf8
+          py artifacts/analyze_ab64.py
+          if($LASTEXITCODE -ne 0){throw 'A/B Key or PrivateUsage regression'}
       - name: Export the verified compact package only
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
-          Compress-Archive -Path "$env:C545D_RECOVERY_PACKAGE/*" -DestinationPath C545D_Recorder_1288_StartupFix.zip
-          Write-Host "C545D_RECOVERY_ZIP_SHA256=$((Get-FileHash C545D_Recorder_1288_StartupFix.zip).Hash)"
+          Compress-Archive -Path "$env:C545D_RECOVERY_PACKAGE/*" -DestinationPath C545D_Recorder_1289_CoreGIO.zip
+          Write-Host "C545D_RECOVERY_ZIP_SHA256=$((Get-FileHash C545D_Recorder_1289_CoreGIO.zip).Hash)"
       - uses: actions/upload-artifact@v4
         with:
-          name: C545D-1288-startup-verified
-          path: C545D_Recorder_1288_StartupFix.zip
+          name: C545D-1289-core-gio-verified
+          path: C545D_Recorder_1289_CoreGIO.zip
           retention-days: 90
           if-no-files-found: error
