@@ -129,9 +129,15 @@ jobs:
           if($LASTEXITCODE -ne 0){throw 'GAP_REPLAY_COMPILE'}
           $gapPlugin=Join-Path $sdk 'lib/gstreamer-1.0/gstvideorate.dll'
           if(!(Test-Path -LiteralPath $gapPlugin -PathType Leaf)){throw 'GAP_REPLAY_PLUGIN'}
-          Write-Output "C545D_GAP_PLUGIN_SHA256,$((Get-FileHash -LiteralPath $gapPlugin).Hash)"
+          # Observed exact SDK plugin identity from run 47065315257; not a vendor signature.
+          $gapHash='1C6255CF70FA6B9F6F4AA6C8A7606AC83CF5F028644387EE6B5C14AE8B4F9862'
+          $gapActual=(Get-FileHash -LiteralPath $gapPlugin -Algorithm SHA256).Hash
+          Write-Output "C545D_GAP_PLUGIN_SHA256,$gapActual"
+          if($gapActual -cne $gapHash){throw 'GAP_REPLAY_PLUGIN_HASH'}
           & $gapTest $gapPlugin
-          if($LASTEXITCODE -ne 0){throw "GAP_REPLAY_FAILED:$LASTEXITCODE"}
+          $gapRC=$LASTEXITCODE
+          if((Get-FileHash -LiteralPath $gapPlugin -Algorithm SHA256).Hash -cne $gapHash){throw 'GAP_REPLAY_PLUGIN_CHANGED'}
+          if($gapRC -ne 0){throw "GAP_REPLAY_FAILED:$gapRC"}
           $audioIdentityTest=Join-Path $env:RUNNER_TEMP 'c545d-audio-identity-ci.exe'
           & cl.exe /nologo /W4 /MD /O2 /TC tests/c545d_audio_identity_ci.c "/Fe:$audioIdentityTest"
           if($LASTEXITCODE -ne 0){throw 'AUDIO_IDENTITY_TEST_COMPILE'}

@@ -111,11 +111,14 @@ int main(int argc,char **argv){
   GstPlugin *plugin=factory?gst_plugin_feature_get_plugin(GST_PLUGIN_FEATURE(factory)):NULL;
   gchar *path=plugin?g_canonicalize_filename(gst_plugin_get_filename(plugin),NULL):NULL;
   gchar *expected=g_canonicalize_filename(argv[1],NULL);
-  gboolean ok=major==1&&minor==28&&micro==8&&plugin&&
-    !g_strcmp0(gst_plugin_get_version(plugin),"1.28.8")&&path&&
-    !g_ascii_strcasecmp(path,expected);
-  fprintf(stderr,"C545D_GAP_PLUGIN,core=%u.%u.%u,plugin=%s,path_match=%u\n",
-    major,minor,micro,plugin?gst_plugin_get_version(plugin):"none",ok?1u:0u);
+  gboolean core_ok=major==1&&minor==28&&micro==8;
+  gboolean version_ok=plugin&&!g_strcmp0(gst_plugin_get_version(plugin),"1.28.8.1");
+  gboolean path_ok=path&&!g_ascii_strcasecmp(path,expected);
+  gboolean ok=core_ok&&version_ok&&path_ok;
+  fprintf(stderr,"C545D_GAP_PLUGIN,core=%u.%u.%u,plugin=%s,core_ok=%u,version_ok=%u,path_match=%u\n",
+    major,minor,micro,plugin?gst_plugin_get_version(plugin):"none",
+    core_ok?1u:0u,version_ok?1u:0u,path_ok?1u:0u);
+  fprintf(stderr,"C545D_GAP_PLUGIN_PATH,actual=%s,expected=%s\n",path?path:"none",expected);
   g_free(path);g_free(expected);
   if(plugin)gst_object_unref(plugin);
   if(factory)gst_object_unref(factory);
