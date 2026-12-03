@@ -1,0 +1,45 @@
+name: C545D final exact ZIP smoke
+on:
+  push:
+    branches: ['release/final-core-gio-20261203']
+    paths: ['.github/workflows/c545d-final-exact-package-ci.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  exact-package:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - uses: actions/download-artifact@v4
+        with:
+          name: C545D-final-scope-CI-candidate
+          repository: taku077/c545d-recorder
+          run-id: 47119039599
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Test exact extracted ZIP using only synthetic localhost RTSP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $script=(Resolve-Path tests/Assert-C545DFinalExactPackageCI.ps1).Path
+          $t=$null;$err=$null
+          [void][Management.Automation.Language.Parser]::ParseFile($script,[ref]$t,[ref]$err)
+          if($err.Count){throw 'Exact package harness syntax invalid'}
+          $zip=(Resolve-Path candidate/C545D_final_scope_CI_candidate.zip).Path
+          $before=(Get-FileHash $zip).Hash
+          $rows=@(& pwsh -NoProfile -NonInteractive -File $script -PackageZip $zip)
+          $rc=$LASTEXITCODE
+          $pass='C545D_FINAL_EXACT_PACKAGE_PASS,gui_smoke=1,rtsp_two_mounts=1,mp4_decodable=1,source_eos=1,package_sources_unchanged=1,real_tapo=0,gui_ctrl_c=0'
+          foreach($row in $rows){
+            if($row -ceq $pass -or $row -ceq 'C545D_FINAL_PACKAGED_GUI_SMOKE_PASS' -or $row -cmatch '^C545D_RECORDER_LIVE_RTSP_(STAGE|FAIL),[A-Za-z0-9_=,-]+$'){Write-Host $row}
+          }
+          if($rc -ne 0 -or @($rows|Where-Object {$_ -ceq $pass}).Count -ne 1 -or (Get-FileHash $zip).Hash -cne $before){throw 'Exact ZIP smoke not qualified'}
+          Write-Host "C545D_FINAL_ZIP_SHA256=$before"
