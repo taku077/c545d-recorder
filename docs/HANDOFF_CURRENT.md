@@ -2,6 +2,10 @@
 
 <!-- CURRENT_HANDOFF_START: update this block, not only append to the archive -->
 
+### Final compact recovery, third and final requested reply
+- Actual CI 47140872720/job144375681979 FAIL: normal off arm start button PASS, both RTSP mounts, worker ready and stock GIO module verified, stop button PASS, log_count1/launch1/record_error0/eos1/returned1/mp4=1. Test stopped at WORKER_EXIT_ (empty exit code); final MP4 decode, Quit and on arm not executed. This is not evidence of product exit failure. 31a7e3df11207ecd4b0fa9d32737518b20804a86 caches live worker process Handle before exit without weakening numeric exit gate; no product changes. CI 47142310015 in_progress at lookup. Do not claim verified compact ZIP exists until artifact is present and both arms pass. User requested at most three replies; no further scope or user tests. If not deliverable, acknowledge failure and leave RC35 as known-working fallback, not leak fix. No claims of real-host resolution.
+
+
 ### Final compact recovery — owner limits completion to three replies
 - Compact artifact provided outside CI failed actual user recording and exit; withdrawn, exact cause not confirmed. No user diagnosis requested. Final branch release/final-core-gio-20261203, 65939389daa82eec2c0c021cc5b7da10aa25af16 created normal RC35 installed-runtime path with optional exact-fingerprint core overlay. CI 47139811565 failed on off arm before Stop at MP4_NOT_WRITTEN; GUI start and both RTSP mounts reached, no final MP4/stop/quit evidence; package upload skipped. Pre-EOS size assumption is not evidence of defective recording or proof of buffering. ff18ac6382bb14c59a1f67939f79b4b32fcb7be9 changes only fixture wait: verify live worker/runtime/module and ready marker then normal Stop, retain EOS, final MP4 decode, Quit gates. CI 47140872720 running at lookup. No further feature work or unverified ZIP; if passed download exact artifact via connector, provide actual file, otherwise report specific blocker and old known-working RC35 as fallback (not a leak fix). Owner's current turn is second of three; do not reopen T07 or add validation scope.
 
