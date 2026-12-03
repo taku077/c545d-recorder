@@ -5,6 +5,8 @@ import json
 import pathlib
 import subprocess
 import re
+import os
+import tempfile
 from fractions import Fraction
 from c545d_audio_admitted_readback_ci import evidence, require
 from c545d_video_fault_readback_ci import evidence as video_evidence
@@ -179,7 +181,132 @@ def fragment_timing_report(fragments, video_fragments):
     return rows
 
 
-def inspect(root, ffprobe, ffmpeg, phase):
+REJECTED_NAME = 'fault-media.rejected-evidence.json'
+
+def rejection_reasons(split_covered, adjacent, rows, stages):
+    """Same strict gates, in their original order. Diagnostic only."""
+    reasons = []
+    if not split_covered:
+        reasons.append('split coverage')
+    if not adjacent:
+        reasons.append('fragment span adjacency')
+    if any(r['status'] == 'empty_audio_unresolved' for r in rows):
+        reasons.append('unresolved empty audio')
+    if any(r['missing'] or r['extra'] for r in stages):
+        reasons.append('stage ID coverage')
+    return reasons
+
+def record_rejected(root, audit, timing, boundaries, stages, reasons):
+    """Retain a separate rejected-evidence record for quiescent CI files.
+    No rename, deletion, trimming, publication, or qualification of media.
+    Only called after both independent readbacks and actual decode checks.
+    Existing strict candidate-manifest gates remain in force.
+    """
+    from c545d_fault_manifest_candidate_ci import digest, NAME
+    root = pathlib.Path(root)
+    require(root.is_dir() and not root.is_symlink(), 'private fixture root')
+    require(not (root / NAME).exists(), 'qualified candidate already exists')
+    rows = audit['fragments']
+    require(audit['phase'] in (7,8,9) and 1 <= len(rows) <= 4 and
+            all(audit[k] == 0 for k in ('normal_av_pass','publication','recovery')),
+            'rejected evidence scope')
+    require(len(timing)==len(rows) and len(boundaries)==len(rows)-1, 'rejected census')
+    require([r['id'] for r in rows]==list(range(len(rows))), 'rejected IDs')
+    require(rows[0]['offset_ns']==0 and all(a['offset_ns']<b['offset_ns'] for a,b in zip(rows,rows[1:])),
+            'rejected offset order')
+    require(all((r['id'],r['offset_ns'],r['duration_ns'])==
+                (t['id'],t['offset_ns'],t['duration_ns']) for r,t in zip(rows,timing)),
+            'rejected timing identity')
+    actual = rejection_reasons(len(rows)==1 if audit['phase']==8 else 2<=len(rows)<=4,
+        all(t['adjacency_delta_ns']==0 for t in timing), rows, stages)
+    require(bool(reasons) and actual==reasons, 'rejected reason mismatch')
+    names = [f'segment-{i:010d}.mp4' for i in range(len(rows))]
+    require(sorted(p.name for p in root.glob('*.mp4'))==names, 'rejected file census')
+    def verify():
+        for row,name in zip(rows,names):
+            require(digest(root/name)==row['sha256'], 'rejected media identity')
+    verify()
+    result = dict(schema=1,scope='hosted_fixture_only',status='strict_gate_rejected',
+        generation=3,normal_av_pass=0,publication=0,recovery=0,
+        reasons=reasons,audit=audit,timing=timing,
+        coordinate='nominal_offset_plus_local_decoded_pts',
+        boundaries=boundaries,stages=stages)
+    data = (json.dumps(result,sort_keys=True,separators=(',',':'))+'\n').encode('utf-8')
+    require(len(data)<=256*1024,'rejected evidence size')
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=root,prefix='.fault-rejected-',delete=False) as f:
+            temp=pathlib.Path(f.name)
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        verify()
+        os.link(temp,root/REJECTED_NAME)
+    finally:
+        if temp is not None:
+            temp.unlink()
+    require(json.loads((root/REJECTED_NAME).read_text(encoding='utf-8'))==result,'rejected readback')
+    verify()
+    return result
+
+def rejected_selftest():
+    import copy
+    from unittest.mock import patch
+    from c545d_fault_manifest_candidate_ci import NAME
+    with tempfile.TemporaryDirectory() as p:
+        root=pathlib.Path(p)
+        rows=[]
+        media=[b'synthetic-only-not-mp4-0',b'synthetic-only-not-mp4-1']
+        timing=[]
+        for i,data in enumerate(media):
+            (root/f'segment-{i:010d}.mp4').write_bytes(data)
+            rows.append(dict(id=i,offset_ns=i*4_000_000_000,
+                duration_ns=4_010_666_666 if i==0 else 4_000_000_000,
+                status='av_present_unqualified',sha256=hashlib.sha256(data).hexdigest()))
+            timing.append(dict(id=i,offset_ns=rows[-1]['offset_ns'],duration_ns=rows[-1]['duration_ns'],
+                adjacency_delta_ns=0 if i==0 else -10_666_666))
+        audit=dict(phase=7,normal_av_pass=0,publication=0,recovery=0,fragments=rows)
+        bounds=[dict(previous=0,current=1,offset_ns=4_000_000_000)]
+        stages=[dict(missing=[],extra=[])]
+        reasons=['fragment span adjacency']
+        def save(a=audit,t=timing,r=reasons):
+            return record_rejected(root,a,t,bounds,stages,r)
+        def unchanged():
+            require(all((root/f'segment-{i:010d}.mp4').read_bytes()==data
+                        for i,data in enumerate(media)),'fixture bytes changed')
+            require(not (root/NAME).exists() and not list(root.glob('.fault-rejected-*')),
+                    'unexpected candidate/temp')
+        # A failed strict gate must not yield the success manifest.
+        result=save()
+        require(result['status']=='strict_gate_rejected' and result['reasons']==reasons,'rejection label')
+        original=(root/REJECTED_NAME).read_bytes()
+        try:save()
+        except FileExistsError:pass
+        else:raise AssertionError('rejection overwritten')
+        require((root/REJECTED_NAME).read_bytes()==original,'previous rejection changed')
+        unchanged()
+        (root/REJECTED_NAME).unlink() # synthetic test metadata only
+        negative=0
+        wrong=copy.deepcopy(audit);wrong['fragments'][1]['sha256']='0'*64
+        bad_id=copy.deepcopy(audit);bad_id['fragments'][1]['id']=0
+        bad_scope=copy.deepcopy(audit);bad_scope['publication']=1
+        for a,t,r in ((wrong,timing,reasons),(bad_id,timing,reasons),
+                      (bad_scope,timing,reasons),(audit,timing,[]),
+                      (audit,timing,['split coverage'])):
+            try:save(a,t,r)
+            except ValueError:negative+=1
+            else:raise AssertionError('bad rejected evidence accepted')
+            require(not (root/REJECTED_NAME).exists(),'false rejection record')
+            unchanged()
+        with patch('os.link',side_effect=OSError('synthetic link failure')):
+            try:save()
+            except OSError:negative+=1
+            else:raise AssertionError('link failure ignored')
+        require(not (root/REJECTED_NAME).exists(),'failed link committed')
+        unchanged()
+        print(f'C545D_FAULT_REJECTED_SELFTEST_PASS,positive=1,negative={negative},exclusive=1,publication=0')
+
+def inspect(root, ffprobe, ffmpeg, phase, capture_rejected=False):
     def log(name):
         p = root / name
         require(p.stat().st_size <= 8*1024*1024, 'log bounds')
@@ -264,18 +391,22 @@ def inspect(root, ffprobe, ffmpeg, phase):
         earlier_audio |= af > 0
     print('C545D_FAULT_SPLIT_COVERAGE,' + json.dumps(dict(phase=phase,split_covered=int(split_covered),
           fragments=coverage,normal_av_pass=0,publication=0)),flush=True)
+    boundaries = cross_fragment_report(boundary_rows)
     print('C545D_FAULT_CROSS_FRAGMENT,' + json.dumps(dict(phase=phase,
-          coordinate='nominal_offset_plus_local_decoded_pts',boundaries=cross_fragment_report(boundary_rows),
+          coordinate='nominal_offset_plus_local_decoded_pts',boundaries=boundaries,
           normal_av_pass=0,publication=0)),flush=True)
-    # Keep the old split-count gate; do not emit a candidate audit/manifest
-    # for a run which stopped before the required multi-file coverage.
-    require(split_covered, 'split coverage')
-    # Still fail closed: the candidate manifest requires exact adjacency.
-    require(adjacent, 'fragment span adjacency')
-    require(not any(r['status'] == 'empty_audio_unresolved' for r in out), 'unresolved empty audio')
     audit = dict(phase=phase, audio_admitted=len(admitted), last_audio_end_ns=end,
         video_admitted=expected, fragments=out, empty_tail_frames=sum(r['video_frames'] for r in out if r['audio_frames']==0),
         normal_av_pass=0, publication=0, recovery=0)
+    reasons = rejection_reasons(split_covered, adjacent, out, stages)
+    if capture_rejected and reasons:
+        rejected = record_rejected(root,audit,timing,boundaries,stages,reasons)
+        print('C545D_FAULT_REJECTED_EVIDENCE,'+json.dumps(rejected),flush=True)
+    # The original acceptance gates are unchanged. A rejected-evidence
+    # record is NOT a successful candidate manifest.
+    require(split_covered, 'split coverage')
+    require(adjacent, 'fragment span adjacency')
+    require(not any(r['status'] == 'empty_audio_unresolved' for r in out), 'unresolved empty audio')
     print('C545D_FAULT_TAIL_LIVE_AUDIT,' + json.dumps(audit), flush=True)
     require(not any(r['missing'] or r['extra'] for r in stages), 'stage ID coverage')
     return audit
@@ -381,11 +512,12 @@ if __name__ == '__main__':
     a = p.parse_args()
     if a.selftest:
         selftest()
+        rejected_selftest()
     else:
         if not a.root:
             p.error('synthetic fixture root required')
         root = pathlib.Path(a.root)
-        audit = inspect(root, a.ffprobe, a.ffmpeg, a.phase)
+        audit = inspect(root, a.ffprobe, a.ffmpeg, a.phase, capture_rejected=a.candidate_manifest)
         if a.candidate_manifest:
             # Caller only enables this after both independent readbacks
             # succeeded in the same quiescent synthetic fixture directory.

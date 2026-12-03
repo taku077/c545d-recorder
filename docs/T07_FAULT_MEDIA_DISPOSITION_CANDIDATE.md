@@ -20,3 +20,7 @@ Compare accelerated boundary crossing and the ordinary 3600s split setting using
 Next: inspect exact running live audit; then test phase7 and phase8 with independent admission and decoded interval evidence in the same runs. Require explicit owner approval before changing any fault-file disposition visible in production. No normal A/V relaxation, no new restart policy, no host change.
 
 Reference: https://gstreamer.freedesktop.org/documentation/multifile/splitmuxsink.html
+
+## 2026-12-04 bounded implementation
+
+Normal 1.28.9 packet/continuous AAC attribution is complete for the short synthetic control; independent MP4 PCM differs, so strict normal qualification is unchanged. Implement a separate `fault-media.rejected-evidence.json` for completed decode/readback cases that fail existing aggregate adjacency/split-count/stage gates. It is diagnostic only, records all gate reasons, measured per-track boundaries, file hashes and observed coverage, and must never substitute for the existing private candidate manifest. Exclusive creation and digest readback protect existing files; no media edit, publication, or production fault policy. Earlier aborts before complete decode still fail closed without a complete report. Temporary CI files are removed by the existing harness; no durable host-storage claim. Existing guarded workflow runs once for this material new diagnostic path; no repeat if there is no new evidence. Production disposition remains unapproved.
