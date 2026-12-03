@@ -1,4 +1,4 @@
-name: C545D compact automatic coherent runtime
+name: C545D 1.28.8 compact startup correction
 on:
   push:
     branches: ['release/final-core-gio-20261203']
@@ -66,6 +66,7 @@ jobs:
           $stockBin = $bin
           $fixDir = Join-Path $PSScriptRoot 'gio-fix'
           $stageRuntime = $null
+          $originalRuntimePath = $env:PATH
           $oldPluginEnv = @{}
           foreach ($key in @('GST_PLUGIN_PATH','GST_PLUGIN_PATH_1_0','GST_PLUGIN_SYSTEM_PATH','GST_PLUGIN_SYSTEM_PATH_1_0','GST_PLUGIN_SCANNER','GST_REGISTRY')) {
               $oldPluginEnv[$key] = [Environment]::GetEnvironmentVariable($key,'Process')
@@ -119,6 +120,42 @@ jobs:
                       $env:GST_PLUGIN_SYSTEM_PATH_1_0 = $plugins
                       $env:GST_PLUGIN_SCANNER = $scanner
                       $env:GST_REGISTRY = Join-Path $runtime 'registry.bin'
+                      # Set the matching DLL path BEFORE the first GStreamer command.
+                      $rest = @($originalRuntimePath -split ';' | Where-Object {
+                          $_ -and $_.TrimEnd('\') -ine $stockBin.TrimEnd('\') -and
+                          $_.TrimEnd('\') -ine $privateBin.TrimEnd('\')
+                      })
+                      $env:PATH = $privateBin + ';' + ($rest -join ';')
+                      # Prime the private plugin cache in a short-lived child only.
+                      # If the scanner helper cannot start, in-process scanning is
+                      # confined to this child, never enabled in the recorder.
+                      $probe = New-Object Diagnostics.ProcessStartInfo
+                      $probe.FileName = Join-Path $privateBin 'gst-inspect-1.0.exe'
+                      $probe.Arguments = 'rtspsrc'
+                      $probe.WorkingDirectory = $privateBin
+                      $probe.UseShellExecute = $false
+                      $probe.CreateNoWindow = $true
+                      $probe.RedirectStandardOutput = $true
+                      $probe.RedirectStandardError = $true
+                      $probe.EnvironmentVariables['GST_REGISTRY_FORK'] = 'no'
+                      $probe.EnvironmentVariables.Remove('GST_REGISTRY_UPDATE')
+                      $proc = [Diagnostics.Process]::Start($probe)
+                      try {
+                          $stdout = $proc.StandardOutput.ReadToEndAsync()
+                          $stderr = $proc.StandardError.ReadToEndAsync()
+                          $deadline = [DateTime]::UtcNow.AddSeconds(45)
+                          while (!$proc.WaitForExit(200)) {
+                              if ((Test-C545DStopRequested) -or [DateTime]::UtcNow -ge $deadline) {
+                                  $proc.Kill()
+                                  [void]$proc.WaitForExit(5000)
+                                  throw 'Private plugin preflight stopped or timed out'
+                              }
+                          }
+                          if ($proc.ExitCode -ne 0 -or !(Test-Path -LiteralPath $env:GST_REGISTRY -PathType Leaf)) {
+                              throw 'Private plugin preflight failed'
+                          }
+                          if (Test-C545DStopRequested) { throw 'Stop requested during preflight' }
+                      } finally { $proc.Dispose() }
                       $bin = $privateBin
                       Write-Host 'C545D_CORE_GIO_SELECTED'
                   }
@@ -133,6 +170,7 @@ jobs:
           }
           if (Test-C545DStopRequested) { Write-Host 'Stop requested before recording startup.'; return }
           if ($bin -eq $stockBin) {
+              $env:PATH = $originalRuntimePath
               foreach ($key in $oldPluginEnv.Keys) { [Environment]::SetEnvironmentVariable($key,$oldPluginEnv[$key],'Process') }
               Write-Host 'C545D_CORE_GIO_NOT_ACTIVE: original runtime selected'
           }
@@ -163,6 +201,9 @@ jobs:
           $bin=Join-Path $sdk 'bin'
           # Launch the GUI from an ordinary environment, not a preconfigured GStreamer shell.
           $ordinaryPath=$env:PATH
+          # Reproduce the Unicode and whitespace in the user's installation path.
+          $env:RUNNER_TEMP=Join-Path $env:RUNNER_TEMP ('C545D '+[char]0x9332+[char]0x753B)
+          New-Item -ItemType Directory -Path $env:RUNNER_TEMP -Force|Out-Null
           foreach($key in @('GST_PLUGIN_SYSTEM_PATH','GST_PLUGIN_SYSTEM_PATH_1_0','GST_PLUGIN_PATH','GST_PLUGIN_PATH_1_0','GST_PLUGIN_SCANNER','GST_REGISTRY','C545D_CORE_GIO')){[Environment]::SetEnvironmentVariable($key,$null,'Process')}
           $ps=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
           $button=(Resolve-Path tests/Invoke-C545DPackagedButtonCI.ps1).Path
@@ -272,11 +313,11 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
-          Compress-Archive -Path "$env:C545D_RECOVERY_PACKAGE/*" -DestinationPath C545D_Recorder_AutoGIO.zip
-          Write-Host "C545D_RECOVERY_ZIP_SHA256=$((Get-FileHash C545D_Recorder_AutoGIO.zip).Hash)"
+          Compress-Archive -Path "$env:C545D_RECOVERY_PACKAGE/*" -DestinationPath C545D_Recorder_1288_StartupFix.zip
+          Write-Host "C545D_RECOVERY_ZIP_SHA256=$((Get-FileHash C545D_Recorder_1288_StartupFix.zip).Hash)"
       - uses: actions/upload-artifact@v4
         with:
-          name: C545D-compact-autogio-verified
-          path: C545D_Recorder_AutoGIO.zip
+          name: C545D-1288-startup-verified
+          path: C545D_Recorder_1288_StartupFix.zip
           retention-days: 90
           if-no-files-found: error
