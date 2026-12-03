@@ -167,14 +167,18 @@ jobs:
               $child=@(Get-CimInstance Win32_Process -Filter ("ParentProcessId = "+$gui.Id)|Where-Object {$_.CommandLine -and $_.CommandLine.Contains((Join-Path $stage 'RecordGUIWorker.ps1'))})
               if($child.Count -ne 1){throw 'WORKER_NOT_UNIQUE'}
               $worker=Get-Process -Id $child[0].ProcessId
-              Wait-Condition { @(Get-ChildItem $output -Filter '*.mp4' -File|Where-Object Length -gt 30000).Count -gt 0 } 25 'MP4_NOT_WRITTEN'
+              # The original one-hour mux can buffer output until EOS; do not require a partially written file to reach a byte threshold before stopping.
+              Start-Sleep -Seconds 15
+              if($worker.HasExited -or $gui.HasExited){throw 'RECORDER_EARLY_EXIT'}
               $expected=if($mode -eq 'on'){Join-Path $stage 'gio-fix\gst-launch-1.0.exe'}else{Join-Path $bin 'gst-launch-1.0.exe'}
               $gst=@(Get-Process -Name 'gst-launch-1.0' -ErrorAction SilentlyContinue|Where-Object {$_.Path -ieq $expected})
               if($gst.Count -ne 1){throw 'WRONG_RECORDER_RUNTIME'}
               $module=@($gst[0].Modules|Where-Object ModuleName -eq 'gio-2.0-0.dll')
               $expectedDll=Join-Path (Split-Path $expected -Parent) 'gio-2.0-0.dll'
               if($module.Count -ne 1 -or $module[0].FileName -ine $expectedDll){throw 'WRONG_GIO_MODULE'}
-              Start-Sleep -Seconds 4
+              $ready=@(Get-ChildItem (Join-Path $profile 'Control') -Filter 'session_*.ready' -File)
+              if($ready.Count -ne 1 -or (Get-Content $ready[0].FullName -Raw).Trim() -cne [string]$worker.Id){throw 'WORKER_READY_NOT_PROVEN'}
+              Write-Host "C545D_RECOVERY_LIVE,mode=$mode,dual_rtsp=1,worker_ready=1,gio_identity=1"
               Click 'stop'
               if(!$worker.WaitForExit(30000)){throw 'WORKER_STOP_TIMEOUT'}
               if($worker.ExitCode -ne 0){throw "WORKER_EXIT_$($worker.ExitCode)"}
@@ -193,6 +197,12 @@ jobs:
               if(!$gui.WaitForExit(22000) -or $gui.ExitCode -ne 0){throw 'GUI_QUIT_FAILED'}
               Wait-Condition { @(Get-ChildItem (Join-Path $profile 'Control') -Filter 'namer_*.ready' -ErrorAction SilentlyContinue).Count -eq 0 } 20 'NAMER_NOT_STOPPED'
               Write-Host "C545D_COMPACT_RECOVERY_PASS,mode=$mode,start=1,dual_rtsp=1,gio_identity=1,stop_eos=1,mp4_decode=1,quit=1"
+            }catch{
+              # Numeric/coarse synthetic diagnostic only; do not log RTSP URLs or settings.
+              $records=@(Get-ChildItem (Join-Path $profile 'Logs') -Filter 'Recording_*.txt' -File -ErrorAction SilentlyContinue)
+              $body=if($records.Count -eq 1){Get-Content $records[0].FullName -Raw -ErrorAction SilentlyContinue}else{''}
+              Write-Host "C545D_RECOVERY_FAILURE_CONTEXT,mode=$mode,log_count=$($records.Count),launch=$([int]($body -match 'GStreamer launching')),record_error=$([int]($body -match 'RECORD ERROR|ERROR:')),eos=$([int]($body -match 'GStreamer EOS completed')),returned=$([int]($body -match 'GStreamer returned')),mp4=$(@(Get-ChildItem $output -Filter '*.mp4' -File -ErrorAction SilentlyContinue).Count)"
+              throw
             }finally{
               if($gui){if(!$gui.HasExited){$gui.Kill()};$gui.Dispose()}
               if($worker){if(!$worker.HasExited){$worker.Kill()};$worker.Dispose()}
