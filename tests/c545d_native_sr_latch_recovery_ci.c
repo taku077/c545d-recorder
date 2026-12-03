@@ -727,15 +727,15 @@ static gboolean check_caps(GstCaps *caps,guint k){
 static void checkpoint(const gchar *phase){fprintf(stderr,"C545D_NATIVE_LIVE_CHECKPOINT,%s\n",phase);fflush(stderr);}
 /* Numeric-only snapshot of currently queued input. These reads are not
  * atomic across streaming threads, and do not prove the buffers qualified. */
-static void cutoff_snapshot(GstElement *sink[3],GstSample *pending[3],GstAppSrc *src[3],
+static void cutoff_snapshot(const gchar *marker,GstElement *sink[3],GstSample *pending[3],GstAppSrc *src[3],
     guint64 generation,const guint64 sent[3],const guint64 last_pts[3],const guint64 last_dur[3]){
   for(guint k=0;k<3;k++){
     GstAppSink *as=GST_APP_SINK(sink[k]);
     guint64 queued=gst_app_sink_get_current_level_buffers(as);
     guint64 queued_time=gst_app_sink_get_current_level_time(as);
     GstBuffer *p=pending[k]?gst_sample_get_buffer(pending[k]):NULL;
-    fprintf(stderr,"C545D_NATIVE_FAULT_CUTOFF,generation=%llu,track=%u,sent=%llu,last_mapped_pts_ns=%llu,last_duration_ns=%llu,input_queued=%llu,input_time_ns=%llu,pending=%u,pending_raw_pts_ns=%llu,output_queued=%llu,atomic=0\n",
-      (unsigned long long)generation,k,(unsigned long long)sent[k],(unsigned long long)last_pts[k],
+    fprintf(stderr,"%s,generation=%llu,track=%u,sent=%llu,last_mapped_pts_ns=%llu,last_duration_ns=%llu,input_queued=%llu,input_time_ns=%llu,pending=%u,pending_raw_pts_ns=%llu,output_queued=%llu,atomic=0\n",
+      marker,(unsigned long long)generation,k,(unsigned long long)sent[k],(unsigned long long)last_pts[k],
       (unsigned long long)last_dur[k],(unsigned long long)queued,(unsigned long long)queued_time,
       p?1u:0u,(unsigned long long)(p?GST_BUFFER_PTS(p):GST_CLOCK_TIME_NONE),
       (unsigned long long)gst_app_src_get_current_level_buffers(src[k]));
@@ -1021,7 +1021,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     }
     if(fault){
       checkpoint("fault_detected");
-      cutoff_snapshot(sink,pending,src,generation,sent,last_pts,last_dur);
+      cutoff_snapshot("C545D_NATIVE_FAULT_CUTOFF",sink,pending,src,generation,sent,last_pts,last_dur);
       if(!c545d_epoch_request(life,C545D_E_TRANSPORT))goto done;
       /* Stop admission at the observed fault boundary. Preserve ALL already
        * admitted rows, explicitly count unadmitted pending samples. Input
@@ -1124,6 +1124,9 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         watchdog_mask=cause.withheld?cause.withheld:cause.starved;
         if(!c545d_epoch_request(life,C545D_E_STALL))goto done;
         watchdog_stop=TRUE;
+        /* CI-only: observe the stall cutoff before discarding pending input.
+         * Queue levels are observational, not an atomic three-track snapshot. */
+        cutoff_snapshot("C545D_NATIVE_STALL_CUTOFF",sink,pending,src,generation,sent,last_pts,last_dur);
         fprintf(stderr,"C545D_NATIVE_TRACK_STALL,generation=%llu,mask=%u,full_mask=%u,publication=0\n",
           (unsigned long long)generation,watchdog_mask,full);fflush(stderr);
         for(guint k=0;k<3;k++)if(pending[k]){
