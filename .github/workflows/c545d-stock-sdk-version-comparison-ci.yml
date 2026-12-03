@@ -1,0 +1,89 @@
+name: C545D official stock SDK comparison (CI ONLY)
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-stock-sdk-version-comparison-ci.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        micro: [8, 9]
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Install isolated official stock SDK and replay identical fixtures
+        shell: pwsh
+        env:
+          C545D_SDK_MICRO: ${{ matrix.micro }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $ProgressPreference='SilentlyContinue'
+          if($env:C545D_SDK_MICRO -cnotmatch '^[89]$'){throw 'MICRO'}
+          if((git rev-parse HEAD) -cne $env:GITHUB_SHA){throw 'SOURCE_PIN'}
+          $v="1.28.$env:C545D_SDK_MICRO"
+          $name="gstreamer-1.0-msvc-x86_64-$v.exe"
+          $url="https://gstreamer.freedesktop.org/data/pkg/windows/$v/msvc/$name"
+          $sdk=Join-Path $env:RUNNER_TEMP "stock-$v"
+          $installer=Join-Path $env:RUNNER_TEMP $name
+          if(Test-Path $sdk){throw 'NONEMPTY_SDK'}
+          $checksum=[string](Invoke-WebRequest "$url.sha256sum" -TimeoutSec 90).Content
+          $m=[regex]::Match($checksum.Trim(),'^(?<hash>[A-Fa-f0-9]{64})\s+\*?(?<name>[A-Za-z0-9._-]+)$')
+          if(!$m.Success -or $m.Groups['name'].Value -cne $name){throw 'OFFICIAL_CHECKSUM_FORMAT'}
+          Invoke-WebRequest $url -OutFile $installer -TimeoutSec 240
+          $actual=(Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash
+          if($actual -ine $m.Groups['hash'].Value){throw 'OFFICIAL_CHECKSUM_MISMATCH'}
+          Write-Output "C545D_STOCK_INSTALLER,version=$v,sha256=$actual,vendor_checksum_match=1,publication=0"
+          $p=Start-Process $installer -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/TYPE=devel',"/DIR=$sdk") -PassThru -Wait
+          if($p.ExitCode -ne 0){throw 'SDK_INSTALL'}
+          $env:PATH="$sdk/bin;$env:PATH"
+          foreach($key in @('GST_TRACERS','GST_DEBUG','GST_PLUGIN_PATH','GST_PLUGIN_PATH_1_0','GST_PLUGIN_SYSTEM_PATH','GST_PLUGIN_SYSTEM_PATH_1_0','GST_REGISTRY','GST_PLUGIN_SCANNER','GST_PLUGIN_SCANNER_1_0')){Remove-Item "Env:$key" -ErrorAction SilentlyContinue}
+          $env:GST_REGISTRY=Join-Path $env:RUNNER_TEMP "stock-$v-registry.bin"
+          $env:GST_PLUGIN_SCANNER=Join-Path $sdk 'libexec/gstreamer-1.0/gst-plugin-scanner.exe'
+          $env:GST_PLUGIN_SYSTEM_PATH_1_0=Join-Path $sdk 'lib/gstreamer-1.0'
+          $inspect=Join-Path $sdk 'bin/gst-inspect-1.0.exe'
+          & $inspect --version
+          if($LASTEXITCODE -ne 0){throw 'SDK_VERSION'}
+          foreach($file in @(Get-ChildItem "$sdk/bin" -File -Filter '*.dll' | Sort-Object Name)){
+            $sha=(Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+            $row=@{name=$file.Name;file_version=$file.VersionInfo.FileVersion;product_version=$file.VersionInfo.ProductVersion;sha256=$sha}|ConvertTo-Json -Compress
+            Write-Output "C545D_STOCK_DLL,$row"
+          }
+          foreach($factory in @('videorate','rtspsrc','rtph264depay','avdec_h264','avenc_aac','x264enc','compositor','splitmuxsink','mp4mux','audioresample')){
+            $info=@(& $inspect $factory)
+            if($LASTEXITCODE -ne 0){throw "MISSING_FACTORY:$factory"}
+            $filename=@($info|Where-Object {$_ -match '^\s*Filename\s+'})
+            $version=@($info|Where-Object {$_ -match '^\s*Version\s+'})
+            if($filename.Count -ne 1 -or $version.Count -ne 1){throw "FACTORY_IDENTITY:$factory"}
+            $pluginPath=($filename[0] -replace '^\s*Filename\s+','').Trim()
+            if(!(Test-Path -LiteralPath $pluginPath -PathType Leaf) -or !([IO.Path]::GetFullPath($pluginPath).StartsWith([IO.Path]::GetFullPath("$sdk/lib/gstreamer-1.0")+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase))){throw "FOREIGN_PLUGIN:$factory"}
+            $sha=(Get-FileHash -LiteralPath $pluginPath -Algorithm SHA256).Hash
+            Write-Output "C545D_STOCK_FACTORY,factory=$factory,version=$(($version[0] -replace '^\s*Version\s+','').Trim()),sha256=$sha"
+          }
+          Write-Output "C545D_STOCK_TOOLS,powershell=$($PSVersionTable.PSVersion),python=$(python --version),node=$(node --version)"
+          $exe=Join-Path $env:RUNNER_TEMP "stock-gap-$v.exe"
+          & cl.exe /nologo /W4 /MD /O2 /TC "/DC545D_STOCK_SDK_MICRO=$env:C545D_SDK_MICRO" "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_videorate_gap_windows_ci.c "/Fe:$exe" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+          if($LASTEXITCODE -ne 0){throw 'COMPILE'}
+          $plugin=Join-Path $sdk 'lib/gstreamer-1.0/gstvideorate.dll'
+          $before=(Get-FileHash -LiteralPath $plugin -Algorithm SHA256).Hash
+          # Preserve complete output even on a changed baseline; do not equate
+          # historical golden-result mismatch with an automatic regression.
+          $proc=Start-Process -FilePath $exe -ArgumentList ('"'+$plugin+'"') -Wait -PassThru -RedirectStandardOutput "$exe.out" -RedirectStandardError "$exe.err"
+          $rows=@(Get-Content "$exe.err")+@(Get-Content "$exe.out")
+          $rows|Write-Output
+          if((Get-FileHash -LiteralPath $plugin -Algorithm SHA256).Hash -cne $before){throw 'PLUGIN_CHANGED'}
+          Write-Output "C545D_STOCK_REPLAY,version=$v,rc=$($proc.ExitCode),patched_dlls=0,release_approved=0"
+          if($proc.ExitCode -ne 0){throw 'REPLAY_REVIEW_REQUIRED'}
+          if(@($rows|Where-Object {$_ -cmatch '^C545D_GAP_GUARD_COMPLETE,completed=60,passed=60,publication=0$'}).Count -ne 1){throw 'GUARD_REVIEW_REQUIRED'}
+          if(@($rows|Where-Object {$_ -cmatch '^C545D_GAP_TRANSITION_COMPLETE,trials_completed=80,left_mask=12,right_mask=12,common_mask=12,publication=0$'}).Count -ne 1){throw 'TRANSITION_REVIEW_REQUIRED'}
+          Write-Output "C545D_STOCK_COMPONENT_PASS,version=$v,release_approved=0"
