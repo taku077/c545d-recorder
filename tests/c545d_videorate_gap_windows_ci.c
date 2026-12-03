@@ -181,6 +181,123 @@ static gboolean trial(guint side,guint mode,Result *r){
   }
   return collect(side,gap,cap,mode==3,0,IDS,FALSE,GST_SECOND,FALSE,r);
 }
+
+/* Follow-up: actual one-graph segment transition, no EOS between spans.
+ * Each mode independently toggles old/new finite stops. Even finite/finite
+ * is a known fixture, not an implementation of a live unknown cutoff.
+ * A segment start/base/time equal to its absolute first PTS preserves
+ * running time at unit rate; prove that from the actual appsink segment. */
+typedef struct {
+  guint count[IDS], total, invalid, eos, segments, gap_preserved;
+  guint64 end[2], max_gap;
+} Transition;
+static gboolean transition_trial(guint side,guint mode,Transition *out){
+  GstElement *p=NULL,*s=NULL,*k=NULL;
+  GstCaps *caps=NULL;
+  GError *error=NULL;
+  gboolean ok=FALSE;
+  const guint n[2]={side?69u:70u,16u};
+  const guint lo[2]={0,90};
+  GstSegment seg[2];
+  for(guint e=0;e<2;e++){
+    gst_segment_init(&seg[e],GST_FORMAT_TIME);
+    seg[e].start=seg[e].time=seg[e].base=seg[e].position=pts(side,lo[e]);
+    if(mode&(1u<<e))seg[e].stop=seg[e].start+gst_util_uint64_scale(n[e],GST_SECOND,15);
+  }
+  p=gst_parse_launch("appsrc name=s format=time block=false handle-segment-change=true caps=\"video/x-raw,format=GRAY8,width=16,height=16,framerate=15/1\" ! videorate skip-to-first=true max-duplication-time=300000000 ! appsink name=k sync=false async=false",&error);
+  if(!p||error)goto done;
+  s=gst_bin_get_by_name(GST_BIN(p),"s");k=gst_bin_get_by_name(GST_BIN(p),"k");
+  if(!s||!k)goto done;
+  caps=gst_app_src_get_caps(GST_APP_SRC(s));
+  if(!caps||gst_element_set_state(p,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;
+  for(guint e=0;e<2;e++)for(guint j=0;j<n[e];j++){
+    guint id=lo[e]+j;guint8 bytes[256];memset(bytes,(int)id,sizeof bytes);
+    GstBuffer *b=gst_buffer_new_allocate(NULL,sizeof bytes,NULL);
+    if(!b)goto done;
+    if(gst_buffer_fill(b,0,bytes,sizeof bytes)!=sizeof bytes){gst_buffer_unref(b);goto done;}
+    GST_BUFFER_PTS(b)=pts(side,id);GST_BUFFER_DURATION(b)=66666666;
+    GstSample *sample=gst_sample_new(b,caps,&seg[e],NULL);gst_buffer_unref(b);
+    if(!sample)goto done;
+    GstFlowReturn flow=gst_app_src_push_sample(GST_APP_SRC(s),sample);gst_sample_unref(sample);
+    if(flow!=GST_FLOW_OK)goto done;
+  }
+  if(gst_app_src_end_of_stream(GST_APP_SRC(s))!=GST_FLOW_OK)goto done;
+  guint64 prev=0;gint prev_id=-1,prev_epoch=-1;guint per[2]={0};
+  for(;;){
+    GstSample *sample=gst_app_sink_try_pull_sample(GST_APP_SINK(k),2*GST_SECOND);
+    if(!sample){if(!gst_app_sink_is_eos(GST_APP_SINK(k)))goto done;out->eos=1;break;}
+    GstBuffer *b=gst_sample_get_buffer(sample);
+    const GstSegment *actual=gst_sample_get_segment(sample);
+    guint8 bytes[256];
+    gboolean valid=b&&actual&&gst_buffer_get_size(b)==sizeof bytes&&
+      gst_buffer_extract(b,0,bytes,sizeof bytes)==sizeof bytes&&out->total<MAX_OUT;
+    if(!valid){gst_sample_unref(sample);goto done;}
+    guint id=bytes[0],e=id>=90?1u:0u;
+    guint64 ts=GST_BUFFER_PTS(b),d=GST_BUFFER_DURATION(b);
+    for(guint j=1;j<sizeof bytes;j++)if(bytes[j]!=id)valid=FALSE;
+    if(id>=IDS||!selected(side,id,TRUE)||!valid){gst_sample_unref(sample);goto done;}
+    guint64 rt=gst_segment_to_running_time(actual,GST_FORMAT_TIME,ts);
+    if(actual->format!=GST_FORMAT_TIME||actual->rate!=1.0||actual->applied_rate!=1.0||
+       actual->start!=seg[e].start||actual->base!=seg[e].base||actual->time!=seg[e].time||
+       actual->stop!=seg[e].stop||rt!=ts||!GST_CLOCK_TIME_IS_VALID(rt)||
+       !GST_CLOCK_TIME_IS_VALID(d)||!d||d>=GST_CLOCK_TIME_NONE-ts)out->invalid++;
+    else{
+      guint64 expect=seg[e].start+gst_util_uint64_scale(per[e],GST_SECOND,15);
+      guint64 next=seg[e].start+gst_util_uint64_scale(per[e]+1,GST_SECOND,15);
+      if(ts!=expect||d!=next-expect||
+         (GST_CLOCK_TIME_IS_VALID(seg[e].stop)&&(ts>=seg[e].stop||d>seg[e].stop-ts)))out->invalid++;
+      out->end[e]=ts+d;
+    }
+    if(prev_epoch!=(gint)e){out->segments++;if(prev_epoch>(gint)e)out->invalid++;prev_epoch=(gint)e;}
+    if(out->total){
+      if(ts<=prev||prev_id>(gint)id)out->invalid++;
+      else if(ts-prev>out->max_gap)out->max_gap=ts-prev;
+    }
+    prev=ts;prev_id=(gint)id;out->count[id]++;out->total++;per[e]++;
+    gst_sample_unref(sample);
+  }
+  out->gap_preserved=out->max_gap>300*GST_MSECOND;
+  ok=TRUE;
+done:
+  if(p&&(gst_element_set_state(p,GST_STATE_NULL)==GST_STATE_CHANGE_FAILURE||
+         gst_element_get_state(p,NULL,NULL,2*GST_SECOND)!=GST_STATE_CHANGE_SUCCESS))ok=FALSE;
+  if(caps)gst_caps_unref(caps);
+  if(s)gst_object_unref(s);
+  if(k)gst_object_unref(k);
+  if(p)gst_object_unref(p);
+  if(error)g_error_free(error);
+  return ok;
+}
+static void transition_matrix(void){
+  guint masks[2]={0};guint complete=0;
+  for(guint side=0;side<2;side++)for(guint mode=0;mode<4;mode++){
+    Transition first={0};gboolean stable=TRUE;
+    for(guint repeat=0;repeat<10;repeat++){
+      Transition t={0};
+      if(!transition_trial(side,mode,&t)){stable=FALSE;break;}
+      if(!repeat)first=t;
+      else if(memcmp(first.count,t.count,sizeof t.count)||first.total!=t.total||
+              first.invalid!=t.invalid||first.eos!=t.eos||first.segments!=t.segments||
+              first.gap_preserved!=t.gap_preserved||first.max_gap!=t.max_gap||
+              memcmp(first.end,t.end,sizeof t.end)){stable=FALSE;break;}
+    }
+    guint missing=0,dup=0;
+    for(guint id=0;id<IDS;id++)if(selected(side,id,TRUE)){
+      if(!first.count[id])missing++;else dup+=first.count[id]-1;
+    }
+    guint64 expect0=pts(side,0)+gst_util_uint64_scale(side?69u:70u,GST_SECOND,15);
+    guint64 expect1=pts(side,90)+gst_util_uint64_scale(16,GST_SECOND,15);
+    gboolean pass=stable&&first.eos&&first.segments==2&&!first.invalid&&!missing&&!dup&&
+      first.gap_preserved&&first.end[0]==expect0&&first.end[1]==expect1;
+    if(stable)complete+=10;
+    if(pass)masks[side]|=1u<<mode;
+    fprintf(stderr,"C545D_GAP_TRANSITION,side=%u,mode=%u,stable=%u,total=%u,missing=%u,duplicates=%u,invalid=%u,segments=%u,eos=%u,gap=%u,end0=%" G_GUINT64_FORMAT ",end1=%" G_GUINT64_FORMAT ",pass=%u,publication=0\n",side,mode,stable?1u:0u,first.total,missing,dup,first.invalid,first.segments,first.eos,first.gap_preserved,first.end[0],first.end[1],pass?1u:0u);
+  }
+  fprintf(stderr,"C545D_GAP_TRANSITION_COMPLETE,trials_completed=%u,left_mask=%u,right_mask=%u,common_mask=%u,publication=0\n",complete,masks[0],masks[1],masks[0]&masks[1]);
+  /* Exploratory only. Do not replace the existing 200-trial gate or
+   * prevent the recorder regression on an unsuccessful alternative. */
+}
+
 int main(int argc,char **argv){
   guint major,minor,micro,nano;
   if(argc!=2||g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||
@@ -256,6 +373,7 @@ int main(int argc,char **argv){
   guint common=candidate_mask[0]&candidate_mask[1];
   fprintf(stderr,"C545D_GAP_COMPARISON_COMPLETE,trials=200,baseline_ok=%u,left_mask=%u,right_mask=%u,common_mask=%u,publication=0\n",
     baseline_ok?1u:0u,candidate_mask[0],candidate_mask[1],common);
+  if(baseline_ok&&common)transition_matrix();
   gst_deinit();
   if(!baseline_ok)return 7;
   if(!common)return 6; /* finite negative result; keep ordinary regressions */
