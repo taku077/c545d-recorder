@@ -1,0 +1,22 @@
+# T07 candidate — fault-media disposition independent of split boundary
+
+Status: proposed, CI-only. Not release approval or changed acceptance criteria.
+
+## Evidence
+- Phase7 (4 s accelerated split): a playable second video fragment can have zero AAC samples after the last admitted audio ends. Four prior runs show the pattern.
+- Phase8 (3600 s setting, short fault trial, not real hourly rollover): one fragment has both streams but the decoded video extends 3.745–4.2853125 s beyond the decoded audio end across four runs. The previous stream-inventory PASS is not a normal recording quality PASS.
+- Phase9 is a separate admitted-ID diagnostic. Prior readbacks support preservation of synthetic IDs, not bit-exact PCM, pixels, physical sync or ordinary A/V quality. The new live file audit is pending.
+
+## Candidate disposition
+Keep closed files with their original bytes and identities in private per-generation staging. Report actual per-track observed coverage, fault reason, generation, fragment ID, and verification state separately. Do not equate stream presence, EOS success, hash stability or a closed message with normal A/V qualification. Never synthesize audio or truncate already admitted video just to satisfy a stream-inventory gate. Distinguish:
+1. qualified normal output (existing normal A/V checks, unchanged);
+2. fault-associated closed output with observed partial coverage or empty post-admission audio (candidate for separately marked preservation, not normal output);
+3. unqualified/incomplete or contradictory evidence (retain privately; no automatic publication or retry).
+Do not assume all files in a fault epoch are degraded; independently assess each interval. Do not assume earlier files are normal from stream presence alone.
+
+## Comparison and acceptance
+Compare accelerated boundary crossing and the ordinary 3600s split setting using the same evidence dimensions: admission IDs/time ranges, decoded per-track time coverage, file identity, close/EOS/drain, prior-file protection and no fabricated media. Compare any prospective earlier cutoff or split policy against the existing admitted-data preservation baseline; if it loses previously admitted real media, reject it absent a separately approved requirement. A split command alone cannot restore absent source audio. GStreamer splitmuxsink splits at keyframe boundaries, and split-at-running-time can race advancing buffers. Do not introduce blocking probes or normal split changes simply to hide a fault-tail classification.
+
+Next: inspect exact running live audit; then test phase7 and phase8 with independent admission and decoded interval evidence in the same runs. Require explicit owner approval before changing any fault-file disposition visible in production. No normal A/V relaxation, no new restart policy, no host change.
+
+Reference: https://gstreamer.freedesktop.org/documentation/multifile/splitmuxsink.html
