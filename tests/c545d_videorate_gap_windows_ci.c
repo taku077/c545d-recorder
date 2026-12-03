@@ -16,6 +16,9 @@ typedef struct {
   gint last_id;
   guint out_id[MAX_OUT], out_epoch[MAX_OUT];
   guint64 out_pts[MAX_OUT];
+  guint out_eos[MAX_OUT], probe_id[MAX_OUT], probe_epoch[MAX_OUT];
+  guint64 probe_pts[MAX_OUT];
+  guint probe_total, eos_events, probe_invalid;
 } Result;
 
 static guint64 pts(guint side,guint id){
@@ -26,6 +29,27 @@ static guint64 pts(guint side,guint id){
 }
 static gboolean selected(guint side,guint id,gboolean gap){
   return !gap||id<=(side?68:69)||id>=90;
+}
+/* Observe the serialized downstream EOS at videorate's sink, before it
+ * processes the event. Its src buffer probe records whether that event has
+ * arrived. No buffer modification, retained reference or EOS injection. */
+typedef struct { Result *r; guint epoch; gboolean eos_seen; guint64 origin; } Probe;
+static GstPadProbeReturn observe_eos(GstPad *pad,GstPadProbeInfo *info,gpointer data){
+  (void)pad; Probe *p=data;
+  GstEvent *e=GST_PAD_PROBE_INFO_EVENT(info);
+  if(e&&GST_EVENT_TYPE(e)==GST_EVENT_EOS){p->eos_seen=TRUE;p->r->eos_events++;}
+  return GST_PAD_PROBE_OK;
+}
+static GstPadProbeReturn observe_buffer(GstPad *pad,GstPadProbeInfo *info,gpointer data){
+  (void)pad; Probe *p=data; Result *r=p->r;
+  GstBuffer *b=GST_PAD_PROBE_INFO_BUFFER(info); guint8 id=0;
+  if(!b||r->probe_total>=MAX_OUT||!GST_BUFFER_PTS_IS_VALID(b)||
+     GST_BUFFER_PTS(b)>=GST_CLOCK_TIME_NONE-p->origin||
+     gst_buffer_extract(b,0,&id,1)!=1){r->probe_invalid++;return GST_PAD_PROBE_OK;}
+  guint n=r->probe_total++;
+  r->probe_id[n]=id;r->probe_epoch[n]=p->epoch;
+  r->probe_pts[n]=GST_BUFFER_PTS(b)+p->origin;r->out_eos[n]=p->eos_seen?1u:0u;
+  return GST_PAD_PROBE_OK;
 }
 static gboolean collect(guint side,gboolean gap,guint64 cap,gboolean drop_only,
     guint lo,guint hi,gboolean rebase,guint64 closing_cap,Result *r){
@@ -38,12 +62,21 @@ static gboolean collect(guint side,gboolean gap,guint64 cap,gboolean drop_only,
     "appsink name=k sync=false async=false",cap,closing_cap,drop_only?"true":"false");
   GstElement *p=gst_parse_launch(description,&error);
   g_free(description);
-  GstElement *s=NULL,*k=NULL;
+  GstElement *s=NULL,*k=NULL,*vr=NULL;
+  GstPad *vr_sink=NULL,*vr_src=NULL;
+  gulong sink_probe=0,src_probe=0;
+  Probe probe={r,lo?1u:0u,FALSE,origin};
   gboolean ok=FALSE;
   if(!p||error)goto done;
   s=gst_bin_get_by_name(GST_BIN(p),"s");
   k=gst_bin_get_by_name(GST_BIN(p),"k");
-  if(!s||!k||gst_element_set_state(p,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;
+  vr=gst_bin_get_by_name(GST_BIN(p),"vr");
+  if(!s||!k||!vr)goto done;
+  vr_sink=gst_element_get_static_pad(vr,"sink");vr_src=gst_element_get_static_pad(vr,"src");
+  if(!vr_sink||!vr_src)goto done;
+  sink_probe=gst_pad_add_probe(vr_sink,GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,observe_eos,&probe,NULL);
+  src_probe=gst_pad_add_probe(vr_src,GST_PAD_PROBE_TYPE_BUFFER,observe_buffer,&probe,NULL);
+  if(!sink_probe||!src_probe||gst_element_set_state(p,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;
   for(guint i=lo;i<hi;i++)if(selected(side,i,gap)){
     guint8 bytes[256];
     memset(bytes,(int)i,sizeof bytes);
@@ -90,6 +123,11 @@ done:
     if(gst_element_set_state(p,GST_STATE_NULL)==GST_STATE_CHANGE_FAILURE||
        gst_element_get_state(p,NULL,NULL,2*GST_SECOND)!=GST_STATE_CHANGE_SUCCESS)ok=FALSE;
   }
+  if(sink_probe)gst_pad_remove_probe(vr_sink,sink_probe);
+  if(src_probe)gst_pad_remove_probe(vr_src,src_probe);
+  if(vr_sink)gst_object_unref(vr_sink);
+  if(vr_src)gst_object_unref(vr_src);
+  if(vr)gst_object_unref(vr);
   if(s)gst_object_unref(s);
   if(k)gst_object_unref(k);
   if(p)gst_object_unref(p);
@@ -138,12 +176,20 @@ int main(int argc,char **argv){
     for(guint repeat=0;repeat<10;repeat++){
       Result r={0};
       if(!trial(side,mode,&r)||!r.total||r.order_error){gst_deinit();return 4;}
+      if(r.probe_invalid||r.probe_total!=r.total||r.eos_events!=(mode>=4?2u:1u)||
+         memcmp(r.probe_id,r.out_id,sizeof r.out_id)||
+         memcmp(r.probe_pts,r.out_pts,sizeof r.out_pts)||
+         memcmp(r.probe_epoch,r.out_epoch,sizeof r.out_epoch)){
+        fprintf(stderr,"C545D_GAP_PROBE_INVALID,side=%u,mode=%u,repeat=%u,probe=%u,output=%u,eos=%u,invalid=%u\n",side,mode,repeat,r.probe_total,r.total,r.eos_events,r.probe_invalid);
+        gst_deinit();return 8;
+      }
       if(repeat==0)first=r;
       else if(memcmp(first.count,r.count,sizeof r.count)||first.total!=r.total||
               first.first!=r.first||first.last!=r.last||first.max_gap!=r.max_gap||
               memcmp(first.out_id,r.out_id,sizeof r.out_id)||
               memcmp(first.out_pts,r.out_pts,sizeof r.out_pts)||
-              memcmp(first.out_epoch,r.out_epoch,sizeof r.out_epoch)){gst_deinit();return 5;}
+              memcmp(first.out_epoch,r.out_epoch,sizeof r.out_epoch)||
+              memcmp(first.out_eos,r.out_eos,sizeof r.out_eos)){gst_deinit();return 5;}
     }
     guint missing=0,duplicates=0,missing_id=IDS;
     for(guint i=0;i<IDS;i++)if(selected(side,i,mode!=0)){
@@ -152,12 +198,15 @@ int main(int argc,char **argv){
     }
     fprintf(stderr,"C545D_GAP_REPLAY,side=%u,mode=%u,repeat=10,output=%u,missing=%u,last_missing_id=%u,duplicates=%u,max_gap_ns=%" G_GUINT64_FORMAT ",publication=0\n",
       side,mode,first.total,missing,missing_id,duplicates,first.max_gap);
+    guint after_eos=0;
+    for(guint j=0;j<first.total;j++)after_eos+=first.out_eos[j];
+    fprintf(stderr,"C545D_GAP_EOS_PROBE,side=%u,mode=%u,events=%u,pre=%u,post=%u,matched=1,publication=0\n",side,mode,first.eos_events,first.total-after_eos,after_eos);
     /* Record every occurrence of repeated IDs and their actual output PTS
      * and epoch. A duplicate need not have occurred during EOS. */
     if(mode>=4){
       for(guint j=0;j<first.total;j++)if(first.count[first.out_id[j]]>1)
-        fprintf(stderr,"C545D_GAP_DUP_DETAIL,side=%u,mode=%u,epoch=%u,row=%u,id=%u,pts_ns=%" G_GUINT64_FORMAT ",publication=0\n",
-          side,mode,first.out_epoch[j],j,first.out_id[j],first.out_pts[j]);
+        fprintf(stderr,"C545D_GAP_DUP_DETAIL,side=%u,mode=%u,epoch=%u,row=%u,id=%u,pts_ns=%" G_GUINT64_FORMAT ",after_sink_eos=%u,publication=0\n",
+          side,mode,first.out_epoch[j],j,first.out_id[j],first.out_pts[j],first.out_eos[j]);
       for(guint id=0;id<IDS;id++)if(selected(side,id,TRUE)&&!first.count[id])
         fprintf(stderr,"C545D_GAP_MISSING_DETAIL,side=%u,mode=%u,id=%u,publication=0\n",side,mode,id);
       if(!missing&&!duplicates&&first.max_gap>300*GST_MSECOND)candidate_mask[side]|=1u<<mode;
