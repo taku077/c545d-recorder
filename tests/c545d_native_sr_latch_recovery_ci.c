@@ -917,6 +917,11 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   guint64 phase_hold_at=0;
   gboolean stall_injected=FALSE,stall_drained=FALSE;
   guint64 stall_baseline[3]={0};
+  /* Opt-in CI experiment, active ONLY after deliberate fixture withholding. */
+  C545dLeadGuard lead_guard={0};
+  guint64 lead_since[3]={0},lead_deferrals[3]={0};
+  gboolean lead_enabled=FALSE,lead_expired=FALSE;
+  guint64 lead_peak=0;
   gboolean upstream=stop_phase==UPSTREAM_OBSERVE,upstream_ready=FALSE,upstream_safe=FALSE;
   guint64 upstream_next=0,upstream_pulled[3]={0};
   UpstreamTap upstream_taps[3]={0};
@@ -1154,14 +1159,21 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         upstream_rx_report(upstream_taps,upstream_pulled,sent,full_since,pending,&upstream_history,"sample");
         upstream_next=now+200*GST_MSECOND;
       }
-      if(watchdog_mask||full){
+      if(watchdog_mask||full||lead_expired){
+        unsigned deliberate=0;
+        if(lead_enabled)for(guint k=0;k<3;k++)if(lead_since[k]&&pending[k])deliberate|=1u<<k;
         if(upstream)upstream_rx_report(upstream_taps,upstream_pulled,sent,full_since,pending,&upstream_history,"cutoff");
-        C545dTrackCause cause=c545d_track_cause(input_progress,now,mask,watchdog_mask,full,
+        C545dTrackCause cause=c545d_track_cause(input_progress,now,mask&~deliberate,watchdog_mask,full,
           3*GST_SECOND,5*GST_SECOND);
         fprintf(stderr,"C545D_NATIVE_STALL_EVIDENCE,admission=%u,full=%u,withheld=%u,appsink_silent=%u,output_frames=%d,output_idle_ns=%llu\n",
           watchdog_mask,full,cause.withheld,cause.starved,output_count,
           (unsigned long long)(output_at?now-output_at:0));
         watchdog_mask=cause.withheld?cause.withheld:cause.starved;
+        if(lead_enabled){
+          fprintf(stderr,"C545D_NATIVE_LEAD_CUTOFF,deliberate=%u,expired=%u,attributed=%u,deferrals=%llu/%llu/%llu,peak_ns=%llu,publication=0\n",
+            deliberate,lead_expired?1u:0u,watchdog_mask,(unsigned long long)lead_deferrals[0],
+            (unsigned long long)lead_deferrals[1],(unsigned long long)lead_deferrals[2],(unsigned long long)lead_peak);fflush(stderr);
+        }
         if(!c545d_epoch_request(life,C545D_E_STALL))goto done;
         watchdog_stop=TRUE;
         /* CI-only: observe the stall cutoff before discarding pending input.
@@ -1199,6 +1211,20 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
        sent[0]>startup[0]+10&&sent[1]>startup[1]+10&&sent[2]>startup[2]+10){
       memcpy(stall_baseline,sent,sizeof sent);
       stall_injected=TRUE;
+      if(!g_strcmp0(g_getenv("C545D_CI_GUARDED_STALL"),"1")){
+        for(guint k=0;k<3;k++){
+          if(!GST_CLOCK_TIME_IS_VALID(last_pts[k])||!GST_CLOCK_TIME_IS_VALID(last_dur[k])||
+             !last_dur[k]||last_dur[k]>=GST_CLOCK_TIME_NONE-last_pts[k])goto done;
+          lead_guard.committed_end[k]=last_pts[k]+last_dur[k];
+        }
+        lead_guard.valid_mask=7;lead_guard.lead_limit=500*GST_MSECOND;
+        /* Existing independent 5s watchdog is NOT suspended or extended. */
+        lead_guard.wait_limit=6*GST_SECOND;lead_enabled=TRUE;
+        guint64 lo=MIN(lead_guard.committed_end[0],MIN(lead_guard.committed_end[1],lead_guard.committed_end[2]));
+        guint64 hi=MAX(lead_guard.committed_end[0],MAX(lead_guard.committed_end[1],lead_guard.committed_end[2]));
+        lead_peak=hi-lo;
+        fprintf(stderr,"C545D_NATIVE_LEAD_START,track=%u,initial_spread_ns=%llu,limit_ns=500000000,wait_ns=6000000000,publication=0\n",stall_track,(unsigned long long)lead_peak);fflush(stderr);
+      }
       fprintf(stderr,"C545D_NATIVE_STALL_INJECTED,track=%u\n",stall_track);fflush(stderr);
     }
     for(guint k=0;!domain_stop&&k<3;k++){
@@ -1283,8 +1309,20 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         }
         input_progress[k].offered_at=now;
         input_progress[k].pulls_after_offer=0;
-        C545dRtAdmission ar=c545d_retime_admit(&clock,k,1,&segs[k],b,drain.origin,src[k],limits[k],bytes[k],&why,&flow);
+        C545dRtAdmission ar=lead_enabled?
+          c545d_retime_admit_guarded(&clock,k,1,&segs[k],b,drain.origin,src[k],limits[k],bytes[k],&why,&flow,
+              &lead_guard,lead_since[k]!=0,lead_since[k],now):
+          c545d_retime_admit(&clock,k,1,&segs[k],b,drain.origin,src[k],limits[k],bytes[k],&why,&flow);
         reason=why;
+        if(lead_enabled&&(ar==C545D_RT_DEFER||ar==C545D_RT_WAIT_EXPIRED)){
+          full_since[k]=0;
+          if(!lead_since[k])lead_since[k]=now;
+          if(lead_deferrals[k]==G_MAXUINT64)goto done;
+          lead_deferrals[k]++;
+          if(ar==C545D_RT_WAIT_EXPIRED){lead_expired=TRUE;break;}
+          continue; /* retain the same single pending sample; no clock commit */
+        }
+        if(lead_enabled)lead_since[k]=0;
         if(domain_trial&&domain_injected&&
            (ar!=C545D_RT_REJECT||why!=RT_DOMAIN||!domain_clock_same(&clock,&domain_before)||
             memcmp(sent,domain_sent,sizeof domain_sent)||
@@ -1316,6 +1354,14 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
          * from the borrowed input, not a transferred buffer reference. */
         last_pts[k]=clock.last_run[k]>=drain.origin?clock.last_run[k]-drain.origin:GST_CLOCK_TIME_NONE;
         last_dur[k]=GST_BUFFER_DURATION(b);
+        if(lead_enabled){
+          if(!GST_CLOCK_TIME_IS_VALID(last_pts[k])||!GST_CLOCK_TIME_IS_VALID(last_dur[k])||
+             last_dur[k]>=GST_CLOCK_TIME_NONE-last_pts[k]||
+             lead_guard.committed_end[k]!=last_pts[k]+last_dur[k])goto done;
+          guint64 lo=MIN(lead_guard.committed_end[0],MIN(lead_guard.committed_end[1],lead_guard.committed_end[2]));
+          guint64 hi=MAX(lead_guard.committed_end[0],MAX(lead_guard.committed_end[1],lead_guard.committed_end[2]));
+          lead_peak=MAX(lead_peak,hi-lo);
+        }
         if(k==2){
           gsize n=gst_buffer_get_size(b);
           if(!n||(n%2))audio_size_invalid++;
