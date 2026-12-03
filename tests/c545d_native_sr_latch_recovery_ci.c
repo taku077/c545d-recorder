@@ -475,20 +475,27 @@ done:
   fprintf(stderr,"C545D_BUS_ADAPTER_CONTROL,case=%u,pass=%u,publication=0\n",kind,ok?1u:0u);
   return ok;
 }
-/* Actual appsrc failure: track1 remains NULL, tracks0/2 are in a live
+/* Actual appsrc failure: track1 is activated then stopped, tracks0/2 are in a live
  * synthetic pipeline. The same drain helper used by the worker must stop
  * at the failed EOS and must not send EOS to track2 or retry the batch. */
 static gboolean boundary_eos_case(void){
   GError *error=NULL;
   GstElement *pipe=gst_parse_launch("appsrc name=a is-live=true ! fakesink sync=false async=false appsrc name=c is-live=true ! fakesink sync=false async=false",&error);
-  GstElement *e[3]={NULL,NULL,NULL};
+  GstElement *e[3]={NULL,NULL,NULL},*stopped_pipe=NULL;
   gboolean ok=FALSE;
   if(error||!pipe)goto done;
+  stopped_pipe=gst_parse_launch("appsrc name=b is-live=true ! fakesink sync=false async=false",&error);
+  if(error||!stopped_pipe)goto done;
   e[0]=gst_bin_get_by_name(GST_BIN(pipe),"a");
-  e[1]=gst_element_factory_make("appsrc","inactive");
+  e[1]=gst_bin_get_by_name(GST_BIN(stopped_pipe),"b");
   e[2]=gst_bin_get_by_name(GST_BIN(pipe),"c");
   if(!e[0]||!e[1]||!e[2]||gst_element_set_state(pipe,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE||
      gst_element_get_state(pipe,NULL,NULL,5*GST_SECOND)!=GST_STATE_CHANGE_SUCCESS)goto done;
+  /* An untouched NULL appsrc can accept EOS: exercise actual start/stop. */
+  if(gst_element_set_state(stopped_pipe,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE||
+     gst_element_get_state(stopped_pipe,NULL,NULL,5*GST_SECOND)!=GST_STATE_CHANGE_SUCCESS||
+     gst_element_set_state(stopped_pipe,GST_STATE_NULL)==GST_STATE_CHANGE_FAILURE||
+     gst_element_get_state(stopped_pipe,NULL,NULL,5*GST_SECOND)!=GST_STATE_CHANGE_SUCCESS)goto done;
   GstAppSrc *src[3]={GST_APP_SRC(e[0]),GST_APP_SRC(e[1]),GST_APP_SRC(e[2])};
   GstSample *pending[3]={0};gboolean eos[3]={0};
   StartBatch batch={0};C545dDrain drain={0};
@@ -507,7 +514,13 @@ done:
       gst_element_get_state(pipe,NULL,NULL,5*GST_SECOND)==GST_STATE_CHANGE_SUCCESS;
     ok=ok&&stopped;
   }
+  if(stopped_pipe){
+    gboolean stopped=gst_element_set_state(stopped_pipe,GST_STATE_NULL)!=GST_STATE_CHANGE_FAILURE&&
+      gst_element_get_state(stopped_pipe,NULL,NULL,5*GST_SECOND)==GST_STATE_CHANGE_SUCCESS;
+    ok=ok&&stopped;
+  }
   for(guint k=0;k<3;k++)if(e[k])gst_object_unref(e[k]);
+  if(stopped_pipe)gst_object_unref(stopped_pipe);
   if(pipe)gst_object_unref(pipe);
   g_clear_error(&error);return ok;
 }
