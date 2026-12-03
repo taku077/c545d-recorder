@@ -463,7 +463,10 @@ jobs:
               @{id=13; mode='--upstream-observe'},
               @{id=14; mode='--output-error-first'},
               @{id=15; mode='--output-error-second'},
-              @{id=16; mode='--domain-conflict'}
+              @{id=16; mode='--domain-conflict'},
+              @{id=17; mode='--domain-duration'},
+              @{id=18; mode='--domain-caps'},
+              @{id=19; mode='--live-eos-failure'}
             )){
               $phase=$case.id
               $dir=Join-Path $root "phase-$phase"
@@ -477,7 +480,7 @@ jobs:
               $savedUpstreamTrack=[Environment]::GetEnvironmentVariable('C545D_CI_UPSTREAM_TRACK','Process')
               $savedUpstreamRequest=[Environment]::GetEnvironmentVariable('C545D_CI_UPSTREAM_REQUEST','Process')
               try{
-                $audioIdMode=if($phase -in @(2,9,11,12,13,16)){'1'}else{$null}
+                $audioIdMode=if($phase -in @(2,9,11,12,13,16,17,18)){'1'}else{$null}
                 [Environment]::SetEnvironmentVariable('C545D_CI_AUDIO_IDENTITY',$audioIdMode,'Process')
                 $sourceTarget=if($phase -in @(11,12,13)){[string]($phase-11)}else{$null}
                 $sourceRequest=if($phase -in @(11,12,13)){Join-Path $dir 'upstream.request'}else{$null}
@@ -497,7 +500,23 @@ jobs:
                 $phaseArgument=if($phase -eq 4){$request}else{$dir}
                 $readyMarker=if($phase -eq 4){'retry_stop_ready'}else{'operator_stop_ready'}
                 $phaseWorker=Start-FrozenWorker ('"'+$phaseArgument+'" '+$case.mode) $phaseOut $phaseErr
-                if($phase -eq 16){
+                if($phase -eq 19){
+                  if(!$phaseWorker.WaitForExit(45000)){throw 'LIVE_EOS_DEADLINE'}
+                  $phaseDiag=@(Get-Content -LiteralPath $phaseErr)
+                  if($phaseWorker.ExitCode -ne 0 -or @($phaseDiag|Where-Object {$_ -ceq 'C545D_LIVE_EOS_OBSERVED,flow=-2,failed=1,eos=1/0/0,repeat_error=1,pass=1,publication=0'}).Count -ne 1){throw 'LIVE_EOS_OBSERVATION'}
+                  if(@($phaseDiag|Where-Object {$_ -ceq 'C545D_LIVE_EOS_FIXTURE,closed=1,prior_hash_ok=1,graphs_null=1,recoverable=0,pass=1,publication=0'}).Count -ne 1){throw 'LIVE_EOS_TERMINAL_GATE'}
+                  if(@($phaseDiag|Where-Object {$_ -ceq 'C545D_LIVE_EOS_DRIVER,graphs=1,probes=0,pass=1,publication=0'}).Count -ne 1){throw 'LIVE_EOS_DRIVER'}
+                  $before=@($phaseDiag|Where-Object {$_ -cmatch '^C545D_LIVE_EOS_PRIOR_SHA256,sha256=[a-f0-9]{64}$'})
+                  $first=Get-Item -LiteralPath (Join-Path $dir 'segment-0000000000.mp4')
+                  if($before.Count -ne 1 -or (Get-FileHash -LiteralPath $first.FullName).Hash -ine ($before[0].Split('=')[1])){throw 'LIVE_EOS_PRIOR_HASH'}
+                  if((Get-StallInventoryStatus $first) -cne 'av'){throw 'LIVE_EOS_PRIOR_DECODE'}
+                  foreach($old in $priorHashes.Keys){if((Get-FileHash -LiteralPath $old).Hash -cne $priorHashes[$old]){throw 'LIVE_EOS_OLD_FILE_CHANGED'}}
+                  $priorHashes[$first.FullName]=(Get-FileHash -LiteralPath $first.FullName).Hash
+                  $tails=@(Get-ChildItem -LiteralPath $dir -Filter '*.mp4' -File|Where-Object {$_.Name -cne $first.Name})
+                  Write-Output "C545D_LIVE_EOS_DIAGNOSTIC_PASS,phase=19,unqualified_tail_files=$($tails.Count),normal_av_pass=0,publication=0"
+                  continue
+                }
+                if($phase -in @(16,17,18)){
                   if(!$phaseWorker.WaitForExit(45000)){throw 'DOMAIN_CONFLICT_DEADLINE'}
                   $phaseDiag=@(Get-Content -LiteralPath $phaseErr)
                   $mark='C545D_DOMAIN_CONFLICT_FIXTURE,injected=1,observed=1,unchanged=1,safe=1,graphs_null=1,closed=1,recoverable=0,pass=1,publication=0'
@@ -512,7 +531,7 @@ jobs:
                   if($domainAudioRC -ne 0 -or $domainVideoRC -ne 0){throw "DOMAIN_CONFLICT_READBACK:audio=$domainAudioRC,video=$domainVideoRC"}
                   foreach($old in $priorHashes.Keys){if((Get-FileHash -LiteralPath $old).Hash -cne $priorHashes[$old]){throw 'DOMAIN_CONFLICT_OLD_FILE_CHANGED'}}
                   $priorHashes[$files[0].FullName]=(Get-FileHash -LiteralPath $files[0].FullName).Hash
-                  Write-Output 'C545D_DOMAIN_CONFLICT_DIAGNOSTIC_PASS,phase=16,normal_av_pass=0,publication=0'
+                  Write-Output "C545D_DOMAIN_CONFLICT_DIAGNOSTIC_PASS,phase=$phase,normal_av_pass=0,publication=0"
                   continue
                 }
                 if($phase -in @(14,15)){
@@ -664,7 +683,7 @@ jobs:
                 if($phaseServer){if(!$phaseServer.HasExited){$phaseServer.Kill();if(!$phaseServer.WaitForExit(5000)){throw 'STOP_PHASE_SERVER_CLEANUP'}};$phaseServer.Dispose()}
                 if(Test-Path -LiteralPath $phaseErr){Get-Content -LiteralPath $phaseErr}
                 if($phase -in @(11,12,13) -and (Test-Path -LiteralPath $phaseSource)){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_UPSTREAM_' -or $_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'}}
-                if($phase -eq 16 -and (Test-Path -LiteralPath $phaseSource)){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_AUDIO_ID_SOURCE,' -or $_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'}}
+                if($phase -in @(16,17,18) -and (Test-Path -LiteralPath $phaseSource)){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_AUDIO_ID_SOURCE,' -or $_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'}}
               }
             }
             # All owned fixture servers have exited. Separate stop trial uses
