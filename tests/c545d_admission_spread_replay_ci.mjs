@@ -26,6 +26,58 @@ function replay(rows, injected, cutoff, thresholds=[100,250,500,1000]){
  req(cutoff.every((x,k)=>x.count===counts[k]&&x.end===end[k]),"cutoff mismatch");
  return {counts,pre_max_ns:pre,post_max_ns:post,first_crossing:first,final_end_ns:end,observation_only:1,publication:0};
 }
+function deferModel(rows,injected,limitMs){
+ // Counterfactual over ACCEPTED order, not actual arrival/offer time.
+ // Metadata only; queues are not permission to buffer payloads in production.
+ const req=(ok,m)=>{if(!ok)throw Error(m)};
+ req([100,250,500,1000].includes(limitMs),"model limit");
+ const end=[0,0,0],accepted=[0,0,0],pending=[[],[],[]],peak=[0,0,0];
+ let firstHold=null,firstOverOne=null,maxSpread=0,initialSpread=null,preHeld=0,postHeld=0;
+ const spread=()=>Math.max(...end)-Math.min(...end);
+ function drain(){
+  let changed;
+  do{
+   changed=false;
+   for(let k=0;k<3;k++){
+    const r=pending[k][0];if(!r)continue;
+    const candidate=r.pts+r.duration,peer=Math.min(...end.filter((_,j)=>j!==k));
+    if(candidate>peer&&candidate-peer>limitMs*1e6)continue;
+    req(r.row===accepted[k]&&candidate>end[k],"model FIFO");
+    pending[k].shift();accepted[k]++;end[k]=candidate;changed=true;
+    maxSpread=Math.max(maxSpread,spread());
+   }
+  }while(changed);
+ }
+ for(let i=0;i<rows.length;i++){
+  const r=rows[i],k=r.k;
+  if(r.phase===0){req(r.row===accepted[k],"model startup FIFO");accepted[k]++;end[k]=r.pts+r.duration;continue}
+  if(initialSpread===null){req(end.every(x=>x>0),"model startup");initialSpread=spread();maxSpread=initialSpread}
+  pending[k].push(r);drain();
+  if(pending[k].includes(r)){
+   const before=i<injected;
+   if(before)preHeld++;else postHeld++;
+   if(!firstHold)firstHold={row:i,track:k,before_injection:before};
+  }
+  for(let j=0;j<3;j++){
+   peak[j]=Math.max(peak[j],pending[j].length);
+   if(pending[j].length>1&&!firstOverOne)firstOverOne={row:i,track:j,before_injection:i<injected};
+  }
+ }
+ req(accepted.reduce((a,b)=>a+b,0)+pending.reduce((a,b)=>a+b.length,0)===rows.length,"model conservation");
+ req(initialSpread!==null&&maxSpread<=Math.max(initialSpread,limitMs*1e6),"model bound");
+ return {limit_ms:limitMs,startup_spread_ns:initialSpread,max_spread_ns:maxSpread,final_spread_ns:spread(),accepted,pending:pending.map(x=>x.length),peak_pending:peak,pre_held:preHeld,post_held:postHeld,first_hold:firstHold,first_over_one:firstOverOne,metadata_model_only:1,publication:0};
+}
+function modelSelftest(){
+ let n=0;const check=x=>{if(!x)throw Error("model test "+n);n++};
+ const s=[0,1,2].map(k=>({k,row:0,phase:0,pts:0,duration:50e6}));
+ const r=(k,row,pts,duration=50e6)=>({k,row,phase:1,pts:pts*1e6,duration});
+ let rows=s.concat([r(0,1,50),r(0,2,100),r(0,3,150),r(0,4,200),r(1,1,50),r(2,1,50),r(1,2,100),r(2,2,100)]);
+ let a=deferModel(rows,8,100);check(a.max_spread_ns===100e6);check(a.pending.every(x=>x===0));check(a.peak_pending[0]===2);check(a.first_over_one.before_injection===true);check(a.accepted[0]===5);
+ let b=deferModel(rows.slice(0,7),4,100);check(b.pending[0]===2);check(b.accepted[0]===3);check(b.first_hold.before_injection===false);check(b.publication===0);
+ let c=deferModel(s.concat([r(0,1,50),r(1,1,50),r(2,1,50)]),5,100);check(c.peak_pending.every(x=>x===0));
+ let bad=false;try{deferModel(rows,8,0)}catch{bad=true}check(bad);
+ return n;
+}
 function parse(log){
  const req=(ok,m)=>{if(!ok)throw Error(m)};
  req(typeof log==="string"&&log.length>0&&log.length<=64*1024*1024,"log size");
@@ -52,7 +104,7 @@ function parse(log){
    req(m&&+m[1]===k&&(k===2||+m[4]===66666666),"fixture cutoff duration/order");return {count:+m[2],end:+m[3]+ +m[4]}
   });
   req(cutoff[0].count===a.video_admitted[0]&&cutoff[1].count===a.video_admitted[1]&&cutoff[2].count===a.audio_admitted&&cutoff[2].end===a.last_audio_end_ns,"independent audit mismatch");
-  out.push({phase,...replay(rows,injected,cutoff)});
+  out.push({phase,...replay(rows,injected,cutoff),deferral_models:[100,250,500,1000].map(ms=>deferModel(rows,injected,ms))});
  }
  return out;
 }
@@ -68,7 +120,7 @@ function selftest(){
  return n;
 }
 try {
-  if(process.argv[2]==='--selftest'&&process.argv.length===3)console.log('C545D_ADMISSION_SPREAD_SELFTEST_PASS,checks='+selftest());
+  if(process.argv[2]==='--selftest'&&process.argv.length===3)console.log('C545D_ADMISSION_SPREAD_SELFTEST_PASS,checks='+selftest()+',model_checks='+modelSelftest());
   else if(process.argv.length===3){const p=process.argv[2];if(statSync(p).size>64*1024*1024)throw Error('log size');console.log(JSON.stringify(parse(readFileSync(p,'utf8'))));}
   else throw Error('hosted CI log path or --selftest required');
 }catch(e){console.error(e.message);process.exitCode=1;}
