@@ -7,6 +7,11 @@ on:
       - 'tests/c545d_fault_manifest_candidate_ci.py'
       - 'tests/c545d_fault_manifest_reopen_ci.mjs'
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      upstream_candidate:
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
@@ -57,8 +62,16 @@ jobs:
           }
           "C545D_FROZEN_DIR=$dir"|Out-File $env:GITHUB_ENV -Append -Encoding utf8
           Write-Host 'C545D_FROZEN_INPUT_REUSE_PASS,run_identity=1,outer_digest=1,manifest=1,dll_hashes=3,rebuild=0,release_HOLD=1'
+      - name: Download same-run qualified upstream candidate (CI only)
+        if: inputs.upstream_candidate == true
+        uses: actions/download-artifact@v4
+        with:
+          name: videorate-graph-input-ci-only
+          path: ${{ runner.temp }}/upstream-graph-input
       - name: Disconnect owned RTSP server after admission and validate two recording epochs
         shell: pwsh
+        env:
+          C545D_USE_UPSTREAM_CANDIDATE: ${{ inputs.upstream_candidate }}
         run: |
           $ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'
           $sdk=Join-Path $env:RUNNER_TEMP 'gst-1.28.9'
@@ -98,6 +111,32 @@ jobs:
           $env:GST_REGISTRY=Join-Path $env:RUNNER_TEMP 'native-frozen-1289-recovery-registry.bin'
           $env:GST_PLUGIN_SCANNER=Join-Path $sdk 'libexec/gstreamer-1.0/gst-plugin-scanner.exe'
           $env:GST_PLUGIN_SYSTEM_PATH_1_0=Join-Path $sdk 'lib/gstreamer-1.0'
+          $useUpstream=$env:C545D_USE_UPSTREAM_CANDIDATE -ceq 'true'
+          $stockPlugin=Join-Path $sdk 'lib/gstreamer-1.0/gstvideorate.dll'
+          $stockPluginHash='68AFD75465BAFA88BD36545D9D846F2F0DD33B43F8E3F98D5A141147C1E9A412'
+          if((Get-FileHash -LiteralPath $stockPlugin).Hash -cne $stockPluginHash){throw 'STOCK_PLUGIN_IDENTITY'}
+          Remove-Item Env:C545D_CI_EXPECT_VIDEORATE -ErrorAction SilentlyContinue
+          Remove-Item Env:C545D_UPSTREAM_EXPECT -ErrorAction SilentlyContinue
+          if($useUpstream){
+            $inputDir=Join-Path $env:RUNNER_TEMP 'upstream-graph-input'
+            $files=@(Get-ChildItem -LiteralPath $inputDir -Force)
+            if($files.Count -ne 2 -or @($files|Where-Object {$_.PSIsContainer -or $_.Name -cnotin @('gstvideorate.dll','IDENTITY.json')}).Count){throw 'UPSTREAM_GRAPH_CENSUS'}
+            $m=Get-Content -LiteralPath (Join-Path $inputDir 'IDENTITY.json') -Raw|ConvertFrom-Json
+            if($m.scope -cne 'component_to_graph_ci_only' -or [string]$m.run_id -cne $env:GITHUB_RUN_ID -or $m.workflow_sha -cne $env:GITHUB_SHA -or $m.source_blob -cne 'ddd789e64bc4cd3bd1baa4fe3c4663b17e6a9e14' -or $m.component_pass -ne $true -or $m.release_approved -ne $false -or $m.sha256 -cnotmatch '^[A-F0-9]{64}$' -or $m.sha256 -ceq $stockPluginHash){throw 'UPSTREAM_GRAPH_MANIFEST'}
+            $from=Join-Path $inputDir 'gstvideorate.dll'
+            if((Get-FileHash -LiteralPath $from).Hash -cne $m.sha256){throw 'UPSTREAM_GRAPH_HASH'}
+            # Keep the official SDK entirely intact; scan a separate plugin tree.
+            $privatePlugins=Join-Path $env:RUNNER_TEMP 'graph-upstream-plugins'
+            New-Item -ItemType Directory -Path $privatePlugins|Out-Null
+            Get-ChildItem -LiteralPath (Join-Path $sdk 'lib/gstreamer-1.0') -Force|Where-Object {$_.Name -cne 'gstvideorate.dll'}|ForEach-Object {Copy-Item -LiteralPath $_.FullName -Destination $privatePlugins -Recurse}
+            Copy-Item -LiteralPath $from -Destination $privatePlugins
+            $env:GST_PLUGIN_SYSTEM_PATH_1_0=$privatePlugins
+            $env:GST_REGISTRY=Join-Path $env:RUNNER_TEMP 'native-upstream-1289-registry.bin'
+            $env:C545D_CI_EXPECT_VIDEORATE=Join-Path $privatePlugins 'gstvideorate.dll'
+            $env:C545D_UPSTREAM_EXPECT='candidate'
+            if((Get-FileHash -LiteralPath $env:C545D_CI_EXPECT_VIDEORATE).Hash -cne $m.sha256){throw 'UPSTREAM_GRAPH_STAGED_HASH'}
+            Write-Output "C545D_UPSTREAM_GRAPH_INPUT,sha256=$($m.sha256),scope=ci_only,publication=0"
+          }
           $workerDir=Join-Path $env:RUNNER_TEMP ('frozen-native-'+[guid]::NewGuid().ToString('N'))
           New-Item -ItemType Directory -Path $workerDir|Out-Null
           foreach($entry in $frozenIdentity.files.PSObject.Properties){
@@ -124,12 +163,15 @@ jobs:
             }
           }
           $gapTest=Join-Path $env:RUNNER_TEMP 'c545d-videorate-gap-ci.exe'
-          & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" /DC545D_STOCK_SDK_MICRO=9 tests/c545d_videorate_gap_windows_ci.c "/Fe:$gapTest" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+          $gapDefines=@('/DC545D_STOCK_SDK_MICRO=9')
+          if($useUpstream){$gapDefines+='/DC545D_UPSTREAM_COMPARE'}
+          & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" @gapDefines tests/c545d_videorate_gap_windows_ci.c "/Fe:$gapTest" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
           if($LASTEXITCODE -ne 0){throw 'GAP_REPLAY_COMPILE'}
           $gapPlugin=Join-Path $sdk 'lib/gstreamer-1.0/gstvideorate.dll'
           if(!(Test-Path -LiteralPath $gapPlugin -PathType Leaf)){throw 'GAP_REPLAY_PLUGIN'}
           # Observed exact 1.28.9 SDK plugin identity from stock run 47089487216.
-          $gapHash='68AFD75465BAFA88BD36545D9D846F2F0DD33B43F8E3F98D5A141147C1E9A412'
+          $gapHash=$stockPluginHash
+          if($useUpstream){$gapPlugin=$env:C545D_CI_EXPECT_VIDEORATE;$gapHash=$m.sha256}
           $gapActual=(Get-FileHash -LiteralPath $gapPlugin -Algorithm SHA256).Hash
           Write-Output "C545D_GAP_PLUGIN_SHA256,$gapActual"
           if($gapActual -cne $gapHash){throw 'GAP_REPLAY_PLUGIN_HASH'}
@@ -762,6 +804,7 @@ jobs:
               foreach($entry in $ref.dll_sha256.PSObject.Properties){
                 if((Get-FileHash -LiteralPath (Join-Path "$sdk/bin" $entry.Name)).Hash -cne $entry.Value){throw 'STOCK_SDK_CHANGED'}
               }
+              if((Get-FileHash -LiteralPath $stockPlugin).Hash -cne $stockPluginHash -or (Get-FileHash -LiteralPath $gapPlugin).Hash -cne $gapHash){throw 'GRAPH_VIDEORATE_CHANGED'}
               if($gapRC -eq 6){
                 Write-Output "C545D_GAP_CANDIDATE_FAIL,phase_failures=$($phaseFailures -join ','),publication=0"
                 throw "GAP_NO_COMMON_CANDIDATE;STOP_PHASE_FAILURES:$($phaseFailures -join ',')"
