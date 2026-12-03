@@ -7,6 +7,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 jobs:
   videorate:
     runs-on: ubuntu-latest
@@ -178,6 +179,7 @@ jobs:
             if((Get-FileHash -LiteralPath $plugin).Hash -cne $expectedHash){throw 'PLUGIN_CHANGED'}
             if($mode -ceq 'candidate' -and $rc -ne 0){throw 'CANDIDATE_UNIT_TEST_FAILED'}
             Write-Output "C545D_UPSTREAM_GAP_BEGIN,mode=$mode"
+            $env:C545D_UPSTREAM_EXPECT=$mode
             & $gap $plugin
             $gapRC=$LASTEXITCODE
             $gapResults[$mode]=$gapRC
@@ -188,6 +190,24 @@ jobs:
           Write-Output 'C545D_UPSTREAM_WINDOWS_UNIT_PASS,scope=component_only,release_approved=0'
           if($gapResults.stock -ne 0 -or $gapResults.candidate -ne 0){throw 'PROJECT_GAP_REVIEW_REQUIRED'}
           Write-Output 'C545D_UPSTREAM_GAP_AB_COMPLETE,scope=component_observation,release_approved=0'
+          # Export only after all mandatory component checks pass. Same workflow
+          # run, no release package, no user host, no other candidate DLLs.
+          $out=Join-Path $env:RUNNER_TEMP 'upstream-graph-input'
+          New-Item -ItemType Directory -Path $out|Out-Null
+          Copy-Item -LiteralPath $dll -Destination $out
+          if((Get-FileHash -LiteralPath (Join-Path $out 'gstvideorate.dll')).Hash -cne $candidateHash){throw 'UPSTREAM_EXPORT_HASH'}
+          [ordered]@{scope='component_to_graph_ci_only';run_id=$env:GITHUB_RUN_ID;workflow_sha=$env:GITHUB_SHA;source_blob='ddd789e64bc4cd3bd1baa4fe3c4663b17e6a9e14';sha256=$candidateHash;component_pass=$true;release_approved=$false}|ConvertTo-Json -Compress|Set-Content -LiteralPath (Join-Path $out 'IDENTITY.json') -Encoding utf8
+      - uses: actions/upload-artifact@v4
+        with:
+          name: videorate-graph-input-ci-only
+          path: ${{ runner.temp }}/upstream-graph-input/
+          if-no-files-found: error
+          retention-days: 2
+  upstream-recorder-graph:
+    needs: windows-videorate
+    uses: ./.github/workflows/c545d-stock-1289-frozen-recorder-ci.yml
+    with:
+      upstream_candidate: true
   glib:
     runs-on: ubuntu-latest
     timeout-minutes: 10
