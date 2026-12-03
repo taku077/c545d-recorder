@@ -2,12 +2,18 @@ name: C545D active development handoff auto-refresh
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'tools/refresh_active_handoff.py'
+      - 'docs/ACTIVE_HANDOFF_CONFIG.json'
+      - '.github/workflows/active-handoff-refresh.yml'
   schedule:
     - cron: '17 */3 * * *'
   workflow_run:
-    workflows: ['C545D live SR latch fault and same-process recovery (CI ONLY)']
+    workflows: ['C545D 1.28.9 compact core GIO qualification']
     types: [completed]
-    branches: ['investigate/c545d-status-only-monitor-20261120']
+    branches: ['release/final-core-gio-20261203']
 
 permissions:
   contents: write
@@ -23,11 +29,11 @@ jobs:
     # Never execute upstream workflow artifacts or branch code with a write token.
     # Only accept completion notifications for the current trusted repository.
     if: >-
-      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'push')
       && github.ref == 'refs/heads/main'
       || (github.event_name == 'workflow_run'
       && github.event.workflow_run.head_repository.full_name == github.repository
-      && github.event.workflow_run.head_branch == 'investigate/c545d-status-only-monitor-20261120')
+      && github.event.workflow_run.head_branch == 'release/final-core-gio-20261203')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -38,7 +44,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Generate current handoff from live active PR and matching CI
+      - name: Generate current handoff from configured live final branch and matching CI
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python tools/refresh_active_handoff.py

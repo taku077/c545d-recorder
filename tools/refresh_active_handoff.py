@@ -89,8 +89,91 @@ def extract_current(source, boundary, guard):
     return excerpt
 
 
+
+def extract_branch_current(source, guard):
+    import re
+    marker = "<!-- CURRENT_HANDOFF_START:"
+    if source.count(marker) != 1 or not guard or guard not in source:
+        raise ValueError("Final branch handoff marker or protected evidence missing")
+    current = source[source.index("\n", source.index(marker)) + 1:].strip()
+    headings = list(re.finditer(r"(?m)^### .+$", current))
+    if not headings or headings[0].start() != 0:
+        raise ValueError("Missing newest final-branch heading")
+    end = headings[1].start() if len(headings) > 1 else len(current)
+    first = current[:end].strip()
+    if not 100 <= len(first) <= 18000:
+        raise ValueError("Newest final-branch section invalid")
+    return first
+
+
+def branch_snapshot(cfg):
+    branch = cfg["active_branch"]
+    workflow = cfg["active_workflow_path"]
+    if not branch.startswith("release/") or not workflow.startswith(".github/workflows/"):
+        raise ValueError("Invalid final branch/workflow config")
+    ref = api(f"/repos/{REPO}/branches/{quote(branch, safe='')}")
+    sha = ref["commit"]["sha"]
+    if ref["name"] != branch:
+        raise ValueError("Unexpected branch identity")
+    current = extract_branch_current(read_source(sha), cfg["branch_required_evidence"])
+    response = api(f"/repos/{REPO}/actions/runs?branch={quote(branch, safe='')}&per_page=100")
+    runs = sorted((r for r in response["workflow_runs"]
+                   if r["head_branch"] == branch and r["path"].split("@", 1)[0] == workflow
+                   and r["head_repository"]["full_name"].lower() == REPO.lower()),
+                  key=lambda r: (r["created_at"], r["id"]), reverse=True)
+    entries = []
+    for run in runs[:8]:
+        outcome = run.get("conclusion") or run["status"]
+        entries.append(f"| {run['head_sha']} | {outcome} | [#{run['id']}]({run['html_url']}) (attempt {run['run_attempt']}) |")
+    if not entries:
+        entries.append("| - | UNKNOWN (no matching run in returned page) | - |")
+    if response["total_count"] > len(response["workflow_runs"]):
+        entries.append("| - | Older runs not exhaustively listed | - |")
+    details = []
+    if runs:
+        latest = runs[0]
+        rid = latest["id"]
+        jobs = api(f"/repos/{REPO}/actions/runs/{rid}/jobs?per_page=100")
+        for job in jobs["jobs"]:
+            for step in job.get("steps", []):
+                if step.get("conclusion") == "failure":
+                    name = step["name"].replace("\n", " ")
+                    details.append(f"- Failed step: {name} — [job {job['id']}]({job['html_url']})")
+        artifacts = api(f"/repos/{REPO}/actions/runs/{rid}/artifacts?per_page=100")
+        for a in artifacts["artifacts"]:
+            name = a["name"].replace("\n", " ")
+            details.append(f"- Artifact {a['id']}: {name}; {a['size_in_bytes']} bytes; expired={a['expired']}; expires={a['expires_at']}; digest={a.get('digest') or 'unknown'}")
+        if not artifacts["artifacts"]:
+            details.append("- No artifacts returned for newest run at snapshot time.")
+        if jobs["total_count"] > len(jobs["jobs"]) or artifacts["total_count"] > len(artifacts["artifacts"]):
+            details.append("- Job/artifact listing incomplete; paginate before deciding.")
+    return (
+        "# C545D — ACTIVE DEVELOPMENT HANDOFF (FINAL PRODUCT)\n\n"
+        "**最終製品用ブランチが正本。実験PR #62 は履歴であり再開対象ではない。**\n\n"
+        f"- **Exact branch HEAD:** `{branch}` / `{sha}`\n"
+        f"- **Verified snapshot source:** [HANDOFF_CURRENT.md](https://github.com/{REPO}/blob/{sha}/docs/HANDOFF_CURRENT.md)\n"
+        f"- Historical experiment: [PR #{cfg['archived_experiment_pr']}](https://github.com/{REPO}/pull/{cfg['archived_experiment_pr']})\n\n"
+        "## Recent final-product CI (newest first; exact tested SHA)\n\n"
+        "A documentation-only HEAD can differ from the tested SHA. Do not treat an older successful run as current approval; compare intervening changes.\n\n"
+        "| Tested SHA | Outcome | Run |\n|---|---|---|\n" + "\n".join(entries) + "\n\n"
+        "## Latest run details\n\n" + "\n".join(details) + "\n\n"
+        "## Current final-product checkpoint\n\n" + current + "\n\n"
+        "## Resume rules (fail closed)\n\n"
+        "Read the live final branch HEAD, exact source, newest CI attempt, failed jobs/logs and artifact availability before work. "
+        "No experimental PR restart, extra user diagnostics, merge, deployment or scope expansion without explicit authorization. "
+        "Hosted CI is not real Win10/Tapo verification. Do not infer successful recording from handoff refresh. "
+        "Older sections remain at the exact source link.\n"
+    )
+
+
 def main():
     cfg = json.loads(CONFIG.read_text(encoding="utf-8"))
+    if cfg.get("active_mode", "pr") == "branch":
+        OUTPUT.write_text(branch_snapshot(cfg), encoding="utf-8", newline="\n")
+        print("HANDOFF_OK final branch=" + cfg["active_branch"])
+        return
+    if cfg.get("active_mode", "pr") != "pr":
+        raise ValueError("Unknown handoff mode")
     number = cfg["active_pr_number"]
     pr = api(f"/repos/{REPO}/pulls/{number}")
     if pr["head"]["repo"]["full_name"].lower() != REPO.lower():

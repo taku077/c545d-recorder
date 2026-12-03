@@ -1,5 +1,10 @@
 {
   "active_pr_number": 62,
   "archive_heading_marker": "## CURRENT 2026-11-18 JST — ETL自動オフライン解析ツール完成、実機レポート待ち",
-  "required_evidence": "core-only MSVC 64-cycle A/B measured"
+  "required_evidence": "core-only MSVC 64-cycle A/B measured",
+  "active_mode": "branch",
+  "active_branch": "release/final-core-gio-20261203",
+  "active_workflow_path": ".github/workflows/c545d-final-compact-recovery.yml",
+  "branch_required_evidence": "FINAL SCOPE 2026-12-04",
+  "archived_experiment_pr": 62
 }

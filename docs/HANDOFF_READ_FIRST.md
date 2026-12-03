@@ -1,17 +1,12 @@
-# C545D — 次回再開時に最初に読むファイル
+# C545D — 新規チャット開始時に最初に読むファイル
 
-**最優先は [ACTIVE_HANDOFF.md](ACTIVE_HANDOFF.md) と最新の [PR #54](https://github.com/taku077/c545d-recorder/pull/54)。** `main/docs/HANDOFF_CURRENT.md` の古い先頭のみから再開してはいけない。
+**[ACTIVE_HANDOFF.md](ACTIVE_HANDOFF.md) → [CONFIG](ACTIVE_HANDOFF_CONFIG.json) → 最終製品ブランチのライブHEADを確認する。**
 
-## 自動引継ぎのしくみ
+現行の作業対象は [release/final-core-gio-20261203](https://github.com/taku077/c545d-recorder/tree/release/final-core-gio-20261203)。実験PR #62は履歴として維持し、最終製品と混同しない。2026-12-04の最新安定版GStreamer対応・GLib/GIOリーク修正版の完成要求のみが再開対象。P2/P3/T07、機能追加、Codex移管、ユーザーへの診断依頼を再開しない。
 
-- `docs/ACTIVE_HANDOFF_CONFIG.json` が「現在の作業PR」を指定する。今はPR #54。
-- `tools/refresh_active_handoff.py` はGitHubのAPIから指定PRの**最新HEAD SHAを取得**し、そのSHAの `docs/HANDOFF_CURRENT.md` の新しいセクションと、同一SHAで実行されたCIの成否を読み取る。
-- `.github/workflows/active-handoff-refresh.yml` がPR更新・3時間ごとの定期実行・手動実行で `docs/ACTIVE_HANDOFF.md` を更新する。**PRのコードは実行しない。**
-- 次のチャットでは生成ファイルのHEADと、GitHubのライブHEADが一致するかを照合する。一致しなければライブPRを確認する。自動更新の遅延・失敗はあり得る。
-- 異なるPRを現在の作業にする場合、CONFIGを**意図的に**更新する。古い成果が黙って「最新」に戻らないよう、required_evidenceガードを使用する。
-- GitHub Actionsの成功とユーザー実機での改善は必ず区別する。64サイクルの96.29%は**自動検証条件下のPrivateUsage増加量の削減**である。実機への修正配布は未実施。
-- 実機録画は停止・再起動させず、資格情報・生ETL・レジストリ名を公開しない。未検証DLLのすり替えは禁止。
+1. 生成ファイルとライブブランチHEADを照合する。
+2. HEADの docs/HANDOFF_CURRENT.md を読む。最新の製品CIの実行SHA、成否、失敗ジョブ・ログ、成果物の実在・期限を照合する。文書更新だけのHEADとテスト済みSHAを区別する。
+3. 必要に応じて非公開リポジトリの決定・診断記録を参照する。機密情報は公開しない。
+4. 状態が変わったら最終製品ブランチの引き継ぎ資料を更新し再取得する。
 
-## 次回の作業順序
-
-生成ファイル → 生きているPRのHEAD/CI/失敗ログ → 合格済みテストと未解決ゲート → 修正と自動検証。完了済みのWPRや4時間監視、手動WPA操作には戻らない。
+自動更新は信頼済みmainのスクリプトが読み取りAPIを使って行う。3時間ごとの定期実行、最終製品CI終了（失敗も含む）、手動実行、設定変更で更新する。更新が遅れてもライブ情報を優先する。CI成功は実機動作や導入承認ではない。自動更新の成功は録画検証の成功ではない。録画ツール本体・既存PC・認証情報を変更しない。

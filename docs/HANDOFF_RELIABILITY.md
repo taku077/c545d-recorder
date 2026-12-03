@@ -2,11 +2,11 @@
 
 ## Authoritative resume sequence
 
-1. Read docs/ACTIVE_HANDOFF.md, then the configured active PR live HEAD, state and base. Never infer active work from main or newest PR number.
+1. Read docs/ACTIVE_HANDOFF.md, then the configured active branch live HEAD (or active PR when mode is pr). Final product branch takes precedence; never infer active work from main or newest PR number.
 2. Fetch the current handoff at the immutable HEAD. If snapshot and live HEAD differ, prefer verified newer evidence; read only the intervening commits and relevant changed paths. Do not scan the entire historical PR every chat.
 3. Query GET /repos/taku077/c545d-recorder/actions/runs?head_sha=<SHA> with NO event filter; follow pagination if needed. The specialized commit-workflow connector filters to pull_request and cannot establish absence of push runs. If necessary query the branch for recent runs; match exact SHA, workflow, event, run ID and attempt. Read relevant job steps/logs once. A completed run and a passing acceptance gate are different from a successful recorder test. Documentation-only HEADs need not repeat previous tests: retain exact tested SHA and run/job URL.
 4. If a lookup fails or is incomplete, record UNKNOWN/UNAVAILABLE, the endpoint, observed error/status and time (no secrets). Do not infer no run, rate limit, quota exhaustion or failed test from empty results. Check alternate approved read path once. Do not re-run the same expensive test just to obtain visibility.
-5. Preserve the last known verified checkpoint, exact source SHA, last successful AND failed technical tests, unresolved blockers, hypotheses, next action, user-action and deployment status. Re-read the final remote file after any write. If automation fails, state that it failed and point to the last verified snapshot plus the newer live PR.
+5. Preserve the last known verified checkpoint, exact source SHA, last successful AND failed technical tests, unresolved blockers, hypotheses, next action, user-action and deployment status. Re-read the final remote file after any write. If automation fails, state that it failed and point to the last verified snapshot plus the newer live configured branch or PR.
 6. On chat transition, reuse the preceding checkpoint and recorded evidence, not stale main or earlier chat summaries. If any source is inaccessible, disclose the gap. No request to repeat completed user measurements.
 
 ## Source format and retention
@@ -19,7 +19,7 @@ Use exact SHA and known run IDs; avoid repeated polling, full PR history and red
 
 ## Production safety
 
-Active recording development remains PR #62 until deliberately changed in ACTIVE_HANDOFF_CONFIG.json. Handoff-infrastructure PRs do not replace it. Recorder frozen 2dc42121, GIO HOLD; no merge/deploy/restart/host test implied by handoff improvement. Preserve dual-stream, audio, synchronization and hourly MP4 specifications. Real camera qualification is distinct from CI. Never publish RTSP credentials, recordings or raw private diagnostics.
+Active recording development is explicitly switched to release/final-core-gio-20261203 on 2026-12-04 in ACTIVE_HANDOFF_CONFIG.json. PR #62 is historical, not an active release target. Handoff-infrastructure PRs do not replace it. Recorder frozen 2dc42121, GIO HOLD; no merge/deploy/restart/host test implied by handoff improvement. Preserve dual-stream, audio, synchronization and hourly MP4 specifications. Real camera qualification is distinct from CI. Never publish RTSP credentials, recordings or raw private diagnostics.
 
 ## Incident checkpoint
 
@@ -28,3 +28,7 @@ At active PR #62 HEAD 5dbf0c4bba188def91a7b03ad097c25ba650510f, both push runs p
 ## 2026-12-03 trigger migration (proposed)
 
 GitHub announced default blocking of pull_request_target on affected public repositories from 2026-12-02: https://github.blog/changelog/2026-11-02-pull_request_target-blocked-by-default-december-2/. Refresh runs repeatedly end startup_failure with zero jobs, while recorder push CI starts; this is a strong match, not proof of repository policy without the annotation/settings. Replace the privileged trigger with workflow_run completed of the exact recorder workflow and active branch, including failed recorder runs. Retain existing three-hour schedule and manual dispatch on main (covers documentation-only HEADs, or missed completion events). Update the workflow branch filter if the active development branch changes. The event does not select the snapshot SHA: the existing trusted main script reads the configured live PR via the API. No upstream artifact download, branch checkout, or upstream execution. Existing write scope remains limited to committing generated handoff only; sanity job remains read-only and adds a live generation smoke check. No policy exception, broad permission change, recorder merge or deployment. Default-branch activation is required for the new trigger; a PR smoke PASS does not establish that trigger or main write succeeded. Verify completed refresh job and snapshot against live PR after infrastructure-only merge. Source: https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run
+
+## 2026-12-04 final-product transition
+
+Branch mode reads the current marker and newest final checkpoint, retaining the exact source link. Recent matching branch workflow runs retain tested SHA, attempt, status, latest failed steps and artifact metadata. Legacy PR mode remains available; existing historical evidence guard is unchanged. The final-branch workflow completion event and main configuration push bootstrap the refresh; retain three-hour schedule and manual dispatch. Never execute branch code with main write privileges.

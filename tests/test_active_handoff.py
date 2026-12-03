@@ -90,5 +90,35 @@ class TestHandoff(unittest.TestCase):
         self.assertIn(guard, result)
         self.assertNotIn("historical details already verified.", result)
 
+class TestFinalBranchHandoff(unittest.TestCase):
+    def test_final_first_section_only(self):
+        guard = "FINAL SCOPE 2026-12-04"
+        first = "### " + guard + "\n" + "final product evidence " * 10
+        source = "<!-- CURRENT_HANDOFF_START: current -->\n" + first + "\n### UPDATE old\nSTALE"
+        self.assertEqual(module.extract_branch_current(source, guard), first.strip())
+        self.assertNotIn("STALE", module.extract_branch_current(source, guard))
+
+    def test_final_missing_guard_rejected(self):
+        with self.assertRaises(ValueError):
+            module.extract_branch_current("<!-- CURRENT_HANDOFF_START: current -->\n### UPDATE old\n" + "x"*200, "FINAL SCOPE")
+
+    def test_branch_mode_keeps_tested_sha_separate(self):
+        cfg = dict(active_branch="release/final", active_workflow_path=".github/workflows/final.yml",
+                   branch_required_evidence="FINAL SCOPE", archived_experiment_pr=62)
+        run = dict(head_branch="release/final", head_sha="b"*40, path=cfg["active_workflow_path"],
+                   head_repository={"full_name":module.REPO}, created_at="2026-12-04", id=1,
+                   status="completed", conclusion="failure", run_attempt=2, html_url="https://github.com/run")
+        replies = [dict(name="release/final",commit={"sha":"a"*40}),
+                   dict(workflow_runs=[run],total_count=1),
+                   dict(jobs=[],total_count=0),dict(artifacts=[],total_count=0)]
+        source = "<!-- CURRENT_HANDOFF_START: current -->\n### FINAL SCOPE\n" + "current evidence " * 10
+        with patch.object(module,"api",side_effect=replies), patch.object(module,"read_source",return_value=source):
+            result=module.branch_snapshot(cfg)
+        self.assertIn("a"*40,result)
+        self.assertIn("b"*40,result)
+        self.assertIn("failure",result)
+        self.assertIn("attempt 2",result)
+        self.assertIn("No artifacts returned",result)
+
 if __name__ == "__main__":
     unittest.main()
