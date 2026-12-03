@@ -90,6 +90,38 @@ def media_coverage(video, audio):
                 audio_only_ns=ns(total_a-overlap))
 
 
+def cross_fragment_report(rows):
+    """Diagnostic in nominal epoch coordinates, not independent clock truth.
+    Never use the nominal offset to trim, rebase or qualify publication.
+    """
+    require(1 <= len(rows) <= 4, 'boundary census')
+    out = []
+    for i, (offset, tracks) in enumerate(rows):
+        require(isinstance(offset, int) and 0 <= offset < 30_000_000_000 and
+                (offset == 0 if i == 0 else offset > rows[i-1][0]), 'boundary order')
+        require(set(tracks) == {'video','audio'} and tracks['video'], 'boundary tracks')
+        for kind in ('video','audio'):
+            require(len(tracks[kind]) <= (330 if kind == 'video' else 2048), 'boundary interval bound')
+            media_coverage(tracks[kind], [])
+        if not i:
+            continue
+        prev_offset, prev = rows[i-1]
+        boundary = dict(previous=i-1, current=i, offset_ns=offset)
+        for kind in ('video','audio'):
+            left = [(a+Fraction(prev_offset,10**9), b+Fraction(prev_offset,10**9)) for a,b in prev[kind]]
+            right = [(a+Fraction(offset,10**9), b+Fraction(offset,10**9)) for a,b in tracks[kind]]
+            if not left or not right:
+                boundary[kind] = dict(previous_present=int(bool(left)), current_present=int(bool(right)),
+                                      endpoint_delta_ns=None, overlap_ns=None)
+            else:
+                delta = right[0][0]-max(b for _,b in left)
+                boundary[kind] = dict(previous_present=1,current_present=1,
+                    endpoint_delta_ns=ns(delta),overlap_ns=media_coverage(left,right)['common_ns'],
+                    previous_end_ns=ns(max(b for _,b in left)),current_first_ns=ns(right[0][0]))
+        out.append(boundary)
+    return out
+
+
 def stage_report(worker, ids):
     """Numeric fixed-capacity observations; no retained media."""
     census = {}
@@ -168,6 +200,7 @@ def inspect(root, ffprobe, ffmpeg, phase):
     require([p.name for p in files] == [f'segment-{i:010d}.mp4' for i in range(len(fragments))], 'file census')
     out = []
     coverage = []
+    boundary_rows = []
     earlier_audio = False
     timing = fragment_timing_report(fragments, video_fragments)
     adjacent = all(r['adjacency_delta_ns'] == 0 for r in timing)
@@ -227,9 +260,13 @@ def inspect(root, ffprobe, ffmpeg, phase):
                         decoded_endpoint_delta_ns=None if ae is None else ve-ae))
         coverage.append(dict(id=i,offset_ns=offset,admitted_audio_intersections=overlaps_admission,
                              **media_coverage(intervals['video'],intervals['audio'])))
+        boundary_rows.append((offset, intervals))
         earlier_audio |= af > 0
     print('C545D_FAULT_SPLIT_COVERAGE,' + json.dumps(dict(phase=phase,split_covered=int(split_covered),
           fragments=coverage,normal_av_pass=0,publication=0)),flush=True)
+    print('C545D_FAULT_CROSS_FRAGMENT,' + json.dumps(dict(phase=phase,
+          coordinate='nominal_offset_plus_local_decoded_pts',boundaries=cross_fragment_report(boundary_rows),
+          normal_av_pass=0,publication=0)),flush=True)
     # Keep the old split-count gate; do not emit a candidate audit/manifest
     # for a run which stopped before the required multi-file coverage.
     require(split_covered, 'split coverage')
@@ -281,6 +318,22 @@ def selftest():
         except ValueError:
             continue
         raise AssertionError('invalid coverage accepted')
+    # Boundary endpoint and exact intersection are distinct from nominal duration.
+    def br(a, b, off=4_000_000_000):
+        return cross_fragment_report([(0,dict(video=[(q(0),q(4))],audio=a)),
+            (off,dict(video=[(q(0),q(4))],audio=b))])[0]
+    assert br([(q(0),q(4))],[(q(0),q(4))])['audio']['endpoint_delta_ns']==0
+    assert br([(q(0),q(4)+q(1,100))],[(q(0),q(4))])['audio']['overlap_ns']==10_000_000
+    assert br([(q(0),q(4)-q(1,100))],[(q(0),q(4))])['audio']['endpoint_delta_ns']==10_000_000
+    assert br([(q(0),q(4))],[])['audio']['endpoint_delta_ns'] is None
+    assert br([(q(0),q(4)),(q(5),q(6))],[(q(0),q(1))])['audio']['overlap_ns']==0
+    for a,b,off in (([(q(1),q(0))],[],4_000_000_000),([],[],0)):
+        try:
+            br(a,b,off)
+        except ValueError:
+            continue
+        raise AssertionError('invalid cross-fragment evidence accepted')
+    print('C545D_FAULT_CROSS_FRAGMENT_SELFTEST_PASS,positive=5,negative=2,publication=0')
     stage_lines = []
     for stage,track,side in ((0,0,0),(0,1,1),(1,0,0),(1,1,1),(2,2,0),(2,2,1)):
         stage_lines += [f'C545D_STAGE_ID_CENSUS,stage={stage},track={track},side={side},total=2,unique=2,repeats=0,invalid=0,overflow=0',
