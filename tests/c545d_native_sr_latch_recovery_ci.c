@@ -17,6 +17,7 @@
 #include "../native/recorder/c545d_track_progress.h"
 #include <gst/app/gstappsink.h>
 #include <stdio.h>
+#include <glib/gstdio.h>
 #include "c545d_native_au_proof_ci.h"
 #include "c545d_audio_identity_ci.h"
 #include "c545d_rx_candidate_ci.h"
@@ -362,6 +363,57 @@ static gboolean output_message(GstMessage *m,SplitAudit *a,C545dEpochGate *life,
   }
   return TRUE;
 }
+/* Hosted synthetic error trial. Never used by ordinary recording. */
+typedef struct {
+  gboolean enabled,error,hash_bad;
+  guint fail_at;
+  gint requested_bad;
+  gchar *prefix,*absent,*first_hash;
+  gulong handler;
+} OutputErrorTrial;
+static gchar *output_error_location(GstElement *mux,guint id,gpointer data){
+  (void)mux;OutputErrorTrial *trial=data;
+  if(id>=trial->fail_at){
+    if(id==trial->fail_at)g_atomic_int_inc(&trial->requested_bad);
+    return g_strdup_printf("%s%csegment-%010u.mp4",trial->absent,G_DIR_SEPARATOR,id);
+  }
+  return g_strdup_printf("%s%010u.mp4",trial->prefix,id);
+}
+static gchar *output_error_hash(const gchar *prefix){
+  gchar *path=g_strdup_printf("%s%010u.mp4",prefix,0u),*contents=NULL,*sum=NULL;
+  GStatBuf st;gsize n=0;
+  /* Only small, owned synthetic fixture fragments are read into memory. */
+  if(!g_stat(path,&st)&&st.st_size>0&&st.st_size<=64*1024*1024&&
+     g_file_get_contents(path,&contents,&n,NULL)&&n==(gsize)st.st_size)
+    sum=g_compute_checksum_for_data(G_CHECKSUM_SHA256,(const guchar*)contents,n);
+  g_free(contents);g_free(path);return sum;
+}
+static gboolean output_trial_message(GstMessage *m,SplitAudit *a,C545dEpochGate *life,
+    C545dBusGate *busgate,OutputErrorTrial *trial){
+  guint before=a->closed;
+  if(trial->enabled&&GST_MESSAGE_TYPE(m)==GST_MESSAGE_ERROR){
+    GError *error=NULL;gchar *debug=NULL;
+    gst_message_parse_error(m,&error,&debug);
+    GstObject *source=GST_MESSAGE_SRC(m);
+    gboolean mux_child=source&&busgate->mux&&
+      gst_object_has_as_ancestor(source,GST_OBJECT(busgate->mux));
+    trial->error=error&&error->domain==GST_RESOURCE_ERROR&&
+      (error->code==GST_RESOURCE_ERROR_OPEN_WRITE||error->code==GST_RESOURCE_ERROR_OPEN_READ_WRITE)&&mux_child;
+    fprintf(stderr,"C545D_OUTPUT_ERROR_OBSERVED,open_write=%u,mux_child=%u,code=%d,publication=0\n",
+      trial->error?1u:0u,mux_child?1u:0u,error?error->code:-1);
+    g_clear_error(&error);g_free(debug);fflush(stderr);
+  }
+  gboolean good=output_message(m,a,life,busgate);
+  if(trial->enabled&&good&&a->closed>before&&a->closed==1){
+    trial->first_hash=output_error_hash(trial->prefix);
+    if(!trial->first_hash)trial->hash_bad=TRUE;
+    else{
+      fprintf(stderr,"C545D_OUTPUT_ERROR_PRIOR_SHA256,sha256=%s\n",trial->first_hash);
+      fflush(stderr);
+    }
+  }
+  return good;
+}
 static guint64 ft64(FILETIME t){return ((guint64)t.dwHighDateTime<<32)|t.dwLowDateTime;}
 static gboolean hour_census(guint64 elapsed,const guint64 sent[3],GstAppSrc *src[3]){
   PROCESS_MEMORY_COUNTERS_EX m={0};DWORD handles=0;FILETIME cr,ex,kr,us;m.cb=sizeof m;
@@ -428,7 +480,8 @@ static void cutoff_snapshot(GstElement *sink[3],GstSample *pending[3],GstAppSrc 
   fflush(stderr);
 }
 typedef enum { STOP_AFTER_SPLIT, STOP_BEFORE_CLOCK, STOP_STARTUP_DRAIN, STOP_BEFORE_SPLIT,
-               STALL_LEFT, STALL_RIGHT, STALL_AUDIO, STALL_AUDIO_HOURLY, UPSTREAM_OBSERVE } StopPhase;
+               STALL_LEFT, STALL_RIGHT, STALL_AUDIO, STALL_AUDIO_HOURLY, UPSTREAM_OBSERVE,
+               OUTPUT_ERROR_FIRST, OUTPUT_ERROR_SECOND } StopPhase;
 
 /* Receiver sees no source injection target. Observe post-rtspsrc RTP at
  * the input queue boundary, not physical NIC or camera ingress. */
@@ -528,6 +581,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   SrState sr[2]={0};Attr attr[2]={0};for(guint k=0;k<2;k++){g_mutex_init(&sr[k].lock);g_mutex_init(&attr[k].lock);attr[k].sr=&sr[k];}
   MetaProbe probes[2][4]={0};gboolean domain_stop=FALSE;guint domain_track=3;
   SplitAudit split={0};C545dBusGate busgate={0};
+  OutputErrorTrial output_trial={0};
   guint64 next_sample=0;guint samples=0;guint64 elapsed=0;
   guint64 first=0,wall=gst_util_get_timestamp(),full_since[3]={0};
   GstSample *pending[3]={0};
@@ -561,6 +615,15 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     if(split_time!=4*GST_SECOND)goto done;
   }
   g_object_set(mux,"location",path,NULL);
+  if(stop_phase==OUTPUT_ERROR_FIRST||stop_phase==OUTPUT_ERROR_SECOND){
+    output_trial.enabled=TRUE;output_trial.fail_at=stop_phase==OUTPUT_ERROR_FIRST?0:1;
+    output_trial.prefix=g_strndup(path,strlen(path)-strlen("%010d.mp4"));
+    gchar *dir=g_path_get_dirname(path);
+    output_trial.absent=g_build_filename(dir,"absent-output",NULL);g_free(dir);
+    if(g_file_test(output_trial.absent,G_FILE_TEST_EXISTS))goto done;
+    output_trial.handler=g_signal_connect(mux,"format-location",G_CALLBACK(output_error_location),&output_trial);
+    if(!output_trial.handler)goto done;
+  }
   for(guint k=0;k<3;k++){
     sink[k]=gst_bin_get_by_name(GST_BIN(in),names[k]);elem[k]=gst_bin_get_by_name(GST_BIN(out),outputs[k]);
     if(!sink[k]||!elem[k])goto done;src[k]=GST_APP_SRC(elem[k]);
@@ -655,7 +718,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
       break;
     }
     while((msg=gst_bus_pop(ob))!=NULL){
-      gboolean good=output_message(msg,&split,life,&busgate);gst_message_unref(msg);msg=NULL;
+      gboolean good=output_trial_message(msg,&split,life,&busgate,&output_trial);gst_message_unref(msg);msg=NULL;
       if(!good||split.eos)goto done;
     }
     elapsed=now-wall;
@@ -922,7 +985,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   guint64 eos_deadline=gst_util_get_timestamp()+60*GST_SECOND;
   while(!split.eos&&gst_util_get_timestamp()<eos_deadline){
     msg=gst_bus_timed_pop(ob,GST_SECOND);
-    if(msg){gboolean good=output_message(msg,&split,life,&busgate);gst_message_unref(msg);msg=NULL;if(!good)goto done;}
+    if(msg){gboolean good=output_trial_message(msg,&split,life,&busgate,&output_trial);gst_message_unref(msg);msg=NULL;if(!good)goto done;}
   }
   checkpoint("output_eos_wait_end");
   elapsed=gst_util_get_timestamp()-wall;
@@ -1008,6 +1071,7 @@ done:
     gst_element_get_state(out,NULL,NULL,10*GST_SECOND)==GST_STATE_CHANGE_SUCCESS;
   for(guint k=0;k<TAIL_TAPS;k++)tail_finish(&tail[k],tail_quiesced);
   checkpoint("cleanup_output_end");
+  if(output_trial.handler&&mux)g_signal_handler_disconnect(mux,output_trial.handler);
   if(stop_before_activation){
     ok=(stop_phase!=STOP_BEFORE_CLOCK||stop_ready)&&life->stop_latched&&!split.opened&&
       !life->accepted[0]&&!life->accepted[1]&&!life->accepted[2]&&tail_quiesced&&input_stopped;
@@ -1050,6 +1114,21 @@ done:
   printf("C545D_NATIVE_LIVE_RESULT,stage=%u,track=%u,reason=%u,activated=%u,inferred=%u,eos=%u,pass=%u\n",
     stage,track,reason,active?1u:0u,inferred,split.eos?1u:0u,ok?1u:0u);
   gboolean clean=c545d_session_finish_graph(session,ok);
+  if(output_trial.enabled){
+    gchar *after=output_trial.first_hash?output_error_hash(output_trial.prefix):NULL;
+    gboolean hash_ok=output_trial.fail_at==0?!output_trial.first_hash:
+      after&&output_trial.first_hash&&!strcmp(after,output_trial.first_hash);
+    gboolean pass=output_trial.error&&g_atomic_int_get(&output_trial.requested_bad)>0&&
+      !output_trial.hash_bad&&hash_ok&&split.closed==output_trial.fail_at&&
+      life->closed_fragments==split.closed&&!split.eos&&!life->output_eos&&
+      life->phase==C545D_E_FAILED&&!clean&&session->state==C545D_SESSION_FAILED&&
+      !c545d_epoch_recoverable(life)&&input_stopped&&tail_quiesced&&
+      !g_file_test(output_trial.absent,G_FILE_TEST_EXISTS);
+    fprintf(stderr,"C545D_OUTPUT_ERROR_FIXTURE,fail_at=%u,closed=%u,prior_hash_ok=%u,graphs_null=%u,recoverable=0,pass=%u,publication=0\n",
+      output_trial.fail_at,split.closed,hash_ok?1u:0u,(input_stopped&&tail_quiesced)?1u:0u,pass?1u:0u);fflush(stderr);
+    g_free(after);g_free(output_trial.first_hash);g_free(output_trial.prefix);g_free(output_trial.absent);
+    return pass;
+  }
   if(upstream){
     gboolean pass=upstream_safe&&!clean&&session->state==C545D_SESSION_FAILED&&
       !c545d_epoch_recoverable(life)&&input_stopped&&tail_quiesced;
@@ -1219,6 +1298,8 @@ int main(int argc,char **argv){
     else if(!g_strcmp0(argv[2],"--stall-audio"))phase=STALL_AUDIO;
     else if(!g_strcmp0(argv[2],"--stall-audio-hourly"))phase=STALL_AUDIO_HOURLY;
     else if(!g_strcmp0(argv[2],"--upstream-observe"))phase=UPSTREAM_OBSERVE;
+    else if(!g_strcmp0(argv[2],"--output-error-first"))phase=OUTPUT_ERROR_FIRST;
+    else if(!g_strcmp0(argv[2],"--output-error-second"))phase=OUTPUT_ERROR_SECOND;
     else if(g_strcmp0(argv[2],"--multi-final")&&g_strcmp0(argv[2],"--operator-stop-final"))return 2;
     if(phase!=STOP_AFTER_SPLIT){
       gchar *path=g_build_filename(argv[1],"segment-%010d.mp4",NULL);

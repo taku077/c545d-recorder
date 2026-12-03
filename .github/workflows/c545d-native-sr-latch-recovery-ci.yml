@@ -447,7 +447,9 @@ jobs:
               @{id=9; mode='--stall-audio'},
               @{id=11; mode='--upstream-observe'},
               @{id=12; mode='--upstream-observe'},
-              @{id=13; mode='--upstream-observe'}
+              @{id=13; mode='--upstream-observe'},
+              @{id=14; mode='--output-error-first'},
+              @{id=15; mode='--output-error-second'}
             )){
               $phase=$case.id
               $dir=Join-Path $root "phase-$phase"
@@ -463,8 +465,8 @@ jobs:
               try{
                 $audioIdMode=if($phase -in @(2,9,11,12,13)){'1'}else{$null}
                 [Environment]::SetEnvironmentVariable('C545D_CI_AUDIO_IDENTITY',$audioIdMode,'Process')
-                $sourceTarget=if($phase -ge 11){[string]($phase-11)}else{$null}
-                $sourceRequest=if($phase -ge 11){Join-Path $dir 'upstream.request'}else{$null}
+                $sourceTarget=if($phase -in @(11,12,13)){[string]($phase-11)}else{$null}
+                $sourceRequest=if($phase -in @(11,12,13)){Join-Path $dir 'upstream.request'}else{$null}
                 [Environment]::SetEnvironmentVariable('C545D_CI_UPSTREAM_TRACK',$sourceTarget,'Process')
                 [Environment]::SetEnvironmentVariable('C545D_CI_UPSTREAM_REQUEST',$sourceRequest,'Process')
                 $phaseServer=Start-Process -FilePath $serverExe -ArgumentList 'server' -PassThru -RedirectStandardOutput $phaseSource -RedirectStandardError "$phaseSource.err"
@@ -481,7 +483,26 @@ jobs:
                 $phaseArgument=if($phase -eq 4){$request}else{$dir}
                 $readyMarker=if($phase -eq 4){'retry_stop_ready'}else{'operator_stop_ready'}
                 $phaseWorker=Start-FrozenWorker ('"'+$phaseArgument+'" '+$case.mode) $phaseOut $phaseErr
-                if($phase -ge 11){
+                if($phase -in @(14,15)){
+                  if(!$phaseWorker.WaitForExit(45000)){throw 'OUTPUT_ERROR_DEADLINE'}
+                  $phaseDiag=@(Get-Content -LiteralPath $phaseErr)
+                  $expected=$phase-14
+                  $mark="C545D_OUTPUT_ERROR_FIXTURE,fail_at=$expected,closed=$expected,prior_hash_ok=1,graphs_null=1,recoverable=0,pass=1,publication=0"
+                  if($phaseWorker.ExitCode -ne 0 -or @($phaseDiag|Where-Object {$_ -ceq $mark}).Count -ne 1){throw 'OUTPUT_ERROR_TERMINAL_GATE'}
+                  $files=@(Get-ChildItem -LiteralPath $dir -Filter '*.mp4' -File)
+                  if($files.Count -ne $expected -or (Test-Path -LiteralPath (Join-Path $dir 'absent-output'))){throw 'OUTPUT_ERROR_FILE_CENSUS'}
+                  if($expected -eq 1){
+                    $before=@($phaseDiag|Where-Object {$_ -cmatch '^C545D_OUTPUT_ERROR_PRIOR_SHA256,sha256=[a-f0-9]{64}$'})
+                    if($before.Count -ne 1 -or $files[0].Name -cne 'segment-0000000000.mp4'){throw 'OUTPUT_ERROR_PRIOR_ID'}
+                    if((Get-FileHash -LiteralPath $files[0].FullName).Hash -ine ($before[0].Split('=')[1])){throw 'OUTPUT_ERROR_PRIOR_HASH'}
+                    if((Get-StallInventoryStatus $files[0]) -cne 'av'){throw 'OUTPUT_ERROR_PRIOR_DECODE'}
+                    $priorHashes[$files[0].FullName]=(Get-FileHash -LiteralPath $files[0].FullName).Hash
+                  }
+                  foreach($old in $priorHashes.Keys){if((Get-FileHash -LiteralPath $old).Hash -cne $priorHashes[$old]){throw 'OUTPUT_ERROR_OLD_FILE_CHANGED'}}
+                  Write-Output "C545D_OUTPUT_ERROR_DIAGNOSTIC_PASS,phase=$phase,closed=$expected,normal_av_pass=0,publication=0"
+                  continue
+                }
+                if($phase -in @(11,12,13)){
                   $deadline=[DateTime]::UtcNow.AddSeconds(30)
                   while(!$phaseWorker.HasExited -and !$phaseServer.HasExited -and !(Select-String -LiteralPath $phaseErr -SimpleMatch 'C545D_NATIVE_LIVE_CHECKPOINT,upstream_observe_ready' -Quiet)){
                     if([DateTime]::UtcNow -ge $deadline){throw 'UPSTREAM_READY_DEADLINE'}
@@ -609,7 +630,7 @@ jobs:
                 if($phaseWorker){if(!$phaseWorker.HasExited){$phaseWorker.Kill();$null=$phaseWorker.WaitForExit(5000)};$phaseWorker.Dispose()}
                 if($phaseServer){if(!$phaseServer.HasExited){$phaseServer.Kill();if(!$phaseServer.WaitForExit(5000)){throw 'STOP_PHASE_SERVER_CLEANUP'}};$phaseServer.Dispose()}
                 if(Test-Path -LiteralPath $phaseErr){Get-Content -LiteralPath $phaseErr}
-                if($phase -ge 11 -and (Test-Path -LiteralPath $phaseSource)){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_UPSTREAM_' -or $_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'}}
+                if($phase -in @(11,12,13) -and (Test-Path -LiteralPath $phaseSource)){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_UPSTREAM_' -or $_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'}}
               }
             }
             # All owned fixture servers have exited. Separate stop trial uses
