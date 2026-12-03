@@ -22,11 +22,25 @@
 #define VR_META_LIMIT 330u
 typedef struct {
   GstPad *in,*out;gulong in_token,out_token;
+  GstElement *source;C545dAdmissionIdentity admission;
   guint track;guint64 generation;
   guint seen,tagged,output,invalid,overflow,eos,post_eos,post_repeat;
   guint count[VR_META_LIMIT];
+  guint admission_in,admission_out,admission_invalid;
+  guint shadow_candidates,shadow_preserved,shadow_invalid;
+  gboolean prior_valid;guint prior_serial;guint64 prior_end;
   guint64 pts[VR_META_LIMIT],dur[VR_META_LIMIT];
 } VrProvenance;
+static gboolean vr_admission_match(GstBuffer *b,VrProvenance *v,guint64 serial,guint64 pts,guint64 dur){
+  GstCustomMeta *meta=b?gst_buffer_get_custom_meta(b,C545D_ADMISSION_META):NULL;
+  GstStructure *st=meta?gst_custom_meta_get_structure(meta):NULL;
+  guint track=0;guint64 gen=0,seq=0,p=0,d=0;
+  return st&&gst_structure_get_uint64(st,"generation",&gen)&&gen==v->generation&&
+    gst_structure_get_uint(st,"track",&track)&&track==v->track&&
+    gst_structure_get_uint64(st,"serial",&seq)&&seq==serial&&
+    gst_structure_get_uint64(st,"input-pts",&p)&&p==pts&&
+    gst_structure_get_uint64(st,"input-duration",&d)&&d==dur;
+}
 static GstPadProbeReturn vr_meta_in(GstPad *pad,GstPadProbeInfo *info,gpointer data){
   (void)pad;VrProvenance *v=data;
   if(GST_PAD_PROBE_INFO_TYPE(info)&GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM){
@@ -52,6 +66,8 @@ static GstPadProbeReturn vr_meta_in(GstPad *pad,GstPadProbeInfo *info,gpointer d
   gst_structure_set(st,"generation",G_TYPE_UINT64,v->generation,"track",G_TYPE_UINT,v->track,
       "serial",G_TYPE_UINT,serial,"input-pts",G_TYPE_UINT64,v->pts[serial],
       "input-duration",G_TYPE_UINT64,v->dur[serial],NULL);
+  if(vr_admission_match(b,v,serial,v->pts[serial],v->dur[serial]))v->admission_in++;
+  else v->admission_invalid++;
   v->tagged++;return GST_PAD_PROBE_OK;
 }
 static GstPadProbeReturn vr_meta_out(GstPad *pad,GstPadProbeInfo *info,gpointer data){
@@ -69,16 +85,34 @@ static GstPadProbeReturn vr_meta_out(GstPad *pad,GstPadProbeInfo *info,gpointer 
      !gst_structure_get_uint64(st,"input-duration",&dur)||!dur||dur!=v->dur[serial]){
     v->invalid++;return GST_PAD_PROBE_OK;
   }
-  if(v->eos&&v->count[serial])v->post_repeat++;
+  gboolean identity=vr_admission_match(b,v,serial,pts,dur);
+  if(identity)v->admission_out++;else v->admission_invalid++;
+  guint64 out_pts=GST_BUFFER_PTS(b),out_dur=GST_BUFFER_DURATION(b);
+  gboolean timing=GST_CLOCK_TIME_IS_VALID(out_pts)&&GST_CLOCK_TIME_IS_VALID(out_dur)&&
+    out_dur&&out_dur<GST_CLOCK_TIME_NONE-out_pts;
+  /* Shadow classification only. Never return DROP. Compare the actual
+   * observed prior output with the last admitted identity and duration.
+   * Downstream acceptance and common A/V cutoff are separate obligations. */
+  if(v->eos){
+    if(v->count[serial])v->post_repeat++;
+    if(!identity||!timing||v->admission_invalid||v->invalid||v->overflow||v->eos!=1)v->shadow_invalid++;
+    else if(v->prior_valid&&v->count[serial]&&serial+1==v->seen&&
+      serial==v->prior_serial&&out_pts==v->prior_end&&v->prior_end>=pts+dur)
+      v->shadow_candidates++;
+    else v->shadow_preserved++;
+  }
+  v->prior_valid=identity&&timing;
+  if(v->prior_valid){v->prior_serial=serial;v->prior_end=out_pts+out_dur;}
   v->count[serial]++;return GST_PAD_PROBE_OK;
 }
 static gboolean vr_meta_attach(VrProvenance *v,GstElement *graph,const gchar *source,guint track,guint64 generation){
   if(!gst_meta_get_info(VR_META_NAME)&&!gst_meta_register_custom_simple(VR_META_NAME))return FALSE;
+  if(!gst_meta_get_info(C545D_ADMISSION_META)&&!gst_meta_register_custom_simple(C545D_ADMISSION_META))return FALSE;
   GstElement *src=gst_bin_get_by_name(GST_BIN(graph),source);
   GstPad *pad=src?gst_element_get_static_pad(src,"src"):NULL;
   v->in=pad?gst_pad_get_peer(pad):NULL;
   if(pad)gst_object_unref(pad);
-  if(src)gst_object_unref(src);
+  v->source=src;
   GstElement *vr=v->in?gst_pad_get_parent_element(v->in):NULL;
   GstElementFactory *factory=vr?gst_element_get_factory(vr):NULL;
   if(factory&&!g_strcmp0(gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)),"videorate"))
@@ -86,11 +120,14 @@ static gboolean vr_meta_attach(VrProvenance *v,GstElement *graph,const gchar *so
   if(vr)gst_object_unref(vr);
   if(!v->in||!v->out)return FALSE;
   v->track=track;v->generation=generation;
+  if(!v->source||g_object_get_data(G_OBJECT(v->source),C545D_ADMISSION_QDATA))return FALSE;
+  v->admission.track=track;v->admission.generation=generation;
+  g_object_set_data(G_OBJECT(v->source),C545D_ADMISSION_QDATA,&v->admission);
   v->in_token=gst_pad_add_probe(v->in,GST_PAD_PROBE_TYPE_BUFFER|GST_PAD_PROBE_TYPE_BUFFER_LIST|GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,vr_meta_in,v,NULL);
   v->out_token=gst_pad_add_probe(v->out,GST_PAD_PROBE_TYPE_BUFFER|GST_PAD_PROBE_TYPE_BUFFER_LIST,vr_meta_out,v,NULL);
   return v->in_token&&v->out_token;
 }
-static void vr_meta_finish(VrProvenance *v,gboolean quiesced,guint64 ingress,guint64 egress){
+static void vr_meta_finish(VrProvenance *v,gboolean quiesced,guint64 ingress,guint64 egress,guint64 sent){
   if(v->in_token)gst_pad_remove_probe(v->in,v->in_token);
   if(v->out_token)gst_pad_remove_probe(v->out,v->out_token);
   if(quiesced&&v->in_token&&v->out_token){
@@ -103,6 +140,19 @@ static void vr_meta_finish(VrProvenance *v,gboolean quiesced,guint64 ingress,gui
       unique+repeat==v->output&&unique+missing==v->seen;
     fprintf(stderr,"C545D_VR_PROVENANCE,generation=%llu,track=%u,ingress=%u,tagged=%u,output=%u,unique=%u,missing=%u,repeats=%u,invalid=%u,overflow=%u,eos=%u,post_eos=%u,post_repeat=%u,matched=%u,publication=0\n",
       (unsigned long long)v->generation,v->track,v->seen,v->tagged,v->output,unique,missing,repeat,v->invalid,v->overflow,v->eos,v->post_eos,v->post_repeat,valid?1u:0u);
+    gboolean admission_ok=valid&&v->admission.accepted==sent&&sent==v->seen&&
+      v->admission.tagged==sent&&!v->admission.invalid&&!v->admission_invalid&&
+      v->admission_in==v->seen&&v->admission_out==v->output&&
+      v->shadow_candidates+v->shadow_preserved+v->shadow_invalid==v->post_eos;
+    fprintf(stderr,"C545D_VR_ADMISSION_SHADOW,generation=%llu,track=%u,sent=%llu,accepted=%llu,tagged=%llu,ingress_matched=%u,output_matched=%u,invalid=%u,producer_invalid=%llu,would_drop=%u,preserve=%u,shadow_invalid=%u,matched=%u,actual_drop=0,publication=0\n",
+      (unsigned long long)v->generation,v->track,(unsigned long long)sent,(unsigned long long)v->admission.accepted,
+      (unsigned long long)v->admission.tagged,v->admission_in,v->admission_out,v->admission_invalid,
+      (unsigned long long)v->admission.invalid,v->shadow_candidates,v->shadow_preserved,v->shadow_invalid,admission_ok?1u:0u);
+  }
+  if(v->source){
+    if(g_object_get_data(G_OBJECT(v->source),C545D_ADMISSION_QDATA)==&v->admission)
+      g_object_set_data(G_OBJECT(v->source),C545D_ADMISSION_QDATA,NULL);
+    gst_object_unref(v->source);
   }
   if(v->in)gst_object_unref(v->in);
   if(v->out)gst_object_unref(v->out);
@@ -1385,7 +1435,7 @@ done:
   checkpoint("cleanup_output_begin");
   gboolean tail_quiesced=out&&gst_element_set_state(out,GST_STATE_NULL)!=GST_STATE_CHANGE_FAILURE&&
     gst_element_get_state(out,NULL,NULL,10*GST_SECOND)==GST_STATE_CHANGE_SUCCESS;
-  for(guint k=0;k<2;k++)vr_meta_finish(&vr_provenance[k],tail_quiesced,tail[k].n,tail[k+2].n);
+  for(guint k=0;k<2;k++)vr_meta_finish(&vr_provenance[k],tail_quiesced,tail[k].n,tail[k+2].n,sent[k]);
   for(guint k=0;k<TAIL_TAPS;k++)tail_finish(&tail[k],tail_quiesced);
   checkpoint("cleanup_output_end");
   if(output_trial.handler&&mux)g_signal_handler_disconnect(mux,output_trial.handler);
