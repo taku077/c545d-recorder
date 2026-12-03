@@ -1,0 +1,43 @@
+name: C545D exact delivery transfer only
+on:
+  push:
+    branches: ['release/final-core-gio-20261203']
+    paths: ['.github/workflows/c545d-final-delivery-transfer.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  split:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: C545D-final-scope-CI-candidate
+          repository: taku077/c545d-recorder
+          run-id: 47119039599
+          github-token: ${{ github.token }}
+          path: original
+      - name: Verify exact approved candidate bytes and split solely for transfer
+        run: |
+          set -euo pipefail
+          cd original
+          echo '8a978cc3a5e44ba40bc275ce25008b13a5995a332c525a0d735b704e37b3c581  C545D_final_scope_CI_candidate.zip' | sha256sum -c -
+          split -b 300m -d -a 2 C545D_final_scope_CI_candidate.zip C545D-transfer-
+          test -f C545D-transfer-00 && test -f C545D-transfer-01 && test ! -f C545D-transfer-02
+          cat C545D-transfer-00 C545D-transfer-01 | sha256sum
+          test "$(cat C545D-transfer-00 C545D-transfer-01 | sha256sum | cut -d' ' -f1)" = '8a978cc3a5e44ba40bc275ce25008b13a5995a332c525a0d735b704e37b3c581'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: C545D-transfer-00
+          path: original/C545D-transfer-00
+          compression-level: 0
+          retention-days: 2
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: C545D-transfer-01
+          path: original/C545D-transfer-01
+          compression-level: 0
+          retention-days: 2
+          if-no-files-found: error
