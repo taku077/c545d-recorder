@@ -13,6 +13,20 @@ Development paused pending owner approval. One phase per task. Do not start next
 
 P0 includes one read-only capability report; further test authorization separate. P1 may be blocked: retain HOLD and seek legitimate permission/support; do not use another route to evade a denial. P2/P3/P4 can be reordered only if a dependency rationale and changed scope are recorded. No tiny memory-cohort investigation unless new material evidence; separate diagnosis track from release track.
 
+## 2026-12-03 JST — bounded P2 closure and parallel P3 preparation
+
+Owner expressed concern about indefinite P2 and requested continued work. Record the dependency rationale rather than weakening release gates. P2 remains OPEN (T07), not a blanket prerequisite for all research. Historical P2/P3 ordering remains in prior entries below. Parallel scope: CI-only short/offline P3 T02–04/T09 oracle and T11 resource-baseline preparation using existing artifacts; no actual long combined T10/T11 workload or production integration until a candidate is qualified and separately reviewed. G3 production GUI/adapter stays P4 as planned. T08 prior hosted PASS retained for its exact scope; reverify only impacted changes. No new production, release, main merge, real host or Codex action.
+
+| Workstream | Bounded exit / decision |
+|---|---|
+| P2 T07 attribution and teardown | All applicable fault cases independently identified (or bounded safe UNKNOWN), explicit failure latch, no unintended recovery, EOS/closed-file and admitted-data census, NULL and queue state; separate deliberate peer deferral from true starvation. Keep original T07 gate until a reviewed replacement is proven, no force-admission to pass. |
+| P2 T07 fault-media decision | Preserve admitted media and no fabricated audio; distinguish normal AV from independently verified degraded closed media and unqualified media. If normal AV cannot exist after source loss, record a candidate disposition and request explicit owner policy review before production; do not silently reclassify FAIL. |
+| P3 T02–04/T09 short evidence | Independent source IDs, actual decoded timestamps per track, AAC priming/padding and cross-file continuity with known coordinate origin, no assumed equivalence of nominal fragment duration and decoded interval; retain strict gates. |
+| P3 T11 preparation | Reuse existing resource data with exact workload/version and warm-up; design consolidated resource qualification, no long measurement solely to close P2. |
+| P3 combined T10/T11 | BLOCKED until integrated candidate and short A/V/continuity controls qualify. Real 3600 s split and combined long resource/recurrence test remain required. |
+
+Iteration rule: at most two materially different attempts without new evidence per specific hypothesis; if no new discriminating evidence, stop that hypothesis, record missing evidence and switch to an independent workstream. No repeated blind full graph rerun. New evidence can justify a minimal targeted experiment; do not broaden P2 by adding unrelated P3/P4 exit requirements. Release HOLD until all applicable gates are actually qualified. Maintain existing thresholds and user-visible recording behavior.
+
 ## Cost and iteration control
 - Short AGENTS loaded persistently, EVIDENCE/PLAN first; targeted reads only. Do not ingest entire archive or all 942+ changed files by default.
 - Each phase: objective, non-goals, exact allowed paths, commands, baseline, acceptance gates and proposed attempt/time/usage budget. User may approve a scope/budget; no estimate masquerades as actual allowance. Prefer cheap deterministic tests before CI, parallel independent checks where justified, batch related fixes. No broad speculative refactor, no repeated full CI when only docs changed.
