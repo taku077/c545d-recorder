@@ -166,10 +166,49 @@ def branch_snapshot(cfg):
     )
 
 
+def next_snapshot(cfg):
+    number = cfg["next_development_pr_number"]
+    branch = cfg["next_development_branch"]
+    if branch == cfg["active_branch"]:
+        raise ValueError("Stable and next-development branches must differ")
+    pr = api(f"/repos/{REPO}/pulls/{number}")
+    if (pr["state"] != "open" or pr["head"]["repo"]["full_name"].lower() != REPO.lower()
+            or pr["head"]["ref"] != branch):
+        raise ValueError("Unexpected next-development PR identity")
+    sha = pr["head"]["sha"]
+    current = extract_branch_current(read_source(sha), cfg["next_development_required_evidence"])
+    response = api(f"/repos/{REPO}/actions/runs?branch={quote(branch, safe='')}&per_page=100")
+    runs = sorted((r for r in response["workflow_runs"]
+                   if r["head_branch"] == branch
+                   and r["path"].split("@", 1)[0] == cfg["next_development_workflow_path"]
+                   and r["head_repository"]["full_name"].lower() == REPO.lower()),
+                  key=lambda r: (r["created_at"], r["id"]), reverse=True)
+    entries = []
+    for run in runs[:4]:
+        outcome = run.get("conclusion") or run["status"]
+        entries.append(f"- Tested SHA `{run['head_sha']}`: {outcome}, [#{run['id']}]({run['html_url']}) attempt {run['run_attempt']}")
+    if not entries:
+        entries.append("- No matching workflow in returned page; consult exact run links in checkpoint, not a PASS.")
+    if response["total_count"] > len(response["workflow_runs"]):
+        entries.append("- Older branch runs not exhaustively listed; use exact run links and paginate if needed.")
+    return (
+        "\n## Separate next-generation development (not deployed)\n\n"
+        f"- [PR #{number}]({pr['html_url']}) — `{branch}` / `{sha}`\n"
+        f"- [Exact next-development checkpoint](https://github.com/{REPO}/blob/{sha}/docs/HANDOFF_CURRENT.md)\n"
+        + "\n".join(entries) + "\n\n" + current + "\n"
+    )
+
+
 def main():
     cfg = json.loads(CONFIG.read_text(encoding="utf-8"))
     if cfg.get("active_mode", "pr") == "branch":
-        OUTPUT.write_text(branch_snapshot(cfg), encoding="utf-8", newline="\n")
+        body = branch_snapshot(cfg)
+        if "next_development_pr_number" in cfg:
+            body = body.replace("最終製品用ブランチが正本。実験PR #62 は履歴であり再開対象ではない。",
+                                "現行安定運用版と次期開発PRを分離する。次期開発は下記の限定承認範囲のみ。")
+            body = body.replace("Historical experiment:", "Separate next-development PR:")
+            body += next_snapshot(cfg)
+        OUTPUT.write_text(body, encoding="utf-8", newline="\n")
         print("HANDOFF_OK final branch=" + cfg["active_branch"])
         return
     if cfg.get("active_mode", "pr") != "pr":

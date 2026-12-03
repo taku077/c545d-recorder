@@ -6,5 +6,9 @@
   "active_branch": "release/final-core-gio-20261203",
   "active_workflow_path": ".github/workflows/c545d-final-compact-recovery.yml",
   "branch_required_evidence": "FINAL SCOPE 2026-12-04",
-  "archived_experiment_pr": 62
+  "archived_experiment_pr": 62,
+  "next_development_pr_number": 62,
+  "next_development_branch": "investigate/c545d-status-only-monitor-20261120",
+  "next_development_workflow_path": ".github/workflows/c545d-guarded-split-windows-ci.yml",
+  "next_development_required_evidence": "owner-authorized separate next-generation P1–P6"
 }

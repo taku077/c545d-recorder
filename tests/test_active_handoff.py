@@ -120,5 +120,26 @@ class TestFinalBranchHandoff(unittest.TestCase):
         self.assertIn("attempt 2",result)
         self.assertIn("No artifacts returned",result)
 
+class TestNextDevelopmentHandoff(unittest.TestCase):
+    def test_separate_next_head_and_failure(self):
+        cfg = dict(active_branch="release/final",next_development_pr_number=62,
+                   next_development_branch="investigate/next",next_development_workflow_path=".github/workflows/next.yml",
+                   next_development_required_evidence="approved scope")
+        pr = dict(state="open",head=dict(repo=dict(full_name=module.REPO),ref="investigate/next",sha="n"*40),html_url="https://github.com/pr")
+        run = dict(head_branch="investigate/next",head_sha="t"*40,path=cfg["next_development_workflow_path"],
+                   head_repository=dict(full_name=module.REPO),created_at="2026-12-04",id=62,status="completed",conclusion="failure",
+                   html_url="https://github.com/run",run_attempt=1)
+        source = "<!-- CURRENT_HANDOFF_START: current -->\n### approved scope\n" + "next checkpoint "*10
+        with patch.object(module,"api",side_effect=[pr,dict(workflow_runs=[run],total_count=1)]), patch.object(module,"read_source",return_value=source):
+            result=module.next_snapshot(cfg)
+        self.assertIn("not deployed",result)
+        self.assertIn("n"*40,result)
+        self.assertIn("t"*40,result)
+        self.assertIn("failure",result)
+
+    def test_same_branch_refused(self):
+        with self.assertRaises(ValueError):
+            module.next_snapshot(dict(active_branch="release/final",next_development_branch="release/final",next_development_pr_number=62))
+
 if __name__ == "__main__":
     unittest.main()
