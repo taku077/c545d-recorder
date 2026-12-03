@@ -414,6 +414,110 @@ static gboolean output_trial_message(GstMessage *m,SplitAudit *a,C545dEpochGate 
   }
   return good;
 }
+/* Actual GstMessage objects on an isolated bus, through the worker's exact
+ * adapter. No media or file I/O, no assertion of physical graph EOS. */
+static gboolean boundary_deliver(GstBus *bus,GstMessage *m,SplitAudit *a,
+    C545dEpochGate *life,C545dBusGate *gate,gboolean expected){
+  if(!m)return FALSE;
+  if(!gst_bus_post(bus,m))return FALSE; /* bus owns message even on failure */
+  GstMessage *received=gst_bus_pop(bus);
+  if(!received)return FALSE;
+  gboolean accepted=output_message(received,a,life,gate);
+  gst_message_unref(received);
+  return accepted==expected;
+}
+static GstMessage *boundary_fragment(GstElement *source,gboolean opened,guint id,
+    const gchar *path,guint64 time){
+  return gst_message_new_element(GST_OBJECT(source),gst_structure_new(
+    opened?"splitmuxsink-fragment-opened":"splitmuxsink-fragment-closed",
+    "fragment-id",G_TYPE_UINT,id,"location",G_TYPE_STRING,path,
+    "running-time",G_TYPE_UINT64,time,"fragment-offset",G_TYPE_UINT64,(guint64)0,
+    "fragment-duration",G_TYPE_UINT64,(guint64)GST_SECOND,NULL));
+}
+static gboolean boundary_bus_case(guint kind){
+  C545dEpochGate life={0};C545dBusGate gate={0};SplitAudit audit={0};
+  GstElement *out=gst_pipeline_new("current"),*old=gst_pipeline_new("old");
+  GstElement *mux=gst_element_factory_make("splitmuxsink","mux");
+  GstElement *old_mux=gst_element_factory_make("splitmuxsink","mux");
+  GstBus *bus=gst_bus_new();
+  const gchar *prefix="C:/synthetic-only/segment-";
+  const gchar *first="C:/synthetic-only/segment-0000000000.mp4";
+  const gchar *second="C:/synthetic-only/segment-0000000001.mp4";
+  gboolean ok=FALSE;
+  if(!out||!old||!mux||!old_mux||!bus)goto done;
+  if(!c545d_epoch_begin(&life,3)||!c545d_bus_bind(&gate,&life,out,mux,prefix))goto done;
+  if(!boundary_deliver(bus,boundary_fragment(mux,TRUE,0,first,0),&audit,&life,&gate,TRUE)||
+     !boundary_deliver(bus,boundary_fragment(mux,FALSE,0,first,GST_SECOND),&audit,&life,&gate,TRUE))goto done;
+  if(audit.closed!=1||life.closed_fragments!=1||audit.opened!=1||life.opened_fragments!=1)goto done;
+  GstMessage *m=NULL;
+  switch(kind){
+  case 0: case 4:
+    if(!c545d_epoch_request(&life,C545D_E_OPERATOR))goto done;
+    for(guint k=0;k<3;k++)if(!c545d_epoch_track_eos(&life,3,k))goto done;
+    m=gst_message_new_eos(GST_OBJECT(kind==0?out:old));break;
+  case 1:m=boundary_fragment(old_mux,TRUE,1,second,GST_SECOND);break;
+  case 2:m=boundary_fragment(mux,TRUE,1,"C:/synthetic-only/wrong.mp4",GST_SECOND);break;
+  case 3:m=gst_message_new_eos(GST_OBJECT(out));break;
+  case 5:m=boundary_fragment(mux,FALSE,0,first,GST_SECOND);break;
+  case 6:m=gst_message_new_element(GST_OBJECT(mux),gst_structure_new_empty("splitmuxsink-fragment-opened"));break;
+  default:goto done;
+  }
+  if(!boundary_deliver(bus,m,&audit,&life,&gate,kind==0))goto done;
+  ok=audit.opened==1&&audit.closed==1&&life.opened_fragments==1&&life.closed_fragments==1&&
+    (kind==0?(audit.eos&&life.output_eos&&life.phase==C545D_E_DRAINING):
+      (!audit.eos&&!life.output_eos&&life.phase==C545D_E_FAILED&&!c545d_epoch_recoverable(&life)));
+done:
+  if(bus)gst_object_unref(bus);
+  if(mux)gst_object_unref(mux);
+  if(old_mux)gst_object_unref(old_mux);
+  if(out)gst_object_unref(out);
+  if(old)gst_object_unref(old);
+  fprintf(stderr,"C545D_BUS_ADAPTER_CONTROL,case=%u,pass=%u,publication=0\n",kind,ok?1u:0u);
+  return ok;
+}
+/* Actual appsrc failure: track1 remains NULL, tracks0/2 are in a live
+ * synthetic pipeline. The same drain helper used by the worker must stop
+ * at the failed EOS and must not send EOS to track2 or retry the batch. */
+static gboolean boundary_eos_case(void){
+  GError *error=NULL;
+  GstElement *pipe=gst_parse_launch("appsrc name=a is-live=true ! fakesink sync=false async=false appsrc name=c is-live=true ! fakesink sync=false async=false",&error);
+  GstElement *e[3]={NULL,NULL,NULL};
+  gboolean ok=FALSE;
+  if(error||!pipe)goto done;
+  e[0]=gst_bin_get_by_name(GST_BIN(pipe),"a");
+  e[1]=gst_element_factory_make("appsrc","inactive");
+  e[2]=gst_bin_get_by_name(GST_BIN(pipe),"c");
+  if(!e[0]||!e[1]||!e[2]||gst_element_set_state(pipe,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE||
+     gst_element_get_state(pipe,NULL,NULL,5*GST_SECOND)!=GST_STATE_CHANGE_SUCCESS)goto done;
+  GstAppSrc *src[3]={GST_APP_SRC(e[0]),GST_APP_SRC(e[1]),GST_APP_SRC(e[2])};
+  GstSample *pending[3]={0};gboolean eos[3]={0};
+  StartBatch batch={0};C545dDrain drain={0};
+  drain.initialized=TRUE;
+  for(guint k=0;k<3;k++){batch.n[k]=1;drain.cursor[k]=1;}
+  GstFlowReturn control=gst_app_src_end_of_stream(src[1]);
+  C545dDrainResult result=c545d_drain_finish_eos(&drain,&batch,src,pending,eos);
+  C545dDrainResult repeat=c545d_drain_finish_eos(&drain,&batch,src,pending,eos);
+  ok=control==GST_FLOW_FLUSHING&&result==C545D_DRAIN_ERROR&&repeat==C545D_DRAIN_ERROR&&
+    drain.failed&&eos[0]&&!eos[1]&&!eos[2];
+  fprintf(stderr,"C545D_EOS_ADAPTER_CONTROL,flow=%d,failed=%u,eos=%u/%u/%u,pass=%u,publication=0\n",
+    control,drain.failed?1u:0u,eos[0]?1u:0u,eos[1]?1u:0u,eos[2]?1u:0u,ok?1u:0u);
+done:
+  if(pipe){
+    gboolean stopped=gst_element_set_state(pipe,GST_STATE_NULL)!=GST_STATE_CHANGE_FAILURE&&
+      gst_element_get_state(pipe,NULL,NULL,5*GST_SECOND)==GST_STATE_CHANGE_SUCCESS;
+    ok=ok&&stopped;
+  }
+  for(guint k=0;k<3;k++)if(e[k])gst_object_unref(e[k]);
+  if(pipe)gst_object_unref(pipe);
+  g_clear_error(&error);return ok;
+}
+static gboolean boundary_trials(void){
+  gboolean ok=TRUE;
+  for(guint k=0;k<7;k++)if(!boundary_bus_case(k))ok=FALSE;
+  if(!boundary_eos_case())ok=FALSE;
+  if(ok)fprintf(stderr,"C545D_BOUNDARY_CONTROL_PASS,bus_positive=1,bus_negative=6,eos_failure=1,publication=0\n");
+  fflush(stderr);return ok;
+}
 static guint64 ft64(FILETIME t){return ((guint64)t.dwHighDateTime<<32)|t.dwLowDateTime;}
 static gboolean hour_census(guint64 elapsed,const guint64 sent[3],GstAppSrc *src[3]){
   PROCESS_MEMORY_COUNTERS_EX m={0};DWORD handles=0;FILETIME cr,ex,kr,us;m.cb=sizeof m;
@@ -536,7 +640,7 @@ static void upstream_rx_report(UpstreamTap taps[3],const guint64 pulled[3],const
 static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C545dSession *session,gboolean multi,const gchar *stop_path,StopPhase stop_phase){
   C545dEpochGate *life=&session->epoch;
   if(stop_path&&((!multi&&stop_phase==STOP_AFTER_SPLIT)||g_file_test(stop_path,G_FILE_TEST_EXISTS)))return FALSE;
-  if(multi&&(fault_mode||generation!=3))return FALSE;
+  if(multi&&(fault_mode||(generation!=3&&stop_phase!=OUTPUT_ERROR_FIRST&&stop_phase!=OUTPUT_ERROR_SECOND)))return FALSE;
   if(!c545d_session_claim_graph(session,generation))return FALSE;
   if(c545d_session_stopped(session)){
     c545d_epoch_request(life,C545D_E_OPERATOR);
@@ -1146,6 +1250,28 @@ done:
   return clean;
 }
 
+/* Run actual output-failure graph through the session driver as well.
+ * The diagnostic result is NOT a successful graph/session. */
+typedef struct {const gchar *path;StopPhase phase;guint graphs,probes;gboolean diagnostic;} OutputDriverTrial;
+static gboolean output_driver_graph(C545dSession *s,uint64_t generation,gpointer data){
+  OutputDriverTrial *d=data;d->graphs++;
+  if(d->graphs!=1||generation!=1)return FALSE;
+  d->diagnostic=run(d->path,FALSE,generation,s,TRUE,NULL,d->phase);
+  return d->diagnostic;
+}
+static gboolean output_driver_probe(GCancellable *cancel,gpointer data){
+  (void)cancel;OutputDriverTrial *d=data;d->probes++;return FALSE;
+}
+static gboolean output_driver_trial(const gchar *path,StopPhase phase){
+  C545dSession session={0};c545d_session_init(&session);
+  OutputDriverTrial d={path,phase,0,0,FALSE};
+  gboolean result=c545d_session_run(&session,output_driver_graph,output_driver_probe,NULL,&d,G_TIME_SPAN_SECOND,1);
+  gboolean pass=!result&&d.diagnostic&&d.graphs==1&&!d.probes&&
+    session.state==C545D_SESSION_FAILED&&session.epoch.generation==1&&!c545d_epoch_recoverable(&session.epoch);
+  fprintf(stderr,"C545D_OUTPUT_ERROR_DRIVER,graphs=%u,probes=%u,pass=%u,publication=0\n",d.graphs,d.probes,pass?1u:0u);
+  fflush(stderr);c545d_session_clear(&session);return pass;
+}
+
 /* Fixture-specific transport endpoint, diagnostics and retry budget. */
 static gboolean probe(GCancellable *cancel,gpointer data){
   (void)data;
@@ -1301,6 +1427,12 @@ int main(int argc,char **argv){
     else if(!g_strcmp0(argv[2],"--output-error-first"))phase=OUTPUT_ERROR_FIRST;
     else if(!g_strcmp0(argv[2],"--output-error-second"))phase=OUTPUT_ERROR_SECOND;
     else if(g_strcmp0(argv[2],"--multi-final")&&g_strcmp0(argv[2],"--operator-stop-final"))return 2;
+    if(phase==OUTPUT_ERROR_FIRST||phase==OUTPUT_ERROR_SECOND){
+      gchar *path=g_build_filename(argv[1],"segment-%010d.mp4",NULL);
+      gst_init(NULL,NULL);
+      gboolean ok=census(0)&&output_driver_trial(path,phase)&&census(3);
+      gst_deinit();g_free(path);return ok?0:5;
+    }
     if(phase!=STOP_AFTER_SPLIT){
       gchar *path=g_build_filename(argv[1],"segment-%010d.mp4",NULL);
       gchar *request=phase<STALL_LEFT?g_build_filename(argv[1],"stop.request",NULL):NULL;
@@ -1315,6 +1447,11 @@ int main(int argc,char **argv){
       fprintf(stderr,"C545D_NATIVE_STOP_PHASE,phase=%u,pass=%u\n",(guint)phase,ok?1u:0u);
       return ok?0:5;
     }
+  }
+  if(argc==2&&!g_strcmp0(argv[1],"--boundary-test")){
+    gst_init(NULL,NULL);
+    gboolean ok=frozen_modules(3)&&boundary_trials();
+    gst_deinit();return ok?0:7;
   }
   gboolean multi=argc==3;
   gboolean external_stop=multi&&!g_strcmp0(argv[2],"--operator-stop-final");

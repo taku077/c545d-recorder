@@ -147,6 +147,19 @@ jobs:
           if($LASTEXITCODE -ne 0){throw 'SESSION_TEST_FAILED'}
           & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_sr_latch_recovery_ci.c "/Fe:$exe" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib gio-2.0.lib psapi.lib
           if($LASTEXITCODE -ne 0){throw 'COMPILE'}
+          $boundaryOut=Join-Path $env:RUNNER_TEMP 'c545d-boundary.stdout'
+          $boundaryErr=Join-Path $env:RUNNER_TEMP 'c545d-boundary.stderr'
+          $boundaryWorker=Start-FrozenWorker '--boundary-test' $boundaryOut $boundaryErr
+          try{
+            if(!$boundaryWorker.WaitForExit(30000)){throw 'BOUNDARY_TEST_DEADLINE'}
+            $boundaryRows=@(Get-Content -LiteralPath $boundaryErr)
+            Get-Content -LiteralPath $boundaryOut
+            $boundaryRows
+            if($boundaryWorker.ExitCode -ne 0 -or @($boundaryRows|Where-Object {$_ -ceq 'C545D_BOUNDARY_CONTROL_PASS,bus_positive=1,bus_negative=6,eos_failure=1,publication=0'}).Count -ne 1){throw 'BOUNDARY_TEST_FAILED'}
+          }finally{
+            if(!$boundaryWorker.HasExited){$boundaryWorker.Kill();$null=$boundaryWorker.WaitForExit(5000)}
+            $boundaryWorker.Dispose()
+          }
           $serverExe=Join-Path $env:RUNNER_TEMP 'native-rtsp-server.exe'
           & cl.exe /nologo /W4 /MD /O2 /TC /DC545D_CI_RTSP_SYNC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_hour_server_ci.c "/Fe:$serverExe" /link "/LIBPATH:$sdk/lib" gstrtspserver-1.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
           if($LASTEXITCODE -ne 0){throw 'SERVER_COMPILE'}
@@ -489,6 +502,7 @@ jobs:
                   $expected=$phase-14
                   $mark="C545D_OUTPUT_ERROR_FIXTURE,fail_at=$expected,closed=$expected,prior_hash_ok=1,graphs_null=1,recoverable=0,pass=1,publication=0"
                   if($phaseWorker.ExitCode -ne 0 -or @($phaseDiag|Where-Object {$_ -ceq $mark}).Count -ne 1){throw 'OUTPUT_ERROR_TERMINAL_GATE'}
+                  if(@($phaseDiag|Where-Object {$_ -ceq 'C545D_OUTPUT_ERROR_DRIVER,graphs=1,probes=0,pass=1,publication=0'}).Count -ne 1){throw 'OUTPUT_ERROR_DRIVER_GATE'}
                   $files=@(Get-ChildItem -LiteralPath $dir -Filter '*.mp4' -File)
                   if($files.Count -ne $expected -or (Test-Path -LiteralPath (Join-Path $dir 'absent-output'))){throw 'OUTPUT_ERROR_FILE_CENSUS'}
                   if($expected -eq 1){
