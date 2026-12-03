@@ -27,6 +27,8 @@ jobs:
           path=subprojects/gst-plugins-base/gst/videorate/gstvideorate.c
           test "$(git -C "$repo" hash-object "$path")" = d0c1dcfa5a904d568d4063c1f893aa2b2541a2e0
           commits=(
+            # Required preimage for the later EOS fix: variable-rate segment-close assertion.
+            68e2c9f6cd423d63234ad6f84f5869b67fadfd60
             8926268b12c756f105f8e930ff5ec5cf5be3d1c5
             6816c4076fd498eabaa30fe4d08954383efe54de
             6f1a3b784c1d6667e8689c1d4ff30ea0b18796b4
@@ -42,7 +44,7 @@ jobs:
             git -C "$repo" fetch --no-tags --depth=2 origin "$c"
             test "$(git -C "$repo" rev-parse FETCH_HEAD)" = "$c"
             git -C "$repo" diff --binary "$c^" "$c" > "$RUNNER_TEMP/upstream.patch"
-            if ! git -C "$repo" apply --check "$RUNNER_TEMP/upstream.patch"; then
+            if ! git -C "$repo" apply --check --verbose "$RUNNER_TEMP/upstream.patch"; then
               echo "C545D_UPSTREAM_BACKPORT_REVIEW,commit=$c,applied=0,build=0,release_approved=0"
               exit 1
             fi
@@ -50,7 +52,7 @@ jobs:
             echo "C545D_UPSTREAM_BACKPORT_APPLIED,commit=$c,source_only=1"
           done
           git -C "$repo" diff --check
-          echo "C545D_UPSTREAM_BACKPORT_SOURCE_PASS,commits=10,blob=$(git -C "$repo" hash-object "$path"),build=0,release_approved=0"
+          echo "C545D_UPSTREAM_BACKPORT_SOURCE_PASS,commits=${#commits[@]},blob=$(git -C "$repo" hash-object "$path"),build=0,release_approved=0"
   glib:
     runs-on: ubuntu-latest
     timeout-minutes: 10
