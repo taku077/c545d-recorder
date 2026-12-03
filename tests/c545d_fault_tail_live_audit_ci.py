@@ -126,6 +126,27 @@ def stage_report(worker, ids):
                         missing=sorted(target-set(values)), extra=sorted(set(values)-target)))
     return out
 
+def fragment_timing_report(fragments, video_fragments):
+    """Separate independently parsed identity from nominal span adjacency.
+    A nonzero delta is diagnostic only, never a publication qualification.
+    """
+    require(len(fragments) == len(video_fragments), 'fragment census')
+    rows = []
+    previous_end = 0
+    previous_offset = -1
+    for (_, i, offset, duration, _), (vi, vo, vd) in zip(fragments, video_fragments):
+        require((i, offset, duration) == (vi, vo, vd) and i == len(rows),
+                'fragment identity mismatch')
+        require(0 <= offset < 30_000_000_000 and 0 < duration <= 30_000_000_000
+                and offset > previous_offset and (i != 0 or offset == 0),
+                'fragment timing bounds/order')
+        rows.append(dict(id=i, offset_ns=offset, duration_ns=duration,
+                         previous_end_ns=previous_end, adjacency_delta_ns=offset-previous_end))
+        previous_offset = offset
+        previous_end = offset + duration
+    return rows
+
+
 def inspect(root, ffprobe, ffmpeg, phase):
     def log(name):
         p = root / name
@@ -148,10 +169,11 @@ def inspect(root, ffprobe, ffmpeg, phase):
     out = []
     coverage = []
     earlier_audio = False
-    previous_end = 0
-    for p, (_, i, offset, duration, _), (vi, vo, vd) in zip(files, fragments, video_fragments):
-        require((i, offset, duration) == (vi, vo, vd) and offset == previous_end, 'fragment identity/timing')
-        previous_end = offset + duration
+    timing = fragment_timing_report(fragments, video_fragments)
+    adjacent = all(r['adjacency_delta_ns'] == 0 for r in timing)
+    print('C545D_FAULT_FRAGMENT_TIMING,' + json.dumps(dict(phase=phase, adjacent=int(adjacent),
+          fragments=timing,normal_av_pass=0,publication=0)),flush=True)
+    for p, (_, i, offset, duration, _) in zip(files, fragments):
         require(0 < p.stat().st_size <= LIMIT, 'file bounds')
         digest = hashlib.sha256(p.read_bytes()).hexdigest()
         m = json.loads(subprocess.check_output([ffprobe, '-v', 'error', '-count_packets', '-count_frames',
@@ -211,6 +233,8 @@ def inspect(root, ffprobe, ffmpeg, phase):
     # Keep the old split-count gate; do not emit a candidate audit/manifest
     # for a run which stopped before the required multi-file coverage.
     require(split_covered, 'split coverage')
+    # Still fail closed: the candidate manifest requires exact adjacency.
+    require(adjacent, 'fragment span adjacency')
     require(not any(r['status'] == 'empty_audio_unresolved' for r in out), 'unresolved empty audio')
     audit = dict(phase=phase, audio_admitted=len(admitted), last_audio_end_ns=end,
         video_admitted=expected, fragments=out, empty_tail_frames=sum(r['video_frames'] for r in out if r['audio_frames']==0),
@@ -272,6 +296,25 @@ def selftest():
         except ValueError:
             continue
         raise AssertionError('invalid stage evidence accepted')
+    for delta in (0, -10666666, -18246090, 10000000):
+        fs = [(3,0,0,4000000000-delta,0),(3,1,4000000000,4133333333,0)]
+        vs = [(i,o,d) for _,i,o,d,_ in fs]
+        assert fragment_timing_report(fs,vs)[1]['adjacency_delta_ns'] == delta
+    fs = [(3,0,0,4000000000,0),(3,1,4000000000,100000000,0)]
+    for vs in ([(0,0,4000000000)], [(0,0,4000000000),(1,4000000001,100000000)],
+               [(0,0,4000000000),(0,4000000000,100000000)]):
+        try:
+            fragment_timing_report(fs,vs)
+        except ValueError:
+            continue
+        raise AssertionError('inconsistent fragment identity accepted')
+    for fs in ([(3,0,1,4000000000,0)], [(3,0,0,4000000000,0),(3,1,0,100000000,0)]):
+        try:
+            fragment_timing_report(fs,[(i,o,d) for _,i,o,d,_ in fs])
+        except ValueError:
+            continue
+        raise AssertionError('invalid fragment ordering accepted')
+    print('C545D_FAULT_FRAGMENT_TIMING_SELFTEST_PASS,positive=4,negative=5,publication=0')
     print('C545D_FAULT_TAIL_LIVE_SELFTEST_PASS,positive=14,negative=11,publication=0')
 
 if __name__ == '__main__':
