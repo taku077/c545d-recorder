@@ -1,0 +1,59 @@
+name: C545D official H264 decode-only regression (CI ONLY)
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-avdec-decode-only-ci.yml'
+      - 'tests/c545d_avdec_decode_only_ci.c'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        micro: [8, 9]
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Pin official SDK and run finite decoder regression
+        shell: pwsh
+        env:
+          MICRO: ${{ matrix.micro }}
+        run: |
+          $ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'
+          $v="1.28.$env:MICRO"
+          $sdk=Join-Path $env:RUNNER_TEMP "gst-$v"
+          $installer=Join-Path $env:RUNNER_TEMP 'sdk.exe'
+          $hash=if($env:MICRO -ceq '8'){'E4C41EE6EE9C6C32A45D198463EC08D79BAC3BD5FA58ADC93D13FE4A08ABC9D9'}else{'CE4008705E8C6FE92803535B82FB3D6551E183F438E6EF26682AC4D0ACA61076'}
+          Invoke-WebRequest "https://gstreamer.freedesktop.org/data/pkg/windows/$v/msvc/gstreamer-1.0-msvc-x86_64-$v.exe" -OutFile $installer -TimeoutSec 180
+          if((Get-FileHash -LiteralPath $installer).Hash -cne $hash){throw 'SDK_HASH'}
+          $p=Start-Process $installer -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/TYPE=devel',"/DIR=$sdk") -PassThru -Wait
+          if($p.ExitCode -ne 0){throw 'SDK_INSTALL'}
+          $inc=@("/I$sdk/include/gstreamer-1.0","/I$sdk/include/glib-2.0","/I$sdk/lib/glib-2.0/include")
+          $exe=Join-Path $env:RUNNER_TEMP 'decode-only.exe'
+          & cl.exe /nologo /W4 /MD /O2 /TC @inc tests/c545d_avdec_decode_only_ci.c "/Fe:$exe" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+          if($LASTEXITCODE -ne 0){throw 'COMPILE'}
+          $env:PATH="$sdk/bin;$env:PATH"
+          foreach($key in @('GST_PLUGIN_PATH','GST_PLUGIN_PATH_1_0','GST_PLUGIN_SYSTEM_PATH','GST_PLUGIN_SYSTEM_PATH_1_0','GST_TRACERS','GST_DEBUG')){Remove-Item "Env:$key" -ErrorAction SilentlyContinue}
+          $env:GST_PLUGIN_SYSTEM_PATH_1_0=Join-Path $sdk 'lib/gstreamer-1.0'
+          $env:GST_PLUGIN_SCANNER=Join-Path $sdk 'libexec/gstreamer-1.0/gst-plugin-scanner.exe'
+          $env:GST_REGISTRY=Join-Path $env:RUNNER_TEMP 'decoder-registry.bin'
+          $libav=Join-Path $env:GST_PLUGIN_SYSTEM_PATH_1_0 'gstlibav.dll'
+          $x264=Join-Path $env:GST_PLUGIN_SYSTEM_PATH_1_0 'gstx264.dll'
+          $plugins=@($libav,$x264,(Join-Path $env:GST_PLUGIN_SYSTEM_PATH_1_0 'gstvideoparsersbad.dll'))
+          $hashes=@{}
+          foreach($f in $plugins){$hashes[$f]=(Get-FileHash -LiteralPath $f).Hash;Write-Output "C545D_DECODE_ONLY_BINARY,version=$v,file=$([IO.Path]::GetFileName($f)),sha256=$($hashes[$f])"}
+          for($i=0;$i -lt 3;$i++){
+            & $exe $env:MICRO $libav $x264
+            if($LASTEXITCODE -ne 0){throw "DECODE_ONLY_REGRESSION:$i"}
+          }
+          foreach($f in $plugins){if((Get-FileHash -LiteralPath $f).Hash -cne $hashes[$f]){throw 'PLUGIN_CHANGED'}}
+          Write-Output "C545D_DECODE_ONLY_COMPLETE,version=$v,repeat=3,publication=0"
