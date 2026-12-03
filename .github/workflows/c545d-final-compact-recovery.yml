@@ -167,6 +167,9 @@ jobs:
               $child=@(Get-CimInstance Win32_Process -Filter ("ParentProcessId = "+$gui.Id)|Where-Object {$_.CommandLine -and $_.CommandLine.Contains((Join-Path $stage 'RecordGUIWorker.ps1'))})
               if($child.Count -ne 1){throw 'WORKER_NOT_UNIQUE'}
               $worker=Get-Process -Id $child[0].ProcessId
+              # Preserve the actual process handle before it exits; ExitCode otherwise can be null.
+              $workerHandle=$worker.Handle
+              if($workerHandle -eq [IntPtr]::Zero){throw 'WORKER_HANDLE_UNAVAILABLE'}
               # The original one-hour mux can buffer output until EOS; do not require a partially written file to reach a byte threshold before stopping.
               Start-Sleep -Seconds 15
               if($worker.HasExited -or $gui.HasExited){throw 'RECORDER_EARLY_EXIT'}
