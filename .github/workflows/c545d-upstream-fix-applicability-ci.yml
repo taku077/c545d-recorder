@@ -35,6 +35,8 @@ jobs:
             822d9c77582f8ed5c07892df983adf6950229af9
             76e0251bbb576c0d8d7dba050fea5d3c28ffeb88
             12f0495448950de11f4b9cab3f2d30cb17f1b32f
+            # Upstream test-only prerequisite for later suite registration hunk.
+            2c393ac8b099b303e8458d9e21c2ee1fe09be8d1
             e80a1327fda2445f75ae6417c2b950aa9f3a69c2
             dcd21378be7edd301ef6bc525c2deb6d174dfc85
             dff0f05722c1c850be8efdc523ca38065e14656e
