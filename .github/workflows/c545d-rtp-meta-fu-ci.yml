@@ -10,8 +10,9 @@ permissions:
   contents: read
 jobs:
   stock:
+    needs: source
     runs-on: windows-2022
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -19,6 +20,10 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
+      - uses: actions/download-artifact@v4
+        with:
+          name: rtp-meta-source-ci-only
+          path: ${{ runner.temp }}/rtp-meta-source
       - name: Run finite RTP metadata and packet ownership controls
         shell: pwsh
         run: |
@@ -47,6 +52,48 @@ jobs:
           }
           if((Get-FileHash -LiteralPath $plugin).Hash -cne $hash){throw 'PLUGIN_CHANGED'}
           Write-Output 'C545D_RTP_META_COMPLETE,repeat=3,publication=0'
+          # Private component only, not a replacement for the full RTP plugin.
+          $source=Join-Path $env:RUNNER_TEMP 'rtp-meta-source'
+          $files=@('gstrtph264depay.c','gstrtph264depay.h','gstrtputils.c','gstrtputils.h','gstrtpelements.h','gstrtpelement.c')
+          $expected=@('SHA256SUMS')
+          foreach($mode in @('stable-source','upstream-source')){foreach($file in $files){$expected+="$mode/$file"}}
+          $actual=@(Get-ChildItem -LiteralPath $source -File -Recurse -Force|ForEach-Object { [IO.Path]::GetRelativePath($source,$_.FullName).Replace('\','/') })
+          if($actual.Count -ne $expected.Count -or @($actual|Where-Object {$_ -cnotin $expected}).Count){throw 'RTP_SOURCE_CENSUS'}
+          $manifest=@(Get-Content -LiteralPath (Join-Path $source 'SHA256SUMS'))
+          if($manifest.Count -ne 12){throw 'RTP_SOURCE_MANIFEST'}
+          foreach($file in ($expected|Where-Object {$_ -cne 'SHA256SUMS'})){
+            $rows=@($manifest|Where-Object {$_ -cmatch ('^[a-f0-9]{64}  '+[regex]::Escape($file)+'$')})
+            if($rows.Count -ne 1 -or (Get-FileHash -LiteralPath (Join-Path $source $file)).Hash.ToLowerInvariant() -cne $rows[0].Substring(0,64)){throw 'RTP_SOURCE_HASH'}
+          }
+          foreach($mode in @('stable-source','upstream-source')){
+            $src=Join-Path $source $mode
+            $dir=Join-Path $env:RUNNER_TEMP "rtp-private-$mode"
+            New-Item -ItemType Directory -Path $dir|Out-Null
+            $shim=Join-Path $src 'ci-plugin.c'
+            @'
+          #include <gst/gst.h>
+          #include "gstrtpelements.h"
+          #define PACKAGE "c545d-ci-only"
+          static gboolean ci_init(GstPlugin *p) { return GST_ELEMENT_REGISTER(rtph264depay,p); }
+          GST_PLUGIN_DEFINE(GST_VERSION_MAJOR,GST_VERSION_MINOR,c545drtpmeta,
+            "C545D isolated H264 depay component",ci_init,"1.28.9","LGPL",
+            "C545D CI only","https://github.com/taku077/c545d-recorder")
+          '@ | Set-Content -LiteralPath $shim -Encoding ascii
+            $private=Join-Path $dir 'gstc545drtpmeta.dll'
+            & cl.exe /nologo /W4 /MD /O2 /TC /LD @inc (Join-Path $src 'gstrtph264depay.c') (Join-Path $src 'gstrtputils.c') (Join-Path $src 'gstrtpelement.c') $shim /link "/LIBPATH:$sdk/lib" "/OUT:$private" gstrtp-1.0.lib gstbase-1.0.lib gstvideo-1.0.lib gstpbutils-1.0.lib gsttag-1.0.lib gstaudio-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+            if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $private)){throw "RTP_PRIVATE_BUILD:$mode"}
+            $privateHash=(Get-FileHash -LiteralPath $private).Hash
+            $env:GST_PLUGIN_SYSTEM_PATH_1_0=$dir
+            $env:GST_REGISTRY=Join-Path $env:RUNNER_TEMP "rtp-meta-$mode.bin"
+            Write-Output "C545D_RTP_META_PRIVATE_BEGIN,mode=$mode,sha256=$privateHash,scope=component_only,publication=0"
+            for($i=0;$i -lt 3;$i++){
+              & $exe $private
+              if($LASTEXITCODE -ne 0){throw "RTP_PRIVATE_OBSERVATION:$mode/$i"}
+            }
+            if((Get-FileHash -LiteralPath $private).Hash -cne $privateHash){throw 'RTP_PRIVATE_CHANGED'}
+            Write-Output "C545D_RTP_META_PRIVATE_COMPLETE,mode=$mode,repeat=3,publication=0"
+          }
+          if((Get-FileHash -LiteralPath $plugin).Hash -cne $hash){throw 'STOCK_PLUGIN_CHANGED'}
   source:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -65,8 +112,21 @@ jobs:
           test "$(git -C "$candidate" rev-parse FETCH_HEAD)" = "$c"
           git -C "$candidate" diff --binary "$c^1" "$c" > "$RUNNER_TEMP/rtp.patch"
           test -s "$RUNNER_TEMP/rtp.patch"
+          base=subprojects/gst-plugins-good/gst/rtp
+          out="$RUNNER_TEMP/rtp-meta-source"
+          mkdir -p "$out/stable-source" "$out/upstream-source"
+          files=(gstrtph264depay.c gstrtph264depay.h gstrtputils.c gstrtputils.h gstrtpelements.h gstrtpelement.c)
+          for f in "${files[@]}"; do cp "$stable/$base/$f" "$out/stable-source/$f"; done
           git -C "$stable" apply --check --verbose "$RUNNER_TEMP/rtp.patch"
           git -C "$stable" apply "$RUNNER_TEMP/rtp.patch"
           git -C "$stable" diff --check
           git -C "$stable" diff --stat
+          for f in "${files[@]}"; do cp "$stable/$base/$f" "$out/upstream-source/$f"; done
+          (cd "$out"; sha256sum stable-source/* upstream-source/* > SHA256SUMS)
           echo "C545D_RTP_META_SOURCE_PASS,commit=$c,build=0,publication=0"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rtp-meta-source-ci-only
+          path: ${{ runner.temp }}/rtp-meta-source/
+          if-no-files-found: error
+          retention-days: 2
