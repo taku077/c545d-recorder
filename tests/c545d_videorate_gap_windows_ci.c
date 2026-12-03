@@ -407,6 +407,18 @@ int main(int argc,char **argv){
      g_strcmp0(g_getenv("RUNNER_OS"),"Windows"))return 2;
   gst_init(NULL,NULL);
   gst_version(&major,&minor,&micro,&nano);
+#ifdef C545D_UPSTREAM_COMPARE
+  /* Explicitly load in THIS test process, rather than trusting a scanner cache. */
+  GError *load_error=NULL;
+  GstPlugin *loaded=gst_plugin_load_file(argv[1],&load_error);
+  if(!loaded||!gst_plugin_is_loaded(loaded)){
+    fprintf(stderr,"C545D_GAP_LOAD_FAILED,%s\n",load_error?load_error->message:"not loaded");
+    if(load_error)g_error_free(load_error);
+    if(loaded)gst_object_unref(loaded);
+    gst_deinit();return 3;
+  }
+  gst_object_unref(loaded);
+#endif
   GstElementFactory *factory=gst_element_factory_find("videorate");
   GstPlugin *plugin=factory?gst_plugin_feature_get_plugin(GST_PLUGIN_FEATURE(factory)):NULL;
   gchar *path=plugin?g_canonicalize_filename(gst_plugin_get_filename(plugin),NULL):NULL;
@@ -433,6 +445,11 @@ int main(int argc,char **argv){
 #endif
   gboolean path_ok=path&&!g_ascii_strcasecmp(path,expected);
   gboolean ok=core_ok&&version_ok&&path_ok;
+#ifdef C545D_UPSTREAM_COMPARE
+  gboolean loaded_ok=plugin&&gst_plugin_is_loaded(plugin);
+  fprintf(stderr,"C545D_GAP_PROCESS_LOAD,loaded=%u,path_match=%u,publication=0\n",loaded_ok?1u:0u,path_ok?1u:0u);
+  ok=ok&&loaded_ok;
+#endif
   fprintf(stderr,"C545D_GAP_PLUGIN,core=%u.%u.%u,plugin=%s,core_ok=%u,version_ok=%u,path_match=%u\n",
     major,minor,micro,plugin?gst_plugin_get_version(plugin):"none",
     core_ok?1u:0u,version_ok?1u:0u,path_ok?1u:0u);
@@ -442,6 +459,9 @@ int main(int argc,char **argv){
   if(factory)gst_object_unref(factory);
   if(!ok){gst_deinit();return 3;}
   guint candidate_mask[2]={0};gboolean baseline_ok=TRUE;
+#ifdef C545D_UPSTREAM_COMPARE
+  guint normal_pass=0, gap_preserve=0;
+#endif
   for(guint side=0;side<2;side++)for(guint mode=0;mode<10;mode++){
     Result first={0};
     for(guint repeat=0;repeat<10;repeat++){
@@ -487,6 +507,10 @@ int main(int argc,char **argv){
       if(mode>=8)fprintf(stderr,"C545D_GAP_BOUNDED,side=%u,mode=%u,segments=%u,invalid_segments=%u,end_matches=%u,grid_invalid=%u,stop0=%" G_GUINT64_FORMAT ",end0=%" G_GUINT64_FORMAT ",stop1=%" G_GUINT64_FORMAT ",end1=%" G_GUINT64_FORMAT ",publication=0\n",side,mode,first.segment_matches,first.segment_invalid,first.end_matches,first.grid_invalid,first.stop_abs[0],first.end_abs[0],first.stop_abs[1],first.end_abs[1]);
       if(!missing&&!duplicates&&first.max_gap>300*GST_MSECOND&&boundary_ok)candidate_mask[side]|=1u<<mode;
     }
+    #ifdef C545D_UPSTREAM_COMPARE
+    if(mode==0&&!missing&&!duplicates)normal_pass|=1u<<side;
+    if(mode==1&&!missing&&!duplicates&&first.max_gap>300*GST_MSECOND)gap_preserve|=1u<<side;
+    #endif
     if((mode==0&&(missing||duplicates))||
        (mode==1&&(missing!=1||missing_id!=(side?68u:69u)||duplicates))||
        (mode==2&&(missing||duplicates!=(side?21u:20u))))baseline_ok=FALSE;
@@ -494,10 +518,20 @@ int main(int argc,char **argv){
   guint common=candidate_mask[0]&candidate_mask[1];
   fprintf(stderr,"C545D_GAP_COMPARISON_COMPLETE,trials=200,baseline_ok=%u,left_mask=%u,right_mask=%u,common_mask=%u,publication=0\n",
     baseline_ok?1u:0u,candidate_mask[0],candidate_mask[1],common);
+  #ifdef C545D_UPSTREAM_COMPARE
+  /* The legacy oracle intentionally requires stock bugs in modes1/2 and
+   * guard mode4. Report it unchanged; do not require fixed code to reproduce
+   * a bug. Independent normal-mode gate remains mandatory. */
+  transition_matrix();guard_matrix();
+  fprintf(stderr,"C545D_UPSTREAM_GAP_COMPARE_COMPLETE,trials=200,normal_mask=%u,gap_preserve_mask=%u,legacy_baseline_ok=%u,common_mask=%u,publication=0\n",normal_pass,gap_preserve,baseline_ok?1u:0u,common);
+  gst_deinit();
+  return normal_pass==3?0:9;
+  #else
   if(baseline_ok&&common){transition_matrix();guard_matrix();}
   gst_deinit();
   if(!baseline_ok)return 7;
   if(!common)return 6; /* finite negative result; keep ordinary regressions */
   puts("C545D_GAP_WINDOWS_REPLAY_PASS,trials=200,publication=0");
   return 0;
+  #endif
 }
