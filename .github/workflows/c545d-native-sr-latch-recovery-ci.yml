@@ -21,6 +21,8 @@ on:
       - 'tests/c545d_upstream_observation_ci.py'
       - 'tests/c545d_ingress_evidence_ci.h'
       - 'tests/c545d_ingress_evidence_ci.c'
+      - 'tests/c545d_rx_candidate_ci.h'
+      - 'tests/c545d_rx_candidate_ci.c'
       - '.github/workflows/c545d-native-sr-latch-recovery-ci.yml'
   workflow_dispatch:
 permissions:
@@ -131,6 +133,11 @@ jobs:
           if($LASTEXITCODE -ne 0){throw 'INGRESS_TEST_COMPILE'}
           & $ingressTest
           if($LASTEXITCODE -ne 0){throw 'INGRESS_TEST_FAILED'}
+          $rxCandidateTest=Join-Path $env:RUNNER_TEMP 'c545d-rx-candidate-ci.exe'
+          & cl.exe /nologo /W4 /MD /O2 /TC tests/c545d_rx_candidate_ci.c "/Fe:$rxCandidateTest"
+          if($LASTEXITCODE -ne 0){throw 'RX_CANDIDATE_COMPILE'}
+          & $rxCandidateTest
+          if($LASTEXITCODE -ne 0){throw 'RX_CANDIDATE_TEST'}
           python tests/c545d_upstream_observation_ci.py --selftest
           if($LASTEXITCODE -ne 0){throw 'UPSTREAM_OBSERVATION_SELFTEST'}
           $sessionTest=Join-Path $env:RUNNER_TEMP 'c545d-session-ci.exe'

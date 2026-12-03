@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include "c545d_native_au_proof_ci.h"
 #include "c545d_audio_identity_ci.h"
+#include "c545d_rx_candidate_ci.h"
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <psapi.h>
@@ -449,7 +450,7 @@ static gboolean upstream_rx_attach(GstElement *in,UpstreamTap *tap,guint k){
     upstream_rx_probe,tap,NULL);return tap->token!=0;
 }
 static void upstream_rx_report(UpstreamTap taps[3],const guint64 pulled[3],const guint64 sent[3],
-    const guint64 full_since[3],const gchar *stage){
+    const guint64 full_since[3],GstSample *pending[3],C545dRxHistory *history,const gchar *stage){
   guint pressure=0,q[3]={0};guint bytes[3]={0},max_bytes[3]={0},max_buffers[3]={0};
   guint64 time[3]={0},max_time[3]={0};
   for(guint k=0;k<3;k++){
@@ -459,11 +460,24 @@ static void upstream_rx_report(UpstreamTap taps[3],const guint64 pulled[3],const
     if(full_since[k]||(max_buffers[k]&&q[k]>=max_buffers[k])||(max_bytes[k]&&bytes[k]>=max_bytes[k])||
       (max_time[k]&&time[k]>=max_time[k]))pressure|=1u<<k;
   }
+  C545dRxRow row={0};
+  row.tick=GetTickCount64();row.pressure=pressure;
+  for(guint k=0;k<3;k++){
+    gint n=g_atomic_int_get(&taps[k].packets);
+    if(n<0)history->bad=true;
+    row.ingress[k]=(guint64)n;row.pulled[k]=pulled[k];row.admitted[k]=sent[k];row.queued[k]=q[k];
+    if(pending[k])row.pending|=1u<<k;
+  }
+  c545d_rx_record(history,&row);
   fprintf(stderr,"C545D_UPSTREAM_RX,tick_ms=%llu,stage=%s,ingress=%d/%d/%d,pulled=%llu/%llu/%llu,admitted=%llu/%llu/%llu,pressure=%u,queued=%u/%u/%u\n",
-    (unsigned long long)GetTickCount64(),stage,
-    g_atomic_int_get(&taps[0].packets),g_atomic_int_get(&taps[1].packets),g_atomic_int_get(&taps[2].packets),
+    (unsigned long long)row.tick,stage,
+    (gint)row.ingress[0],(gint)row.ingress[1],(gint)row.ingress[2],
     (unsigned long long)pulled[0],(unsigned long long)pulled[1],(unsigned long long)pulled[2],
     (unsigned long long)sent[0],(unsigned long long)sent[1],(unsigned long long)sent[2],pressure,q[0],q[1],q[2]);
+  if(!g_strcmp0(stage,"cutoff")){
+    C545dRxCandidate candidate=c545d_rx_candidate(history);
+    fprintf(stderr,"C545D_UPSTREAM_RX_CANDIDATE,mask=%u,valid=%u,span_ms=%llu,pending=%u,publication=0\n",candidate.mask,candidate.valid,(unsigned long long)candidate.span_ms,row.pending);
+  }
   fflush(stderr);
 }
 static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C545dSession *session,gboolean multi,const gchar *stop_path,StopPhase stop_phase){
@@ -507,6 +521,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   gboolean upstream=stop_phase==UPSTREAM_OBSERVE,upstream_ready=FALSE,upstream_safe=FALSE;
   guint64 upstream_next=0,upstream_pulled[3]={0};
   UpstreamTap upstream_taps[3]={0};
+  C545dRxHistory upstream_history={0};
   guint stall_track=stop_phase==STALL_AUDIO_HOURLY?2:
     stop_phase>=STALL_LEFT&&stop_phase<=STALL_AUDIO?(guint)(stop_phase-STALL_LEFT):3;
   const guint extra[3]={15*HOUR_RUN_SECONDS,15*HOUR_RUN_SECONDS,25*HOUR_RUN_SECONDS};
@@ -688,11 +703,11 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
       gint emitted=g_atomic_int_get(&tail[4].emitted);
       if(emitted!=output_count){output_count=emitted;output_at=now;}
       if(upstream&&upstream_ready&&now>=upstream_next){
-        upstream_rx_report(upstream_taps,upstream_pulled,sent,full_since,"sample");
+        upstream_rx_report(upstream_taps,upstream_pulled,sent,full_since,pending,&upstream_history,"sample");
         upstream_next=now+200*GST_MSECOND;
       }
       if(watchdog_mask||full){
-        if(upstream)upstream_rx_report(upstream_taps,upstream_pulled,sent,full_since,"cutoff");
+        if(upstream)upstream_rx_report(upstream_taps,upstream_pulled,sent,full_since,pending,&upstream_history,"cutoff");
         C545dTrackCause cause=c545d_track_cause(input_progress,now,mask,watchdog_mask,full,
           3*GST_SECOND,5*GST_SECOND);
         fprintf(stderr,"C545D_NATIVE_STALL_EVIDENCE,admission=%u,full=%u,withheld=%u,appsink_silent=%u,output_frames=%d,output_idle_ns=%llu\n",
@@ -726,7 +741,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     if(upstream&&!upstream_ready&&active&&!drain.bytes&&
        sent[0]>startup[0]+10&&sent[1]>startup[1]+10&&sent[2]>startup[2]+10){
       upstream_ready=TRUE;upstream_next=now+200*GST_MSECOND;
-      upstream_rx_report(upstream_taps,upstream_pulled,sent,full_since,"ready");
+      upstream_rx_report(upstream_taps,upstream_pulled,sent,full_since,pending,&upstream_history,"ready");
       checkpoint("upstream_observe_ready");
     }
     if(stall_track<3&&!stall_injected&&active&&!drain.bytes&&

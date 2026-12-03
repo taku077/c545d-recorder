@@ -61,13 +61,18 @@ def audit(source,receiver,expected):
         elif not ingress[k] or not admitted[k]:ambiguous|=1<<k
     safe=records(receiver,re.compile(r'C545D_UPSTREAM_SAFE_STOP,mask=([0-7]),closed=([1-9]\d*),pass=1,publication=0'),'C545D_UPSTREAM_SAFE_STOP,')
     require(len(safe)==1,'safe stop evidence')
+    candidates=records(receiver,re.compile(r'C545D_UPSTREAM_RX_CANDIDATE,mask=([0-7]),valid=([01]),span_ms=(\d+),pending=([0-7]),publication=0'),'C545D_UPSTREAM_RX_CANDIDATE,')
+    require(len(candidates)<=1,'receiver candidate census')
+    cm,cv,span,pend=candidates[0] if candidates else (0,0,0,0)
     return dict(source_window_ms=[nested[0][0],nested[-1][0]],receiver_window_ms=[settled[0][0],settled[-1][0]],
                 source_sent=sd,source_dropped=dd,ingress=ingress,pulled=pulled,admitted=admitted,pressure=pressure,
                 independent_suppression=suppression,ambiguous=ambiguous,watchdog_mask=safe[0][0],
                 source_peers_progress=int(all(sd[k]>0 for k in range(3) if k!=expected)),
                 peer_admitted_since_ready=delta(r[0][8:11],r[-1][8:11]),
                 classification_matches=int(suppression==(1<<expected)),runtime_attribution_matches=int(safe[0][0]==1<<expected),
-                normal_av_pass=0,publication=0)
+                receiver_candidate_present=int(bool(candidates)),receiver_candidate_mask=cm,receiver_candidate_valid=cv,
+                receiver_candidate_span_ms=span,receiver_candidate_pending_at_cutoff=pend,
+                receiver_candidate_matches=int(cv and cm==1<<expected),normal_av_pass=0,publication=0)
 
 def selftest():
     s=['C545D_UPSTREAM_SOURCE,tick_ms=100,attached=7,sent=10/10/10,dropped=0/0/0',
