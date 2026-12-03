@@ -67,6 +67,115 @@ jobs:
           done
           git -C "$repo" diff --check
           echo "C545D_UPSTREAM_BACKPORT_SOURCE_PASS,commits=${#commits[@]},blob=$(git -C "$repo" hash-object "$path"),build=0,release_approved=0"
+      - name: Export only verified source and upstream unit test
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="$RUNNER_TEMP/upstream-gst"
+          base=subprojects/gst-plugins-base
+          test "$(git -C "$repo" hash-object "$base/gst/videorate/gstvideorate.c")" = ddd789e64bc4cd3bd1baa4fe3c4663b17e6a9e14
+          out="$RUNNER_TEMP/videorate-source"
+          mkdir "$out"
+          cp "$repo/$base/gst/videorate/gstvideorate.c" "$repo/$base/gst/videorate/gstvideorate.h" "$out/"
+          cp "$repo/$base/tests/check/elements/videorate.c" "$out/upstream-check.c"
+          (cd "$out"; sha256sum gstvideorate.c gstvideorate.h upstream-check.c > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: videorate-source-ci-only
+          path: ${{ runner.temp }}/videorate-source/
+          if-no-files-found: error
+          retention-days: 3
+  windows-videorate:
+    needs: videorate
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - uses: actions/download-artifact@v4
+        with:
+          name: videorate-source-ci-only
+          path: ${{ runner.temp }}/videorate-source
+      - name: Build isolated upstream candidate and run same upstream unit suite
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'
+          $source=Join-Path $env:RUNNER_TEMP 'videorate-source'
+          $expected=@('gstvideorate.c','gstvideorate.h','upstream-check.c')
+          $actual=@(Get-ChildItem -LiteralPath $source -Force)
+          if($actual.Count -ne 4 -or @($actual|Where-Object {$_.PSIsContainer -or $_.Name -cnotin ($expected+@('SHA256SUMS'))}).Count){throw 'SOURCE_CENSUS'}
+          $hashRows=@(Get-Content -LiteralPath (Join-Path $source 'SHA256SUMS'))
+          if($hashRows.Count -ne 3){throw 'SOURCE_HASH_CENSUS'}
+          foreach($name in $expected){
+            $rows=@($hashRows|Where-Object {$_ -cmatch ('^[0-9a-f]{64}  '+[regex]::Escape($name)+'$')})
+            if($rows.Count -ne 1 -or (Get-FileHash -LiteralPath (Join-Path $source $name)).Hash.ToLowerInvariant() -cne $rows[0].Substring(0,64)){throw 'SOURCE_HASH'}
+          }
+          $blob=git hash-object --no-filters (Join-Path $source 'gstvideorate.c')
+          if($LASTEXITCODE -ne 0 -or $blob -cne 'ddd789e64bc4cd3bd1baa4fe3c4663b17e6a9e14'){throw 'SOURCE_BLOB'}
+          $sdk=Join-Path $env:RUNNER_TEMP 'gst-1.28.9'
+          $installer=Join-Path $env:RUNNER_TEMP 'sdk.exe'
+          Invoke-WebRequest 'https://gstreamer.freedesktop.org/data/pkg/windows/1.28.9/msvc/gstreamer-1.0-msvc-x86_64-1.28.9.exe' -OutFile $installer -TimeoutSec 180
+          if((Get-FileHash -LiteralPath $installer).Hash -cne 'CE4008705E8C6FE92803535B82FB3D6551E183F438E6EF26682AC4D0ACA61076'){throw 'SDK_HASH'}
+          $p=Start-Process $installer -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/TYPE=devel',"/DIR=$sdk") -PassThru -Wait
+          if($p.ExitCode -ne 0){throw 'SDK_INSTALL'}
+          $pluginRoot=Join-Path $sdk 'lib/gstreamer-1.0'
+          $stockPlugin=Join-Path $pluginRoot 'gstvideorate.dll'
+          $stockHash='68AFD75465BAFA88BD36545D9D846F2F0DD33B43F8E3F98D5A141147C1E9A412'
+          if((Get-FileHash -LiteralPath $stockPlugin).Hash -cne $stockHash){throw 'STOCK_PLUGIN_IDENTITY'}
+          $stock=Join-Path $env:RUNNER_TEMP 'videorate-stock-plugins'
+          $candidate=Join-Path $env:RUNNER_TEMP 'videorate-candidate-plugins'
+          New-Item -ItemType Directory -Path $stock,$candidate|Out-Null
+          foreach($name in @('gstcoreelements.dll','gstvideotestsrc.dll')){
+            foreach($dir in @($stock,$candidate)){Copy-Item -LiteralPath (Join-Path $pluginRoot $name) -Destination $dir}
+          }
+          Copy-Item -LiteralPath $stockPlugin -Destination $stock
+          @'
+          #define VERSION "1.28.9"
+          #define PACKAGE "c545d-upstream-ci"
+          #define GST_LICENSE "LGPL"
+          #define GST_PACKAGE_NAME "C545D upstream videorate CI only"
+          #define GST_PACKAGE_ORIGIN "https://github.com/GStreamer/gstreamer"
+          '@ | Set-Content -LiteralPath (Join-Path $source 'config.h') -Encoding ascii
+          $inc=@("/I$sdk/include/gstreamer-1.0","/I$sdk/include/glib-2.0","/I$sdk/lib/glib-2.0/include")
+          $dll=Join-Path $candidate 'gstvideorate.dll'
+          & cl.exe /nologo /W4 /MD /O2 /TC /LD /DHAVE_CONFIG_H @inc (Join-Path $source 'gstvideorate.c') /link "/LIBPATH:$sdk/lib" "/OUT:$dll" gstvideo-1.0.lib gstbase-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+          if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $dll)){throw 'CANDIDATE_COMPILE'}
+          $candidateHash=(Get-FileHash -LiteralPath $dll).Hash
+          if($candidateHash -ceq $stockHash){throw 'CANDIDATE_IDENTITY'}
+          Write-Output "C545D_UPSTREAM_WINDOWS_BUILD_PASS,sha256=$candidateHash,release_approved=0"
+          $test=Join-Path $env:RUNNER_TEMP 'upstream-videorate-check.exe'
+          & cl.exe /nologo /W4 /MD /O2 /TC @inc (Join-Path $source 'upstream-check.c') "/Fe:$test" /link "/LIBPATH:$sdk/lib" gstcheck-1.0.lib gstvideo-1.0.lib gstbase-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+          if($LASTEXITCODE -ne 0){throw 'UPSTREAM_TEST_COMPILE'}
+          $env:PATH="$sdk/bin;$env:PATH"
+          foreach($key in @('GST_PLUGIN_PATH','GST_PLUGIN_PATH_1_0','GST_PLUGIN_SYSTEM_PATH','GST_PLUGIN_SYSTEM_PATH_1_0','GST_TRACERS','GST_DEBUG')){Remove-Item "Env:$key" -ErrorAction SilentlyContinue}
+          $env:GST_PLUGIN_SCANNER=Join-Path $sdk 'libexec/gstreamer-1.0/gst-plugin-scanner.exe'
+          $env:CK_FORK='no'
+          $inspect=Join-Path $sdk 'bin/gst-inspect-1.0.exe'
+          foreach($mode in @('stock','candidate')){
+            $dir=if($mode -ceq 'stock'){$stock}else{$candidate}
+            $expectedHash=if($mode -ceq 'stock'){$stockHash}else{$candidateHash}
+            $plugin=Join-Path $dir 'gstvideorate.dll'
+            $env:GST_PLUGIN_SYSTEM_PATH_1_0=$dir
+            $env:GST_REGISTRY=Join-Path $env:RUNNER_TEMP "videorate-$mode-registry.bin"
+            $lines=@(& $inspect videorate)
+            if($LASTEXITCODE -ne 0){throw "PLUGIN_INSPECT:$mode"}
+            $filename=@($lines|Where-Object {$_ -match '^\s*Filename\s+'})
+            if($filename.Count -ne 1){throw 'PLUGIN_FILENAME'}
+            $selected=($filename[0] -replace '^\s*Filename\s+','').Trim()
+            if([IO.Path]::GetFullPath($selected) -ine [IO.Path]::GetFullPath($plugin) -or (Get-FileHash -LiteralPath $selected).Hash -cne $expectedHash){throw 'PLUGIN_SELECTION'}
+            Write-Output "C545D_UPSTREAM_WINDOWS_PLUGIN,mode=$mode,sha256=$expectedHash"
+            & $test
+            $rc=$LASTEXITCODE
+            Write-Output "C545D_UPSTREAM_WINDOWS_TEST,mode=$mode,rc=$rc,release_approved=0"
+            if((Get-FileHash -LiteralPath $plugin).Hash -cne $expectedHash){throw 'PLUGIN_CHANGED'}
+            if($mode -ceq 'candidate' -and $rc -ne 0){throw 'CANDIDATE_UNIT_TEST_FAILED'}
+          }
+          if((Get-FileHash -LiteralPath $stockPlugin).Hash -cne $stockHash){throw 'SDK_PLUGIN_CHANGED'}
+          Write-Output 'C545D_UPSTREAM_WINDOWS_UNIT_PASS,scope=component_only,release_approved=0'
   glib:
     runs-on: ubuntu-latest
     timeout-minutes: 10
