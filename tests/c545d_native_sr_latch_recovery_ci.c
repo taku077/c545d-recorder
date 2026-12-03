@@ -928,6 +928,15 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   C545dRxHistory upstream_history={0};
   guint stall_track=stop_phase==STALL_AUDIO_HOURLY?2:
     stop_phase>=STALL_LEFT&&stop_phase<=STALL_AUDIO?(guint)(stop_phase-STALL_LEFT):3;
+  /* Separate hosted fixture windows; never change ordinary recording.
+   * Relative to the observed first fragment close, not camera wall time. */
+  const gchar *lead_window=g_getenv("C545D_CI_GUARDED_SPLIT_WINDOW");
+  guint64 lead_split_delay=0;
+  if(stall_track==2&&stop_phase==STALL_AUDIO&&multi&&
+     !g_strcmp0(g_getenv("C545D_CI_GUARDED_STALL"),"1")){
+    if(!g_strcmp0(lead_window,"after-first"))lead_split_delay=100*GST_MSECOND;
+    else if(!g_strcmp0(lead_window,"near-next"))lead_split_delay=3600*GST_MSECOND;
+  }
   const guint extra[3]={15*HOUR_RUN_SECONDS,15*HOUR_RUN_SECONDS,25*HOUR_RUN_SECONDS};
   SrState sr[2]={0};Attr attr[2]={0};for(guint k=0;k<2;k++){g_mutex_init(&sr[k].lock);g_mutex_init(&attr[k].lock);attr[k].sr=&sr[k];}
   MetaProbe probes[2][4]={0};gboolean domain_stop=FALSE;guint domain_track=3;
@@ -1207,8 +1216,25 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
       upstream_rx_report(upstream_taps,upstream_pulled,sent,full_since,pending,&upstream_history,"ready");
       checkpoint("upstream_observe_ready");
     }
-    if(stall_track<3&&!stall_injected&&active&&!drain.bytes&&
+    gboolean split_window_ready=!lead_split_delay;
+    if(lead_split_delay&&!stall_injected){
+      if(split.opened>2||split.closed>1){
+        checkpoint("guarded_split_window_missed");goto done;
+      }
+      if(split.opened==2&&split.closed==1&&
+         GST_CLOCK_TIME_IS_VALID(last_pts[2])&&GST_CLOCK_TIME_IS_VALID(last_dur[2])&&
+         last_dur[2]&&last_dur[2]<GST_CLOCK_TIME_NONE-last_pts[2]){
+        guint64 audio_end=last_pts[2]+last_dur[2];
+        split_window_ready=audio_end>=split.last_close&&audio_end-split.last_close>=lead_split_delay;
+      }
+    }
+    if(stall_track<3&&!stall_injected&&active&&!drain.bytes&&split_window_ready&&
        sent[0]>startup[0]+10&&sent[1]>startup[1]+10&&sent[2]>startup[2]+10){
+      if(lead_split_delay){
+        fprintf(stderr,"C545D_NATIVE_LEAD_SPLIT_WINDOW,mode=%s,opened=%u,closed=%u,close_ns=%llu,audio_end_ns=%llu,delay_ns=%llu,publication=0\n",
+          lead_window,split.opened,split.closed,(unsigned long long)split.last_close,
+          (unsigned long long)(last_pts[2]+last_dur[2]),(unsigned long long)lead_split_delay);fflush(stderr);
+      }
       memcpy(stall_baseline,sent,sizeof sent);
       stall_injected=TRUE;
       if(!g_strcmp0(g_getenv("C545D_CI_GUARDED_STALL"),"1")){
