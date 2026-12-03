@@ -12,6 +12,102 @@
 #include "c545d_native_drain_eos_ci.h"
 #include "c545d_native_retime_admission_ci.h"
 #include "c545d_native_tail_observer_ci.h"
+
+/* CI-only provenance feasibility on real dual-video recording graph.
+ * Tag raw buffers at videorate ingress, observe at its output. The serial
+ * identifies ingress, NOT upstream admission or physical camera identity.
+ * No media dropping, timestamp alteration, retained buffer or pixel comparison.
+ * Bounded short fixtures only. Serialized sink/src callbacks share state. */
+#define VR_META_NAME "C545dCiIngressProvenance"
+#define VR_META_LIMIT 330u
+typedef struct {
+  GstPad *in,*out;gulong in_token,out_token;
+  guint track;guint64 generation;
+  guint seen,tagged,output,invalid,overflow,eos,post_eos,post_repeat;
+  guint count[VR_META_LIMIT];
+  guint64 pts[VR_META_LIMIT],dur[VR_META_LIMIT];
+} VrProvenance;
+static GstPadProbeReturn vr_meta_in(GstPad *pad,GstPadProbeInfo *info,gpointer data){
+  (void)pad;VrProvenance *v=data;
+  if(GST_PAD_PROBE_INFO_TYPE(info)&GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM){
+    GstEvent *e=GST_PAD_PROBE_INFO_EVENT(info);
+    if(e&&GST_EVENT_TYPE(e)==GST_EVENT_EOS)v->eos++;
+    return GST_PAD_PROBE_OK;
+  }
+  if(GST_PAD_PROBE_INFO_TYPE(info)&GST_PAD_PROBE_TYPE_BUFFER_LIST){v->invalid++;return GST_PAD_PROBE_OK;}
+  GstBuffer *b=GST_PAD_PROBE_INFO_BUFFER(info);guint serial=v->seen++;
+  if(serial>=VR_META_LIMIT){v->overflow++;return GST_PAD_PROBE_OK;}
+  if(!b||v->eos||!GST_BUFFER_PTS_IS_VALID(b)||!GST_BUFFER_DURATION_IS_VALID(b)||
+     !GST_BUFFER_DURATION(b)||GST_BUFFER_DURATION(b)>=GST_CLOCK_TIME_NONE-GST_BUFFER_PTS(b)||
+     gst_buffer_get_custom_meta(b,VR_META_NAME)||!gst_buffer_is_writable(b)){
+    /* Do not silently copy shared input or change ownership in this test.
+     * If ingress is shared, report evidence unavailable and keep the frame. */
+    v->invalid++;return GST_PAD_PROBE_OK;
+  }
+  GstCustomMeta *m=gst_buffer_add_custom_meta(b,VR_META_NAME);
+  if(!m){v->invalid++;return GST_PAD_PROBE_OK;}
+  GstStructure *st=gst_custom_meta_get_structure(m);
+  if(!st){v->invalid++;return GST_PAD_PROBE_OK;}
+  v->pts[serial]=GST_BUFFER_PTS(b);v->dur[serial]=GST_BUFFER_DURATION(b);
+  gst_structure_set(st,"generation",G_TYPE_UINT64,v->generation,"track",G_TYPE_UINT,v->track,
+      "serial",G_TYPE_UINT,serial,"input-pts",G_TYPE_UINT64,v->pts[serial],
+      "input-duration",G_TYPE_UINT64,v->dur[serial],NULL);
+  v->tagged++;return GST_PAD_PROBE_OK;
+}
+static GstPadProbeReturn vr_meta_out(GstPad *pad,GstPadProbeInfo *info,gpointer data){
+  (void)pad;VrProvenance *v=data;
+  if(GST_PAD_PROBE_INFO_TYPE(info)&GST_PAD_PROBE_TYPE_BUFFER_LIST){v->invalid++;return GST_PAD_PROBE_OK;}
+  GstBuffer *b=GST_PAD_PROBE_INFO_BUFFER(info);
+  v->output++;if(v->eos)v->post_eos++;
+  GstCustomMeta *m=b?gst_buffer_get_custom_meta(b,VR_META_NAME):NULL;
+  GstStructure *st=m?gst_custom_meta_get_structure(m):NULL;
+  guint track=0,serial=0;guint64 gen=0,pts=0,dur=0;
+  if(!st||!gst_structure_get_uint64(st,"generation",&gen)||gen!=v->generation||
+     !gst_structure_get_uint(st,"track",&track)||track!=v->track||
+     !gst_structure_get_uint(st,"serial",&serial)||serial>=v->seen||serial>=VR_META_LIMIT||
+     !gst_structure_get_uint64(st,"input-pts",&pts)||pts!=v->pts[serial]||
+     !gst_structure_get_uint64(st,"input-duration",&dur)||!dur||dur!=v->dur[serial]){
+    v->invalid++;return GST_PAD_PROBE_OK;
+  }
+  if(v->eos&&v->count[serial])v->post_repeat++;
+  v->count[serial]++;return GST_PAD_PROBE_OK;
+}
+static gboolean vr_meta_attach(VrProvenance *v,GstElement *graph,const gchar *source,guint track,guint64 generation){
+  if(!gst_meta_get_info(VR_META_NAME)&&!gst_meta_register_custom_simple(VR_META_NAME))return FALSE;
+  GstElement *src=gst_bin_get_by_name(GST_BIN(graph),source);
+  GstPad *pad=src?gst_element_get_static_pad(src,"src"):NULL;
+  v->in=pad?gst_pad_get_peer(pad):NULL;
+  if(pad)gst_object_unref(pad);
+  if(src)gst_object_unref(src);
+  GstElement *vr=v->in?gst_pad_get_parent_element(v->in):NULL;
+  GstElementFactory *factory=vr?gst_element_get_factory(vr):NULL;
+  if(factory&&!g_strcmp0(gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)),"videorate"))
+    v->out=gst_element_get_static_pad(vr,"src");
+  if(vr)gst_object_unref(vr);
+  if(!v->in||!v->out)return FALSE;
+  v->track=track;v->generation=generation;
+  v->in_token=gst_pad_add_probe(v->in,GST_PAD_PROBE_TYPE_BUFFER|GST_PAD_PROBE_TYPE_BUFFER_LIST|GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,vr_meta_in,v,NULL);
+  v->out_token=gst_pad_add_probe(v->out,GST_PAD_PROBE_TYPE_BUFFER|GST_PAD_PROBE_TYPE_BUFFER_LIST,vr_meta_out,v,NULL);
+  return v->in_token&&v->out_token;
+}
+static void vr_meta_finish(VrProvenance *v,gboolean quiesced,guint64 ingress,guint64 egress){
+  if(v->in_token)gst_pad_remove_probe(v->in,v->in_token);
+  if(v->out_token)gst_pad_remove_probe(v->out,v->out_token);
+  if(quiesced&&v->in_token&&v->out_token){
+    guint missing=0,repeat=0,unique=0;
+    for(guint i=0;i<MIN(v->seen,VR_META_LIMIT);i++){
+      if(!v->count[i])missing++;else{unique++;repeat+=v->count[i]-1;}
+    }
+    gboolean valid=v->seen&&v->seen==ingress&&v->output==egress&&
+      v->tagged==v->seen&&!v->invalid&&!v->overflow&&v->eos==1&&
+      unique+repeat==v->output&&unique+missing==v->seen;
+    fprintf(stderr,"C545D_VR_PROVENANCE,generation=%llu,track=%u,ingress=%u,tagged=%u,output=%u,unique=%u,missing=%u,repeats=%u,invalid=%u,overflow=%u,eos=%u,post_eos=%u,post_repeat=%u,matched=%u,publication=0\n",
+      (unsigned long long)v->generation,v->track,v->seen,v->tagged,v->output,unique,missing,repeat,v->invalid,v->overflow,v->eos,v->post_eos,v->post_repeat,valid?1u:0u);
+  }
+  if(v->in)gst_object_unref(v->in);
+  if(v->out)gst_object_unref(v->out);
+}
+
 #include "../native/recorder/c545d_bus_gate.h"
 #include "../native/recorder/c545d_session.h"
 #include "../native/recorder/c545d_track_progress.h"
@@ -750,6 +846,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   guint64 first=0,wall=gst_util_get_timestamp(),full_since[3]={0};
   GstSample *pending[3]={0};
   TailTap tail[TAIL_TAPS]={0};
+  VrProvenance vr_provenance[2]={0};
   if(stop_phase==STALL_AUDIO||stop_phase==STALL_AUDIO_HOURLY)
     for(guint k=0;k<TAIL_TAPS;k++)tail[k].full_ids=TRUE;
   Trace *tr=g_new0(Trace,2);AuTrace *au=g_new0(AuTrace,2);
@@ -768,6 +865,8 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   if(!tail_attach(&tail[0],out,"o0","src",0,0)||!tail_attach(&tail[1],out,"o1","src",0,1)||
      !tail_attach(&tail[2],out,"m","sink_0",1,0)||!tail_attach(&tail[3],out,"m","sink_1",1,1)||
      !tail_attach(&tail[4],out,"m","src",2,2))goto done;
+  if(tail[0].full_ids)for(guint k=0;k<2;k++)
+    if(!vr_meta_attach(&vr_provenance[k],out,outputs[k],k,generation))goto done;
   sr[0].new_manager=g_signal_connect(w,"new-manager",G_CALLBACK(sr_manager),&sr[0]);
   sr[1].new_manager=g_signal_connect(t,"new-manager",G_CALLBACK(sr_manager),&sr[1]);
   if(!sr[0].new_manager||!sr[1].new_manager)goto done;
@@ -1286,6 +1385,7 @@ done:
   checkpoint("cleanup_output_begin");
   gboolean tail_quiesced=out&&gst_element_set_state(out,GST_STATE_NULL)!=GST_STATE_CHANGE_FAILURE&&
     gst_element_get_state(out,NULL,NULL,10*GST_SECOND)==GST_STATE_CHANGE_SUCCESS;
+  for(guint k=0;k<2;k++)vr_meta_finish(&vr_provenance[k],tail_quiesced,tail[k].n,tail[k+2].n);
   for(guint k=0;k<TAIL_TAPS;k++)tail_finish(&tail[k],tail_quiesced);
   checkpoint("cleanup_output_end");
   if(output_trial.handler&&mux)g_signal_handler_disconnect(mux,output_trial.handler);
