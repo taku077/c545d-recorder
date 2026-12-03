@@ -15,6 +15,9 @@ on:
       guarded_stall:
         type: boolean
         default: false
+      guarded_split_windows:
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
@@ -76,6 +79,7 @@ jobs:
         env:
           C545D_USE_UPSTREAM_CANDIDATE: ${{ inputs.upstream_candidate }}
           C545D_USE_GUARDED_STALL: ${{ inputs.guarded_stall }}
+          C545D_USE_GUARDED_WINDOWS: ${{ inputs.guarded_split_windows }}
         run: |
           $ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'
           $sdk=Join-Path $env:RUNNER_TEMP 'gst-1.28.9'
@@ -117,6 +121,9 @@ jobs:
           $env:GST_PLUGIN_SYSTEM_PATH_1_0=Join-Path $sdk 'lib/gstreamer-1.0'
           $useUpstream=$env:C545D_USE_UPSTREAM_CANDIDATE -ceq 'true'
           $useGuardedStall=$env:C545D_USE_GUARDED_STALL -ceq 'true'
+          $useGuardedWindows=$env:C545D_USE_GUARDED_WINDOWS -ceq 'true'
+          if($useGuardedWindows -and !$useGuardedStall){throw 'GUARDED_WINDOW_REQUIRES_GUARD'}
+          Remove-Item Env:C545D_CI_GUARDED_SPLIT_WINDOW -ErrorAction SilentlyContinue
           Remove-Item Env:C545D_CI_GUARDED_STALL -ErrorAction SilentlyContinue
           if($useGuardedStall){$env:C545D_CI_GUARDED_STALL='1'}
           $stockPlugin=Join-Path $sdk 'lib/gstreamer-1.0/gstvideorate.dll'
@@ -567,7 +574,13 @@ jobs:
                 $request=Join-Path $dir 'stop.request'
                 $phaseArgument=if($phase -eq 4){$request}else{$dir}
                 $readyMarker=if($phase -eq 4){'retry_stop_ready'}else{'operator_stop_ready'}
-                $phaseWorker=Start-FrozenWorker ('"'+$phaseArgument+'" '+$case.mode) $phaseOut $phaseErr
+                $window=if($useGuardedWindows -and $phase -eq 7){'after-first'}elseif($useGuardedWindows -and $phase -eq 9){'near-next'}else{$null}
+                [Environment]::SetEnvironmentVariable('C545D_CI_GUARDED_SPLIT_WINDOW',$window,'Process')
+                try{
+                  $phaseWorker=Start-FrozenWorker ('"'+$phaseArgument+'" '+$case.mode) $phaseOut $phaseErr
+                }finally{
+                  [Environment]::SetEnvironmentVariable('C545D_CI_GUARDED_SPLIT_WINDOW',$null,'Process')
+                }
                 if($phase -eq 19){
                   if(!$phaseWorker.WaitForExit(45000)){throw 'LIVE_EOS_DEADLINE'}
                   $phaseDiag=@(Get-Content -LiteralPath $phaseErr)
@@ -656,6 +669,15 @@ jobs:
                   $stall=@($phaseDiag|Where-Object {$_ -cmatch "^C545D_NATIVE_STALL_FIXTURE,track=$track,mask=$mask,closed=([1-9][0-9]*),pass=1$"})
                   if($phaseWorker.ExitCode -ne 0 -or $stall.Count -ne 1 -or $stall[0] -cnotmatch ',closed=([1-9][0-9]*),'){throw 'STALL_FIXTURE_GATE'}
                   $closed=[int]$Matches[1]
+                  if($window){
+                    $windowRows=@($phaseDiag|Where-Object {$_ -cmatch "^C545D_NATIVE_LEAD_SPLIT_WINDOW,mode=$window,opened=2,closed=1,close_ns=([0-9]+),audio_end_ns=([0-9]+),delay_ns=([0-9]+),publication=0$"})
+                    if($windowRows.Count -ne 1){throw 'GUARDED_SPLIT_WINDOW_MISSING'}
+                    $null=$windowRows[0] -cmatch 'close_ns=([0-9]+),audio_end_ns=([0-9]+),delay_ns=([0-9]+),'
+                    $closeNs=[uint64]$Matches[1];$audioEndNs=[uint64]$Matches[2];$delayNs=[uint64]$Matches[3]
+                    $expectedDelay=if($phase -eq 7){[uint64]100000000}else{[uint64]3600000000}
+                    if($delayNs -ne $expectedDelay -or $audioEndNs -lt $closeNs -or ($audioEndNs-$closeNs) -lt $delayNs -or ($audioEndNs-$closeNs) -ge 4000000000){throw 'GUARDED_SPLIT_WINDOW_RANGE'}
+                    Write-Output "C545D_GUARDED_SPLIT_WINDOW_OBSERVED,phase=$phase,mode=$window,close_ns=$closeNs,audio_end_ns=$audioEndNs,delay_ns=$delayNs,publication=0"
+                  }
                   if($useGuardedStall){
                     $starts=@($phaseDiag|Where-Object {$_ -cmatch "^C545D_NATIVE_LEAD_START,track=$track,initial_spread_ns=([0-9]+),limit_ns=500000000,wait_ns=6000000000,publication=0$"})
                     $ends=@($phaseDiag|Where-Object {$_ -cmatch "^C545D_NATIVE_LEAD_CUTOFF,deliberate=([0-7]),expired=([01]),attributed=$mask,deferrals=([0-9]+)/([0-9]+)/([0-9]+),peak_ns=([0-9]+),publication=0$"})
