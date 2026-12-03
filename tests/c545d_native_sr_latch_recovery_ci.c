@@ -188,6 +188,35 @@ static gboolean frozen_modules(guint epoch){
     if(!n||n>=G_N_ELEMENTS(expected)||!m||m>=G_N_ELEMENTS(actual)||
        CompareStringOrdinal(actual,-1,expected,-1,TRUE)!=CSTR_EQUAL)return FALSE;
   }
+  /* Candidate graph CI only: verify the loaded factory and actual DLL path
+   * within this worker. Stock graph leaves this variable unset. */
+  const gchar *vr_path=g_getenv("C545D_CI_EXPECT_VIDEORATE");
+  if(vr_path&&*vr_path){
+    GError *err=NULL;
+    GstPlugin *loaded=gst_plugin_load_file(vr_path,&err);
+    GstElementFactory *factory=loaded?gst_element_factory_find("videorate"):NULL;
+    GstPlugin *selected=factory?gst_plugin_feature_get_plugin(GST_PLUGIN_FEATURE(factory)):NULL;
+    const gchar *filename=selected?gst_plugin_get_filename(selected):NULL;
+    gchar *actual=filename?g_canonicalize_filename(filename,NULL):NULL;
+    gchar *expected=g_canonicalize_filename(vr_path,NULL);
+    gboolean valid=loaded&&selected&&gst_plugin_is_loaded(selected)&&actual&&
+      !g_ascii_strcasecmp(actual,expected);
+    HMODULE vm=GetModuleHandleW(L"gstvideorate.dll");
+    wchar_t module_path[32768],wanted[32768];
+    gunichar2 *wide=g_utf8_to_utf16(expected,-1,NULL,NULL,NULL);
+    DWORD wn=wide?GetFullPathNameW((LPCWSTR)wide,G_N_ELEMENTS(wanted),wanted,NULL):0;
+    DWORD mn=vm?GetModuleFileNameW(vm,module_path,G_N_ELEMENTS(module_path)):0;
+    valid=valid&&wn&&wn<G_N_ELEMENTS(wanted)&&mn&&mn<G_N_ELEMENTS(module_path)&&
+      CompareStringOrdinal(module_path,-1,wanted,-1,TRUE)==CSTR_EQUAL;
+    g_free(wide);g_free(actual);g_free(expected);
+    if(selected)gst_object_unref(selected);
+    if(factory)gst_object_unref(factory);
+    if(loaded)gst_object_unref(loaded);
+    if(err)g_error_free(err);
+    fprintf(stderr,"C545D_NATIVE_UPSTREAM_VIDEORATE,epoch=%u,loaded_path=%u,publication=0\n",epoch,valid?1u:0u);
+    fflush(stderr);
+    if(!valid)return FALSE;
+  }
   fprintf(stderr,"C545D_NATIVE_FROZEN_MODULES,epoch=%u,loaded_paths=2\n",epoch);fflush(stderr);
   return TRUE;
 }
