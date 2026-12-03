@@ -1,0 +1,73 @@
+name: C545D stock 1.28.9 frozen dual ABI read-only preflight (CI ONLY)
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-stock-1289-dual-abi-ci.yml'
+      - 'tests/c545d_stock_1289_dual_abi_ci.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  static:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify original run and frozen artifact before extracting
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'
+          $pin='4c44612b35080740d0da9aec9beecca19cb139bd'
+          if((git rev-parse HEAD) -cne $env:GITHUB_SHA){throw 'SOURCE_PIN'}
+          $repo='taku077/c545d-recorder'
+          $run=gh api "repos/$repo/actions/runs/46438996542"|ConvertFrom-Json
+          if($LASTEXITCODE -ne 0 -or $run.id -ne 46438996542 -or $run.head_sha -cne '66331fc166748db5771fb9fab1003676266aa0e4' -or $run.conclusion -cne 'success'){throw 'RUN_IDENTITY'}
+          $artifact=gh api "repos/$repo/actions/artifacts/15388568651"|ConvertFrom-Json
+          $digest='d867d4dc74cd7d07d8ec2e0e1eceb944e408dd8771536a81afac48d7f38ce5bb'
+          if($LASTEXITCODE -ne 0 -or $artifact.id -ne 15388568651 -or $artifact.workflow_run.id -ne $run.id -or $artifact.expired -or $artifact.digest -cne ('sha256:'+$digest)){throw 'ARTIFACT_IDENTITY'}
+          $zip=Join-Path $env:RUNNER_TEMP 'frozen-dual-input.zip'
+          & cmd.exe /d /c ('gh api repos/'+$repo+'/actions/artifacts/15388568651/zip > "'+$zip+'"')
+          if($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $zip).Hash -cne $digest.ToUpperInvariant()){throw 'ARCHIVE_DIGEST'}
+          $expected=@('INTEGRATION_INPUT_IDENTITY.json','gio-2.0-0.dll','glib-2.0-0.dll','c545d_dedicated_watch.dll')
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $z=[IO.Compression.ZipFile]::OpenRead($zip)
+          try{
+            $names=@($z.Entries|ForEach-Object {$_.FullName})
+            if($names.Count -ne 4 -or @($expected|Where-Object {$_ -cnotin $names}).Count -ne 0){throw 'ARCHIVE_INVENTORY'}
+            if(($z.Entries|Measure-Object -Property Length -Sum).Sum -gt 30MB){throw 'ARCHIVE_SIZE'}
+          }finally{$z.Dispose()}
+          $dir=Join-Path $env:RUNNER_TEMP 'frozen-dual-input'
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir
+          $m=Get-Content (Join-Path $dir 'INTEGRATION_INPUT_IDENTITY.json') -Raw|ConvertFrom-Json
+          if($m.schema_version -ne 1 -or $m.scope -cne 'integration_input_ci_only' -or $m.source_commit -cne $pin -or $m.workflow_sha -cne $run.head_sha -or [string]$m.run_id -ne '46438996542' -or $m.glib_upstream -cne 'ca20e4ac71864f08e980dc044ac96c06d5482b37' -or $m.sdk_version -cne '1.28.8' -or $m.export_names.glib -ne 1899 -or $m.export_names.gio -ne 2047 -or $m.pdb_matches -ne 2 -or $m.local_rtsp_recording_pass -ne $true -or $m.host_approved -ne $false -or $m.release_hold -ne $true){throw 'MANIFEST_IDENTITY'}
+          if(@($m.files.PSObject.Properties).Count -ne 3){throw 'DLL_COUNT'}
+          foreach($name in @($expected|Where-Object {$_ -clike '*.dll'})){
+            $hash=$m.files.PSObject.Properties[$name].Value
+            if($hash -cnotmatch '^[A-F0-9]{64}$' -or (Get-FileHash (Join-Path $dir $name)).Hash -cne $hash){throw 'DLL_DIGEST'}
+          }
+          "C545D_FROZEN_DIR=$dir"|Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host 'C545D_FROZEN_INPUT_REUSE_PASS,run_identity=1,outer_digest=1,manifest=1,dll_hashes=3,rebuild=0,release_HOLD=1'
+      - name: Install exact observed stock 1.28.9, scan without loading candidate
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $ProgressPreference='SilentlyContinue'
+          $sdk=Join-Path $env:RUNNER_TEMP 'stock-1.28.9'
+          $installer=Join-Path $env:RUNNER_TEMP 'stock-1.28.9.exe'
+          if(Test-Path $sdk){throw 'NONEMPTY_SDK'}
+          Invoke-WebRequest 'https://gstreamer.freedesktop.org/data/pkg/windows/1.28.9/msvc/gstreamer-1.0-msvc-x86_64-1.28.9.exe' -OutFile $installer -TimeoutSec 240
+          if((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -cne 'CE4008705E8C6FE92803535B82FB3D6551E183F438E6EF26682AC4D0ACA61076'){throw 'STOCK_INSTALLER_HASH'}
+          $p=Start-Process $installer -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/TYPE=devel',"/DIR=$sdk") -PassThru -Wait
+          if($p.ExitCode -ne 0){throw 'SDK_INSTALL'}
+          python -m pip install --disable-pip-version-check --no-input pefile==2024.8.26
+          if($LASTEXITCODE -ne 0){throw 'PEFILE_INSTALL'}
+          $out=Join-Path $env:RUNNER_TEMP 'dual-static-abi.json'
+          python tests/c545d_stock_1289_dual_abi_ci.py --sdk $sdk --frozen $env:C545D_FROZEN_DIR --inventory docs/STOCK_SDK_1288_1289_DLL_INVENTORY.json --output $out
+          if($LASTEXITCODE -ne 0){throw 'STATIC_REVIEW_REQUIRED'}
+          Write-Output 'C545D_STOCK_1289_DUAL_STATIC_PASS,loaded_candidate=0,host_approved=0'

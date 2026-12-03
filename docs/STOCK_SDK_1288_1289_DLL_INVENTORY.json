@@ -1,0 +1,1772 @@
+{
+  "schema": 1,
+  "scope": "official_stock_sdk_bin_inventory_ci_only",
+  "source_run": 47089487216,
+  "release_approved": false,
+  "versions": {
+    "1.28.8": {
+      "job": 144194306213,
+      "installer_sha256": "E4C41EE6EE9C6C32A45D198463EC08D79BAC3BD5FA58ADC93D13FE4A08ABC9D9",
+      "dlls": [
+        {
+          "name": "accesskit-c-0.17.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "1EEE71DF1C99CB529BB69C5AC6DFDB7079FBD51C398CF3900DC77E0795909E4E"
+        },
+        {
+          "name": "ass-9.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "34998B781E580620B2400C1DC495F45A042C6AD2CEFFA070D292EBE39AADEA76"
+        },
+        {
+          "name": "avcodec-61.dll",
+          "file_version": "61.19.100",
+          "product_version": "a426511",
+          "sha256": "BCA0749F144F68CAB10384E96EE33B2BC4D10027BBA5A0E5FC9D7D7BE3642957"
+        },
+        {
+          "name": "avfilter-10.dll",
+          "file_version": "10.4.100",
+          "product_version": "a426511",
+          "sha256": "2B4CA12BA129E28587DE3B5AF830A173A2F560EDE4ECDDEED2EDB9788E8F09B9"
+        },
+        {
+          "name": "avformat-61.dll",
+          "file_version": "61.7.100",
+          "product_version": "a426511",
+          "sha256": "A0FAF65457E67458799C46804BE8CE71D53C111F5EB89FA65172DE38FD2245DE"
+        },
+        {
+          "name": "avutil-59.dll",
+          "file_version": "59.39.100",
+          "product_version": "a426511",
+          "sha256": "DB1F80FB97F4241A8DCECCA9D187E4D50E0793D155A5AAA722CE60152461D7EA"
+        },
+        {
+          "name": "bz2.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "029A459E51BA8956C4CFBE69A982789224C1FCCE99706B5592B112EF26FA2245"
+        },
+        {
+          "name": "cairo-2.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "3B681064339A7DECC19F1A77465C68783EB0EA8FC6CA38B1D49F287BFF88C45D"
+        },
+        {
+          "name": "cairo-gobject-2.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "57166869244666A47371636CCBC0F03710062C5D8333EA2800DC4E49FF49FCCA"
+        },
+        {
+          "name": "cairo-script-interpreter-2.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "D0F1D942F112A32F2D2810EDF0DC54446AEF73789821075844844612C14D7B2B"
+        },
+        {
+          "name": "dav1d.dll",
+          "file_version": "7.0.0",
+          "product_version": "1.4.1",
+          "sha256": "19243E58D8845D0219EF7A0233EFD6CBAA739330D9C9EDC44A0AFD605922F17C"
+        },
+        {
+          "name": "dca-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "A35DFD489D72269529E3E93201000C0DB6DC0891770B52B07220D9EA4F2748E6"
+        },
+        {
+          "name": "dv-4.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "1F1993150B004114D1558B192A586934CC16F48F7FE4AA634BA3B0D0B6822A87"
+        },
+        {
+          "name": "dvdnav-4.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "927688A769739D74892CCF4427B81185B2F00F7E927550BD9BA5630E9E5A0E2E"
+        },
+        {
+          "name": "dvdread-8.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "79BD0C75D8E3EAE3B85388023644CE9A1897F900FF06783C013CBD0520EDF2BC"
+        },
+        {
+          "name": "epoxy-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "B7A4FB524CD725FF51C648E29BA82E468FD16D359232D4B257DCCEEBDFD2D0F8"
+        },
+        {
+          "name": "ffi-7.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "F11C4DA62FBEE6EC72E8550BE8F9A5F575B0011FECE3C78998967ABDB29D2777"
+        },
+        {
+          "name": "FLAC-8.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "30DA31D35974CED7D9A0B2F3841E168D47E6E001D6EE90F13C24A34444A266D8"
+        },
+        {
+          "name": "fmt.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "D538CA79EF564640AE0FA8F03FDECF56F473E96A717B9CD741876E420C184C5E"
+        },
+        {
+          "name": "fontconfig-1.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "93597CB26DC45C70CA2758CCFEAF7E19AC07613DCB84DCD664D2DEB71FBF9414"
+        },
+        {
+          "name": "freetype-6.dll",
+          "file_version": "2.13.3",
+          "product_version": "2.13.3",
+          "sha256": "5F8289041FF63C81098F9B42BBB974F1A83AB882C793DB3E3A29C3563CD2B5DC"
+        },
+        {
+          "name": "fribidi-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "0214A3F2702162B77C39633C819B514B6BB24C0C4651A384E80995802B55C089"
+        },
+        {
+          "name": "gdk_pixbuf-2.0-0.dll",
+          "file_version": "2.42.12.0",
+          "product_version": "2.42.12",
+          "sha256": "C7AFC14C470392BF4A37533754F147AA203700D8C0E8EE45E93D73A64115F6E1"
+        },
+        {
+          "name": "ges-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "9CE51F4B86B69C50D2232807109B1A9AB06A082641182A97378537DAFB9D8C0F"
+        },
+        {
+          "name": "gio-2.0-0.dll",
+          "file_version": "2.82.4.0",
+          "product_version": "2.82.4",
+          "sha256": "A875107C180FB248236D1E96E14F362F117124DF2FEE1237FA2142B7B363941B"
+        },
+        {
+          "name": "girepository-1.0-1.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "7C13A2EBDAE746893AE363EA392152CCDD11288ED7B79DBF675A97B4196E221B"
+        },
+        {
+          "name": "glib-2.0-0.dll",
+          "file_version": "2.82.4.0",
+          "product_version": "2.82.4",
+          "sha256": "CAF29CFC1467E3A3E5E91F0F649BD7A501107D9B3C32A2866B08E2ECFA209E3E"
+        },
+        {
+          "name": "gmodule-2.0-0.dll",
+          "file_version": "2.82.4.0",
+          "product_version": "2.82.4",
+          "sha256": "86BE81A7011EC07E1992CE7A742AD881A80AE38583BBCFFBF973498D4748DAC5"
+        },
+        {
+          "name": "gobject-2.0-0.dll",
+          "file_version": "2.82.4.0",
+          "product_version": "2.82.4",
+          "sha256": "811DAB4B420E520D91AC3FE5202975CC90CAF2C53EF2F8F0FCE8F8588A735C7A"
+        },
+        {
+          "name": "graphene-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "3067C6E7A1AA0F5BFCA259C00D7A9A63BCAB2C690BE4C4B064EEEE7327B6C953"
+        },
+        {
+          "name": "gstadaptivedemux-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "34917A98CEF235B5AAE5CF39C47ABADE128119EBD71381306824B525C0442B27"
+        },
+        {
+          "name": "gstallocators-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "DC948E37D487A4539FF6DCD0A9C547E9009E9AC48861845766DA407C60FF166E"
+        },
+        {
+          "name": "gstanalytics-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "C38DAB6EBF8DF664DAB20A038AF51FD861A031E23930D40326252F1E7A84E720"
+        },
+        {
+          "name": "gstapp-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "5215EB22914BAABEC9DC5C4750D9B09EA3175000EAF7A715EA8C35B60643DC48"
+        },
+        {
+          "name": "gstaudio-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "96F0FE6ED46AEB9DA0ADF25CC4FE9736AD358910568E0A05F31DE6121BDEB59D"
+        },
+        {
+          "name": "gstbadaudio-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "1262ACC6682EB5493CEB06DA62ED3201B222958AB84EDE999A7EB0F20F171B94"
+        },
+        {
+          "name": "gstbase-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "7A5C93554532E2B0CD282FFD356A12AD5E65A7424447048107EF221BFFBECA6C"
+        },
+        {
+          "name": "gstbasecamerabinsrc-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "915D6DDD174024F827607E638D0D255B50AAF74BFDEB3ABF1E2D64DD585D21F5"
+        },
+        {
+          "name": "gstcheck-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "F62299474A427E0F5C479C2C3B9E322D91084D7D0E601F06AD3AF99F71C48D5D"
+        },
+        {
+          "name": "gstcodecparsers-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "4C59A8666635BD972E3EB92CEA669366FD5F50B648C64FA43B88C7B15BC3C387"
+        },
+        {
+          "name": "gstcodecs-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "C1CA313592B5B632E899ED0689B35AD32C241E54C262B1816D5E2585E8253F00"
+        },
+        {
+          "name": "gstcontroller-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "CDF195525BF9074A676E774185C9E0FA34F12A63F52203DF8B49F28CCF5D666E"
+        },
+        {
+          "name": "gstcuda-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "C0168D5AA784E14A3A2E978BC12401BC207D64827D34DBF926E25431173FA55D"
+        },
+        {
+          "name": "gstd3d11-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "CB5D091164C7FE66B146EA7A002116D01A7DA6D3A3E4726F83D7F51AD4340DF0"
+        },
+        {
+          "name": "gstd3d12-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "2ADCB8A10C8A7034747DFF0C15BC7430469CCD44AAA7EE56FB4420D6D4F9BECC"
+        },
+        {
+          "name": "gstd3dshader-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "CE250F227E6DFC72996B0265D294DCFDA134836BE5840EC049E4DAB9A34F36FD"
+        },
+        {
+          "name": "gstdxva-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "722F62010741C29003AC00171C5AA1F67ADDD72FA89C24AC8DE18DFEA3905098"
+        },
+        {
+          "name": "gstfft-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "339CBAAD1B49B232763A911D93FE94EA0F2FD807BD92841C99B22AA802AF5727"
+        },
+        {
+          "name": "gstgl-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "7CE669763C9335C7C02138191FDC65D87053E1FF5B6BCD748D7D87BCC188039C"
+        },
+        {
+          "name": "gstinsertbin-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "66158C78A909A0E5E61F5A08A5F90258D410BDE95F6BF101B976AC2BC321DC7D"
+        },
+        {
+          "name": "gstisoff-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "BB93B84E645AD7CDE3B44C69CA286993CFDCF1DD28112DD9DFF33D823399417F"
+        },
+        {
+          "name": "gstmpegts-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "E2AA0250EF5C6D936DAD18D1DFC26EE0FAF4569BCE69DE4394608A6560B88529"
+        },
+        {
+          "name": "gstmse-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "C0B06355CC624DF4A8801BC3E471AB4B1FB20BC8A4F4234CB45995A74B3D1458"
+        },
+        {
+          "name": "gstnet-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "097E80A93F27F42BB3BA54E2A965B1A314CCDEE40514C8DE7E0C2D4E94278483"
+        },
+        {
+          "name": "gstpbutils-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "3FF570AA36AE2B26898B9908A124EA25CF2573235F3E6E6BAF18CC0275F96373"
+        },
+        {
+          "name": "gstphotography-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "7BF4185919FFD1A67D82CDBB95B7E9038A4AAB088A25711D4E115DC3FEAA67E5"
+        },
+        {
+          "name": "gstplay-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "2D8AD0AFA0ECEF4937C80B18683C3B98815DA3D2F25315C3B6AE58E3E8CB777F"
+        },
+        {
+          "name": "gstplayer-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "572F614FAA4E89240063278C066B9A78DC5EA35E747AF9950EC6AD335BB52CCE"
+        },
+        {
+          "name": "gstreamer-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "FC24AB572185D53D85D4E4E8DBAB11D7D26E6E0C852FE6DC992C34E98EDC4EA1"
+        },
+        {
+          "name": "gstriff-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "8A60D8F801826C06AF55D1904A2D0C718423555342BD745759232946A4DEE475"
+        },
+        {
+          "name": "gstrtp-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "9DEE97AB1CD1DB81A390167418A93FA73C90C5D07FBE20565F6B09EA5B2BD336"
+        },
+        {
+          "name": "gstrtsp-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "00EFBB1805856AEDC4E73CFA13F83C5B50E4A0DDE95AD9EB3B00880B72C8DA9E"
+        },
+        {
+          "name": "gstrtspserver-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "90476575B6DB6FAC8E5A73FB86C67CAC656EB4F28513E3EEC3C48B8056F5375F"
+        },
+        {
+          "name": "gstsctp-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "F896A2A60D2B3F1EBA162592A6477B51D5CAF602086298E7E331A98025C103C0"
+        },
+        {
+          "name": "gstsdp-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "A0AC45B9EF409AE7C1219C1031F572ADF273D613651CBCE188008F19EAF4F241"
+        },
+        {
+          "name": "gsttag-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "97E0991574F51F4DDDB9736D03454DC09E0C2DD5EED5CA18CFD970381EFD38C5"
+        },
+        {
+          "name": "gsttranscoder-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "23E74B7774E5DED1D4F4C0A6B8D7BD762FA3D764D5213992C3D139FBEC67F653"
+        },
+        {
+          "name": "gsturidownloader-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "559C5FB60F4BCF4E594CE3D8328462E0FE4E4479DD4A3D0D0A3A5FBC83E86D55"
+        },
+        {
+          "name": "gstvalidate-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "34446DD4F32AE463899D378AA83187D54E358A8C2899CD0F8A67E59EDA1F5C57"
+        },
+        {
+          "name": "gstvideo-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "840EA975226BAF73898FD0F7C26B62B8EE6B556BF2142CB88F29DA468ED397F6"
+        },
+        {
+          "name": "gstwebrtc-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "69136ADCF08A3075418C5047F90A4D1F5681E4CABC37315F2A8E3AD3B7C1568D"
+        },
+        {
+          "name": "gstwebrtcnice-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "4F060DA6B583653D67079DA65A75AC4DF059887BDAC4942BCA72538CC2EDBC30"
+        },
+        {
+          "name": "gstwinrt-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "99C085E0DAB19A80731E60EF661F7097F0CFEF21782E64D8D01D27BCB2F26400"
+        },
+        {
+          "name": "gthread-2.0-0.dll",
+          "file_version": "2.82.4.0",
+          "product_version": "2.82.4",
+          "sha256": "39254E5ED4FBB89D8DC97C341261FE0112A9AEAEE4B92BA4CC5709BF59F7E447"
+        },
+        {
+          "name": "gtk-4-1.dll",
+          "file_version": "4.20.3.0",
+          "product_version": "4.20.3",
+          "sha256": "9CE2375A0D419F1A63366DC141DA44EEA14576FF9CA9D811DA8696DC2A149235"
+        },
+        {
+          "name": "harfbuzz-cairo.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "240E6620044D932032F2938F3ED855BE751311F373384ED2B912ECA286312C81"
+        },
+        {
+          "name": "harfbuzz-gobject.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "306D07E5D2EBD067B255F61EBBECB048F2286D4CDD31C42B606E5C725CD71CC3"
+        },
+        {
+          "name": "harfbuzz-subset.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "EF07E55A60784A3207CD60555AA9E36A5AD56866CED61423A690CB6A4EAAE26B"
+        },
+        {
+          "name": "harfbuzz.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "68914DE1F21E1ED6FC4869949B05195120232253C39C159AE4D9EACCC6B92EFD"
+        },
+        {
+          "name": "iconv-2.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "BA35A612C09E2C075052F2702555C8006424BBBCC97E1BB7FD17904D89BE4307"
+        },
+        {
+          "name": "intl-8.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "2EF6A23F712FD7B9BF72B2FEF1A1FD5CDE27BA88F7D164E9E6DE18936C1F51B0"
+        },
+        {
+          "name": "jpeg8.dll",
+          "file_version": "8,3,2,0",
+          "product_version": "3.1.0",
+          "sha256": "79708DDADD007E181A64CA58EF084F7B0E48D4BCE806154994BDD4D3539CBEF3"
+        },
+        {
+          "name": "json-glib-1.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "E93A99AFEDA098C7DA196DE9FA7535C2DEE3F7B051FF5CEEC55606BB1929A0D1"
+        },
+        {
+          "name": "lcevc_dec_api.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "1C32503F7FCD27AB415D45645E94604F3BD834EB3167755C327399BA540047EA"
+        },
+        {
+          "name": "lcevc_dec_legacy.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "3AD7F8783FAFC3446FD788520D4A4F2931553DE8D5A41FA2D4249E127644CE3D"
+        },
+        {
+          "name": "lcevc_dec_pipeline_cpu.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "B8DF4463FBACE226C2FEB0B542EEEF529975379E7703579E31C260ED7CC2E872"
+        },
+        {
+          "name": "lcevc_dec_pipeline_legacy.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "90DD2A263D5AB9C248DB2520EBAC1382CEB67C6C8D96B12D83F1A51CD42C18BA"
+        },
+        {
+          "name": "libcrypto-3-x64.dll",
+          "file_version": "3.5.0",
+          "product_version": "3.5.0",
+          "sha256": "240F5566296DEF73CA2CBBEF8C312452C82C063789B5D410C5DD6C4187CB511D"
+        },
+        {
+          "name": "libcurl.dll",
+          "file_version": "8.12.1",
+          "product_version": "8.12.1",
+          "sha256": "DDDCBE2B8915AE1484A034DE15518B907F7EED0D89942C57B6D5A047C9E7A133"
+        },
+        {
+          "name": "libexpat.dll",
+          "file_version": "2.7.1.0",
+          "product_version": "2.7.1.0",
+          "sha256": "DC6F7070FAB4C3B101E5378E3E5EF3444F801F5030E375CD645B8B29D49C1629"
+        },
+        {
+          "name": "libgcc_s_seh-1.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "323372C82A994267B23140681C41C44F3AEE0D0032FF9D884D69B1A1ED7F2AC1"
+        },
+        {
+          "name": "libmpg123-1.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "6EFAC4037459CAD34E69605299057058EDCEB2D747E03E1CA404599A5FDD4929"
+        },
+        {
+          "name": "libssl-3-x64.dll",
+          "file_version": "3.5.0",
+          "product_version": "3.5.0",
+          "sha256": "D72845CD811A777708C248D016F96159E54D7F6F4B5C103712A30EB13DF73283"
+        },
+        {
+          "name": "libstdc++-6.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "6D8C75B04FA69225EE34CB65CD06B1DD6757640FB646851D8D87C453C8895812"
+        },
+        {
+          "name": "libwinpthread-1.dll",
+          "file_version": "1, 0, 0, 0",
+          "product_version": "1, 0, 0, 0",
+          "sha256": "1E165B3F54A3F0387E4E3C1B5AE6143652AEE4E4AFD6E9474FCFDE2CD8A92BBB"
+        },
+        {
+          "name": "ltc-11.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "9AFEE3978DAC144D27DBA18BF4CE23992C8790B9021C14836B9C066E79DD1C07"
+        },
+        {
+          "name": "mp3lame-0.dll",
+          "file_version": "3.100",
+          "product_version": "3.100",
+          "sha256": "A41E054652C66D80174BCB57DC415F1BD51ED30491A19C73CE1790E2AE95DF86"
+        },
+        {
+          "name": "nghttp2.dll",
+          "file_version": "1.61.0.0 (MSVC release)",
+          "product_version": "1.61.0.0 (MSVC release)",
+          "sha256": "0B92A6262D4B1DD4DD903454F10657136F9F5568973FBA466AF9CE5913FB7EC5"
+        },
+        {
+          "name": "nice-10.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "C7E814E794622D584BA245772D4E0257BC02F8A5698037376356B90D370F5D20"
+        },
+        {
+          "name": "ogg-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "E7157C90C5B6B268F5B8C8241190582A9AAA6F85DBD99697DD61970264D5E00F"
+        },
+        {
+          "name": "opencore-amrnb-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "21C89217BABC139E40F8EB8628042F633E0EAB6125B160ABEB974FC858959BAC"
+        },
+        {
+          "name": "opencore-amrwb-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "4D260CAF29598CEE0D40B7CA3A0BF977B6167FBFCC05066595A700477796B2F2"
+        },
+        {
+          "name": "openh264-7.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "899C5D69BC871E575EEB04AAAD10592010B0E36D3EBC30A4B2DCF116F942E120"
+        },
+        {
+          "name": "openjp2.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "A8F570B078D6C05F25401C697E069A906C68DF1A6A2DD49A18AA4537BDD4C9F6"
+        },
+        {
+          "name": "opus-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "D70F592285E88F31A9F021D504B82ADAE4196B4952BCA2040038BF39BABF1FC5"
+        },
+        {
+          "name": "orc-0.4-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "D2528C94165E7E1A05B57E8053BC328A79CAA8E608C6126605FC778C0A1BEC3F"
+        },
+        {
+          "name": "orc-test-0.4-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "F008E64F1140A0C4143D1E89A0E5EC9B8C2D3CDE7EB828310FCE5730B9A420A0"
+        },
+        {
+          "name": "pango-1.0-0.dll",
+          "file_version": "1.56.2.0",
+          "product_version": "1.56.2",
+          "sha256": "17723C1381B407C7C50233D8D03BE46C4809488A621F63ABDBF4871425250585"
+        },
+        {
+          "name": "pangocairo-1.0-0.dll",
+          "file_version": "1.56.2.0",
+          "product_version": "1.56.2",
+          "sha256": "8A3A421A43EECA291E1102F0A6F0C64558A72C3974414123E67B18ECA3D2FD69"
+        },
+        {
+          "name": "pangoft2-1.0-0.dll",
+          "file_version": "1.56.2.0",
+          "product_version": "1.56.2",
+          "sha256": "FF0F03DB94AE0E0A2E36B0A64B32AF06A426CC0811FE5376CB9B948CEE368B88"
+        },
+        {
+          "name": "pangowin32-1.0-0.dll",
+          "file_version": "1.56.2.0",
+          "product_version": "1.56.2",
+          "sha256": "F3005443585E1C75AFDB1DD9B416003B680E2D388A21286C093CC6C5B6F6FA09"
+        },
+        {
+          "name": "pcre2-8-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "6E3A73868D2ACE1CECD6BCD6F35051CAC73259C3D852BD902AC4EA68BB97030A"
+        },
+        {
+          "name": "pixman-1-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "01A6482A5A26AA3D4FCE101B45F87BF1E5FDE45B5484B3B1EC277226954220AC"
+        },
+        {
+          "name": "png16.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "B3FBDFE7069D230C1BE88496956B53481D4A4C0E61F09896F219AC8A033177B0"
+        },
+        {
+          "name": "proxy-1.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "15C5F72837AABB66432E7A6D81FF6B907790A4AB24EF6C0D265CBDDF78E15897"
+        },
+        {
+          "name": "psl-5.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "1B08117E5587838F13886EC8037E341F69B4E21566851601C8D2A1543593B586"
+        },
+        {
+          "name": "rsvg-2-2.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "4B3897E16BF72126A65940BE2644EF34810B6BFFAAF02F003844DFE358B17DEE"
+        },
+        {
+          "name": "rtmp-1.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "D4CDDE4A6C52FB580272831D77338B83EC36F8ED1CD847CD83C0675F01A8ACC2"
+        },
+        {
+          "name": "sbc-1.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "925422AC409182B35939474443892D8CD2375FB3481915975944999ABAAC068C"
+        },
+        {
+          "name": "soup-3.0-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "21BDC5BE035B8450EE6765BE8B48D80F710B45CAD2C87A64F54FA30BBFFC3EF3"
+        },
+        {
+          "name": "spandsp-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "71FF870C3F5991E4771D2DA9F39D009AB70AAC538B3C716803913A6159A24D6C"
+        },
+        {
+          "name": "speex-1.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "8371E31A1013353E4A6F048CD1C50316B8BE0F4E8DEC822CDBA390EF60608E25"
+        },
+        {
+          "name": "sqlite3-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "C743FA199C6A7AAA387C0F8BF6FF7D63EDFD8C17DB4299E2BF708FD03EB517DC"
+        },
+        {
+          "name": "srt.dll",
+          "file_version": "",
+          "product_version": "",
+          "sha256": "FF857B0EB713B9206A8C8AB3F078FE669A36D3A8EF353E71F20A8A97CA06B23F"
+        },
+        {
+          "name": "srtp2-1.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "C6A913A08717E5AACFAAC75EA71D5ABDD3D713A2E30F024CC06F2AC88729CC58"
+        },
+        {
+          "name": "SvtAv1Enc.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "586D68DE93FDC6C4447F68865AE473C3C84879B343B90AF3CB80703C80528961"
+        },
+        {
+          "name": "SvtJpegxs.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "7EB405A30B40751B6EE477975E5481B56E8AF506F5F3D194903A375F370FE05A"
+        },
+        {
+          "name": "swresample-5.dll",
+          "file_version": "5.3.100",
+          "product_version": "a426511",
+          "sha256": "CB511C7B92E02022E984AA57C53A5931D7C9C00F28FC8D8A59F002EAF311043C"
+        },
+        {
+          "name": "swscale-8.dll",
+          "file_version": "8.3.100",
+          "product_version": "a426511",
+          "sha256": "AFC951510FA7F12F329472DE82B55FC6FEFE64BC4B480A1F3DD4D92052FBEEB7"
+        },
+        {
+          "name": "tag.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "0A8FC732908701E7C77ECB8EAD4E9CA73B128FF70D839B39051072B59AA7727D"
+        },
+        {
+          "name": "theora-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "2C57D8DFA56EAE893FF09C0216427E3D97A01B55D4D9BCE79D97F959D8141BFE"
+        },
+        {
+          "name": "theoradec-1.dll",
+          "file_version": "1,1,0",
+          "product_version": "1,1,0",
+          "sha256": "388EFC7D0EBFA44F05DE600FC38D7553E44CF7C0C2611068F767AB415EF62D5A"
+        },
+        {
+          "name": "theoraenc-1.dll",
+          "file_version": "1,1,0",
+          "product_version": "1,1,0",
+          "sha256": "4D92F055B7DF3B07CFB00DB140527346159BACD906CEB7D7B4F64F542857ED9B"
+        },
+        {
+          "name": "tiff-6.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "9D47E4D00BF8CCDA5BD269336E86C0A5397133E685DBD94364C286A9687FF297"
+        },
+        {
+          "name": "turbojpeg.dll",
+          "file_version": "0,4,0,0",
+          "product_version": "3.1.0",
+          "sha256": "DE2974B567537AA88A385C756E4C5F1594F4377C0110861A9112BD3540CEFC4A"
+        },
+        {
+          "name": "vo-aacenc-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "2190A3BF39F9101C116CE718DEC2F0A3D49BC9907C6843499FCAA68BBB1109CF"
+        },
+        {
+          "name": "vorbis-0.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "6E3D8F168494765BDE0E8939448DDFCA9E596AC2794EDB53FCF599E0AFCAE34E"
+        },
+        {
+          "name": "vorbisenc-2.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "BA399C9CEF0C2513167DE06219C7C98B68A667BB8D7DE693C2783BCC3A541881"
+        },
+        {
+          "name": "vorbisfile-3.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "0DA919CB7126D7CE2DCB6A55BB01C80F1EF419712CFD9025850F1DFA68867A0E"
+        },
+        {
+          "name": "vvdec.dll",
+          "file_version": "3.1.0",
+          "product_version": "3.1.0",
+          "sha256": "16923946CC9C88063680D34DC52EB3E06A31688F78DDC40BF61B4F5406DEEB69"
+        },
+        {
+          "name": "wavpack.dll",
+          "file_version": "5, 8, 1, 0",
+          "product_version": "5, 8, 1, 0",
+          "sha256": "BFE9640C593DFE899DA41257F139529CD9288A260D750ABEC9B5648D83AA8A8D"
+        },
+        {
+          "name": "x264-164.dll",
+          "file_version": "0.164.14",
+          "product_version": "0.164.14",
+          "sha256": "F3E454074B3DC7132BFDF21FC0B23E4F8A2A2EE6A419CCAA3CF3996C901FC30B"
+        },
+        {
+          "name": "x265.dll",
+          "file_version": "3.6+1-aa7f602f7",
+          "product_version": "3.6+1-aa7f602f7",
+          "sha256": "42878EA910F42A9F866630B366563292D2AF2A0943CF0984E6D193FDCE75C319"
+        },
+        {
+          "name": "xml2-16.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "1C2C1448AF9CD7C34F333B362A9D335D31A5AB6B4F91FA3569824EEB212D3A45"
+        },
+        {
+          "name": "z-1.dll",
+          "file_version": null,
+          "product_version": null,
+          "sha256": "B84851F9084247F466C076EE993BD5A92F3462466C4877B5C4ECC4125743A060"
+        },
+        {
+          "name": "zbar-0.dll",
+          "file_version": "0.3.0",
+          "product_version": "0.23.93",
+          "sha256": "B1009D5F570E56BBE484B0BEB2F261825AA24ECB45688422632AF53B2007FC0F"
+        }
+      ]
+    },
+    "1.28.9": {
+      "job": 144194305557,
+      "installer_sha256": "CE4008705E8C6FE92803535B82FB3D6551E183F438E6EF26682AC4D0ACA61076",
+      "dlls": [
+        {
+          "sha256": "BD15AD42AF6D97016CD46FC6DD56597D8D36E9FDB5A311BEEA3562A59DC22DD1",
+          "product_version": null,
+          "file_version": null,
+          "name": "accesskit-c-0.17.dll"
+        },
+        {
+          "sha256": "9A954E71A2150EF7972E56EE2AA8FAAD64EE7A39687977874D760416733FB89F",
+          "product_version": null,
+          "file_version": null,
+          "name": "ass-9.dll"
+        },
+        {
+          "sha256": "333570DEFC094E5AF84A7886EAC6F906E74AD085D6E5C71C1847B20977ED1C92",
+          "product_version": "18f4ed4",
+          "file_version": "61.19.100",
+          "name": "avcodec-61.dll"
+        },
+        {
+          "sha256": "B14DF5989A6DD80F0300C1CE6C42C1ADA53189F4A47D123D667C6E76CA695390",
+          "product_version": "18f4ed4",
+          "file_version": "10.4.100",
+          "name": "avfilter-10.dll"
+        },
+        {
+          "sha256": "CBA1CEA35A655361044FBBB10D8B686D62EAC15E28E3BED47E6502E7EA678143",
+          "product_version": "18f4ed4",
+          "file_version": "61.7.100",
+          "name": "avformat-61.dll"
+        },
+        {
+          "sha256": "AB9812715737D7D43C9D6A3BA1517CAF46ECEFF2BB94B5076D996BFE5CEEF236",
+          "product_version": "18f4ed4",
+          "file_version": "59.39.100",
+          "name": "avutil-59.dll"
+        },
+        {
+          "sha256": "9E077A4168B07C007C3045F42D47FB26D68F8DB97DFF3EA3645FE37E31A2AA3D",
+          "product_version": null,
+          "file_version": null,
+          "name": "bz2.dll"
+        },
+        {
+          "sha256": "EDC9931AD56B88F8E77B5EB3A4B0799EDFDB24561D05C2C931C5002EB0ED5B8A",
+          "product_version": null,
+          "file_version": null,
+          "name": "cairo-2.dll"
+        },
+        {
+          "sha256": "B0F16DB5E359C50D27AFF80AE6794AF14F7D40B61BE6748C5DDCF65911B6105A",
+          "product_version": null,
+          "file_version": null,
+          "name": "cairo-gobject-2.dll"
+        },
+        {
+          "sha256": "F346D88D776AC8CA0B240E4E8DDAC51E58510BA49FC781973B1E691C3E1C3BAA",
+          "product_version": null,
+          "file_version": null,
+          "name": "cairo-script-interpreter-2.dll"
+        },
+        {
+          "sha256": "77B9147D8836F99AF6D3641BA9FE9DB5F8655D324AB34B2C7106D7BAF43C34EA",
+          "product_version": "1.4.1",
+          "file_version": "7.0.0",
+          "name": "dav1d.dll"
+        },
+        {
+          "sha256": "39C89CA33787569D79A803A6AC50C72832E27BF7C594E19B38EF6747559FA224",
+          "product_version": null,
+          "file_version": null,
+          "name": "dca-0.dll"
+        },
+        {
+          "sha256": "AAACA2B5F8AAFE3B7B8D6686B611C28BE580E623EC5D107D08D0586A67DD2D3A",
+          "product_version": null,
+          "file_version": null,
+          "name": "dv-4.dll"
+        },
+        {
+          "sha256": "0A573E69F7AF064342C8783DE897FD26AF845601F5B60EE77B4EB47A987BD384",
+          "product_version": null,
+          "file_version": null,
+          "name": "dvdnav-4.dll"
+        },
+        {
+          "sha256": "E5307E72F2135787C9FE08702965C9D1E204C60048F11CEE6DBB29E65EC17E45",
+          "product_version": null,
+          "file_version": null,
+          "name": "dvdread-8.dll"
+        },
+        {
+          "sha256": "695267CA0947C181793FC69B67CA026E8537393572F493517E77C4E1AC7F2E92",
+          "product_version": null,
+          "file_version": null,
+          "name": "epoxy-0.dll"
+        },
+        {
+          "sha256": "4ECF5F88B179103206F5B49E8A425BD489124B46C90DBDF489B147119B96C558",
+          "product_version": null,
+          "file_version": null,
+          "name": "ffi-7.dll"
+        },
+        {
+          "sha256": "9D9BD618B854A3C8C676310EAEE695FD98FF616DB4BF37F50451BCC82794E481",
+          "product_version": null,
+          "file_version": null,
+          "name": "FLAC-8.dll"
+        },
+        {
+          "sha256": "39FBE15052930E9CBA7FAB036E6B06782A98FB9C3554BE93969465499CF2068A",
+          "product_version": null,
+          "file_version": null,
+          "name": "fmt.dll"
+        },
+        {
+          "sha256": "3E4EC3A3F3B5006EE2914A1FE3052423EFF020D65E0B0C82C0957E64368E0C87",
+          "product_version": null,
+          "file_version": null,
+          "name": "fontconfig-1.dll"
+        },
+        {
+          "sha256": "AFFD770D2D14F6E2A4137A192E51BF8F6512A2FA4D0761C24BA94585D989659C",
+          "product_version": "2.13.3",
+          "file_version": "2.13.3",
+          "name": "freetype-6.dll"
+        },
+        {
+          "sha256": "C5E8F1A613CD3079EC07B330E1E94B27B23A382BAAEA929F8A3E632DB6407276",
+          "product_version": null,
+          "file_version": null,
+          "name": "fribidi-0.dll"
+        },
+        {
+          "sha256": "F6F86AEF7E1094F30D2DB73F6D17118265F798391FE58AEB1C5DF324B46CF452",
+          "product_version": "2.42.12",
+          "file_version": "2.42.12.0",
+          "name": "gdk_pixbuf-2.0-0.dll"
+        },
+        {
+          "sha256": "91E1C8938DD724828F54569824A665B276FB416A2D53FD79B725F92920E08BCE",
+          "product_version": null,
+          "file_version": null,
+          "name": "ges-1.0-0.dll"
+        },
+        {
+          "sha256": "37C13FBE3516E5D8E7D9816550A2E313F86A4E161B06C6561312D060C9C6FAF8",
+          "product_version": "2.82.4",
+          "file_version": "2.82.4.0",
+          "name": "gio-2.0-0.dll"
+        },
+        {
+          "sha256": "B2C5D7C9BACA7EC01BEA1F34DC3F5DCA4BF6242623DF15024E5CEE28C4656695",
+          "product_version": null,
+          "file_version": null,
+          "name": "girepository-1.0-1.dll"
+        },
+        {
+          "sha256": "D0AC72AE4C3B204742C56B5D9C1B74428B04EC9445BC67A5DB54C8800010EC10",
+          "product_version": "2.82.4",
+          "file_version": "2.82.4.0",
+          "name": "glib-2.0-0.dll"
+        },
+        {
+          "sha256": "2178864CFE8DE39E9A49DB14CFFDD2C7F776BD6B7F2E5F1C2BC2DC3E560D623B",
+          "product_version": "2.82.4",
+          "file_version": "2.82.4.0",
+          "name": "gmodule-2.0-0.dll"
+        },
+        {
+          "sha256": "B43379235EF702D08C80108A6171434C3792F1ECDF843226127BE26E3BED0A65",
+          "product_version": "2.82.4",
+          "file_version": "2.82.4.0",
+          "name": "gobject-2.0-0.dll"
+        },
+        {
+          "sha256": "17A8B917BC6162E76BD3993BE7D668AE8C6334E47D282B6FAF0DDE6BF7452126",
+          "product_version": null,
+          "file_version": null,
+          "name": "graphene-1.0-0.dll"
+        },
+        {
+          "sha256": "EFE33ADC864D0BADC8A91DFDA6C1C81C1D36A5E989647A3C9E17E4C45A6A6626",
+          "product_version": null,
+          "file_version": null,
+          "name": "gstadaptivedemux-1.0-0.dll"
+        },
+        {
+          "sha256": "EE9C9A974CF6FE346D047D967A391B9183E436D9ECCC115C6BA66CB1C31B0525",
+          "product_version": null,
+          "file_version": null,
+          "name": "gstallocators-1.0-0.dll"
+        },
+        {
+          "sha256": "E6A4BF9CB44B1058DE3436DBF958660561A378848F2A7B7EFFD5711A71E80E6F",
+          "product_version": null,
+          "file_version": null,
+          "name": "gstanalytics-1.0-0.dll"
+        },
+        {
+          "sha256": "46C223BBA1DFC54E49092622EDE63F3A42B4F727C9F1EAFEE21701FBBA049B92",
+          "product_version": null,
+          "file_version": null,
+          "name": "gstapp-1.0-0.dll"
+        },
+        {
+          "sha256": "337878A9A20873E3A20BB22660A20656B373807FAA42557C4F3E1A55763E4505",
+          "product_version": null,
+          "file_version": null,
+          "name": "gstaudio-1.0-0.dll"
+        },
+        {
+          "sha256": "7930F563094E6EB600953C6CCF4752E6DAE9B3802D18E1F30CC09A334B397BEB",
+          "product_version": null,
+          "file_version": null,
+          "name": "gstbadaudio-1.0-0.dll"
+        },
+        {
+          "sha256": "040164D15E312D3B561FBF22EAFFCF6830EE9F57C92B9517E6F9ED26F963DB98",
+          "product_version": null,
+          "file_version": null,
+          "name": "gstbase-1.0-0.dll"
+        },
+        {
+          "sha256": "A77CEE5E7E693FA89727846D978C27D08DF47597095E06D8DDCF4A63B75D6B0E",
+          "product_version": null,
+          "file_version": null,
+          "name": "gstbasecamerabinsrc-1.0-0.dll"
+        },
+        {
+          "sha256": "D9E89E78A0880793F9637C6AE2F8F70C19801E956DE112D76D5236DE8C3E29D5",
+          "product_version": null,
+          "file_version": null,
+          "name": "gstcheck-1.0-0.dll"
+        },
+        {
+          "sha256": "D524BBA987B7652814792B8DF5976805DF833521954693C672179A8B53B974EB",
+          "product_version": null,
+          "file_version": null,
+          "name": "gstcodecparsers-1.0-0.dll"
+        },
+        {
+          "sha256": "DCDD4E3736A2442EB252F0A55651173B72FFA3655A8EB4DEE910EC2BC087CECF",
+          "product_version": null,
+          "file_version": null,
+          "name": "gstcodecs-1.0-0.dll"
+        },
+        {
+          "sha256": "57648E21B5805D8B49C42A111A15786BCCCE30446D4FCA3DA70A1AF66EF7AEF6",
+          "product_version": null,
+          "file_version": null,
+          "name": "gstcontroller-1.0-0.dll"
+        },
+        {
+          "sha256": "331D145A55B3EF95F0DFEE09129A49B90A4CB1C2DC04A9EC3608321CB4ABA891",
+          "product_version": null,
+          "file_version": null,
+          "name": "gstcuda-1.0-0.dll"
+        },
+        {
+          "sha256": "1525F2CFF7A69B6E731C3E11C6B8534D01E43AAC28ED9C6876C87CD43076CD32",
+          "product_version": null,
+          "file_version": null,
+          "name": "gstd3d11-1.0-0.dll"
+        },
+        {
+          "sha256": "25EFA98B5CEBFB89E8DF6DF6914B92A5BE2236030D69A144E9123C86917AC2A3",
+          "product_version": null,
+          "file_version": null,
+          "name": "gstd3d12-1.0-0.dll"
+        },
+        {
+          "sha256": "1238D9661AFF5BB79D2A08B30DB19EA223CFAB8FE20770FACE99D125DA73D88E",
+          "product_version": null,
+          "file_version": null,
+          "name": "gstd3dshader-1.0-0.dll"
+        },
+        {
+          "sha256": "64F43C5AB919E88CB398A27B13179774C76E3EAFBACAA1753E33F7E90203E597",
+          "product_version": null,
+          "file_version": null,
+          "name": "gstdxva-1.0-0.dll"
+        },
+        {
+          "sha256": "3677BDD604742061B92E09835114CCFCA425BA722B6388864B321814134CA9FA",
+          "product_version": null,
+          "file_version": null,
+          "name": "gstfft-1.0-0.dll"
+        },
+        {
+          "sha256": "4BFF6256F48CF6607FDAB37E341CB25A3D2C8CA2F47ADC723E3C00D85B1868F1",
+          "product_version": null,
+          "file_version": null,
+          "name": "gstgl-1.0-0.dll"
+        },
+        {
+          "sha256": "CF8AA161DD26B9A59086796E282B143026E08530EF2EF7B1582028CF4679DE3F",
+          "product_version": null,
+          "file_version": null,
+          "name": "gstinsertbin-1.0-0.dll"
+        },
+        {
+          "sha256": "4FE54B4FFB6DD1159182CAF2B3B048BABD23C6BC5D3F1C9BF050A0B20968647A",
+          "product_version": null,
+          "file_version": null,
+          "name": "gstisoff-1.0-0.dll"
+        },
+        {
+          "sha256": "8FB5D60FB7144CF38620CE9FD6CABC31B4E3B3BB3A62792E3FE5EEB0E8CC4F29",
+          "product_version": null,
+          "file_version": null,
+          "name": "gstmpegts-1.0-0.dll"
+        },
+        {
+          "sha256": "56444CC3DAE4BC33449C16B9639D4CA57EF4E51C0D15E34B40BAEF96013F9BD4",
+          "product_version": null,
+          "file_version": null,
+          "name": "gstmse-1.0-0.dll"
+        },
+        {
+          "sha256": "1304B4808C28004F82546E7C96C062CBA706A3A075769BC56F0E0C56AACD5866",
+          "product_version": null,
+          "file_version": null,
+          "name": "gstnet-1.0-0.dll"
+        },
+        {
+          "sha256": "59EAA002A9092A5033CFA0990A2133BC327E3E366D1CB2E3B191B1EA5231D57B",
+          "product_version": null,
+          "file_version": null,
+          "name": "gstpbutils-1.0-0.dll"
+        },
+        {
+          "sha256": "84AE3D134DF1B667C7998182751FA1DBEE2D31DC26467723A0D146A720E7B169",
+          "product_version": null,
+          "file_version": null,
+          "name": "gstphotography-1.0-0.dll"
+        },
+        {
+          "sha256": "9A9D7D058032DDCF5538075984B92EF83EB5DC969879B9D011F687B12610D4BD",
+          "product_version": null,
+          "file_version": null,
+          "name": "gstplay-1.0-0.dll"
+        },
+        {
+          "sha256": "890687DEE505F5A590BD105C128B3EC4DF582EC9DD12C5FABA82FEA76D47138B",
+          "product_version": null,
+          "file_version": null,
+          "name": "gstplayer-1.0-0.dll"
+        },
+        {
+          "sha256": "87B7C83E8B32A8B7CF01CDDF89050A31876282334F54880AB2F9C0452F498271",
+          "product_version": null,
+          "file_version": null,
+          "name": "gstreamer-1.0-0.dll"
+        },
+        {
+          "sha256": "D4E2A8FBEADAFBC5981C45CF33C158C1757526E8089B73E1F54704B88DD28FE7",
+          "product_version": null,
+          "file_version": null,
+          "name": "gstriff-1.0-0.dll"
+        },
+        {
+          "sha256": "997BD0FB1D704209051AD3E5C94CA0732BA6F402D49D9AF63F43362A8368FF97",
+          "product_version": null,
+          "file_version": null,
+          "name": "gstrtp-1.0-0.dll"
+        },
+        {
+          "sha256": "71CBD92580BCFEFD3C6071878C54F5CD961C91FBAE2419330B6785F02C09368B",
+          "product_version": null,
+          "file_version": null,
+          "name": "gstrtsp-1.0-0.dll"
+        },
+        {
+          "sha256": "9B56BFEB5A7876B8F3C872C7673FDFF97BF100C309779402F645EAA6E0A11E45",
+          "product_version": null,
+          "file_version": null,
+          "name": "gstrtspserver-1.0-0.dll"
+        },
+        {
+          "sha256": "D8DE51F6E53F8147BCE063EE845FD06DC0347F29852B0B38413F69928D37BDEA",
+          "product_version": null,
+          "file_version": null,
+          "name": "gstsctp-1.0-0.dll"
+        },
+        {
+          "sha256": "170428CEC90D172893EC827EE988D972ABED62BB8BAD054BB0AAAECA4124120E",
+          "product_version": null,
+          "file_version": null,
+          "name": "gstsdp-1.0-0.dll"
+        },
+        {
+          "sha256": "E118D2560CA61FCD95FAA95FB7DC96642CC1428F2F75AEFF42A9B96CB3897172",
+          "product_version": null,
+          "file_version": null,
+          "name": "gsttag-1.0-0.dll"
+        },
+        {
+          "sha256": "F004268290AA831A9199685B65F1DD9DE1D10EF844186EDF99EF00627C21217D",
+          "product_version": null,
+          "file_version": null,
+          "name": "gsttranscoder-1.0-0.dll"
+        },
+        {
+          "sha256": "1887B65627B3376B4B9A75C6C767AD1EB583D219E0AD81FAA6258A3040B1C694",
+          "product_version": null,
+          "file_version": null,
+          "name": "gsturidownloader-1.0-0.dll"
+        },
+        {
+          "sha256": "297A31512FCE9109D77D672A9411D40863CC5384BC20A24B690B3AD57B458EB8",
+          "product_version": null,
+          "file_version": null,
+          "name": "gstvalidate-1.0-0.dll"
+        },
+        {
+          "sha256": "4BBCEC3AC18943685792E21910E1878BFC61ECC165B64DAF5341B9FFF9F216AF",
+          "product_version": null,
+          "file_version": null,
+          "name": "gstvideo-1.0-0.dll"
+        },
+        {
+          "sha256": "A3D720CF65EC704492298C77E0F4F412E75D4B4C80A8DBC2D5B5A213FDBDDA71",
+          "product_version": null,
+          "file_version": null,
+          "name": "gstwebrtc-1.0-0.dll"
+        },
+        {
+          "sha256": "94679334B3E864671030D0E3DB6B7072ADEF530028A3CC7983B2D224917CE6F0",
+          "product_version": null,
+          "file_version": null,
+          "name": "gstwebrtcnice-1.0-0.dll"
+        },
+        {
+          "sha256": "804F5A92BF6C2C718B84BACE278AA3DBBB120283CE02A8DFCDE70C9B8C6AAF3F",
+          "product_version": null,
+          "file_version": null,
+          "name": "gstwinrt-1.0-0.dll"
+        },
+        {
+          "sha256": "849E352C94D981BE2BE237DD2F5ED9DBB3AEF06829252A9A65B994B63F70ACE9",
+          "product_version": "2.82.4",
+          "file_version": "2.82.4.0",
+          "name": "gthread-2.0-0.dll"
+        },
+        {
+          "sha256": "EDC5DDDB22E6A493F5CBB2CE168007390129B6E871C49215F16C50CA2C7D04CD",
+          "product_version": "4.20.3",
+          "file_version": "4.20.3.0",
+          "name": "gtk-4-1.dll"
+        },
+        {
+          "sha256": "128A4A1FE9A9710312C870E03AC54C6D9836BF167DAB7A7E141AC5316705FC68",
+          "product_version": null,
+          "file_version": null,
+          "name": "harfbuzz-cairo.dll"
+        },
+        {
+          "sha256": "B3B1AE70979277569CA21D22FE5FD8B2DEC5FB3E5726F3D281C5CE9BE6DCF3FD",
+          "product_version": null,
+          "file_version": null,
+          "name": "harfbuzz-gobject.dll"
+        },
+        {
+          "sha256": "E2FEBA73DEBF50E031FB2E22334D1D21917C5D352396D3889D5894BD05943612",
+          "product_version": null,
+          "file_version": null,
+          "name": "harfbuzz-subset.dll"
+        },
+        {
+          "sha256": "213AAE09F5F7AD7E4942A6273305181D15900CDB7518E0F2F12A87F6069CAF08",
+          "product_version": null,
+          "file_version": null,
+          "name": "harfbuzz.dll"
+        },
+        {
+          "sha256": "E09A6A38C4652336D362A98356F5BC588091F409FE7F07B83AF1C4CE38F9825B",
+          "product_version": null,
+          "file_version": null,
+          "name": "iconv-2.dll"
+        },
+        {
+          "sha256": "1AFF8185477A49B715E86E92B9D355F8B07B2050769F7093A2089AF19CC0274C",
+          "product_version": null,
+          "file_version": null,
+          "name": "intl-8.dll"
+        },
+        {
+          "sha256": "99C91057112D48FFE533F2D31E2B7C43C40E06E72A39F3F25D01641476AC1D3B",
+          "product_version": "3.1.0",
+          "file_version": "8,3,2,0",
+          "name": "jpeg8.dll"
+        },
+        {
+          "sha256": "2C2F5FEDFFF24C9E5643D6348FB1EE1C212B6E23A37DCC39D4B5ABC0B2DD08FC",
+          "product_version": null,
+          "file_version": null,
+          "name": "json-glib-1.0-0.dll"
+        },
+        {
+          "sha256": "373FD8458B5BB97C12876AD8B41DA70C079F20A2752C8FFCAED21F086E639BBB",
+          "product_version": null,
+          "file_version": null,
+          "name": "lcevc_dec_api.dll"
+        },
+        {
+          "sha256": "DBF21BE09541510917F3DDD6D70A374193A8107A1D1DB130CB1F4588C45EB00E",
+          "product_version": null,
+          "file_version": null,
+          "name": "lcevc_dec_legacy.dll"
+        },
+        {
+          "sha256": "B4A243F443D6B55699BD19DC8064471992D58E07956BFD30ECCE5FBA85402537",
+          "product_version": null,
+          "file_version": null,
+          "name": "lcevc_dec_pipeline_cpu.dll"
+        },
+        {
+          "sha256": "6B0408CA64D5461E007E6DBE5A48D613C665D2DB78E0477A36C92BA9A9D2584B",
+          "product_version": null,
+          "file_version": null,
+          "name": "lcevc_dec_pipeline_legacy.dll"
+        },
+        {
+          "sha256": "95DCD94E8CAE5EE606A93EBE7F9F6FC89FE6AACE3329ED6D266F7A6F422589A3",
+          "product_version": "3.5.0",
+          "file_version": "3.5.0",
+          "name": "libcrypto-3-x64.dll"
+        },
+        {
+          "sha256": "553FBE870247D366448B1FAEF7881ECE0EB5A8FE86740D13B287246F3A24DFD0",
+          "product_version": "8.12.1",
+          "file_version": "8.12.1",
+          "name": "libcurl.dll"
+        },
+        {
+          "sha256": "CB7029554602365BC082C1502C7ED5C5BE56B4ECE29E1635796F85755C7D25A7",
+          "product_version": "2.7.1.0",
+          "file_version": "2.7.1.0",
+          "name": "libexpat.dll"
+        },
+        {
+          "sha256": "323372C82A994267B23140681C41C44F3AEE0D0032FF9D884D69B1A1ED7F2AC1",
+          "product_version": null,
+          "file_version": null,
+          "name": "libgcc_s_seh-1.dll"
+        },
+        {
+          "sha256": "60E5D88DCB53D0321C417CB90ADA3019BA572A518DB2B17713F137E4C24A9D39",
+          "product_version": null,
+          "file_version": null,
+          "name": "libmpg123-1.dll"
+        },
+        {
+          "sha256": "4FC94137914BA6AEDAAFDD70B1E8614E2376D52A29FED2C300A50E4566CCA383",
+          "product_version": "3.5.0",
+          "file_version": "3.5.0",
+          "name": "libssl-3-x64.dll"
+        },
+        {
+          "sha256": "6D8C75B04FA69225EE34CB65CD06B1DD6757640FB646851D8D87C453C8895812",
+          "product_version": null,
+          "file_version": null,
+          "name": "libstdc++-6.dll"
+        },
+        {
+          "sha256": "1E165B3F54A3F0387E4E3C1B5AE6143652AEE4E4AFD6E9474FCFDE2CD8A92BBB",
+          "product_version": "1, 0, 0, 0",
+          "file_version": "1, 0, 0, 0",
+          "name": "libwinpthread-1.dll"
+        },
+        {
+          "sha256": "A7087B913BB41D00FEA93C3B65C0B68746C9738CED642D84CB3DC17D29AE1096",
+          "product_version": null,
+          "file_version": null,
+          "name": "ltc-11.dll"
+        },
+        {
+          "sha256": "F8C34B514071B794AE2E565D4BB8D0341FF0382F0FB5E3A55DBC25B7C847523F",
+          "product_version": "3.100",
+          "file_version": "3.100",
+          "name": "mp3lame-0.dll"
+        },
+        {
+          "sha256": "E877F669AFB575400DBC99699B3B07D2C4CA386EB26182EDFC4AD03B9BE1A1E1",
+          "product_version": "1.61.0.0 (MSVC release)",
+          "file_version": "1.61.0.0 (MSVC release)",
+          "name": "nghttp2.dll"
+        },
+        {
+          "sha256": "4E4B6594FD2D4CB41F4AF8B54D4F5D4D7D7AAF35D01B8191D8B4BBE2F7362F91",
+          "product_version": null,
+          "file_version": null,
+          "name": "nice-10.dll"
+        },
+        {
+          "sha256": "B2CB71DA37EE649206E2DC6DBCB7401A542F0DFA301521E03B84ECD8E0D30E09",
+          "product_version": null,
+          "file_version": null,
+          "name": "ogg-0.dll"
+        },
+        {
+          "sha256": "0CAFC60A95B2846CAE3BB6B34497E527BEFA9FBCED91C2D25947E60FF253F8B0",
+          "product_version": null,
+          "file_version": null,
+          "name": "opencore-amrnb-0.dll"
+        },
+        {
+          "sha256": "FEBFFF164AB08C468CFCAE714ED0E3531D0ADE117B8EB6AE1BAB0F77C7A33F6D",
+          "product_version": null,
+          "file_version": null,
+          "name": "opencore-amrwb-0.dll"
+        },
+        {
+          "sha256": "5F040C5D880B3EE9F10DBE774E4B1913B9F7B32CD54BBA8E58B827F37C936E4A",
+          "product_version": null,
+          "file_version": null,
+          "name": "openh264-7.dll"
+        },
+        {
+          "sha256": "8ACAE3474A4A81FF400BC249E1B37127565E02082291DCA7020AC957F3401C17",
+          "product_version": null,
+          "file_version": null,
+          "name": "openjp2.dll"
+        },
+        {
+          "sha256": "2ED3A99BD764EA239D1D05BC2426760CAE4C0320CEDF0BA5C4A83B0D3E476E90",
+          "product_version": null,
+          "file_version": null,
+          "name": "opus-0.dll"
+        },
+        {
+          "sha256": "5FF631A8A3117C112F7A82ECC02B24670444761445F6076CA5C5EB96FDAE4CAF",
+          "product_version": null,
+          "file_version": null,
+          "name": "orc-0.4-0.dll"
+        },
+        {
+          "sha256": "41A3A4CDF8530B821E62594D40906BF1457D94DB27B1BC53FAD9DF57349D16DA",
+          "product_version": null,
+          "file_version": null,
+          "name": "orc-test-0.4-0.dll"
+        },
+        {
+          "sha256": "CC543A7F9BF220570AA8FB522BCB6849BD989BEC68AF13EEE3B8023CB17D5BC8",
+          "product_version": "1.56.2",
+          "file_version": "1.56.2.0",
+          "name": "pango-1.0-0.dll"
+        },
+        {
+          "sha256": "D8629E91DF6C484D79FD4445155B12CD4AB8E8AC77D46AF7EEA301240D7F46FC",
+          "product_version": "1.56.2",
+          "file_version": "1.56.2.0",
+          "name": "pangocairo-1.0-0.dll"
+        },
+        {
+          "sha256": "1727EAC2080DD54CDE6C67B55CDDF19757B481C4757B8104FEB1722BE53A7F7C",
+          "product_version": "1.56.2",
+          "file_version": "1.56.2.0",
+          "name": "pangoft2-1.0-0.dll"
+        },
+        {
+          "sha256": "332A59B473F6113FF685AFAF23FFCAF2D8FC3B5396E8DC7435BC948EFBE14909",
+          "product_version": "1.56.2",
+          "file_version": "1.56.2.0",
+          "name": "pangowin32-1.0-0.dll"
+        },
+        {
+          "sha256": "A20DD98A455B5BD6600E2114BAC68DD974540A0B29B107B39448D5A103DF5866",
+          "product_version": null,
+          "file_version": null,
+          "name": "pcre2-8-0.dll"
+        },
+        {
+          "sha256": "C39AC43BF66CFA24D6F53745F8AED291375D32A7536A75D29B26217B40F374E9",
+          "product_version": null,
+          "file_version": null,
+          "name": "pixman-1-0.dll"
+        },
+        {
+          "sha256": "E27C95DF8CE2A8D7A977737F7FD535DAEF5302E548644C6E50FEC2532B585691",
+          "product_version": null,
+          "file_version": null,
+          "name": "png16.dll"
+        },
+        {
+          "sha256": "DC59120B9D14557974F906F7D15AAB56E4EA70E536EAC4DE166A626939918147",
+          "product_version": null,
+          "file_version": null,
+          "name": "proxy-1.dll"
+        },
+        {
+          "sha256": "F0F8C68D87B3E0967BE932B7F54A5CB8794B3F9905AD1D46F69B01D97C142208",
+          "product_version": null,
+          "file_version": null,
+          "name": "psl-5.dll"
+        },
+        {
+          "sha256": "E129234121DDDBB5DB07C813F160C9B0B622C1C7E4F9123CA10154DCC94CD18B",
+          "product_version": null,
+          "file_version": null,
+          "name": "rsvg-2-2.dll"
+        },
+        {
+          "sha256": "839BDF169DC96A64A8B33F9811606476355E5E1082F7309A4722F815612D06DE",
+          "product_version": null,
+          "file_version": null,
+          "name": "rtmp-1.dll"
+        },
+        {
+          "sha256": "D9FC838D895783BFDB973F45F26F91D81E53598483D16FBB58E66762ADBC8FB9",
+          "product_version": null,
+          "file_version": null,
+          "name": "sbc-1.dll"
+        },
+        {
+          "sha256": "D331BDBE588CE7E949E4DB601EC29747F3773492A204096AF67B20EB9F568611",
+          "product_version": null,
+          "file_version": null,
+          "name": "soup-3.0-0.dll"
+        },
+        {
+          "sha256": "01CAE1CD32C976F78F91993C830135E642FFCAFC53A1B66E86E0FD85E57BD445",
+          "product_version": null,
+          "file_version": null,
+          "name": "spandsp-0.dll"
+        },
+        {
+          "sha256": "16203D7DAF1010A41F15DD83863F62E89656F10F95C0DBDC7489D43586D0D0B2",
+          "product_version": null,
+          "file_version": null,
+          "name": "speex-1.dll"
+        },
+        {
+          "sha256": "9148F03CC4DAFCF912881DE88861ED39A4B4B02A8EFF7552CCA8BF4AE8C08EAE",
+          "product_version": null,
+          "file_version": null,
+          "name": "sqlite3-0.dll"
+        },
+        {
+          "sha256": "9E132E8E38223D5876ED8F700F70B3F18C49B6A234E0B1112D854B196711C98E",
+          "product_version": "",
+          "file_version": "",
+          "name": "srt.dll"
+        },
+        {
+          "sha256": "B6005AD2F40559374E4CC385CF0B201C2300EB5FAFA06B6971FD5F68F753EA33",
+          "product_version": null,
+          "file_version": null,
+          "name": "srtp2-1.dll"
+        },
+        {
+          "sha256": "3F675BBDFBCF893988835A7CE268F27EA88C6B158ABAE47712F01821D29DE92F",
+          "product_version": null,
+          "file_version": null,
+          "name": "SvtAv1Enc.dll"
+        },
+        {
+          "sha256": "F21A66B585CDAD135F4CC35EDBD46F1F3F78EFD6D51C966E3ACBDEE47BB17446",
+          "product_version": null,
+          "file_version": null,
+          "name": "SvtJpegxs.dll"
+        },
+        {
+          "sha256": "58F851717D486A54E1C5443D07D3488EE2A346A59BC8D917CA7B286278BAE887",
+          "product_version": "18f4ed4",
+          "file_version": "5.3.100",
+          "name": "swresample-5.dll"
+        },
+        {
+          "sha256": "1F80A2C972A9F1322BDC71FD0CB8A5FD8A295DB76C7E35FB74D1E83BE3894957",
+          "product_version": "18f4ed4",
+          "file_version": "8.3.100",
+          "name": "swscale-8.dll"
+        },
+        {
+          "sha256": "181B1BBB8F6812DFA0ADB85EF7E726439905A42407A0BAA53549856E7C6603EC",
+          "product_version": null,
+          "file_version": null,
+          "name": "tag.dll"
+        },
+        {
+          "sha256": "CB4EBCA9B8838B1AA8EB3951BE3B51D230CD2CE5D8F6FD680E37699DFA398101",
+          "product_version": null,
+          "file_version": null,
+          "name": "theora-0.dll"
+        },
+        {
+          "sha256": "753050C65CEBD2B1F34E5900CB46D67620EE48208148D5F1DD2D689B21E454D9",
+          "product_version": "1,1,0",
+          "file_version": "1,1,0",
+          "name": "theoradec-1.dll"
+        },
+        {
+          "sha256": "D177661C9774FC23469768648744AF8087D164CE27CB18754210377AAA3E44DA",
+          "product_version": "1,1,0",
+          "file_version": "1,1,0",
+          "name": "theoraenc-1.dll"
+        },
+        {
+          "sha256": "37FAFC63F4E2EDEFF0366A19BE08565ECE2C0D8278C23C5B4448130DA7A37CC9",
+          "product_version": null,
+          "file_version": null,
+          "name": "tiff-6.dll"
+        },
+        {
+          "sha256": "2A28E26F9D7A7BE3724075950A99D2C52EDBA094E1AF9CF352F7F3F721E3294B",
+          "product_version": "3.1.0",
+          "file_version": "0,4,0,0",
+          "name": "turbojpeg.dll"
+        },
+        {
+          "sha256": "422DDECA098F65FDAF1667E9313C9EAE1DF19B9B71E157DF6D20EBE6A219AFBF",
+          "product_version": null,
+          "file_version": null,
+          "name": "vo-aacenc-0.dll"
+        },
+        {
+          "sha256": "5BC42B5D2E571E59D213A034AE55BA6DA99E021C5A140B11F8C09A26985771AA",
+          "product_version": null,
+          "file_version": null,
+          "name": "vorbis-0.dll"
+        },
+        {
+          "sha256": "4437FFEFF28456696521B0AF04A2FCD402ECC988FC81F2DD3D4759CC1AC51F56",
+          "product_version": null,
+          "file_version": null,
+          "name": "vorbisenc-2.dll"
+        },
+        {
+          "sha256": "8F2B3F5FD2FFBCAB888A0317D9707BBA8BDCD8BA2A3E429AA6A774AAFA4EDBBD",
+          "product_version": null,
+          "file_version": null,
+          "name": "vorbisfile-3.dll"
+        },
+        {
+          "sha256": "5F67454BA16393F064B36039FED4C635C8732CBE6D063BF8EEB70CE076813202",
+          "product_version": "3.1.0",
+          "file_version": "3.1.0",
+          "name": "vvdec.dll"
+        },
+        {
+          "sha256": "8FA8130CEECCFC45BFE006E1D194920E51ED3339CA4A14C3B772FF61E2296FCB",
+          "product_version": "5, 8, 1, 0",
+          "file_version": "5, 8, 1, 0",
+          "name": "wavpack.dll"
+        },
+        {
+          "sha256": "98599EB435EE27E5CFFB264070228A47E57568C83DD39A1373741151FD815006",
+          "product_version": "0.164.14",
+          "file_version": "0.164.14",
+          "name": "x264-164.dll"
+        },
+        {
+          "sha256": "3CA955E1FE39970ACDFF479A797EF6B2A40076CE0111CDE5679DA7EE2D23A4E4",
+          "product_version": "3.6+1-aa7f602f7",
+          "file_version": "3.6+1-aa7f602f7",
+          "name": "x265.dll"
+        },
+        {
+          "sha256": "535BE7E5F8D9EEA60C2BB6A366692806EE976140D15ECBB40B281748D6FFD6F7",
+          "product_version": null,
+          "file_version": null,
+          "name": "xml2-16.dll"
+        },
+        {
+          "sha256": "D8658DA4C813CC6B616AD7BBE315C246929179AE5BAA07AC8B76DF89040B0FCA",
+          "product_version": null,
+          "file_version": null,
+          "name": "z-1.dll"
+        },
+        {
+          "sha256": "010B7A8E1C3C1EB0855D55E038E05C431317C729A0C63C5ECE655122D1C53050",
+          "product_version": "0.23.93",
+          "file_version": "0.3.0",
+          "name": "zbar-0.dll"
+        }
+      ]
+    }
+  }
+}
