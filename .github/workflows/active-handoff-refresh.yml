@@ -4,8 +4,10 @@ on:
   workflow_dispatch:
   schedule:
     - cron: '17 */3 * * *'
-  pull_request_target:
-    types: [opened, synchronize, reopened, edited, closed]
+  workflow_run:
+    workflows: ['C545D live SR latch fault and same-process recovery (CI ONLY)']
+    types: [completed]
+    branches: ['investigate/c545d-status-only-monitor-20261120']
 
 permissions:
   contents: write
@@ -18,8 +20,14 @@ concurrency:
 
 jobs:
   refresh:
-    # Never check out/execute pull-request code with the write-scoped token.
-    if: github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name == github.repository
+    # Never execute upstream workflow artifacts or branch code with a write token.
+    # Only accept completion notifications for the current trusted repository.
+    if: >-
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+      && github.ref == 'refs/heads/main'
+      || (github.event_name == 'workflow_run'
+      && github.event.workflow_run.head_repository.full_name == github.repository
+      && github.event.workflow_run.head_branch == 'investigate/c545d-status-only-monitor-20261120')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
