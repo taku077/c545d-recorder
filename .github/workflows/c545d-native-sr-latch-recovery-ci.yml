@@ -13,6 +13,7 @@ on:
       - 'tests/c545d_audio_identity_ci.h'
       - 'tests/c545d_audio_identity_ci.c'
       - 'tests/c545d_audio_admitted_readback_ci.py'
+      - 'tests/c545d_fault_tail_live_audit_ci.py'
       - 'tests/c545d_video_fault_readback_ci.py'
       - 'tests/c545d_audio_marker_oracle_ci.py'
       - 'tests/c545d_native_hour_source_ci.h'
@@ -606,6 +607,10 @@ jobs:
                     if($LASTEXITCODE -ne 0){throw 'AUDIO_ADMITTED_IDENTITY_READBACK'}
                     python tests/c545d_video_fault_readback_ci.py --exact-admission --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $dir
                     if($LASTEXITCODE -ne 0){throw 'VIDEO_ADMITTED_IDENTITY_READBACK'}
+                    python tests/c545d_fault_tail_live_audit_ci.py --selftest
+                    if($LASTEXITCODE -ne 0){throw 'FAULT_TAIL_LIVE_SELFTEST'}
+                    python tests/c545d_fault_tail_live_audit_ci.py --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $dir
+                    if($LASTEXITCODE -ne 0){throw 'FAULT_TAIL_LIVE_AUDIT'}
                     Write-Output "C545D_AUDIO_ID_DIAGNOSTIC_PASS,phase=9,files=$closed,normal_av_pass=0,publication=0"
                     continue
                   }
