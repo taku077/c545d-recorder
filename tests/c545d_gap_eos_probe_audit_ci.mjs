@@ -2,6 +2,17 @@
 // Run: node tests/c545d_gap_eos_probe_audit_ci.mjs --selftest
 // Or feed completed hosted job log on stdin. Reject incomplete/invalid evidence.
 import {readFileSync} from 'node:fs';
+// Independently reconstruct the frozen input coordinates with integer arithmetic.
+function expectedBounds(side){
+  if(side!==0&&side!==1)throw Error('side');
+  const pivot=side?42:38,base=side?28890028n:9768580n;
+  function pts(id){return base+BigInt(Math.min(id,pivot))*66666666n+
+    (BigInt(Math.max(0,id-pivot))*1000000000n+BigInt(side?(id===43?15:0):14))/15n;}
+  return [[0,side?69:70],[90,106]].map(([lo,hi])=>{
+    const first=pts(lo),last=pts(hi-1),stop=first+BigInt(hi-lo)*1000000000n/15n;
+    return {count:hi-lo,first:Number(first),last:Number(last),stop:Number(stop),inputEnd:Number(last+66666666n),delta:Number(stop-last-66666666n)};
+  });
+}
 function audit(log) {
   const matrix=new Map(), probes=new Map(), details=new Map(), bounded=new Map();
   let summary=null, trials=0;
@@ -59,7 +70,10 @@ function audit(log) {
     if(mode>=8){const b=bounded.get(key);if(!b||b.some(x=>!Number.isSafeInteger(x)||x<0))fail('invalid boundary '+key);
       const [segments,invalid,ends,grid,stop0,end0,stop1,end1]=b;
       if(segments>2||ends>2||stop0<=0||stop1<=stop0||(ends===2&&(stop0!==end0||stop1!==end1)))fail('inconsistent boundary '+key);
+      const expected=expectedBounds(side);
+      if(stop0!==expected[0].stop||stop1!==expected[1].stop)fail('wrong independently reconstructed stop '+key);
       boundaryOk=segments===2&&invalid===0&&ends===2&&grid===0;
+      if(boundaryOk&&v.output!==expected[0].count+expected[1].count)fail('wrong bounded output count '+key);
     }
     if(v.missing===0&&v.dup===0&&v.gap>300000000&&boundaryOk)masks[side]|=1<<mode;
   }
@@ -83,13 +97,17 @@ function selftest(audit){
   bad(log.replace(/C545D_GAP_EOS_PROBE[^\n]+\n/,""));bad(log.replace(/C545D_GAP_DUP_DETAIL[^\n]+\n/,""));bad(log.replace("matched=1","matched=0"));bad(log.replace("events=2","events=1"));bad(log.replace("common_mask=0","common_mask=16"));bad(log.replace("after_sink_eos=0","after_sink_eos=1").replace("after_sink_eos=1,publication=0\nC545D_GAP_DUP_DETAIL,side=0,mode=4,epoch=1,row=86,id=105,pts_ns=7066666666,after_sink_eos=1","after_sink_eos=1,publication=0\nC545D_GAP_DUP_DETAIL,side=0,mode=4,epoch=1,row=86,id=105,pts_ns=7066666666,after_sink_eos=0"));bad(log+"\n"+lines[0]);bad(log.replace("row=86,id=105","row=85,id=105"));bad(log.replace("baseline_ok=1","baseline_ok=0"));bad(log.replace("pts_ns=7000000000","pts_ns=9007199254740993"));
   const extension=[];
   for(let side=0;side<2;side++)for(let mode=8;mode<10;mode++){
-    extension.push(`C545D_GAP_REPLAY,side=${side},mode=${mode},repeat=10,output=86,missing=0,last_missing_id=106,duplicates=0,max_gap_ns=1400000000,publication=0`);
-    extension.push(`C545D_GAP_EOS_PROBE,side=${side},mode=${mode},events=2,pre=85,post=1,matched=1,publication=0`);
-    extension.push(`C545D_GAP_BOUNDED,side=${side},mode=${mode},segments=2,invalid_segments=0,end_matches=2,grid_invalid=0,stop0=4700000000,end0=4700000000,stop1=7100000000,end1=7100000000,publication=0`);
+    const [a,b]=expectedBounds(side),output=a.count+b.count;
+    extension.push(`C545D_GAP_REPLAY,side=${side},mode=${mode},repeat=10,output=${output},missing=0,last_missing_id=106,duplicates=0,max_gap_ns=1400000000,publication=0`);
+    extension.push(`C545D_GAP_EOS_PROBE,side=${side},mode=${mode},events=2,pre=${output-1},post=1,matched=1,publication=0`);
+    extension.push(`C545D_GAP_BOUNDED,side=${side},mode=${mode},segments=2,invalid_segments=0,end_matches=2,grid_invalid=0,stop0=${a.stop},end0=${a.stop},stop1=${b.stop},end1=${b.stop},publication=0`);
   }
   const extended=lines.slice(0,-1).concat(extension,'C545D_GAP_COMPARISON_COMPLETE,trials=200,baseline_ok=1,left_mask=768,right_mask=768,common_mask=768,publication=0').join('\n');
   check(audit(extended).commonMask===768);check(audit(extended).bounded.length===4);
-  bad(extended.replace(/C545D_GAP_BOUNDED[^\n]+\n/,''));bad(extended.replace('end1=7100000000','end1=7100000001'));bad(extended.replace('grid_invalid=0','grid_invalid=1'));
+  bad(extended.replace(/C545D_GAP_BOUNDED[^\n]+\n/,''));bad(extended.replace('end1=7076435221','end1=7076435222'));bad(extended.replace('grid_invalid=0','grid_invalid=1'));
+  bad(extended.replace('stop1=7076435221,end1=7076435221','stop1=7076435222,end1=7076435222'));
+  check(expectedBounds(0)[0].delta===25&&expectedBounds(1)[0].delta===29);
+  check(expectedBounds(0)[1].delta===0&&expectedBounds(1)[1].delta===0);
   return count;
 }
 try { if(process.argv[2]==='--selftest') console.log('C545D_GAP_EOS_AUDIT_SELFTEST_PASS,checks='+selftest(audit)); else console.log(JSON.stringify(audit(readFileSync(0,'utf8')))); } catch(e) { console.error(e.message); process.exitCode=1; }
