@@ -4,6 +4,7 @@ import hashlib
 import json
 import pathlib
 import subprocess
+import re
 from fractions import Fraction
 from c545d_audio_admitted_readback_ci import evidence, require
 from c545d_video_fault_readback_ci import evidence as video_evidence
@@ -50,6 +51,42 @@ def decoded_interval(frames, time_base, kind):
 def ns(value):
     return round(value * 1_000_000_000)
 
+def stage_report(worker, ids):
+    """Numeric fixed-capacity observations; no retained media."""
+    census = {}
+    counts = {}
+    keys = {(0,0,0),(0,1,1),(1,0,0),(1,1,1),(2,2,0),(2,2,1)}
+    for line in worker:
+        if line.startswith('C545D_STAGE_ID_CENSUS,'):
+            m = re.fullmatch(r'C545D_STAGE_ID_CENSUS,stage=(\d+),track=(\d+),side=(\d+),total=(\d+),unique=(\d+),repeats=(\d+),invalid=(\d+),overflow=(\d+)', line)
+            require(m is not None, 'stage census format')
+            vals = tuple(map(int,m.groups()))
+            key = vals[:3]
+            require(key in keys and key not in census, 'stage census identity')
+            census[key] = vals[3:]
+        elif line.startswith('C545D_STAGE_ID_COUNTS,'):
+            m = re.fullmatch(r'C545D_STAGE_ID_COUNTS,stage=(\d+),track=(\d+),side=(\d+),counts=((?:\d+:\d+;)*)',line)
+            require(m is not None, 'stage counts format')
+            key = tuple(map(int,m.groups()[:3]))
+            require(key in keys and key not in counts, 'stage counts identity')
+            values = [tuple(map(int,x.split(':'))) for x in m[4].split(';') if x]
+            require(all(0<=i<330 and 0<n<=330 for i,n in values) and
+                    all(a[0]<b[0] for a,b in zip(values,values[1:])), 'stage count range')
+            counts[key] = dict(values)
+    require(set(census)==set(counts)==keys, 'stage evidence incomplete')
+    out = []
+    for key in sorted(keys):
+        total, unique, repeats, invalid, overflow = census[key]
+        values = counts[key]
+        require(overflow==0 and 0<total<=330 and unique==len(values) and
+                sum(values.values())==unique+repeats and unique+repeats+invalid==total,
+                'stage census mismatch/overflow')
+        target = set(ids[key[2]])
+        out.append(dict(stage=key[0], track=key[1], side=key[2], total=total, unique=unique,
+                        repeats=repeats, invalid=invalid,
+                        missing=sorted(target-set(values)), extra=sorted(set(values)-target)))
+    return out
+
 def inspect(root, ffprobe, ffmpeg, phase):
     def log(name):
         p = root / name
@@ -60,6 +97,8 @@ def inspect(root, ffprobe, ffmpeg, phase):
     require(worker.count('C545D_NATIVE_TRACK_STALL_DRAIN,mask=4,eos_and_queues_ok=1,recoverable=0,publication=0') == 1, 'safe drain')
     _, admitted, fragments = evidence(source, worker, generation=3)
     expected, video_fragments, ids = video_evidence(worker, exact=True, generation=3)
+    stages = stage_report(worker, ids)
+    print('C545D_FAULT_STAGE_REPORT,' + json.dumps(dict(phase=phase,stages=stages,publication=0)),flush=True)
     require(len(fragments) == len(video_fragments), 'fragment census')
     require(worker.count(f'C545D_NATIVE_STALL_FIXTURE,track=2,mask=4,closed={len(fragments)},pass=1') == 1, 'fault classification')
     require(len(fragments) == 1 if phase == 8 else 2 <= len(fragments) <= 4, 'split coverage')
@@ -122,9 +161,12 @@ def inspect(root, ffprobe, ffmpeg, phase):
                         decoded_endpoint_delta_ns=None if ae is None else ve-ae))
         earlier_audio |= af > 0
     require(not any(r['status'] == 'empty_audio_unresolved' for r in out), 'unresolved empty audio')
-    print('C545D_FAULT_TAIL_LIVE_AUDIT,' + json.dumps(dict(phase=phase, audio_admitted=len(admitted), last_audio_end_ns=end,
+    audit = dict(phase=phase, audio_admitted=len(admitted), last_audio_end_ns=end,
         video_admitted=expected, fragments=out, empty_tail_frames=sum(r['video_frames'] for r in out if r['audio_frames']==0),
-        normal_av_pass=0, publication=0, recovery=0)), flush=True)
+        normal_av_pass=0, publication=0, recovery=0)
+    print('C545D_FAULT_TAIL_LIVE_AUDIT,' + json.dumps(audit), flush=True)
+    require(not any(r['missing'] or r['extra'] for r in stages), 'stage ID coverage')
+    return audit
 
 def selftest():
     assert classify(4, 4, 0, 0, 4, True) == 'empty_audio_after_last_admitted_end'
@@ -151,12 +193,28 @@ def selftest():
         except ValueError:
             continue
         raise AssertionError('invalid decoded interval accepted')
-    print('C545D_FAULT_TAIL_LIVE_SELFTEST_PASS,positive=8,negative=6,publication=0')
+    stage_lines = []
+    for stage,track,side in ((0,0,0),(0,1,1),(1,0,0),(1,1,1),(2,2,0),(2,2,1)):
+        stage_lines += [f'C545D_STAGE_ID_CENSUS,stage={stage},track={track},side={side},total=2,unique=2,repeats=0,invalid=0,overflow=0',
+                        f'C545D_STAGE_ID_COUNTS,stage={stage},track={track},side={side},counts=0:1;2:1;']
+    assert all(not r['missing'] and not r['extra'] for r in stage_report(stage_lines,[[0,2],[0,2]]))
+    changed = list(stage_lines)
+    changed[-1] = changed[-1].replace('2:1;', '3:1;')
+    assert stage_report(changed,[[0,2],[0,2]])[-1]['missing']==[2]
+    for invalid in (stage_lines[:-1], stage_lines+[stage_lines[0]],
+                    [stage_lines[0].replace('overflow=0','overflow=1')]+stage_lines[1:]):
+        try:
+            stage_report(invalid,[[0,2],[0,2]])
+        except ValueError:
+            continue
+        raise AssertionError('invalid stage evidence accepted')
+    print('C545D_FAULT_TAIL_LIVE_SELFTEST_PASS,positive=10,negative=9,publication=0')
 
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--selftest', action='store_true')
     p.add_argument('--phase', type=int, choices=(7,8,9), default=9)
+    p.add_argument('--candidate-manifest', action='store_true')
     p.add_argument('--ffprobe', default='ffprobe')
     p.add_argument('--ffmpeg', default='ffmpeg')
     p.add_argument('root', nargs='?')
@@ -166,4 +224,22 @@ if __name__ == '__main__':
     else:
         if not a.root:
             p.error('synthetic fixture root required')
-        inspect(pathlib.Path(a.root), a.ffprobe, a.ffmpeg, a.phase)
+        root = pathlib.Path(a.root)
+        audit = inspect(root, a.ffprobe, a.ffmpeg, a.phase)
+        if a.candidate_manifest:
+            # Caller only enables this after both independent readbacks
+            # succeeded in the same quiescent synthetic fixture directory.
+            from c545d_fault_manifest_candidate_ci import record, NAME, digest
+            result = record(root, audit, audio_rc=0, video_rc=0, audit_rc=0)
+            require(json.loads((root / NAME).read_text(encoding='utf-8')) == result, 'manifest readback')
+            require(all(digest(root / r['name'])==r['sha256'] for r in result['fragments']), 'media preservation')
+            try:
+                record(root, audit, audio_rc=0, video_rc=0, audit_rc=0)
+            except FileExistsError:
+                pass
+            else:
+                raise ValueError('manifest overwrite permitted')
+            require(json.loads((root / NAME).read_text(encoding='utf-8')) == result and
+                    all(digest(root / r['name'])==r['sha256'] for r in result['fragments']) and
+                    not list(root.glob('.fault-media-*')), 'exclusive manifest preservation')
+            print(f'C545D_FAULT_MANIFEST_LIVE_PASS,phase={a.phase},files={len(result["fragments"])},publication=0',flush=True)
