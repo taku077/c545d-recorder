@@ -505,10 +505,11 @@ jobs:
                   if(@($phaseDiag|Where-Object {$_ -ceq 'C545D_DOMAIN_CONFLICT_DRIVER,graphs=1,probes=0,pass=1,publication=0'}).Count -ne 1){throw 'DOMAIN_CONFLICT_DRIVER'}
                   $files=@(Get-ChildItem -LiteralPath $dir -Filter '*.mp4' -File)
                   if($files.Count -ne 1 -or $files[0].Name -cne 'segment-0000000000.mp4' -or (Get-StallInventoryStatus $files[0]) -cne 'av'){throw 'DOMAIN_CONFLICT_INVENTORY'}
-                  python tests/c545d_audio_admitted_readback_ci.py --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $dir
-                  if($LASTEXITCODE -ne 0){throw 'DOMAIN_CONFLICT_AUDIO_READBACK'}
-                  python tests/c545d_video_fault_readback_ci.py --exact-admission --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $dir
-                  if($LASTEXITCODE -ne 0){throw 'DOMAIN_CONFLICT_VIDEO_READBACK'}
+                  python tests/c545d_audio_admitted_readback_ci.py --generation 1 --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $dir
+                  $domainAudioRC=$LASTEXITCODE
+                  python tests/c545d_video_fault_readback_ci.py --generation 1 --exact-admission --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $dir
+                  $domainVideoRC=$LASTEXITCODE
+                  if($domainAudioRC -ne 0 -or $domainVideoRC -ne 0){throw "DOMAIN_CONFLICT_READBACK:audio=$domainAudioRC,video=$domainVideoRC"}
                   foreach($old in $priorHashes.Keys){if((Get-FileHash -LiteralPath $old).Hash -cne $priorHashes[$old]){throw 'DOMAIN_CONFLICT_OLD_FILE_CHANGED'}}
                   $priorHashes[$files[0].FullName]=(Get-FileHash -LiteralPath $files[0].FullName).Hash
                   Write-Output 'C545D_DOMAIN_CONFLICT_DIAGNOSTIC_PASS,phase=16,normal_av_pass=0,publication=0'
@@ -663,6 +664,7 @@ jobs:
                 if($phaseServer){if(!$phaseServer.HasExited){$phaseServer.Kill();if(!$phaseServer.WaitForExit(5000)){throw 'STOP_PHASE_SERVER_CLEANUP'}};$phaseServer.Dispose()}
                 if(Test-Path -LiteralPath $phaseErr){Get-Content -LiteralPath $phaseErr}
                 if($phase -in @(11,12,13) -and (Test-Path -LiteralPath $phaseSource)){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_UPSTREAM_' -or $_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'}}
+                if($phase -eq 16 -and (Test-Path -LiteralPath $phaseSource)){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_AUDIO_ID_SOURCE,' -or $_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'}}
               }
             }
             # All owned fixture servers have exited. Separate stop trial uses

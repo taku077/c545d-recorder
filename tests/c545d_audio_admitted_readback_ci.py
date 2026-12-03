@@ -31,7 +31,8 @@ def rows(lines, pattern, prefix):
     return out
 
 
-def evidence(source, worker, *, startup_only=False):
+def evidence(source, worker, *, startup_only=False, generation=3):
+    require(generation in (1,3), 'expected generation')
     s = rows(source, SOURCE, 'C545D_AUDIO_ID_SOURCE,')
     a = rows(worker, ADMIT, 'C545D_AUDIO_ID_ADMITTED,')
     f = rows(worker, CLOSE, 'C545D_NATIVE_FRAGMENT_TIMING,')
@@ -41,13 +42,13 @@ def evidence(source, worker, *, startup_only=False):
     require(len(q) == 1 and q[0][0] == q[0][1] and 0 < q[0][0] <= q[0][2] == len(a) <= MAX_IDS, 'admitted census')
     require((q[0][0] == q[0][2]) if startup_only else (q[0][0] < q[0][2]), 'admission scope')
     require(not any(x.startswith('C545D_AUDIO_ID_ADMITTED_OVERFLOW,') for x in worker), 'admission overflow')
-    require([r[1] for r in a] == list(range(len(a))) and all(r[0] == 3 for r in a), 'admission rows')
+    require([r[1] for r in a] == list(range(len(a))) and all(r[0] == generation for r in a), 'admission rows')
     require([r[2] for r in a] == [0]*q[0][0] + [1]*(len(a)-q[0][0]), 'admission phase')
     ids = [r[3] for r in a]
     require(all(0 <= i < len(s) for i in ids) and ids == list(range(ids[0], ids[0]+len(ids))), 'admitted identity')
     require(all(r[5] == 40000000 and 0 <= r[4] < 15000000000 for r in a), 'admitted timing')
     require(all(x[4] < y[4] for x,y in zip(a,a[1:])), 'admitted order')
-    require(1 <= len(f) <= 4 and [r[1] for r in f] == list(range(len(f))) and all(r[0] == 3 and r[3] > 0 for r in f), 'fragment census')
+    require(1 <= len(f) <= 4 and [r[1] for r in f] == list(range(len(f))) and all(r[0] == generation and r[3] > 0 for r in f), 'fragment census')
     require(all(x[2] < y[2] for x,y in zip(f,f[1:])), 'fragment order')
     return s,a,f
 
@@ -120,17 +121,26 @@ def selftest():
         try:evidence(s,bad)
         except ValueError:continue
         raise AssertionError('bad evidence accepted')
-    print('C545D_AUDIO_ADMITTED_SELFTEST_PASS,positive=3,negative=8,publication=0')
+    gen1=[x.replace('generation=3,','generation=1,') for x in w]
+    assert evidence(s,gen1,generation=1)[1]==[(1,*r[1:]) for r in a]
+    for fixture,generation in ((gen1,3),(w,1),
+        ([gen1[0].replace('generation=1,','generation=3,')]+gen1[1:],1),
+        (gen1[:4]+[gen1[4].replace('generation=1,','generation=3,')]+gen1[5:],1),
+        (gen1,2)):
+        try:evidence(s,fixture,generation=generation)
+        except ValueError:continue
+        raise AssertionError('wrong or mixed generation accepted')
+    print('C545D_AUDIO_ADMITTED_SELFTEST_PASS,positive=4,negative=13,publication=0')
 
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--selftest',action='store_true');p.add_argument('--startup-only',action='store_true');p.add_argument('--ffprobe',default='ffprobe');p.add_argument('--ffmpeg',default='ffmpeg');p.add_argument('root',nargs='?');a=p.parse_args()
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--selftest',action='store_true');p.add_argument('--startup-only',action='store_true');p.add_argument('--generation',type=int,choices=(1,3),default=3);p.add_argument('--ffprobe',default='ffprobe');p.add_argument('--ffmpeg',default='ffmpeg');p.add_argument('root',nargs='?');a=p.parse_args()
     if a.selftest:selftest();return
     if not a.root:p.error('synthetic fixture root required')
     root=pathlib.Path(a.root)
     def log(name):
         f=root/name;require(f.stat().st_size<=8*1024*1024,'log bound');return f.read_text(encoding='utf-8-sig').splitlines()
-    source,admitted,fragments=evidence(log('server.stdout'),log('worker.stderr'),startup_only=a.startup_only)
+    source,admitted,fragments=evidence(log('server.stdout'),log('worker.stderr'),startup_only=a.startup_only,generation=a.generation)
     samples,counts,overlaps=read_parts(root,fragments,a.ffprobe,a.ffmpeg)
     v=inspect_windows(admitted,samples)
     holes=max(samples)-min(samples)+1-len(samples) if samples else None

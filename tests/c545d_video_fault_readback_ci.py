@@ -14,8 +14,8 @@ STRIP_H = 8
 STRIP_BYTES = WIDTH * STRIP_H
 LIMIT = 330
 QUEUE = re.compile(r'C545D_NATIVE_LIVE_QUEUE,track=([01]),startup=(\d+),cursor=(\d+),sent=(\d+),eos=1,level=0,bytes=0,pending=0')
-ADMIT = re.compile(r'C545D_VIDEO_ID_ADMITTED,generation=3,track=([01]),row=(\d+),phase=([01]),id=(-?\d+),pts_ns=(\d+)')
-CLOSE = re.compile(r'C545D_NATIVE_FRAGMENT_TIMING,generation=3,id=(\d+),offset_ns=(\d+),duration_ns=(\d+),last_running_ns=(\d+),valid=1')
+ADMIT = re.compile(r'C545D_VIDEO_ID_ADMITTED,generation=(\d+),track=([01]),row=(\d+),phase=([01]),id=(-?\d+),pts_ns=(\d+)')
+CLOSE = re.compile(r'C545D_NATIVE_FRAGMENT_TIMING,generation=(\d+),id=(\d+),offset_ns=(\d+),duration_ns=(\d+),last_running_ns=(\d+),valid=1')
 
 
 def require(ok, reason):
@@ -65,7 +65,8 @@ def census(parts, expected, *, actual_ids=None):
                 exact_admission_identity_proof=0, physical_sync_proof=0, publication=0)
 
 
-def evidence(lines, *, exact=False):
+def evidence(lines, *, exact=False, generation=3):
+    require(generation in (1,3),'expected generation')
     queues = {}; starts = {}; fragments = []; admitted = [[], []]
     for line in lines:
         if line.startswith(('C545D_NATIVE_LIVE_QUEUE,track=0,','C545D_NATIVE_LIVE_QUEUE,track=1,')):
@@ -75,14 +76,16 @@ def evidence(lines, *, exact=False):
             queues[k]=sent; starts[k]=start
         if line.startswith('C545D_NATIVE_FRAGMENT_TIMING,'):
             m=CLOSE.fullmatch(line);require(m is not None,'fragment evidence')
-            i,off,dur,last=map(int,m.groups())
+            g,i,off,dur,last=map(int,m.groups())
+            require(g==generation,'fragment generation')
             require(i==len(fragments) and dur>0 and off<=last<off+dur+1 and (not fragments or off>fragments[-1][1]),'fragment order')
             fragments.append((i,off,dur))
         if exact and line.startswith('C545D_VIDEO_ID_ADMITTED_OVERFLOW,'):
             raise ValueError('admitted ID overflow')
         if exact and line.startswith('C545D_VIDEO_ID_ADMITTED,'):
             m=ADMIT.fullmatch(line); require(m is not None,'admitted ID format')
-            k,row,phase,identity,pts=map(int,m.groups())
+            g,k,row,phase,identity,pts=map(int,m.groups())
+            require(g==generation,'admitted generation')
             a=admitted[k]
             require(row==len(a)<LIMIT and 0<=identity<LIMIT and 0<=pts<30_000_000_000,'admitted ID range/order')
             require(not a or (a[-1][1]<identity and a[-1][2]<pts),'admitted ID/PTS order')
@@ -147,15 +150,24 @@ def selftest(ffprobe='ffprobe',ffmpeg='ffmpeg'):
         try:evidence(log+bad,exact=True)
         except ValueError:continue
         raise AssertionError('invalid exact evidence accepted')
-    print('C545D_VIDEO_FAULT_SELFTEST_PASS,positive=4,negative=11,publication=0')
+    gen1=[x.replace('generation=3,','generation=1,') for x in log+admitted]
+    assert evidence(gen1,exact=True,generation=1)==evidence(log+admitted,exact=True)
+    for fixture,generation in ((gen1,3),(log+admitted,1),
+        (gen1[:3]+[gen1[3].replace('generation=1,','generation=3,')]+gen1[4:],1),
+        (gen1[:2]+[gen1[2].replace('generation=1,','generation=3,')]+gen1[3:],1),
+        (gen1,2)):
+        try:evidence(fixture,exact=True,generation=generation)
+        except ValueError:continue
+        raise AssertionError('wrong or mixed generation accepted')
+    print('C545D_VIDEO_FAULT_SELFTEST_PASS,positive=5,negative=16,publication=0')
 
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--selftest',action='store_true');p.add_argument('--exact-admission',action='store_true');p.add_argument('--ffprobe',default='ffprobe');p.add_argument('--ffmpeg',default='ffmpeg');p.add_argument('root',nargs='?');a=p.parse_args()
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--selftest',action='store_true');p.add_argument('--exact-admission',action='store_true');p.add_argument('--generation',type=int,choices=(1,3),default=3);p.add_argument('--ffprobe',default='ffprobe');p.add_argument('--ffmpeg',default='ffmpeg');p.add_argument('root',nargs='?');a=p.parse_args()
     if a.selftest:selftest(a.ffprobe,a.ffmpeg);return
     if not a.root:p.error('synthetic fixture root required')
     root=pathlib.Path(a.root);log=root/'worker.stderr';require(log.stat().st_size<=8*1024*1024,'log bound')
-    e=evidence(log.read_text(encoding='utf-8-sig').splitlines(),exact=a.exact_admission)
+    e=evidence(log.read_text(encoding='utf-8-sig').splitlines(),exact=a.exact_admission,generation=a.generation)
     expected,fragments=e[:2]; ids=e[2] if a.exact_admission else None
     files=sorted(root.glob('segment-*.mp4'));require([p.name for p in files]==[f'segment-{i:010d}.mp4' for i,_,_ in fragments],'file census')
     v=census([read_video(f,a.ffprobe,a.ffmpeg) for f in files],expected,actual_ids=ids)
