@@ -1,0 +1,41 @@
+name: C545D admission lead policy controls (CI ONLY)
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-lead-policy-ci.yml'
+      - 'tests/c545d_lead_policy_ci.*'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $exe=Join-Path $env:RUNNER_TEMP 'lead-policy.exe'
+          & cl.exe /nologo /W4 /WX /MD /O2 /TC /std:c11 tests/c545d_lead_policy_ci.c "/Fe:$exe"
+          if($LASTEXITCODE -ne 0){throw 'COMPILE'}
+          & $exe
+          if($LASTEXITCODE -ne 0){throw 'POLICY_CONTROL'}
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - shell: bash
+        run: |
+          set -euo pipefail
+          cc -std=c11 -Wall -Wextra -Werror -pedantic -fsanitize=undefined -fno-sanitize-recover=all tests/c545d_lead_policy_ci.c -o "$RUNNER_TEMP/lead-policy"
+          "$RUNNER_TEMP/lead-policy"
