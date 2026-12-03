@@ -21,6 +21,28 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def coverage(row):
+    """Persist measured decoded intervals, not inferred stream presence.
+    Bounds are for this short CI fixture only, not normal A/V qualification."""
+    def span(value):
+        keys = {'first_ns', 'end_ns', 'internal_gap_ns', 'internal_overlap_ns'}
+        require(isinstance(value, dict) and set(value) == keys, 'decoded span schema')
+        require(all(type(value[k]) is int and 0 <= value[k] <= 60_000_000_000 for k in keys), 'decoded span range')
+        require(value['first_ns'] < value['end_ns'], 'decoded span order')
+        require(all(value[k] <= value['end_ns']-value['first_ns'] for k in ('internal_gap_ns','internal_overlap_ns')), 'decoded span continuity')
+        return dict(value)
+    video = span(row.get('decoded_video'))
+    audio = span(row.get('decoded_audio')) if row['audio_frames'] else None
+    require(row['audio_frames'] or row.get('decoded_audio') is None, 'empty audio span')
+    intersections = row.get('admitted_audio_intersections')
+    require(type(intersections) is int and 0 <= intersections <= 2048 and (row['audio_frames'] or intersections == 0), 'audio admission intersections')
+    delta = video['end_ns']-audio['end_ns'] if audio else None
+    require('decoded_endpoint_delta_ns' in row and row['decoded_endpoint_delta_ns'] == delta and
+            (delta is None or type(row['decoded_endpoint_delta_ns']) is int), 'decoded endpoint delta')
+    tail = max(0, video['end_ns']-max(video['first_ns'], audio['end_ns'])) if audio else video['end_ns']-video['first_ns']
+    return dict(decoded_video=video, decoded_audio=audio, admitted_audio_intersections=intersections,
+                decoded_endpoint_delta_ns=delta, video_after_audio_end_ns=tail)
+
 def record(root, audit, *, audio_rc, video_rc, audit_rc):
     """Trusted, quiescent synthetic fixture directory; no concurrent writers.
 
@@ -57,10 +79,10 @@ def record(root, audit, *, audio_rc, video_rc, audit_rc):
         sha = row.get('sha256')
         require(isinstance(sha, str) and re.fullmatch('[0-9a-f]{64}', sha) is not None and digest(root / name) == sha, 'media digest')
         records.append(dict(id=i, name=name, offset_ns=offset, duration_ns=duration,
-                            video_frames=vf, audio_frames=af, observed_status=status, sha256=sha))
+                            video_frames=vf, audio_frames=af, observed_status=status, sha256=sha, **coverage(row)))
         offset += duration
         earlier_audio |= af > 0
-    manifest = dict(schema=1, scope='hosted_fixture_only', phase=phase, generation=3,
+    manifest = dict(schema=2, scope='hosted_fixture_only', phase=phase, generation=3,
                     status='private_fault_candidate', normal_av_pass=0, publication=0, recovery=0,
                     last_audio_end_ns=end, fragments=records)
     data = (json.dumps(manifest, sort_keys=True, separators=(',', ':'))+'\n').encode('utf-8')
@@ -97,7 +119,11 @@ def selftest():
                 rows.append(dict(id=i, offset_ns=i*4_000_000_000, duration_ns=4_000_000_000,
                     video_frames=60, audio_frames=142 if i == 0 else 0,
                     status='av_present_unqualified' if i == 0 else 'empty_audio_after_last_admitted_end',
-                    sha256=hashlib.sha256(data).hexdigest()))
+                    sha256=hashlib.sha256(data).hexdigest(),
+                    decoded_video=dict(first_ns=i*4_000_000_000,end_ns=(i+1)*4_000_000_000,internal_gap_ns=0,internal_overlap_ns=0),
+                    decoded_audio=dict(first_ns=0,end_ns=3_000_000_000,internal_gap_ns=0,internal_overlap_ns=0) if i == 0 else None,
+                    admitted_audio_intersections=142 if i == 0 else 0,
+                    decoded_endpoint_delta_ns=1_000_000_000 if i == 0 else None))
             self.audit = dict(phase=9, normal_av_pass=0, publication=0, recovery=0,
                               last_audio_end_ns=3_000_000_000, fragments=rows)
         def run_record(self, **kw):
@@ -142,6 +168,19 @@ def selftest():
             self.audit['phase'] = 8; self.audit['fragments'].pop()
             self.assertEqual(self.run_record()['status'], 'private_fault_candidate')
             self.assert_media()
+        def test_coverage_preserved(self):
+            result = self.run_record()
+            self.assertEqual(result['schema'], 2)
+            self.assertEqual([x['video_after_audio_end_ns'] for x in result['fragments']], [1_000_000_000,4_000_000_000])
+            self.assert_media()
+        def test_wrong_coverage(self):
+            self.audit['fragments'][0]['decoded_endpoint_delta_ns'] += 1
+            with self.assertRaises(ValueError): self.run_record()
+            self.assertFalse((self.root / NAME).exists()); self.assert_media()
+        def test_empty_audio_intersection(self):
+            self.audit['fragments'][1]['admitted_audio_intersections'] = 1
+            with self.assertRaises(ValueError): self.run_record()
+            self.assertFalse((self.root / NAME).exists()); self.assert_media()
         def test_link_error(self):
             from unittest.mock import patch
             with patch('os.link', side_effect=OSError('injected link failure')):

@@ -4,6 +4,8 @@ on:
     branches: ['investigate/c545d-status-only-monitor-20261120']
     paths:
       - '.github/workflows/c545d-stock-1289-frozen-recorder-ci.yml'
+      - 'tests/c545d_fault_manifest_candidate_ci.py'
+      - 'tests/c545d_fault_manifest_reopen_ci.mjs'
   workflow_dispatch:
 permissions:
   contents: read
