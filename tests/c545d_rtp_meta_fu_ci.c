@@ -31,7 +31,8 @@ static GstBuffer *packet(guint i,guint16 seq,guint32 tick,GstClockTime pts,
 }
 static gboolean run(guint mode,const gchar *path){
   GstHarness *h=gst_harness_new("rtph264depay");if(!h)return FALSE;
-  gint released=0;guint created=0;gboolean ok=FALSE;guint count=0,mask=0,unexpected=0;
+  /* Static lifetime even if a broken plugin releases a packet after teardown. */
+  static gint released_by_mode[4];gint *released=&released_by_mode[mode];guint created=0;gboolean ok=FALSE;guint count=0,mask=0,unexpected=0;
   GstCaps *caps=gst_caps_from_string("timestamp/x-ntp");
   GstBuffer *out=NULL;
   GstElementFactory *factory=gst_element_get_factory(h->element);
@@ -48,7 +49,7 @@ static gboolean run(guint mode,const gchar *path){
     if(mode==1)ref=REF0;
     if(mode==2)ref=i==0?REF0:REF0+DELTA;
     if(mode==3&&i==0)ref=REF0;
-    GstBuffer *in=packet(i,(guint16)(100+i),90000,GST_SECOND,ref,caps,&released);
+    GstBuffer *in=packet(i,(guint16)(100+i),90000,GST_SECOND,ref,caps,released);
     if(!in)goto done;created++;
     if(gst_harness_push(h,in)!=GST_FLOW_OK)goto done;
     if(gst_harness_buffers_in_queue(h)!=(i==2?1u:0u))goto done;
@@ -73,7 +74,7 @@ static gboolean run(guint mode,const gchar *path){
 done:
   if(out)gst_buffer_unref(out);
   gst_harness_teardown(h);if(caps)gst_caps_unref(caps);
-  gint n=g_atomic_int_get(&released);
+  gint n=g_atomic_int_get(released);
   ok=ok&&created==NPKT&&n==(gint)created;
   fprintf(stderr,"C545D_RTP_META_FU,mode=%u,identity=%u,refs=%u,mask=%u,unexpected=%u,created=%u,released=%d,pass=%u,publication=0\n",mode,identity?1:0,count,mask,unexpected,created,n,ok?1:0);
   return ok;
