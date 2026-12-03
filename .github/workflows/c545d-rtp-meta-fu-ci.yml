@@ -1,0 +1,72 @@
+name: C545D RTP metadata FU-A component observation (CI ONLY)
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-rtp-meta-fu-ci.yml'
+      - 'tests/c545d_rtp_meta_fu_ci.c'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  stock:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Run finite RTP metadata and packet ownership controls
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'
+          $sdk=Join-Path $env:RUNNER_TEMP 'gst-1.28.9'
+          $installer=Join-Path $env:RUNNER_TEMP 'sdk.exe'
+          Invoke-WebRequest 'https://gstreamer.freedesktop.org/data/pkg/windows/1.28.9/msvc/gstreamer-1.0-msvc-x86_64-1.28.9.exe' -OutFile $installer -TimeoutSec 180
+          if((Get-FileHash -LiteralPath $installer).Hash -cne 'CE4008705E8C6FE92803535B82FB3D6551E183F438E6EF26682AC4D0ACA61076'){throw 'SDK_HASH'}
+          $p=Start-Process $installer -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/TYPE=devel',"/DIR=$sdk") -PassThru -Wait
+          if($p.ExitCode -ne 0){throw 'SDK_INSTALL'}
+          $inc=@("/I$sdk/include/gstreamer-1.0","/I$sdk/include/glib-2.0","/I$sdk/lib/glib-2.0/include")
+          $exe=Join-Path $env:RUNNER_TEMP 'rtp-meta-fu.exe'
+          & cl.exe /nologo /W4 /MD /O2 /TC @inc tests/c545d_rtp_meta_fu_ci.c "/Fe:$exe" /link "/LIBPATH:$sdk/lib" gstcheck-1.0.lib gstrtp-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+          if($LASTEXITCODE -ne 0){throw 'COMPILE'}
+          $env:PATH="$sdk/bin;$env:PATH"
+          foreach($key in @('GST_PLUGIN_PATH','GST_PLUGIN_PATH_1_0','GST_PLUGIN_SYSTEM_PATH','GST_PLUGIN_SYSTEM_PATH_1_0','GST_TRACERS','GST_DEBUG')){Remove-Item "Env:$key" -ErrorAction SilentlyContinue}
+          $env:GST_PLUGIN_SYSTEM_PATH_1_0=Join-Path $sdk 'lib/gstreamer-1.0'
+          $env:GST_PLUGIN_SCANNER=Join-Path $sdk 'libexec/gstreamer-1.0/gst-plugin-scanner.exe'
+          $env:GST_REGISTRY=Join-Path $env:RUNNER_TEMP 'rtp-meta-registry.bin'
+          $plugin=Join-Path $env:GST_PLUGIN_SYSTEM_PATH_1_0 'gstrtp.dll'
+          $hash=(Get-FileHash -LiteralPath $plugin).Hash
+          Write-Output "C545D_RTP_META_BINARY,sha256=$hash,publication=0"
+          for($i=0;$i -lt 3;$i++){
+            & $exe $plugin
+            if($LASTEXITCODE -ne 0){throw "FU_META_OBSERVATION:$i"}
+          }
+          if((Get-FileHash -LiteralPath $plugin).Hash -cne $hash){throw 'PLUGIN_CHANGED'}
+          Write-Output 'C545D_RTP_META_COMPLETE,repeat=3,publication=0'
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check exact upstream metadata patch including header
+        shell: bash
+        run: |
+          set -euo pipefail
+          stable="$RUNNER_TEMP/stable"
+          candidate="$RUNNER_TEMP/upstream"
+          git clone --depth=1 --branch 1.28.9 https://github.com/GStreamer/gstreamer.git "$stable"
+          git init -q "$candidate"
+          git -C "$candidate" remote add origin https://github.com/GStreamer/gstreamer.git
+          c=89fa136bb8c11f3bb31a12635442f212bc500277
+          git -C "$candidate" fetch --no-tags --depth=2 origin "$c"
+          test "$(git -C "$candidate" rev-parse FETCH_HEAD)" = "$c"
+          git -C "$candidate" diff --binary "$c^1" "$c" > "$RUNNER_TEMP/rtp.patch"
+          test -s "$RUNNER_TEMP/rtp.patch"
+          git -C "$stable" apply --check --verbose "$RUNNER_TEMP/rtp.patch"
+          git -C "$stable" apply "$RUNNER_TEMP/rtp.patch"
+          git -C "$stable" diff --check
+          git -C "$stable" diff --stat
+          echo "C545D_RTP_META_SOURCE_PASS,commit=$c,build=0,publication=0"
