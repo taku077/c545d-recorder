@@ -39,12 +39,15 @@ jobs:
           $env:GST_PLUGIN_SCANNER=Join-Path $sdk 'libexec/gstreamer-1.0/gst-plugin-scanner.exe'
           $env:GST_PLUGIN_SYSTEM_PATH_1_0=Join-Path $sdk 'lib/gstreamer-1.0'
           if(!(Get-Command ffprobe.exe -ErrorAction SilentlyContinue) -or !(Get-Command ffmpeg.exe -ErrorAction SilentlyContinue)){
-            choco install ffmpeg -y --no-progress
+            choco install ffmpeg --version=9.1.0 -y --no-progress
             if($LASTEXITCODE -ne 0){throw 'FFmpeg unavailable'}
             $env:PATH="$env:ChocolateyInstall/bin;$env:PATH"
           }
-          ffprobe -version
-          if($LASTEXITCODE -ne 0){throw 'ffprobe unavailable'}
+          $probeVersion=@(& ffprobe -version)
+          if($LASTEXITCODE -ne 0 -or $probeVersion[0] -notmatch '^ffprobe version 9\.1(?:-|\s|$)'){throw 'Expected ffprobe 9.1'}
+          $probeVersion|Write-Output
+          $decodeVersion=@(& ffmpeg -version)
+          if($LASTEXITCODE -ne 0 -or $decodeVersion[0] -notmatch '^ffmpeg version 9\.1(?:-|\s|$)'){throw 'Expected ffmpeg 9.1'}
           $script=(Resolve-Path tests/c545d_1289_split_packet_control_ci.py).Path
           $stage=Join-Path $env:RUNNER_TEMP ('c545d-split-packet-'+[guid]::NewGuid().ToString('N'))
           New-Item -ItemType Directory -Path $stage | Out-Null
