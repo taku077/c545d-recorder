@@ -8,6 +8,7 @@
 #include <gst/video/video.h>
 #define TAIL_ROWS 8u
 #define TAIL_TAPS 5u
+#define TAIL_ID_LIMIT 330u
 typedef struct {
   guint64 pts,duration;
   gint id[2];
@@ -19,6 +20,9 @@ typedef struct {
   guint64 n;
   gint emitted; /* Short fixture count, atomic while graph is running. */
   TailRow rows[TAIL_ROWS];
+  /* Optional bounded full ID census for short fault fixtures only. */
+  gboolean full_ids;
+  guint id_count[2][TAIL_ID_LIMIT],invalid[2],overflow;
 } TailTap;
 static void tail_read(GstPad *pad,GstBuffer *b,TailTap *t){
   g_atomic_int_inc(&t->emitted);
@@ -54,6 +58,14 @@ static void tail_read(GstPad *pad,GstBuffer *b,TailTap *t){
     }
     gst_video_frame_unmap(&vf);
   }
+  if(t->full_ids){
+    if(t->n>=TAIL_ID_LIMIT)t->overflow++;
+    else for(guint k=0;k<2;k++){
+      if(t->track!=2&&t->track!=k)continue;
+      if(row.id[k]>=0&&row.id[k]<(gint)TAIL_ID_LIMIT)t->id_count[k][row.id[k]]++;
+      else t->invalid[k]++;
+    }
+  }
   t->rows[t->n%TAIL_ROWS]=row;t->n++;
 }
 static GstPadProbeReturn tail_probe(GstPad *pad,GstPadProbeInfo *info,gpointer data){
@@ -77,6 +89,18 @@ static gboolean tail_attach(TailTap *t,GstElement *out,const gchar *name,const g
 static void tail_finish(TailTap *t,gboolean quiesced){
   if(t->token)gst_pad_remove_probe(t->pad,t->token);
   if(quiesced&&t->token){
+    if(t->full_ids)for(guint k=0;k<2;k++){
+      if(t->track!=2&&t->track!=k)continue;
+      guint unique=0,repeats=0;
+      for(guint i=0;i<TAIL_ID_LIMIT;i++)if(t->id_count[k][i]){
+        unique++;repeats+=t->id_count[k][i]-1;
+      }
+      fprintf(stderr,"C545D_STAGE_ID_CENSUS,stage=%u,track=%u,side=%u,total=%llu,unique=%u,repeats=%u,invalid=%u,overflow=%u\n",
+        t->stage,t->track,k,(unsigned long long)t->n,unique,repeats,t->invalid[k],t->overflow);
+      fprintf(stderr,"C545D_STAGE_ID_COUNTS,stage=%u,track=%u,side=%u,counts=",t->stage,t->track,k);
+      for(guint i=0;i<TAIL_ID_LIMIT;i++)if(t->id_count[k][i])fprintf(stderr,"%u:%u;",i,t->id_count[k][i]);
+      fputc('\n',stderr);
+    }
     guint64 first=t->n>TAIL_ROWS?t->n-TAIL_ROWS:0;
     fprintf(stderr,"C545D_NATIVE_TAIL_CENSUS,stage=%u,track=%u,total=%llu,retained=%u\n",t->stage,t->track,(unsigned long long)t->n,(guint)(t->n-first));
     for(guint64 i=first;i<t->n;i++){

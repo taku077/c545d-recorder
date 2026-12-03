@@ -750,6 +750,8 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   guint64 first=0,wall=gst_util_get_timestamp(),full_since[3]={0};
   GstSample *pending[3]={0};
   TailTap tail[TAIL_TAPS]={0};
+  if(stop_phase==STALL_AUDIO||stop_phase==STALL_AUDIO_HOURLY)
+    for(guint k=0;k<TAIL_TAPS;k++)tail[k].full_ids=TRUE;
   Trace *tr=g_new0(Trace,2);AuTrace *au=g_new0(AuTrace,2);
   Decoded prev[2]={{0}};gboolean prior[2]={0};guint proven[2]={0},attempted[2]={0},disagree[2]={0};
   for(guint k=0;k<2;k++){g_mutex_init(&tr[k].lock);g_mutex_init(&au[k].lock);}
