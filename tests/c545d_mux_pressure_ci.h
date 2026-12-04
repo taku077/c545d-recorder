@@ -7,7 +7,7 @@
 #include <stdio.h>
 
 enum { PRESSURE_STAGES=17, PRESSURE_SAMPLES=6400, PRESSURE_INTERVAL_US=25000,
-       PRESSURE_REASONS=4 };
+       PRESSURE_REASONS=12 };
 typedef struct {
   const gchar *name;
   GstElement *element;
@@ -30,7 +30,9 @@ static struct {
   gint stop;
   gint64 origin,event[PRESSURE_REASONS];
   GMutex events_lock;
+  gint64 span_begin[5],span_end[5];
   GThread *thread;
+  PressureStage *appsink[3];
 } pressure;
 
 static void pressure_event(guint kind){
@@ -95,6 +97,17 @@ static guint64 pressure_level(GstElement *e,const gchar *property){
   g_value_unset(&value);
   return n;
 }
+/* Only the serialized worker records these scoped call durations. */
+static void pressure_span(guint kind,gint64 begin){
+  gint64 end=g_get_monotonic_time();
+  if(end-begin>pressure.span_end[kind]-pressure.span_begin[kind]){
+    pressure.span_begin[kind]=begin;
+    pressure.span_end[kind]=end;
+  }
+}
+static void pressure_pulled(guint track){
+  if(pressure.appsink[track])g_atomic_int_inc(&pressure.appsink[track]->count[1]);
+}
 static gpointer pressure_sample(gpointer unused){
   (void)unused;
   while(!g_atomic_int_get(&pressure.stop)){
@@ -128,9 +141,12 @@ static void pressure_start(GstElement *in,GstElement *out,GstElement *split){
   pressure_named(in,"ingress0","rtp_ingress_l",TRUE,"sink","src");
   pressure_named(in,"ingress1","rtp_ingress_r",TRUE,"sink","src");
   pressure_named(in,"ingress2","rtp_ingress_a",TRUE,"sink","src");
-  pressure_named(in,"v0","appsink_l",TRUE,"sink",NULL);
-  pressure_named(in,"v1","appsink_r",TRUE,"sink",NULL);
-  pressure_named(in,"a","appsink_a",TRUE,"sink",NULL);
+  const gchar *sinks[3]={"v0","v1","a"},*labels[3]={"appsink_l","appsink_r","appsink_a"};
+  for(guint k=0;k<3;k++){
+    guint i=pressure.used;
+    pressure_named(in,sinks[k],labels[k],TRUE,"sink",NULL);
+    if(pressure.used>i)pressure.appsink[k]=&pressure.stages[i];
+  }
   pressure_named(out,"o0","appsrc_l",TRUE,NULL,"src");
   pressure_named(out,"o1","appsrc_r",TRUE,NULL,"src");
   pressure_named(out,"o2","appsrc_a",TRUE,NULL,"src");
@@ -162,6 +178,8 @@ static gboolean pressure_finish(const gchar *directory){
           pressure.overflow?1u:0u,pressure.missing?1u:0u);
   for(guint k=0;k<PRESSURE_REASONS;k++)
     fprintf(file,"event,%u,%lld\n",k,(long long)pressure.event[k]);
+  for(guint k=0;k<5;k++)
+    fprintf(file,"span,%u,%lld,%lld\n",k,(long long)pressure.span_begin[k],(long long)pressure.span_end[k]);
   for(guint k=0;k<pressure.used;k++)
     fprintf(file,"overrun,%s,%lld\n",pressure.stages[k].name,(long long)pressure.stages[k].first_overrun);
   g_mutex_unlock(&pressure.events_lock);

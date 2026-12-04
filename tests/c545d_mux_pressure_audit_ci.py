@@ -9,7 +9,7 @@ SUSTAINED_US = 250_000  # Reporting criterion only, never a recorder gate.
 
 
 def load(path):
-    stages, events, overruns = {}, {}, {}
+    stages, events, overruns, spans = {}, {}, {}, {}
     with path.open(newline="") as stream:
         reader = csv.reader(stream)
         tag, origin, rows, used, overflow, missing = next(reader)
@@ -20,6 +20,8 @@ def load(path):
                 events[int(key)] = int(cols[0])
             elif kind == "overrun":
                 overruns[key] = int(cols[0])
+            elif kind == "span":
+                spans[int(key)] = tuple(map(int, cols))
             elif kind == "sample":
                 name, *values = cols
                 stages.setdefault(name, []).append(tuple(map(int, values)))
@@ -29,9 +31,9 @@ def load(path):
                 raise ValueError(f"invalid pressure row: {kind}")
     if len(stages) != int(used) or any(len(s) != int(rows) for s in stages.values()):
         raise ValueError(f"incomplete stage coverage: {path}")
-    if set(events) != {0, 1, 2, 3} or set(overruns) != stages.keys() or int(origin) <= 0 or events[3] <= int(origin):
+    if not {0, 1, 2, 3} <= events.keys() or set(overruns) != stages.keys() or int(origin) <= 0 or events[3] <= int(origin):
         raise ValueError(f"no comparable input observation window: {path}")
-    return stages, events, overruns, int(origin)
+    return stages, events, overruns, int(origin), spans
 
 
 def is_full(row):
@@ -79,19 +81,19 @@ def stage_summary(rows, start, end):
     }
 
 
-def compare(root):
-    inputs = {arm: load(root / f"{arm}.csv") for arm in ARMS}
-    if any(inputs[arm][0].keys() != inputs["stock"][0].keys() for arm in ARMS):
+def compare(root, arms=ARMS):
+    inputs = {arm: load(root / f"{arm}.csv") for arm in arms}
+    if any(inputs[arm][0].keys() != inputs["stock"][0].keys() for arm in arms):
         raise ValueError("different pad/queue coverage between arms")
     def available(stages, events, origin):
         return min(min(rows[-1][0] for rows in stages.values()), events[3],
                    events[0] or events[3]) - origin
 
-    horizon = min(available(stages, events, origin) for stages, events, _, origin in inputs.values())
+    horizon = min(available(stages, events, origin) for stages, events, _, origin, _ in inputs.values())
     if horizon <= 0:
         raise ValueError("no shared interval after pre-input observation began")
     summaries = {}
-    for arm, (stages, events, overruns, start) in inputs.items():
+    for arm, (stages, events, overruns, start, spans) in inputs.items():
         end = start + available(stages, events, start)
         metrics = {name: stage_summary(rows, start, end) for name, rows in stages.items()}
         common = {name: stage_summary(rows, start, start + horizon) for name, rows in stages.items()}
@@ -117,6 +119,15 @@ def compare(root):
             "active_until_cutoff": active_metrics,
             "common_end_us": horizon, "common_progress": {name: m["progress"] for name, m in common.items()},
         }
+        names = {4: "input_play_enter", 5: "input_play_return", 6: "qualified",
+                 7: "video_identity_start", 8: "audio_identity_start", 9: "identity_end",
+                 10: "output_play_return", 11: "startup_probes_removed"}
+        summary["startup_events_us"] = {name: events[k] - start for k, name in names.items()
+                                        if events.get(k)}
+        call_names = ("pull_l", "pull_r", "pull_a", "start_activate", "normalize_raw")
+        summary["slowest_startup_calls_us"] = {
+            call_names[k]: [a - start, b - start, b - a]
+            for k, (a, b) in spans.items() if a}
         summaries[arm] = summary
         print("C545D_MUX_PRESSURE," + json.dumps(dict(arm=arm, **summary), separators=(",", ":")))
     (root / "summary.json").write_text(json.dumps(summaries, indent=2), encoding="utf-8")
@@ -137,4 +148,4 @@ if __name__ == "__main__":
     if sys.argv[1] == "--selftest":
         selftest()
     else:
-        compare(Path(sys.argv[1]))
+        compare(Path(sys.argv[1]), ("stock",) if sys.argv[2:] == ["--stock-only"] else ARMS)

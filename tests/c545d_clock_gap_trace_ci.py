@@ -98,6 +98,36 @@ static gboolean latch_vcl(GstPad *pad,GstBuffer *b){'''),
      '        pressure_event(2);\n        checkpoint("output_play_begin");'),
     ("tests/c545d_native_graph_v2_ci.h", '"queue max-size-buffers=12',
      '"queue name=pressure_encode_queue max-size-buffers=12'),
+    (WORKER, '  stage=2;checkpoint("input_play_begin");',
+     '  pressure_event(4);\n  stage=2;checkpoint("input_play_begin");'),
+    (WORKER, 'checkpoint("input_play_end");',
+     'checkpoint("input_play_end");pressure_event(5);'),
+    (WORKER, '        if(upstream)upstream_pulled[k]++;',
+     '        pressure_pulled(k);\n        if(upstream)upstream_pulled[k]++;'),
+    (WORKER, '        inferred=batch.inferred;',
+     '        pressure_event(6);\n        inferred=batch.inferred;'),
+    (WORKER, '        for(guint k=0;k<2;k++)for(guint j=0;j<startup[k];j++){',
+     '        pressure_event(7);\n        for(guint k=0;k<2;k++)for(guint j=0;j<startup[k];j++){'),
+    (WORKER, '        for(guint j=0;j<startup[2];j++){\n          GstBuffer *ab=batch.buf[2][j];\n          audio_identity_admitted',
+     '        pressure_event(8);\n        for(guint j=0;j<startup[2];j++){\n          GstBuffer *ab=batch.buf[2][j];\n          audio_identity_admitted'),
+    (WORKER, '        gst_app_src_set_caps(src[2],caps[2]);',
+     '        pressure_event(9);\n        gst_app_src_set_caps(src[2],caps[2]);'),
+    (WORKER, 'checkpoint("output_play_end");',
+     'checkpoint("output_play_end");pressure_event(10);'),
+    (WORKER, '        checkpoint("startup_probes_removed");',
+     '        pressure_event(11);\n        checkpoint("startup_probes_removed");'),
+    (WORKER, '        sample=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),5*GST_MSECOND);',
+     '        gint64 pull_started=g_get_monotonic_time();\n'
+     '        sample=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),5*GST_MSECOND);\n'
+     '        if(!active)pressure_span(k,pull_started);'),
+    (WORKER, '      reason=start_activate(&gate,gst_util_get_timestamp(),TRUE,TRUE,&clock,&batch);',
+     '      gint64 qualify_started=g_get_monotonic_time();\n'
+     '      reason=start_activate(&gate,gst_util_get_timestamp(),TRUE,TRUE,&clock,&batch);\n'
+     '      pressure_span(3,qualify_started);'),
+    (WORKER, '        stage=3;reason=normalize_raw(&segs[k],b,&normalized);',
+     '        gint64 normalize_started=g_get_monotonic_time();\n'
+     '        stage=3;reason=normalize_raw(&segs[k],b,&normalized);\n'
+     '        pressure_span(4,normalize_started);'),
 ])
 
 def main():

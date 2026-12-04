@@ -17,6 +17,10 @@ on:
         description: Existing run ID for offline pressure trace analysis
         type: string
         required: false
+      pressure_stock_only:
+        description: Run only the stock worker startup comparison probe
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
@@ -56,6 +60,8 @@ jobs:
           python-version: '3.12'
       - name: Exercise existing RTSP worker with actual private mux refusal
         shell: pwsh
+        env:
+          C545D_PRESSURE_STOCK_ONLY: ${{ inputs.pressure_stock_only }}
         run: |
           $ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'
           $sdk=Join-Path $env:RUNNER_TEMP 'gst-1.28.9'
@@ -82,6 +88,14 @@ jobs:
           $bin7=Join-Path $toolsDir 'ffmpeg-7.1.1-full_build\bin'
           $ff7=(Get-Command (Join-Path $bin7 'ffmpeg.exe') -ErrorAction Stop).Source
           $fp7=(Get-Command (Join-Path $bin7 'ffprobe.exe') -ErrorAction Stop).Source
+          $stockOnly=$env:C545D_PRESSURE_STOCK_ONLY -eq 'true'
+          $pluginRoot=Join-Path $sdk 'lib/gstreamer-1.0'
+          $stockPlugin=Join-Path $pluginRoot 'gstisomp4.dll'
+          $stockSplit=Join-Path $pluginRoot 'gstmultifile.dll'
+          $stockHash=(Get-FileHash -LiteralPath $stockPlugin).Hash
+          $stockSplitHash=(Get-FileHash -LiteralPath $stockSplit).Hash
+          $inc=@("/I$sdk/include","/I$sdk/include/gstreamer-1.0","/I$sdk/include/glib-2.0","/I$sdk/lib/glib-2.0/include")
+          if(!$stockOnly){
           $upstream=Join-Path $env:RUNNER_TEMP 'gst-upstream'
           & git -c core.autocrlf=false clone --depth 1 --filter=blob:none --sparse --branch 1.28.9 https://github.com/GStreamer/gstreamer.git $upstream
           if($LASTEXITCODE -ne 0){throw 'UPSTREAM_CLONE'}
@@ -133,7 +147,6 @@ jobs:
           if(!(Test-Path -LiteralPath $intlHeader -PathType Leaf)){throw 'SDK_LIBINTL_HEADER_MISSING'}
           if(!(Test-Path -LiteralPath $intlLib -PathType Leaf)){throw 'SDK_INTL_IMPORT_LIB_MISSING'}
           Write-Output "C545D_QTMUX_INTL_INPUT,header_sha256=$((Get-FileHash -LiteralPath $intlHeader).Hash),lib_sha256=$((Get-FileHash -LiteralPath $intlLib).Hash)"
-          $inc=@("/I$sdk/include","/I$sdk/include/gstreamer-1.0","/I$sdk/include/glib-2.0","/I$sdk/lib/glib-2.0/include")
           $sources=@('isomp4-plugin.c','gstisomp4element.c','gstqtmux.c','atoms.c','atomsrecovery.c','descriptors.c','properties.c','gstqtmuxmap.c')|ForEach-Object {Join-Path $source $_}
           & cl.exe /nologo /W4 /MD /O2 /TC /LD /DHAVE_CONFIG_H @inc @sources /link "/LIBPATH:$sdk/lib" "/OUT:$dll" gstbase-1.0.lib gstaudio-1.0.lib gstvideo-1.0.lib gsttag-1.0.lib gstpbutils-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib $intlLib
           if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $dll)){throw 'QTMUX_COMPILE'}
@@ -150,6 +163,7 @@ jobs:
           $splitHash=(Get-FileHash -LiteralPath $splitDll).Hash
           if($splitHash -ceq $stockSplitHash){throw 'SPLITMUX_CANDIDATE_IDENTITY'}
           Write-Output "C545D_SPLIT_BUILD_PASS,sha256=$splitHash,publication=0"
+          }
           python tests/c545d_clock_gap_trace_ci.py
           if($LASTEXITCODE -ne 0){throw 'CLOCK_GAP_TRACE_SOURCE'}
           $workerExe=Join-Path $env:RUNNER_TEMP 'refusal-worker.exe'
@@ -161,7 +175,8 @@ jobs:
           $comparison=Join-Path $env:RUNNER_TEMP 'c545d-mux-comparison'
           New-Item -ItemType Directory -Path $comparison|Out-Null
           $failedArms=@()
-          foreach($arm in @('stock','private','refusal')){
+          $arms=if($stockOnly){@('stock')}else{@('stock','private','refusal')}
+          foreach($arm in $arms){
           $env:C545D_MUX_ARM=$arm
           Write-Output "C545D_MUX_ARM_BEGIN,arm=$arm"
           $stage=Join-Path $env:RUNNER_TEMP ('c545d-rtsp-'+$arm+'-'+[guid]::NewGuid().ToString('N'))
@@ -369,9 +384,11 @@ jobs:
             Remove-Item -LiteralPath $stage -Recurse -Force
           }
           }
-          python tests/c545d_mux_pressure_audit_ci.py $comparison
+          if($stockOnly){python tests/c545d_mux_pressure_audit_ci.py $comparison --stock-only}
+          else{python tests/c545d_mux_pressure_audit_ci.py $comparison}
           if($LASTEXITCODE -ne 0){throw 'MUX_PRESSURE_EVIDENCE_INCOMPLETE'}
-          if((Get-FileHash -LiteralPath $stockPlugin).Hash -cne $stockHash -or (Get-FileHash -LiteralPath $dll).Hash -cne $candidateHash -or (Get-FileHash -LiteralPath $stockSplit).Hash -cne $stockSplitHash -or (Get-FileHash -LiteralPath $splitDll).Hash -cne $splitHash){throw 'PLUGIN_CHANGED'}
+          if((Get-FileHash -LiteralPath $stockPlugin).Hash -cne $stockHash -or (Get-FileHash -LiteralPath $stockSplit).Hash -cne $stockSplitHash){throw 'STOCK_PLUGIN_CHANGED'}
+          if(!$stockOnly -and ((Get-FileHash -LiteralPath $dll).Hash -cne $candidateHash -or (Get-FileHash -LiteralPath $splitDll).Hash -cne $splitHash)){throw 'PRIVATE_PLUGIN_CHANGED'}
           if($failedArms.Count){throw "MUX_COMPARISON_ARM_FAILURES:$($failedArms -join ',')"}
       - name: Retain bounded numeric pressure traces
         if: always()
