@@ -1,0 +1,214 @@
+name: C545D RTSP worker actual mux refusal integration (CI ONLY)
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-rtsp-refusal-worker-ci.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  mux:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exercise existing RTSP worker with actual private mux refusal
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'
+          $sdk=Join-Path $env:RUNNER_TEMP 'gst-1.28.9'
+          $installer=Join-Path $env:RUNNER_TEMP 'sdk.exe'
+          Invoke-WebRequest 'https://gstreamer.freedesktop.org/data/pkg/windows/1.28.9/msvc/gstreamer-1.0-msvc-x86_64-1.28.9.exe' -OutFile $installer -TimeoutSec 180
+          if((Get-FileHash -LiteralPath $installer).Hash -cne 'CE4008705E8C6FE92803535B82FB3D6551E183F438E6EF26682AC4D0ACA61076') { throw 'Installer identity' }
+          $p=Start-Process $installer -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/TYPE=devel',"/DIR=$sdk") -Wait -PassThru
+          if($p.ExitCode -ne 0){throw 'SDK installation failed'}
+          $ref='{"gio-2.0-0.dll":"37C13FBE3516E5D8E7D9816550A2E313F86A4E161B06C6561312D060C9C6FAF8","glib-2.0-0.dll":"D0AC72AE4C3B204742C56B5D9C1B74428B04EC9445BC67A5DB54C8800010EC10","gmodule-2.0-0.dll":"2178864CFE8DE39E9A49DB14CFFDD2C7F776BD6B7F2E5F1C2BC2DC3E560D623B","gobject-2.0-0.dll":"B43379235EF702D08C80108A6171434C3792F1ECDF843226127BE26E3BED0A65","gstreamer-1.0-0.dll":"87B7C83E8B32A8B7CF01CDDF89050A31876282334F54880AB2F9C0452F498271","gthread-2.0-0.dll":"849E352C94D981BE2BE237DD2F5ED9DBB3AEF06829252A9A65B994B63F70ACE9"}'|ConvertFrom-Json
+          foreach($e in $ref.PSObject.Properties){
+            if((Get-FileHash -LiteralPath (Join-Path "$sdk/bin" $e.Name)).Hash -cne $e.Value){throw 'SDK identity'}
+          }
+          $env:PATH="$sdk/bin;$env:PATH"
+          foreach($key in @('GST_TRACERS','GST_DEBUG','GST_PLUGIN_PATH','GST_PLUGIN_PATH_1_0','GST_PLUGIN_SYSTEM_PATH')){Remove-Item "Env:$key" -ErrorAction SilentlyContinue}
+          $env:GST_REGISTRY=Join-Path $env:RUNNER_TEMP ('split-registry-'+[guid]::NewGuid().ToString('N')+'.bin')
+          $env:GST_PLUGIN_SCANNER=Join-Path $sdk 'libexec/gstreamer-1.0/gst-plugin-scanner.exe'
+          $env:GST_PLUGIN_SYSTEM_PATH_1_0=Join-Path $sdk 'lib/gstreamer-1.0'
+          $archive=Join-Path $env:RUNNER_TEMP 'c545d-ffmpeg-7.1.1.zip'
+          $toolsDir=Join-Path $env:RUNNER_TEMP 'c545d-ffmpeg-7.1.1'
+          & curl.exe --fail --location --retry 2 --retry-delay 2 --max-time 180 --output $archive 'https://github.com/GyanD/codexffmpeg/releases/download/7.1.1/ffmpeg-7.1.1-full_build.zip'
+          if($LASTEXITCODE -ne 0){throw 'FFMPEG7_DOWNLOAD'}
+          if((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -cne 'D760E1B3574402ED18B4865851F87D87E73965A982E6453212DF8621FED1C508'){throw 'FFMPEG7_HASH'}
+          Expand-Archive -LiteralPath $archive -DestinationPath $toolsDir
+          $bin7=Join-Path $toolsDir 'ffmpeg-7.1.1-full_build\bin'
+          $ff7=(Get-Command (Join-Path $bin7 'ffmpeg.exe') -ErrorAction Stop).Source
+          $fp7=(Get-Command (Join-Path $bin7 'ffprobe.exe') -ErrorAction Stop).Source
+          $upstream=Join-Path $env:RUNNER_TEMP 'gst-upstream'
+          & git -c core.autocrlf=false clone --depth 1 --filter=blob:none --sparse --branch 1.28.9 https://github.com/GStreamer/gstreamer.git $upstream
+          if($LASTEXITCODE -ne 0){throw 'UPSTREAM_CLONE'}
+          & git -C $upstream -c core.autocrlf=false sparse-checkout set subprojects/gst-plugins-good/gst/isomp4 subprojects/gst-plugins-good/gst/multifile
+          if($LASTEXITCODE -ne 0){throw 'UPSTREAM_SOURCE'}
+          $source=Join-Path $upstream 'subprojects/gst-plugins-good/gst/isomp4'
+          $splitSource=Join-Path $upstream 'subprojects/gst-plugins-good/gst/multifile'
+          python tests/patch_c545d_actual_encoder_split_ci.py $source $splitSource
+          if($LASTEXITCODE -ne 0){throw 'EXACT_SOURCE_PATCH'}
+          # Inject only the already validated refusal decision; do not change
+          # a buffer, timestamps, input contents, or the normal worker code.
+          @'
+          from pathlib import Path
+          import sys
+          p=Path(sys.argv[1])/"gstqtmux.c"
+          s=p.read_text(encoding="utf-8")
+          old="if (valid && GST_BUFFER_FLAG_IS_SET (buf, GST_BUFFER_FLAG_DISCONT)) {"
+          new="""if (valid && (GST_BUFFER_FLAG_IS_SET (buf, GST_BUFFER_FLAG_DISCONT) ||
+                  g_object_get_data (G_OBJECT (qtmux), "c545d-ci-inject-prefix-refusal"))) {"""
+          if s.count(old)!=1:
+              raise SystemExit("REFUSAL_INJECTION_ANCHOR")
+          p.write_bytes(s.replace(old,new).encode("utf-8"))
+          '@ | python - $source
+          if($LASTEXITCODE -ne 0){throw 'REFUSAL_INJECTION_PATCH'}
+          & git -C $upstream diff --check
+          if($LASTEXITCODE -ne 0){throw 'SOURCE_DIFF_CHECK'}
+          @'
+          #define VERSION "1.28.9"
+          #define PACKAGE "c545d-qtmux-ci"
+          #define PACKAGE_VERSION "1.28.9"
+          #define GETTEXT_PACKAGE "gst-plugins-good-1.0"
+          #define GST_LICENSE "LGPL"
+          #define GST_PACKAGE_NAME "C545D private qtmux CI only"
+          #define GST_PACKAGE_ORIGIN "https://github.com/GStreamer/gstreamer"
+          '@ | Set-Content -LiteralPath (Join-Path $source 'config.h') -Encoding ascii
+          $pluginRoot=Join-Path $sdk 'lib/gstreamer-1.0'
+          $stockPlugin=Join-Path $pluginRoot 'gstisomp4.dll'
+          $stockHash=(Get-FileHash -LiteralPath $stockPlugin).Hash
+          $private=Join-Path $env:RUNNER_TEMP 'qtmux-candidate-plugins'
+          New-Item -ItemType Directory -Path $private|Out-Null
+          Get-ChildItem -LiteralPath $pluginRoot -Force |
+            Where-Object {$_.Name -cnotin @('gstisomp4.dll','gstmultifile.dll')} |
+            ForEach-Object {Copy-Item -LiteralPath $_.FullName -Destination $private -Recurse}
+          $dll=Join-Path $private 'gstisomp4.dll'
+          # gi18n-lib.h includes libintl.h from the same verified SDK.
+          # Keep the SDK dependency identity; do not acquire a different gettext.
+          $intlHeader=Join-Path $sdk 'include/libintl.h'
+          $intlLib=Join-Path $sdk 'lib/intl.lib'
+          if(!(Test-Path -LiteralPath $intlHeader -PathType Leaf)){throw 'SDK_LIBINTL_HEADER_MISSING'}
+          if(!(Test-Path -LiteralPath $intlLib -PathType Leaf)){throw 'SDK_INTL_IMPORT_LIB_MISSING'}
+          Write-Output "C545D_QTMUX_INTL_INPUT,header_sha256=$((Get-FileHash -LiteralPath $intlHeader).Hash),lib_sha256=$((Get-FileHash -LiteralPath $intlLib).Hash)"
+          $inc=@("/I$sdk/include","/I$sdk/include/gstreamer-1.0","/I$sdk/include/glib-2.0","/I$sdk/lib/glib-2.0/include")
+          $sources=@('isomp4-plugin.c','gstisomp4element.c','gstqtmux.c','atoms.c','atomsrecovery.c','descriptors.c','properties.c','gstqtmuxmap.c')|ForEach-Object {Join-Path $source $_}
+          & cl.exe /nologo /W4 /MD /O2 /TC /LD /DHAVE_CONFIG_H @inc @sources /link "/LIBPATH:$sdk/lib" "/OUT:$dll" gstbase-1.0.lib gstaudio-1.0.lib gstvideo-1.0.lib gsttag-1.0.lib gstpbutils-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib $intlLib
+          if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $dll)){throw 'QTMUX_COMPILE'}
+          $candidateHash=(Get-FileHash -LiteralPath $dll).Hash
+          if($candidateHash -ceq $stockHash){throw 'CANDIDATE_IDENTITY'}
+          Write-Output "C545D_QTMUX_BUILD_PASS,sha256=$candidateHash,publication=0"
+          Copy-Item -LiteralPath (Join-Path $source 'config.h') -Destination $splitSource
+          $stockSplit=Join-Path $pluginRoot 'gstmultifile.dll'
+          $stockSplitHash=(Get-FileHash -LiteralPath $stockSplit).Hash
+          $splitDll=Join-Path $private 'gstmultifile.dll'
+          $splitSources=@('gstmultifile.c','gstsplitmuxsink.c','location-utils.c')|ForEach-Object {Join-Path $splitSource $_}
+          & cl.exe /nologo /W4 /MD /O2 /TC /LD /DHAVE_CONFIG_H @inc @splitSources /link "/LIBPATH:$sdk/lib" "/OUT:$splitDll" gstvideo-1.0.lib gstbase-1.0.lib gstpbutils-1.0.lib gio-2.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib $intlLib
+          if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $splitDll)){throw 'SPLITMUX_COMPILE'}
+          $splitHash=(Get-FileHash -LiteralPath $splitDll).Hash
+          if($splitHash -ceq $stockSplitHash){throw 'SPLITMUX_CANDIDATE_IDENTITY'}
+          Write-Output "C545D_SPLIT_BUILD_PASS,sha256=$splitHash,publication=0"
+          $workerExe=Join-Path $env:RUNNER_TEMP 'refusal-worker.exe'
+          & cl.exe /nologo /W4 /MD /O2 /TC @inc tests/c545d_rtsp_refusal_worker_ci.c "/Fe:$workerExe" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib gio-2.0.lib psapi.lib
+          if($LASTEXITCODE -ne 0){throw 'WORKER_COMPILE'}
+          $serverExe=Join-Path $env:RUNNER_TEMP 'native-rtsp-server.exe'
+          & cl.exe /nologo /W4 /MD /O2 /TC /DC545D_CI_RTSP_SYNC @inc tests/c545d_native_hour_server_ci.c "/Fe:$serverExe" /link "/LIBPATH:$sdk/lib" gstrtspserver-1.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+          if($LASTEXITCODE -ne 0){throw 'SERVER_COMPILE'}
+          $stage=Join-Path $env:RUNNER_TEMP ('c545d-rtsp-refusal-'+[guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $stage|Out-Null
+          $server=$null;$worker=$null
+          $serverOut=Join-Path $stage 'server.stdout'
+          $workerOut=Join-Path $stage 'worker.stdout'
+          $workerErr=Join-Path $stage 'worker.stderr'
+          try{
+            # The owned loopback RTSP source uses stock plugins.
+            $server=Start-Process -FilePath $serverExe -ArgumentList 'server' -PassThru -RedirectStandardOutput $serverOut -RedirectStandardError "$serverOut.err"
+            $deadline=[DateTime]::UtcNow.AddSeconds(30)
+            while(!$server.HasExited -and !(Select-String -LiteralPath $serverOut -SimpleMatch 'C545D_FINITE_RTSP_SERVER,ready=1,loopback_only=1' -Quiet)){
+              if([DateTime]::UtcNow -ge $deadline){throw 'SERVER_READY_TIMEOUT'}
+              Start-Sleep -Milliseconds 100
+            }
+            if($server.HasExited){throw 'SERVER_EXIT'}
+            $env:C545D_QTMUX_EXPECT=$dll
+            $env:C545D_SPLIT_EXPECT=$splitDll
+            $env:GST_PLUGIN_SYSTEM_PATH_1_0=$private
+            $env:GST_REGISTRY=Join-Path $env:RUNNER_TEMP 'refusal-private-registry.bin'
+            # Stock verified core for this scoped integration, no GIO experiment.
+            $env:C545D_NATIVE_FROZEN_WORKER_DIR=Join-Path $sdk 'bin'
+            $worker=Start-Process -FilePath $workerExe -ArgumentList ('"'+$stage+'"') -PassThru -RedirectStandardOutput $workerOut -RedirectStandardError $workerErr
+            if(!$worker.WaitForExit(180000)){throw 'REFUSAL_WORKER_TIMEOUT'}
+            if($worker.ExitCode -ne 0){throw 'REFUSAL_WORKER_CLOSURE'}
+            @'
+          import hashlib,json,re,subprocess,sys
+          from pathlib import Path
+          root=Path(sys.argv[1])
+          ff,fp=sys.argv[2:4]
+          def need(v,msg):
+              if not v: raise ValueError(msg)
+          out=(root/"worker.stdout").read_text(encoding="utf-8",errors="replace")
+          err=(root/"worker.stderr").read_text(encoding="utf-8",errors="replace")
+          need(len(re.findall(r"^C545D_REFUSAL_WORKER_PLUGINS,selected=1,publication=0$",out,re.M))==1,"private factory identity")
+          notices=re.findall(r"^C545D_NATIVE_MUX_REFUSAL,generation=3,id=1,pts=(\d+),publication=0$",err,re.M)
+          need(len(notices)==1,"actual refusal identity")
+          need(len(re.findall(r"^C545D_NATIVE_MUX_REFUSAL_DRAIN,id=1,closed=2,observed_cutoff=1,unadmitted_discarded=\d+,closure=1,media_readback=0,publication=0$",err,re.M))==1,"actual live cutoff and closure")
+          result=re.findall(r"^C545D_REFUSAL_WORKER_RESULT,closure=1,audio_aus=(\d+),video_aus=(\d+),normal_av_pass=0,publication=0$",out,re.M)
+          need(len(result)==1,"worker result")
+          expected=[[],[]]
+          for t,n,h in re.findall(r"^C545D_REFUSAL_WIRE,track=([01]),row=(\d+),sha256=([0-9a-f]{64})$",out,re.M):
+              t=int(t)
+              need(int(n)==len(expected[t]),"wire order")
+              expected[t].append(h)
+          need(tuple(map(len,expected))==tuple(map(int,result[0])) and all(expected),"wire census")
+          files=sorted(root.glob("*.mp4"))
+          need([f.name for f in files]==["segment-0000000000.mp4","segment-0000000001.mp4"],"closed file census")
+          observed=[[],[]]
+          for file in files:
+              need(0<file.stat().st_size<=128*1024*1024,"bounded fixture media")
+              before=hashlib.sha256(file.read_bytes()).hexdigest()
+              data=json.loads(subprocess.check_output([fp,"-v","error","-ignore_editlist","1","-show_streams","-show_packets","-show_data_hash","sha256","-of","json",str(file)],timeout=60))
+              streams=data["streams"]
+              need(len(streams)==2,"two tracks")
+              mapping={}
+              for t,kind,codec in [(0,"audio","aac"),(1,"video","h264")]:
+                  rows=[r for r in streams if r["codec_type"]==kind and r["codec_name"]==codec]
+                  need(len(rows)==1,"codec census")
+                  mapping[int(rows[0]["index"])]=t
+              local=[[],[]]
+              for row in data["packets"]:
+                  t=mapping[int(row["stream_index"])]
+                  h=row["data_hash"].removeprefix("SHA256:").lower()
+                  need(re.fullmatch(r"[0-9a-f]{64}",h),"packet hash")
+                  local[t].append(h)
+              need(all(local),"present audio and video packets")
+              for t in range(2): observed[t].extend(local[t])
+              for kind in ("a","v"):
+                  subprocess.run([ff,"-nostdin","-v","error","-xerror","-i",str(file),"-map",f"0:{kind}:0","-f","null","-"],check=True,timeout=90)
+              need(hashlib.sha256(file.read_bytes()).hexdigest()==before,"closed file changed")
+              print(f"C545D_REFUSAL_FILE_READBACK,audio_aus={len(local[0])},video_aus={len(local[1])},sha256={before},publication=0")
+          need(observed==expected,"encoded AU preservation or order mismatch")
+          print("C545D_REFUSAL_RTSP_ENCODED_READBACK_PASS,worker_bound=1,encoded_identity=1,raw_admitted_coverage=0,normal_av_pass=0,publication=0,release_HOLD=1")
+          '@ | python - $stage $ff7 $fp7
+            if($LASTEXITCODE -ne 0){throw 'REFUSAL_INDEPENDENT_READBACK'}
+          }finally{
+            if($worker){
+              if(!$worker.HasExited){$worker.Kill();$null=$worker.WaitForExit(5000)}
+              $worker.Dispose()
+            }
+            if($server){
+              if(!$server.HasExited){$server.Kill();$null=$server.WaitForExit(5000)}
+              $server.Dispose()
+            }
+            if(Test-Path -LiteralPath $workerOut){Get-Content -LiteralPath $workerOut}
+            if(Test-Path -LiteralPath $workerErr){Get-Content -LiteralPath $workerErr}
+            Remove-Item -LiteralPath $stage -Recurse -Force
+          }
+          if((Get-FileHash -LiteralPath $stockPlugin).Hash -cne $stockHash -or (Get-FileHash -LiteralPath $dll).Hash -cne $candidateHash -or (Get-FileHash -LiteralPath $stockSplit).Hash -cne $stockSplitHash -or (Get-FileHash -LiteralPath $splitDll).Hash -cne $splitHash){throw 'PLUGIN_CHANGED'}
