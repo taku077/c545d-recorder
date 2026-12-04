@@ -510,7 +510,13 @@ static gboolean meta_attach(MetaProbe *p,GstElement *bin,const gchar *name,const
   return p->token!=0;
 }
 
-typedef struct {guint opened,closed;guint64 first_close,last_close;gboolean eos;} SplitAudit;
+typedef struct {
+  guint opened,closed;guint64 first_close,last_close;gboolean eos;
+  GstElement *notice_mux; /* borrowed from caller's owned ref, never a name match */
+  gboolean refusal;
+  guint refusal_id;
+  guint64 refusal_pts;
+} SplitAudit;
 static gboolean output_message(GstMessage *m,SplitAudit *a,C545dEpochGate *life,C545dBusGate *busgate){
   const guint64 gen=life->generation;
   if(GST_MESSAGE_TYPE(m)==GST_MESSAGE_ERROR)
@@ -521,6 +527,24 @@ static gboolean output_message(GstMessage *m,SplitAudit *a,C545dEpochGate *life,
   }
   if(GST_MESSAGE_TYPE(m)==GST_MESSAGE_ELEMENT){
     const GstStructure *s=gst_message_get_structure(m);
+    if(s&&gst_structure_has_name(s,"c545d-ci-prefix-refused-original-queued")){
+      guint64 generation=0,pts=GST_CLOCK_TIME_NONE;guint id=0;
+      /* FIFO: a refusal may precede the open message, but cannot refer to an
+       * already closed fragment. Bind to the exact owned inner mux instance. */
+      if(!a->notice_mux||GST_MESSAGE_SRC(m)!=GST_OBJECT(a->notice_mux)||a->refusal||
+         !busgate->fragments.initialized||busgate->fragments.generation!=gen||
+         !gst_structure_get_uint64(s,"generation",&generation)||generation!=gen||
+         !gst_structure_get_uint(s,"fragment-id",&id)||!id||id!=busgate->fragments.next_id||
+         !gst_structure_get_uint64(s,"pts",&pts)||!GST_CLOCK_TIME_IS_VALID(pts)||
+         life->phase>=C545D_E_SEALED||life->output_eos||
+         !c545d_epoch_request(life,C545D_E_MUX_REFUSAL)){
+        c545d_epoch_fail(life);return FALSE;
+      }
+      a->refusal=TRUE;a->refusal_id=id;a->refusal_pts=pts;
+      fprintf(stderr,"C545D_NATIVE_MUX_REFUSAL,generation=%llu,id=%u,pts=%llu,publication=0\n",
+        (unsigned long long)gen,id,(unsigned long long)pts);fflush(stderr);
+      return TRUE;
+    }
     if(s&&(gst_structure_has_name(s,"splitmuxsink-fragment-opened")||
            gst_structure_has_name(s,"splitmuxsink-fragment-closed"))){
       guint64 t=GST_CLOCK_TIME_NONE;guint id=0;
@@ -741,10 +765,65 @@ done:
   if(pipe)gst_object_unref(pipe);
   g_clear_error(&error);return ok;
 }
+static gboolean boundary_refusal_case(guint kind){
+  C545dEpochGate life={0};C545dBusGate gate={0};SplitAudit audit={0};
+  GstElement *out=gst_pipeline_new("current"),*mux=gst_element_factory_make("splitmuxsink","mux");
+  GstElement *inner=gst_element_factory_make("mp4mux","inner");
+  GstElement *other=gst_element_factory_make("mp4mux","other");
+  GstBus *bus=gst_bus_new();
+  const gchar *prefix="C:/synthetic-only/segment-";
+  const gchar *first="C:/synthetic-only/segment-0000000000.mp4";
+  const gchar *second="C:/synthetic-only/segment-0000000001.mp4";
+  gboolean ok=FALSE;
+  const guint64 gen=G_GUINT64_CONSTANT(4294967303);
+  if(!out||!mux||!inner||!other||!bus)goto done;
+  audit.notice_mux=inner;
+  if(!c545d_epoch_begin(&life,gen)||!c545d_bus_bind(&gate,&life,out,mux,prefix)||
+     !boundary_deliver(bus,boundary_fragment(mux,TRUE,0,first,0),&audit,&life,&gate,TRUE)||
+     !boundary_deliver(bus,boundary_fragment(mux,FALSE,0,first,GST_SECOND),&audit,&life,&gate,TRUE)||
+     !c545d_epoch_accept(&life,gen,0))goto done;
+  /* Cases 0/1/2: active before open, after open, during operator EOS wait.
+   * 3..7: wrong source/gen/id, duplicate, missing PTS. */
+  if(kind==1||kind==2||kind==6){
+    if(!boundary_deliver(bus,boundary_fragment(mux,TRUE,1,second,GST_SECOND),&audit,&life,&gate,TRUE))goto done;
+  }
+  if(kind==2){
+    if(!c545d_epoch_request(&life,C545D_E_OPERATOR))goto done;
+    for(guint k=0;k<3;k++)if(!c545d_epoch_track_eos(&life,gen,k))goto done;
+  }
+  GstStructure *notice=gst_structure_new("c545d-ci-prefix-refused-original-queued",
+    "generation",G_TYPE_UINT64,kind==4?gen+1:gen,"fragment-id",G_TYPE_UINT,kind==5?2u:1u,
+    "pts",G_TYPE_UINT64,(guint64)GST_SECOND,NULL);
+  if(kind==7)gst_structure_remove_field(notice,"pts");
+  if(kind==6){
+    if(!boundary_deliver(bus,gst_message_new_element(GST_OBJECT(inner),gst_structure_copy(notice)),
+                         &audit,&life,&gate,TRUE)){gst_structure_free(notice);goto done;}
+  }
+  if(!boundary_deliver(bus,gst_message_new_element(GST_OBJECT(kind==3?other:inner),notice),
+                       &audit,&life,&gate,kind<3))goto done;
+  if(kind>=3){ok=life.phase==C545D_E_FAILED&&!c545d_epoch_recoverable(&life);goto done;}
+  if(!audit.refusal||audit.refusal_id!=1||audit.refusal_pts!=GST_SECOND||
+     life.phase!=C545D_E_DRAINING||life.reason!=C545D_E_MUX_REFUSAL||
+     c545d_epoch_accept(&life,gen,0)||life.accepted[0]!=1||
+     !c545d_epoch_request(&life,C545D_E_OPERATOR)||life.reason!=C545D_E_MUX_REFUSAL)goto done;
+  if(kind==0&&!boundary_deliver(bus,boundary_fragment(mux,TRUE,1,second,GST_SECOND),&audit,&life,&gate,TRUE))goto done;
+  if(kind!=2)for(guint k=0;k<3;k++)if(!c545d_epoch_track_eos(&life,gen,k))goto done;
+  if(!boundary_deliver(bus,boundary_fragment(mux,FALSE,1,second,2*GST_SECOND),&audit,&life,&gate,TRUE)||
+     !boundary_deliver(bus,gst_message_new_eos(GST_OBJECT(out)),&audit,&life,&gate,TRUE))goto done;
+  ok=c545d_epoch_seal(&life,gen,TRUE,TRUE)&&!c545d_epoch_recoverable(&life)&&
+     !c545d_epoch_resume(&life,gen+1)&&life.reason==C545D_E_MUX_REFUSAL;
+done:
+  if(bus)gst_object_unref(bus);
+  if(inner)gst_object_unref(inner);if(other)gst_object_unref(other);
+  if(mux)gst_object_unref(mux);if(out)gst_object_unref(out);
+  fprintf(stderr,"C545D_MUX_REFUSAL_ADAPTER_CONTROL,case=%u,pass=%u,publication=0\n",kind,ok?1u:0u);
+  return ok;
+}
 static gboolean boundary_trials(void){
   gboolean ok=TRUE;
   for(guint k=0;k<7;k++)if(!boundary_bus_case(k))ok=FALSE;
   if(!boundary_eos_case())ok=FALSE;
+  for(guint k=0;k<8;k++)if(!boundary_refusal_case(k))ok=FALSE;
   if(ok)fprintf(stderr,"C545D_BOUNDARY_CONTROL_PASS,bus_positive=1,bus_negative=6,eos_failure=1,publication=0\n");
   fflush(stderr);return ok;
 }
@@ -976,6 +1055,8 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   gchar *live_eos_prefix=NULL,*live_eos_hash=NULL;
   RtClock domain_before={0};guint64 domain_sent[3]={0},domain_accepted[3]={0};
   SplitAudit split={0};C545dBusGate busgate={0};
+  gboolean refusal_cutoff=FALSE,refusal_drained=FALSE;guint refusal_discarded=0;
+  guint64 refusal_at=0;
   OutputErrorTrial output_trial={0};
   guint64 next_sample=0;guint samples=0;guint64 elapsed=0;
   guint64 first=0,wall=gst_util_get_timestamp(),full_since[3]={0};
@@ -997,6 +1078,9 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   if(live_eos_trial)live_eos_prefix=g_strdup(prefix);
   gboolean bound=c545d_bus_bind(&busgate,life,out,mux,prefix);g_free(prefix);
   if(!bound)goto done;
+  /* Existing stock graph remains unmodified; the private candidate may emit
+   * the notice in a later opt-in integration. Keep the exact object alive. */
+  split.notice_mux=gst_bin_get_by_name(GST_BIN(mux),"muxer");
   if(!tail_attach(&tail[0],out,"o0","src",0,0)||!tail_attach(&tail[1],out,"o1","src",0,1)||
      !tail_attach(&tail[2],out,"m","sink_0",1,0)||!tail_attach(&tail[3],out,"m","sink_1",1,1)||
      !tail_attach(&tail[4],out,"m","src",2,2))goto done;
@@ -1060,7 +1144,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
      * Output bus errors are still handled during qualified drain. */
     /* Hold only the fixture producer at a measured boundary. The parent
      * must still create the request, and the regular stop path handles it. */
-    if(stop_path&&stop_phase!=STOP_AFTER_SPLIT&&!operator_stop){
+    if(stop_path&&stop_phase!=STOP_AFTER_SPLIT&&!operator_stop&&!split.refusal){
       gboolean at_boundary=stop_phase==STOP_BEFORE_CLOCK||
         (stop_phase==STOP_STARTUP_DRAIN&&active&&drain.bytes&&(sent[0]||sent[1]||sent[2]))||
         /* The short-content oracle's first audio marker arrives just after
@@ -1082,7 +1166,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     }
     if(stop_path&&g_file_test(stop_path,G_FILE_TEST_EXISTS)&&!c545d_session_stopped(session))
       c545d_session_request_stop(session,session->id);
-    if(!domain_stop&&!watchdog_stop&&!operator_stop&&c545d_session_stopped(session)){
+    if(!domain_stop&&!watchdog_stop&&!operator_stop&&!split.refusal&&c545d_session_stopped(session)){
       if(!c545d_epoch_request(life,C545D_E_OPERATOR))goto done;
       operator_stop=TRUE;stop_progress_at=now;
       for(guint k=0;k<3;k++)if(pending[k]){
@@ -1092,13 +1176,13 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
       if(!active){stop_before_activation=TRUE;goto done;}
       if(gst_element_set_state(in,GST_STATE_NULL)==GST_STATE_CHANGE_FAILURE)goto done;
     }
-    msg=(domain_stop||operator_stop)?NULL:gst_bus_pop_filtered(ib,GST_MESSAGE_ERROR|GST_MESSAGE_EOS);
+    msg=(domain_stop||operator_stop||split.refusal)?NULL:gst_bus_pop_filtered(ib,GST_MESSAGE_ERROR|GST_MESSAGE_EOS);
     if(msg){
       if(!fault_mode||!armed||drain.bytes)goto done;
       fault=GST_MESSAGE_TYPE(msg)==GST_MESSAGE_ERROR?1:2;
       gst_message_unref(msg);msg=NULL;
     }
-    if(!domain_stop&&fault_mode&&armed&&!fault){
+    if(!domain_stop&&!split.refusal&&fault_mode&&armed&&!fault){
       for(guint k=0;k<3;k++){
         if(gst_app_sink_is_eos(GST_APP_SINK(sink[k]))){fault=3;break;}
         if(last_sample[k]&&!pending[k]&&!full_since[k]&&now-last_sample[k]>3*GST_SECOND){fault=4;break;}
@@ -1122,9 +1206,20 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
       gboolean good=output_trial_message(msg,&split,life,&busgate,&output_trial);gst_message_unref(msg);msg=NULL;
       if(!good||split.eos)goto done;
     }
+    if(split.refusal&&!refusal_cutoff){
+      if(!active||!drain.initialized)goto done;
+      refusal_cutoff=TRUE;refusal_at=gst_util_get_timestamp();
+      /* Cutoff is the serialized worker's observation, not the earlier
+       * streaming-thread emission. Never claim unadmitted input is saved. */
+      cutoff_snapshot("C545D_NATIVE_MUX_REFUSAL_CUTOFF",sink,pending,src,generation,sent,last_pts,last_dur);
+      for(guint k=0;k<3;k++)if(pending[k]){
+        gst_sample_unref(pending[k]);pending[k]=NULL;refusal_discarded++;
+      }
+      if(gst_element_set_state(in,GST_STATE_NULL)==GST_STATE_CHANGE_FAILURE)goto done;
+    }
     /* CI only: actual first fragment closed, then induce partial EOS failure.
      * Never claim that the unfinalized tail is preserved. */
-    if(live_eos_trial&&active&&!drain.bytes&&split.closed==1&&
+    if(live_eos_trial&&!split.refusal&&active&&!drain.bytes&&split.closed==1&&
        sent[0]>startup[0]+10&&sent[1]>startup[1]+10&&sent[2]>startup[2]+10){
       live_eos_hash=output_error_hash(live_eos_prefix);
       if(!live_eos_hash)goto done;
@@ -1172,6 +1267,14 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     if(stop_phase==STOP_AFTER_SPLIT&&stop_path&&!domain_stop&&!operator_stop&&!stop_ready&&active&&!drain.bytes&&split.closed>=1&&
        sent[0]>=startup[0]+extra[0]&&sent[1]>=startup[1]+extra[1]&&sent[2]>=startup[2]+extra[2]){
       stop_ready=TRUE;checkpoint("operator_stop_ready");
+    }
+    if(split.refusal){
+      C545dDrainResult finish=c545d_drain_finish_eos(&drain,&batch,src,pending,eos);
+      if(finish==C545D_DRAIN_ERROR)goto done;
+      if(finish==C545D_DRAIN_DONE)break;
+      if(progress)refusal_at=gst_util_get_timestamp();
+      else if(gst_util_get_timestamp()-refusal_at>5*GST_SECOND)goto done;
+      g_usleep(1000);continue;
     }
     if(operator_stop){
       C545dDrainResult finish=c545d_drain_finish_eos(&drain,&batch,src,pending,eos);
@@ -1480,13 +1583,13 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     }
   }
   track=3;
-  if(!active||drain.bytes||!eos[0]||!eos[1]||!eos[2]||(stop_path&&!operator_stop&&!watchdog_stop)||(fault_mode&&!fault&&!domain_stop&&!watchdog_stop)){
+  if(!active||drain.bytes||!eos[0]||!eos[1]||!eos[2]||(stop_path&&!operator_stop&&!watchdog_stop&&!split.refusal)||(fault_mode&&!fault&&!domain_stop&&!watchdog_stop&&!split.refusal)){
     stage=active?(drain.bytes?5:6):4;reason=RT_WAIT;goto done;
   }
   stage=7;
   /* A finite normal trial may close one track while others still admit.
    * Reflect the common drain boundary only after all actual EOS calls. */
-  if(!domain_stop&&!fault&&!watchdog_stop&&!c545d_epoch_request(life,C545D_E_OPERATOR))goto done;
+  if(!domain_stop&&!fault&&!watchdog_stop&&!split.refusal&&!c545d_epoch_request(life,C545D_E_OPERATOR))goto done;
   for(guint k=0;k<3;k++){
     if(pending[k]||drain.cursor[k]!=startup[k]||life->accepted[k]!=sent[k]||
        !c545d_epoch_track_eos(life,generation,k))goto done;
@@ -1500,6 +1603,21 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   }
   checkpoint("output_eos_wait_end");
   elapsed=gst_util_get_timestamp()-wall;
+  if(split.refusal){
+    gboolean safe=split.eos&&split.opened==split.closed&&split.refusal_id<split.closed&&
+      life->reason==C545D_E_MUX_REFUSAL&&!drain.bytes;
+    for(guint k=0;k<3;k++)if(!eos[k]||pending[k]||drain.cursor[k]!=startup[k]||
+      life->accepted[k]!=sent[k]||gst_app_src_get_current_level_buffers(src[k])||
+      gst_app_src_get_current_level_bytes(src[k]))safe=FALSE;
+    gboolean quiesced=safe&&gst_element_get_state(in,NULL,NULL,10*GST_SECOND)==GST_STATE_CHANGE_SUCCESS&&
+      gst_element_set_state(out,GST_STATE_NULL)!=GST_STATE_CHANGE_FAILURE&&
+      gst_element_get_state(out,NULL,NULL,10*GST_SECOND)==GST_STATE_CHANGE_SUCCESS;
+    refusal_drained=quiesced&&c545d_epoch_seal(life,generation,TRUE,TRUE)&&
+      !c545d_epoch_recoverable(life);
+    fprintf(stderr,"C545D_NATIVE_MUX_REFUSAL_DRAIN,id=%u,closed=%u,observed_cutoff=%u,unadmitted_discarded=%u,closure=%u,media_readback=0,publication=0\n",
+      split.refusal_id,split.closed,refusal_cutoff?1u:0u,refusal_discarded,refusal_drained?1u:0u);fflush(stderr);
+    goto done; /* Closure is not a normal recording or recovery success. */
+  }
   if(watchdog_stop){
     gboolean safe=split.eos&&split.opened&&split.opened==split.closed&&!drain.bytes;
     for(guint k=0;k<3;k++)if(!eos[k]||pending[k]||drain.cursor[k]!=startup[k]||
@@ -1628,6 +1746,7 @@ done:
   }
   if(sample)gst_sample_unref(sample);gst_clear_buffer(&normalized);start_batch_clear(&batch);start_clear(&gate);
   if(msg)gst_message_unref(msg);if(ib)gst_object_unref(ib);if(ob)gst_object_unref(ob);
+  if(split.notice_mux)gst_object_unref(split.notice_mux);
   if(w)gst_object_unref(w);if(t)gst_object_unref(t);if(mux)gst_object_unref(mux);
   if(in)gst_object_unref(in);if(out)gst_object_unref(out);
   printf("C545D_NATIVE_LIVE_RESULT,stage=%u,track=%u,reason=%u,activated=%u,inferred=%u,eos=%u,pass=%u\n",
