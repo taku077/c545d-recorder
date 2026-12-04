@@ -163,8 +163,25 @@ jobs:
           $serverExe=Join-Path $env:RUNNER_TEMP 'native-rtsp-server.exe'
           & cl.exe /nologo /W4 /MD /O2 /TC /DC545D_CI_RTSP_SYNC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_hour_server_ci.c "/Fe:$serverExe" /link "/LIBPATH:$sdk/lib" gstrtspserver-1.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
           if($LASTEXITCODE -ne 0){throw 'SERVER_COMPILE'}
-          $ffprobe=(Get-Command ffprobe.exe -ErrorAction Stop).Source
-          $ffmpeg=(Get-Command ffmpeg.exe -ErrorAction Stop).Source
+          $ffmpeg=Get-Command ffmpeg.exe -ErrorAction SilentlyContinue
+          $ffprobe=Get-Command ffprobe.exe -ErrorAction SilentlyContinue
+          if(!$ffmpeg -or !$ffprobe){
+            # Pinned, hash-verified synthetic-test dependency; no Chocolatey feed or shim.
+            # Source: Microsoft winget-pkgs Gyan.FFmpeg 7.1.1 installer manifest.
+            $archive=Join-Path $env:RUNNER_TEMP 'c545d-ffmpeg-7.1.1.zip'
+            $toolsDir=Join-Path $env:RUNNER_TEMP 'c545d-ffmpeg-7.1.1'
+            $url='https://github.com/GyanD/codexffmpeg/releases/download/7.1.1/ffmpeg-7.1.1-full_build.zip'
+            $sha='D760E1B3574402ED18B4865851F87D87E73965A982E6453212DF8621FED1C508'
+            & curl.exe --fail --location --retry 2 --retry-delay 2 --max-time 180 --output $archive $url
+            if($LASTEXITCODE -ne 0){throw 'PINNED_FFMPEG_DOWNLOAD_FAILED'}
+            if((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $sha){throw 'PINNED_FFMPEG_HASH_MISMATCH'}
+            Expand-Archive -LiteralPath $archive -DestinationPath $toolsDir
+            $bin=Join-Path $toolsDir 'ffmpeg-7.1.1-full_build\bin'
+            $ffmpeg=Get-Command (Join-Path $bin 'ffmpeg.exe') -ErrorAction Stop
+            $ffprobe=Get-Command (Join-Path $bin 'ffprobe.exe') -ErrorAction Stop
+          }
+          $ffprobe=$ffprobe.Source
+          $ffmpeg=$ffmpeg.Source
           & $ffmpeg -version
           & $ffprobe -version
           $env:C545D_CI_AUDIO_IDENTITY='1'
