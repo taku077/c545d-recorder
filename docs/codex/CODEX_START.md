@@ -9,6 +9,9 @@
 5. Record P0 usage before/after, observed quality and missing access. Return summary to ChatGPT for review. Only then authorize P1 separately, normal permission required; if denied report exact blocker, no bypass.
 Official https://help.openai.com/en/articles/20001545-using-codex-cloud ; https://learn.chatgpt.com/docs/environments/cloud-environments . Cloud task state retention is not permanent; preserve approved work in Git. Do not assume GitHub Actions write/log access merely from repository connection.
 
+## Current controlling workflow (2026-12-05)
+Owner workflow (2026-12-05, controlling): ChatGPT/GPT chat is the default for research, implementation, GitHub changes and CI analysis/execution wherever capable. Codex is an occasional, explicitly owner-authorized exception because its usage allowance is constrained; a one-off authorization is not a permanent migration. Every Codex handoff must state a specific available model, reasoning effort and Standard speed, optimizing accepted work per allowance. Start with GPT-6.2 Sol Medium Standard (Low for simple tasks), escalate to High or Astra Low/Medium only for a specific justified hard problem; never default to Astra Extra High, Fast/Ultrafast, fan-out or purchases. Reuse prior work; verify current official model availability and cost guidance. Do not propose Work or automatic transfer. User decides continuation/termination; no blind retries or deployment waiver.
+
 ## Model strategy (as of 2026-12-03)
 Default GPT-6.2 Sol / Medium / Standard speed. If unavailable use GPT-6.1 Sol Medium. Avoid Fast and Ultrafast for personal budget. Luna Low/Medium for bounded log parsing, table generation and routine checks only; Terra Medium for simple scoped code changes if available. Do not delegate complex lifecycle/synchronization/ABI correctness solely to cheapest model.
 | Phase | Recommended | Reason |
