@@ -167,7 +167,19 @@ jobs:
           need(len(re.findall(r"^C545D_REFUSAL_WORKER_PLUGINS,selected=1,publication=0$",out,re.M))==1,"private factory identity")
           notices=re.findall(r"^C545D_NATIVE_MUX_REFUSAL,generation=3,id=1,pts=(\d+),publication=0$",err,re.M)
           need(len(notices)==1,"actual refusal identity")
-          need(len(re.findall(r"^C545D_NATIVE_MUX_REFUSAL_DRAIN,id=1,closed=2,observed_cutoff=1,unadmitted_discarded=\d+,closure=1,media_readback=0,publication=0$",err,re.M))==1,"actual live cutoff and closure")
+          drains=list(re.finditer(r"^C545D_NATIVE_MUX_REFUSAL_DRAIN,id=1,closed=2,observed_cutoff=([01]),unadmitted_discarded=\d+,closure=1,media_readback=0,publication=0$",err,re.M))
+          need(len(drains)==1,"actual closure")
+          primary=drains[0][1]=="1"
+          gaps=list(re.finditer(r"^C545D_NATIVE_CLOCK_GAP_REJECT,generation=3,track=[012],reason=7,publication=0$",err,re.M))
+          refusal=re.search(r"^C545D_NATIVE_MUX_REFUSAL,generation=3,id=1,pts=\d+,publication=0$",err,re.M)
+          if not primary:
+              need(len(gaps)==1 and gaps[0].start()<refusal.start()<drains[0].start(),"late refusal after verified gap rejection")
+              need(len(re.findall(r"^C545D_RECOVERY_DOMAIN_DRAIN_DONE,remaining=0,live_admission=0,publication=0$",err,re.M))==1,"prior gap drain")
+          print("C545D_REFUSAL_CLOSURE_SCOPE,"+json.dumps(dict(
+              primary_refusal_cutoff=int(primary),clock_gap_rejections=len(gaps),
+              closure=1,normal_av_pass=0,publication=0)),flush=True)
+          # A secondary notice cannot pass the primary-refusal gate. Defer
+          # that gate until after read-only examination of the closed media.
           result=re.findall(r"^C545D_REFUSAL_WORKER_RESULT,closure=1,audio_aus=(\d+),video_aus=(\d+),normal_av_pass=0,publication=0$",out,re.M)
           need(len(result)==1,"worker result")
           expected=[[],[]]
@@ -205,7 +217,10 @@ jobs:
               need(hashlib.sha256(file.read_bytes()).hexdigest()==before,"closed file changed")
               print(f"C545D_REFUSAL_FILE_READBACK,audio_aus={len(local[0])},video_aus={len(local[1])},sha256={before},publication=0")
           need(observed==expected,"encoded AU preservation or order mismatch")
-          print("C545D_REFUSAL_RTSP_ENCODED_READBACK_PASS,worker_bound=1,encoded_identity=1,raw_admitted_coverage=0,normal_av_pass=0,publication=0,release_HOLD=1",flush=True)
+          if primary:
+              print("C545D_REFUSAL_RTSP_ENCODED_READBACK_PASS,worker_bound=1,encoded_identity=1,raw_admitted_coverage=0,normal_av_pass=0,publication=0,release_HOLD=1",flush=True)
+          else:
+              print("C545D_SECONDARY_REFUSAL_ENCODED_READBACK_PASS,primary_refusal_cutoff=0,encoded_identity=1,raw_admitted_coverage=0,normal_av_pass=0,publication=0,release_HOLD=1",flush=True)
           # Reuse the existing independent marker oracles without fitting
           # the audio anchor, changing waveforms or relaxing strict checks.
           src_log=root/"server.stdout"
@@ -240,7 +255,7 @@ jobs:
           boundaries=cross_fragment_report(spans)
           print("C545D_REFUSAL_DECODED_BOUNDARIES,"+json.dumps(dict(
               coordinate="nominal_offset_plus_local_decoded_pts",
-              nominal_timing=timing,boundaries=boundaries,coverage=coverage,
+              primary_refusal_cutoff=int(primary),nominal_timing=timing,boundaries=boundaries,coverage=coverage,
               physical_sync_proof=0,normal_av_pass=0,publication=0)),flush=True)
           samples,counts,overlaps=read_parts(root,fragments,fp,ff)
           audio=inspect_windows(admitted,samples)
@@ -257,8 +272,9 @@ jobs:
               nominal_adjacency=int(adjacent),timing=timing,
               fragments=[dict(id=i,sha256=h,fault_associated=int(i==1),
                   disposition="retain_unqualified") for i,h in enumerate(digests)],
-              generation=3,refusal_pts=pts,raw_sample_identity_proof=0,
+              generation=3,refusal_pts=pts,primary_refusal_cutoff=int(primary),raw_sample_identity_proof=0,
               normal_av_pass=0,physical_sync_proof=0,publication=0,recovery=0,release_HOLD=1)),flush=True)
+          need(primary,"actual live cutoff and closure: secondary refusal is not primary")
           need(audio_ok and video_ok,"existing admitted marker coverage gate")
           need(adjacent,"existing strict fragment adjacency gate")
           print("C545D_REFUSAL_ADMITTED_MARKER_READBACK_PASS,publication=0,normal_av_pass=0,release_HOLD=1",flush=True)
