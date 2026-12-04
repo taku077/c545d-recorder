@@ -11,7 +11,7 @@
 typedef enum { C545D_E_ACTIVE, C545D_E_DRAINING, C545D_E_SEALED,
                C545D_E_FAILED } C545dEpochPhase;
 typedef enum { C545D_E_NONE, C545D_E_TRANSPORT, C545D_E_DOMAIN,
-               C545D_E_STALL, C545D_E_OPERATOR } C545dEpochReason;
+               C545D_E_STALL, C545D_E_OPERATOR, C545D_E_MUX_REFUSAL } C545dEpochReason;
 typedef struct {
     uint64_t generation, accepted[3], closed_fragments, opened_fragments;
     unsigned eos_mask;
@@ -32,7 +32,7 @@ static inline bool c545d_epoch_accept(C545dEpochGate *g, uint64_t gen, unsigned 
     ++g->accepted[track]; return true;
 }
 static inline bool c545d_epoch_request(C545dEpochGate *g, C545dEpochReason reason) {
-    if (!g || reason < C545D_E_TRANSPORT || reason > C545D_E_OPERATOR || g->phase == C545D_E_FAILED) return false;
+    if (!g || reason < C545D_E_TRANSPORT || reason > C545D_E_MUX_REFUSAL || g->phase == C545D_E_FAILED) return false;
     if (reason == C545D_E_OPERATOR) g->stop_latched = true;
     if (reason > g->reason) g->reason = reason;
     if (g->phase == C545D_E_ACTIVE) g->phase = C545D_E_DRAINING;
