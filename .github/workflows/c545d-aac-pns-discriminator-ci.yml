@@ -1,0 +1,71 @@
+name: C545D AAC decoder state discriminator (CI ONLY)
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-aac-pns-discriminator-ci.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Compare decoder state with identical input PCM and stock AAC encoder
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'
+          $sdk=Join-Path $env:RUNNER_TEMP 'gst-1.28.9'
+          $installer=Join-Path $env:RUNNER_TEMP 'sdk.exe'
+          Invoke-WebRequest 'https://gstreamer.freedesktop.org/data/pkg/windows/1.28.9/msvc/gstreamer-1.0-msvc-x86_64-1.28.9.exe' -OutFile $installer -TimeoutSec 180
+          if((Get-FileHash -LiteralPath $installer).Hash -cne 'CE4008705E8C6FE92803535B82FB3D6551E183F438E6EF26682AC4D0ACA61076') { throw 'Installer identity' }
+          $p=Start-Process $installer -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/TYPE=devel',"/DIR=$sdk") -Wait -PassThru
+          if($p.ExitCode -ne 0){throw 'SDK installation failed'}
+          $ref='{"gio-2.0-0.dll":"37C13FBE3516E5D8E7D9816550A2E313F86A4E161B06C6561312D060C9C6FAF8","glib-2.0-0.dll":"D0AC72AE4C3B204742C56B5D9C1B74428B04EC9445BC67A5DB54C8800010EC10","gmodule-2.0-0.dll":"2178864CFE8DE39E9A49DB14CFFDD2C7F776BD6B7F2E5F1C2BC2DC3E560D623B","gobject-2.0-0.dll":"B43379235EF702D08C80108A6171434C3792F1ECDF843226127BE26E3BED0A65","gstreamer-1.0-0.dll":"87B7C83E8B32A8B7CF01CDDF89050A31876282334F54880AB2F9C0452F498271","gthread-2.0-0.dll":"849E352C94D981BE2BE237DD2F5ED9DBB3AEF06829252A9A65B994B63F70ACE9"}'|ConvertFrom-Json
+          foreach($e in $ref.PSObject.Properties){
+            if((Get-FileHash -LiteralPath (Join-Path "$sdk/bin" $e.Name)).Hash -cne $e.Value){throw 'SDK identity'}
+          }
+          $env:PATH="$sdk/bin;$env:PATH"
+          foreach($key in @('GST_TRACERS','GST_DEBUG','GST_PLUGIN_PATH','GST_PLUGIN_PATH_1_0','GST_PLUGIN_SYSTEM_PATH')){Remove-Item "Env:$key" -ErrorAction SilentlyContinue}
+          $env:GST_REGISTRY=Join-Path $env:RUNNER_TEMP ('split-registry-'+[guid]::NewGuid().ToString('N')+'.bin')
+          $env:GST_PLUGIN_SCANNER=Join-Path $sdk 'libexec/gstreamer-1.0/gst-plugin-scanner.exe'
+          $env:GST_PLUGIN_SYSTEM_PATH_1_0=Join-Path $sdk 'lib/gstreamer-1.0'
+          $archive=Join-Path $env:RUNNER_TEMP 'c545d-ffmpeg-7.1.1.zip'
+          $toolsDir=Join-Path $env:RUNNER_TEMP 'c545d-ffmpeg-7.1.1'
+          & curl.exe --fail --location --retry 2 --retry-delay 2 --max-time 180 --output $archive 'https://github.com/GyanD/codexffmpeg/releases/download/7.1.1/ffmpeg-7.1.1-full_build.zip'
+          if($LASTEXITCODE -ne 0){throw 'FFMPEG7_DOWNLOAD'}
+          if((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -cne 'D760E1B3574402ED18B4865851F87D87E73965A982E6453212DF8621FED1C508'){throw 'FFMPEG7_HASH'}
+          Expand-Archive -LiteralPath $archive -DestinationPath $toolsDir
+          $bin7=Join-Path $toolsDir 'ffmpeg-7.1.1-full_build\bin'
+          $ff7=(Get-Command (Join-Path $bin7 'ffmpeg.exe') -ErrorAction Stop).Source
+          $fp7=(Get-Command (Join-Path $bin7 'ffprobe.exe') -ErrorAction Stop).Source
+          $ff9=Get-Command ffmpeg.exe -ErrorAction SilentlyContinue
+          $fp9=Get-Command ffprobe.exe -ErrorAction SilentlyContinue
+          if(!$ff9 -or !$fp9 -or ((& $ff9.Source -version)[0] -notmatch '^ffmpeg version 9\.1(?:-|\.|\s|$)') -or ((& $fp9.Source -version)[0] -notmatch '^ffprobe version 9\.1(?:-|\.|\s|$)')){
+            & choco upgrade ffmpeg --version=9.1.0 -y --no-progress
+            if($LASTEXITCODE -ne 0){throw 'FFMPEG9_INSTALL'}
+            $candidates=@(Get-ChildItem -LiteralPath (Join-Path $env:ChocolateyInstall 'lib/ffmpeg/tools') -Recurse -Filter ffmpeg.exe -File)
+            $matching=@($candidates|Where-Object {((& $_.FullName -version)[0] -match '^ffmpeg version 9\.1(?:-|\.|\s|$)')})
+            if($matching.Count -ne 1){throw 'FFMPEG9_EXACT_PATH'}
+            $ff9=Get-Command $matching[0].FullName -ErrorAction Stop
+            $fp9=Get-Command (Join-Path $matching[0].DirectoryName 'ffprobe.exe') -ErrorAction Stop
+          }
+          $launch=Join-Path $sdk 'bin/gst-launch-1.0.exe'
+          $script=(Resolve-Path tests/c545d_aac_pns_discriminator_ci.py).Path
+          $stage=Join-Path $env:RUNNER_TEMP ('c545d-pns-'+[guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $stage|Out-Null
+          Push-Location $stage
+          try{
+            python $script --launch $launch --ff7 $ff7 --ff9 $ff9.Source
+            if($LASTEXITCODE -ne 0){throw 'PNS_DISCRIMINATOR_INCOMPLETE'}
+          }finally{
+            Pop-Location
+            Remove-Item -LiteralPath $stage -Recurse -Force
+          }
