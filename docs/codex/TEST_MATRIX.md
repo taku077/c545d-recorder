@@ -77,3 +77,13 @@ No new CI without a materially new safe method. No acceptance threshold or quali
 | T07 | Prior scoped encoded retention and closed-file preservation PASS retained. | Bind trusted fault notice to actual worker cutoff, generation/fragment and independent file disposition; late EOS notice and nonrecoverability mandatory. Actual RTSP drain NOT_RUN. |
 
 P2 strict OPEN; P3 integrated NOT_RUN; release HOLD. No artifact or product changes.
+
+### 2026-12-05 — RTP pressure and clock-reject follow-up
+
+| Gate | Result | Remaining |
+|---|---|---|
+| T07 / G4 | FAIL. Hosted sender→jitter input identities agree; the first measured deficit is jitter input→output. Drop notifications prove latency-limit eviction. Linux downstream hold control reproduces the mechanism. | Which Windows stage first stalls, and a bounded correction preserving continuous A/V and strict fault-file disposition. |
+| G3 / clock rejection | Existing scoped P1 evidence retained. On c4e9a1d1 private refusal workflow, RT_GAP closed two fragments with EOS but strict primary-refusal gate failed. RT_RANGE now routes to the bounded admitted-data drain. | Deterministic actual RT_RANGE coverage and independent admitted-media readback. Production integration remains unqualified. |
+| P3 short/offline | Audio/video admitted-readback and fragment-boundary oracle selftests PASS. | No actual one-hour/full-duration or physical clock proof. |
+
+[Native regression 47410095156 / job 145310976056](https://github.com/taku077/c545d-recorder/actions/runs/47410095156/job/145310976056), same c4e9a1d1: overall FAIL at only STOP_PHASE_FAILURES:7 (existing accelerated-fragment audio_empty). Three-epoch normal recovery/five MP4, stop phases 1–3, left/right and one-file audio-stall readback, in-flight connect cancellation (111 µs), and explicit RT_GAP bounded closure (one file) passed. No RT_RANGE marker in this run. Native failure matches the preceding run 47374638568 phase 7.

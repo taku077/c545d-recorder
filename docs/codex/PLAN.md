@@ -131,3 +131,9 @@ Audio withholding mask=4, no FULL. 4 s first fragment AAC=172 packets/decoded fr
 ## 2026-12-04 bounded decision and resource preparation
 
 The owner authorized separate P1–P6 continuation on PR62, not deployment or changed acceptance. T07 guarded and baseline exact 1e001ffff86ff348578399b052dae1f0dbbde36a both FAIL; scoped safe drain, admitted synthetic identity preservation and fault evidence capture are demonstrated. Do not repeat identical graph or normal split controls. The unresolved user-visible fault-media disposition requires specific policy approval before production; strict gates unchanged. Follow the existing parallel preparation allowance above: [P3 resource baseline](../P3_RESOURCE_BASELINE_20261204.md), using only retained CI data; T10/T11 integrated execution remains NOT_RUN and blocked by exact candidate/short-control qualification. No new CI or recorder changes in this checkpoint. Work transfer prompts prohibited by owner. Installed stable 1.28.9 product remains separate and untouched.
+
+### UPDATE 2026-12-05 JST — localize RTP eviction and protect rejected-clock prefixes
+
+Owner-authorized scoped Codex work on PR62 from fb8be9bd666cf605ca0a0d4776c5385e0b797738; stable e491eb85d82051357a531beda0eb27d0df43b305 unchanged. Keep P2/G3/T07 open. No change to jitter latency, media, timestamps or runtime versions. See the four exact Windows runs in EVIDENCE. Local packet-join selftest, epoch GCC/UBSan, portable worker syntax (Win32/SDK stubs), and independent audio/video/boundary oracle controls passed.
+
+Next GPT task: compare ordinary stock mux to private refusal under the same bounded workload, measuring the first persistently full stage (and scheduler delay) before drop onset. Avoid disable-drop/unbounded buffering. Validate the new RT_RANGE preservation path with a distinct deterministic fault and independent admitted-media readback before promotion. Reuse previous P1/short P3 evidence. No long P3, P4, host or release action.
