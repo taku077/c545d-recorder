@@ -118,11 +118,12 @@ int main(int argc,char **argv) {
         gchar *debug=NULL;
         gst_message_parse_error(msg,&err,&debug);
         if (debug) fprintf(stderr,"%s\n",debug);
-        g_free(debug);
-        if(epoch==2 && GST_MESSAGE_SRC(msg)==GST_OBJECT(mux) &&
+        gboolean expected_refusal=epoch==2 && GST_MESSAGE_SRC(msg)==GST_OBJECT(mux) &&
             err && err->domain==GST_STREAM_ERROR && err->code==GST_STREAM_ERROR_MUX &&
-            strstr(err->message,"Unqualified synchronous AAC rollover") &&
-            closed==1) {
+            debug && strstr(debug,"Unqualified synchronous AAC rollover") &&
+            closed==1;
+        g_free(debug);
+        if(expected_refusal) {
           refused=TRUE;
           g_clear_error(&err);
           break;
