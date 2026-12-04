@@ -2,7 +2,9 @@
 
 **[ACTIVE_HANDOFF.md](ACTIVE_HANDOFF.md) → [CONFIG](ACTIVE_HANDOFF_CONFIG.json) → 両系統のライブHEADと実際のCIを照合。**
 
-2026-12-04、ユーザーがP1〜P6の残項目を現行版と分離して再開することを明示承認した。現行安定運用版は [release/final-core-gio-20261203](https://github.com/taku077/c545d-recorder/tree/release/final-core-gio-20261203)。1.28.9・修正版GIOの実機適用と録画・分割・停止・再開は確認済み。P5の長期安定性は通常録画のまま観察、追加診断要求・停止・再インストール不要。次期開発は [PR #62](https://github.com/taku077/c545d-recorder/pull/62) のみ。現行版の実機合格を次期版へ流用しない。次期版の適用・マージ・公開は別承認。Codex移管、無制限CI反復、新機能追加、既に解決したリーク原因調査の再開は禁止。
+2026-12-04、ユーザーがP1〜P6の残項目を現行版と分離して再開することを明示承認した。現行安定運用版は [release/final-core-gio-20261203](https://github.com/taku077/c545d-recorder/tree/release/final-core-gio-20261203)。1.28.9・修正版GIOの実機適用と録画・分割・停止・再開は確認済み。P5の長期安定性は通常録画のまま観察、追加診断要求・停止・再インストール不要。次期開発は [PR #62](https://github.com/taku077/c545d-recorder/pull/62) のみ。現行版の実機合格を次期版へ流用しない。次期版の適用・マージ・公開は別承認。無断のCodex移管、無制限CI反復、新機能追加、既に解決したリーク原因調査の再開は禁止。
+
+**AI利用方針（2026-12-05、優先適用）：** GPTチャットを開発の基本とし、Codexは利用枠の制約からユーザーが明示的に希望した限定作業だけに使用する。毎回モデル・推論レベル・速度を指定し、原則GPT-6.2 Sol / Medium / Standard、単純作業はLow、難題は根拠に応じHigh、Astraは必要時のみLow/Medium。最高設定の常用、無断の移管・課金・Work提案は禁止。公式仕様の変化を確認し、使用可能なモデルから費用対効果を優先する。開発継続・終了はユーザーが決める。詳細はPR62のAGENTS.mdとdocs/codex/CODEX_START.md。
 
 各チャットでは両系統を混同せず、該当HEADの docs/HANDOFF_CURRENT.md と検証済みSHA、最新失敗ログ、成果物・期限を読む。P1既存合格を再利用し、次期P2 T07の残課題に限定する。正常な音声映像の分割差と音声途絶後の欠落を区別し、既存厳格ゲート・証拠保全を維持する。実際の録画コード変更・検証結果は該当ブランチの引き継ぎに記録、再取得確認する。文書のみのHEADと実テストSHAを区別する。
 
