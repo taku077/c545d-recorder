@@ -1,0 +1,53 @@
+name: C545D AAC two-edit preroll playback discriminator (CI ONLY)
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-aac-two-edit-ci.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  discriminator:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Independent playback of exact synthetic edit lists
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'
+          $archive=Join-Path $env:RUNNER_TEMP 'c545d-ffmpeg-7.1.1.zip'
+          $toolsDir=Join-Path $env:RUNNER_TEMP 'c545d-ffmpeg-7.1.1'
+          & curl.exe --fail --location --retry 2 --retry-delay 2 --max-time 180 --output $archive 'https://github.com/GyanD/codexffmpeg/releases/download/7.1.1/ffmpeg-7.1.1-full_build.zip'
+          if($LASTEXITCODE -ne 0){throw 'FFMPEG7_DOWNLOAD'}
+          if((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -cne 'D760E1B3574402ED18B4865851F87D87E73965A982E6453212DF8621FED1C508'){throw 'FFMPEG7_HASH'}
+          Expand-Archive -LiteralPath $archive -DestinationPath $toolsDir
+          $bin7=Join-Path $toolsDir 'ffmpeg-7.1.1-full_build\bin'
+          $ff7=(Get-Command (Join-Path $bin7 'ffmpeg.exe') -ErrorAction Stop).Source
+          $fp7=(Get-Command (Join-Path $bin7 'ffprobe.exe') -ErrorAction Stop).Source
+          $ff9=Get-Command ffmpeg.exe -ErrorAction SilentlyContinue
+          $fp9=Get-Command ffprobe.exe -ErrorAction SilentlyContinue
+          if(!$ff9 -or !$fp9 -or ((& $ff9.Source -version)[0] -notmatch '^ffmpeg version 9\.1(?:-|\.|\s|$)') -or ((& $fp9.Source -version)[0] -notmatch '^ffprobe version 9\.1(?:-|\.|\s|$)')){
+            & choco upgrade ffmpeg --version=9.1.0 -y --no-progress
+            if($LASTEXITCODE -ne 0){throw 'FFMPEG9_INSTALL'}
+            $candidates=@(Get-ChildItem -LiteralPath (Join-Path $env:ChocolateyInstall 'lib/ffmpeg/tools') -Recurse -Filter ffmpeg.exe -File)
+            $matching=@($candidates|Where-Object {((& $_.FullName -version)[0] -match '^ffmpeg version 9\.1(?:-|\.|\s|$)')})
+            if($matching.Count -ne 1){throw 'FFMPEG9_EXACT_PATH'}
+            $ff9=Get-Command $matching[0].FullName -ErrorAction Stop
+            $fp9=Get-Command (Join-Path $matching[0].DirectoryName 'ffprobe.exe') -ErrorAction Stop
+          }
+          $script=(Resolve-Path tests/c545d_aac_two_edit_ci.py).Path
+          $stage=Join-Path $env:RUNNER_TEMP ('c545d-aac-two-edit-'+[guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $stage|Out-Null
+          Push-Location $stage
+          try{
+            python $script --ff7 $ff7 --fp7 $fp7 --ff9 $ff9.Source --fp9 $fp9.Source
+            if($LASTEXITCODE -ne 0){throw 'TWO_EDIT_DISCRIMINATOR_INCOMPLETE'}
+          }finally{
+            Pop-Location
+            Remove-Item -LiteralPath $stage -Recurse -Force
+          }
