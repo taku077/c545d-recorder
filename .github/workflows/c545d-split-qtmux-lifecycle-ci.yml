@@ -4,6 +4,8 @@ on:
     branches: ['investigate/c545d-status-only-monitor-20261120']
     paths:
       - '.github/workflows/c545d-split-qtmux-lifecycle-ci.yml'
+      - 'tests/c545d_split_qtmux_lifecycle_ci.c'
+      - 'tests/c545d_split_qtmux_lifecycle_ci.py'
   workflow_dispatch:
 permissions:
   contents: read
