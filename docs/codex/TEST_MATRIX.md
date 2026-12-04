@@ -59,3 +59,12 @@ This resolves the earlier synthetic positive-offset representation uncertainty, 
 | T07/T08/T09 | [47347962296/job145092531338](https://github.com/taku077/c545d-recorder/actions/runs/47347962296/job/145092531338) at 65006128483dd5d2be0f993542a99dfd25a1e861: two clean same-object epochs 2/2 closed each, third explicit DISCONT refusal 2 opened/1 closed, all five closed files independently decoded (10/10 decoder cases), exact per-epoch AAC ownership/PCM, prior closed files unchanged across restart and refusal. | Fault in-progress fragment and admitted-data drain NOT qualified. Refusal unrefs original AU; not safe production preservation. No release or publication. |
 
 Normal synthetic split/lifecycle evidence can be reused only for this exact scope. No need to repeat unchanged synthetic matrix. Strict actual recorder P2 remains OPEN, P3 integrated NOT_RUN, release HOLD.
+
+
+## 2026-12-04 — actual encoder terminal localization: strict FAIL / HOLD
+| Case | Actual evidence | Remaining gate |
+|---|---|---|
+| T04/T09 | [47353981161/job145113487375](https://github.com/taku077/c545d-recorder/actions/runs/47353981161/job/145113487375) at 04b5472c51df3a9d4cbed164366811fc33e4f411: actual AAC encoder/B-frame synthetic graph, 2 closed files, 375 original AAC AUs, 120 H264 frames, exact compressed identities, structural and independent decoding checks passed. First PCM exact both versions. Final valid190587; 98725 differing samples in valid interval in BOTH versions, FFmpeg7.1.1 +901 terminal samples even in unsplit reference, 9.1 count exact. | Strict PCM FAIL; no product integration or release. PNS cause not proven; prior narrowband control does not qualify broadband fixture. |
+| T07/T10/T11 | Scoped refusal retention and restart evidence retained. | Actual worker drain and integrated qualification NOT_RUN; HOLD. |
+
+No new CI without a materially new safe method. No acceptance threshold or quality change. No artifact.
