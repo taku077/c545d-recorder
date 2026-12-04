@@ -40,3 +40,13 @@ Resource and physical sync values still TBD. Propose thresholds after matched ba
 | T10/T11 | historical actual 3600s rollover and resource baseline; recent three-epoch recovery resource snapshots (see ../P3_RESOURCE_BASELINE_20261204.md) | integrated long qualification NOT_RUN; preparation only |
 
 The installed RC35-based 1.28.9 core-GIO product is a separate track. Its owner-confirmed functions and patched DLL identity do not qualify the next architecture. No changes to acceptance requirements or release HOLD.
+
+
+## 2026-12-04 — AAC independent playback representation qualified (synthetic scope only)
+
+| Case | Actual evidence | Remaining gate |
+|---|---|---|
+| T04/T09 | [47327147452/job145021119903](https://github.com/taku077/c545d-recorder/actions/runs/47327147452/job/145021119903) at e9a8c69c1d892782e7da032bf32df89bde655439: exact synthetic two-edit MP4, Windows FFmpeg7.1.1/9.1, movie timescales3000/48000, audio start offsets0/512/1024 samples; 12/12 strict cases pass, 191488 decoded samples exactly match continuous reference in each, skip_samples1024, discard_padding0, original mdat and ordered AAC SHA256 identity, video decode PASS. | Existing live splitmuxsink normal gate remains FAIL. No live replay or native muxer implementation, actual split/stop/EOS/resource/recovery regression or other-player qualification. |
+| T07 | Existing scoped live closure/readback classification PASS 47321229936, retained; strict overall fault gate remains FAIL. | Must not reuse preroll across discontinuity, generation change, missing audio, fault stop, caps change, invalid predecessor or unqualified file. No publication or recovery authority changed. |
+
+This resolves the earlier synthetic positive-offset representation uncertainty, not production acceptance. No repeated decoder matrix is required without a new material change. P2 remains OPEN; T10/T11 integrated NOT_RUN; release HOLD.
