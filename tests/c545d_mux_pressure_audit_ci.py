@@ -1,0 +1,131 @@
+"""Compare hosted queue histories on a common output-start clock."""
+import csv
+import json
+from pathlib import Path
+import sys
+
+ARMS = ("stock", "private", "refusal")
+SUSTAINED_US = 250_000  # Reporting criterion only, never a recorder gate.
+
+
+def load(path):
+    stages, events, overruns = {}, {}, {}
+    with path.open(newline="") as stream:
+        reader = csv.reader(stream)
+        tag, origin, rows, used, overflow, missing = next(reader)
+        if tag != "meta" or int(overflow) or int(missing) or not 0 < int(rows) <= 6400:
+            raise ValueError(f"incomplete queue observation: {path}")
+        for kind, key, *cols in reader:
+            if kind == "event":
+                events[int(key)] = int(cols[0])
+            elif kind == "overrun":
+                overruns[key] = int(cols[0])
+            elif kind == "sample":
+                name, *values = cols
+                stages.setdefault(name, []).append(tuple(map(int, values)))
+                if int(key) != len(stages[name]) - 1:
+                    raise ValueError(f"disordered sample index: {name}")
+            else:
+                raise ValueError(f"invalid pressure row: {kind}")
+    if len(stages) != int(used) or any(len(s) != int(rows) for s in stages.values()):
+        raise ValueError(f"incomplete stage coverage: {path}")
+    if set(events) != {0, 1, 2, 3} or set(overruns) != stages.keys() or not events[2] or events[3] <= events[2]:
+        raise ValueError(f"no comparable output-start boundary: {path}")
+    return stages, events, overruns
+
+
+def is_full(row):
+    return any(limit > 0 and n >= limit for n, limit in zip(row[1:4], row[4:7]))
+
+
+def stage_summary(rows, start, end):
+    spans, first = [], None
+    previous = None
+    for row in rows:
+        t = row[0]
+        if t > end:
+            break
+        # A delayed sampler cannot establish uninterrupted saturation.
+        if previous and (not is_full(row) or t - previous[0] > 75_000):
+            if first is not None:
+                spans.append((first, previous[0]))
+                first = None
+        if is_full(row) and first is None:
+            first = t
+        previous = row
+    if first is not None:
+        spans.append((first, previous[0]))
+    aligned = [r for r in rows if r[0] <= end]
+    post = next((r for r in aligned if r[0] >= start), None)
+    if not aligned or post is None:
+        raise ValueError("no samples in comparable observation window")
+    last = aligned[-1]
+    sustained = next(((a, b) for a, b in spans if b - a >= SUSTAINED_US), None)
+    last_tick = [post[0], post[0]]
+    for prev, row in zip(aligned, aligned[1:]):
+        if row[0] < start:
+            continue
+        for k in range(2):
+            if row[7 + k] != prev[7 + k]:
+                last_tick[k] = row[0]
+    return {
+        "first_full_us": spans[0][0] - start if spans else None,
+        "first_sustained_us": sustained[0] - start if sustained else None,
+        "longest_full_us": max((b - a for a, b in spans), default=0),
+        "buffers_at_end": last[1], "buffer_limit_at_end": last[4],
+        "progress": [last[7 + k] - post[7 + k] for k in range(2)],
+        "idle_at_end_us": [last[0] - t for t in last_tick],
+        "sample_max_gap_us": max((b[0] - a[0] for a, b in zip(aligned, aligned[1:])), default=0),
+    }
+
+
+def compare(root):
+    inputs = {arm: load(root / f"{arm}.csv") for arm in ARMS}
+    if any(inputs[arm][0].keys() != inputs["stock"][0].keys() for arm in ARMS):
+        raise ValueError("different pad/queue coverage between arms")
+    def available(stages, events):
+        return min(min(rows[-1][0] for rows in stages.values()), events[3],
+                   events[0] or events[3]) - events[2]
+
+    horizon = min(available(stages, events) for stages, events, _ in inputs.values())
+    if horizon <= 0:
+        raise ValueError("no shared interval after output startup")
+    summaries = {}
+    for arm, (stages, events, overruns) in inputs.items():
+        start = events[2]
+        end = start + available(stages, events)
+        metrics = {name: stage_summary(rows, start, end) for name, rows in stages.items()}
+        common = {name: stage_summary(rows, start, start + horizon) for name, rows in stages.items()}
+        for name, metric in metrics.items():
+            event = overruns[name]
+            metric["queue_overrun_us"] = event - start if event and event <= end else None
+        order = sorted((m["first_sustained_us"], name, m["longest_full_us"])
+                       for name, m in metrics.items() if m["first_sustained_us"] is not None)
+        summary = {
+            "first_drop_us": events[0] - start if events[0] else None,
+            "refusal_observed_us": events[1] - start if events[1] else None,
+            "cutoff_us": events[3] - start if events[3] else None,
+            "analysis_end_us": end - start, "sustained_order": order, "stages": metrics,
+            "common_end_us": horizon, "common_progress": {name: m["progress"] for name, m in common.items()},
+        }
+        summaries[arm] = summary
+        print("C545D_MUX_PRESSURE," + json.dumps(dict(arm=arm, **summary), separators=(",", ":")))
+    (root / "summary.json").write_text(json.dumps(summaries, indent=2), encoding="utf-8")
+
+
+def selftest():
+    def row(t, full, n):
+        return (t, int(full) * 8, 0, 0, 8, 0, 0, n, n)
+    a = [row(i * 25_000, 2 <= i <= 14, min(i, 4)) for i in range(19)]
+    result = stage_summary(a, 25_000, 350_000)
+    assert result["first_sustained_us"] == 25_000 and result["longest_full_us"] == 300_000
+    assert result["progress"] == [3, 3]
+    assert stage_summary([row(0, True, 0), row(300_000, True, 0)], 0, 300_000)["first_sustained_us"] is None
+    print("C545D_MUX_PRESSURE_SELFTEST_PASS")
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "--selftest":
+        selftest()
+    else:
+        compare(Path(sys.argv[1]))

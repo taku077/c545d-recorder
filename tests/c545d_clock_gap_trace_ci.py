@@ -40,6 +40,7 @@ static GstBusSyncReply path_drop_message(GstBus *bus,GstMessage *msg,gpointer da
       gst_structure_get_uint(drop,"num-too-late",&late);
       gst_structure_get_uint(drop,"num-drop-on-latency",&latency);
       gst_structure_get_uint(drop,"seqnum",&seq);
+      if(latency)pressure_event(0);
       fprintf(stderr,"C545D_RTP_JITTER_DROP,ssrc=%u,seq=%u,late=%u,latency=%u\n",
         GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(GST_MESSAGE_SRC(msg)),"c545d-ci-path-ssrc")),
         seq,late,latency);
@@ -67,9 +68,11 @@ static gboolean latch_vcl(GstPad *pad,GstBuffer *b){'''),
   sr[0].new_manager=g_signal_connect(w,"new-manager",G_CALLBACK(sr_manager),&sr[0]);'''),
     (WORKER, '  ib=gst_element_get_bus(in);ob=gst_element_get_bus(out);',
      '  ib=gst_element_get_bus(in);ob=gst_element_get_bus(out);\n'
-     '  if(ib)gst_bus_set_sync_handler(ib,path_drop_message,NULL,NULL);'),
+     '  if(ib)gst_bus_set_sync_handler(ib,path_drop_message,NULL,NULL);\n'
+     '  pressure_start(in,out,mux);'),
     (WORKER, '  checkpoint("cleanup_input_begin");',
-     r'''  g_mutex_lock(&rtp_path.lock);
+     r'''  pressure_event(3);
+  g_mutex_lock(&rtp_path.lock);
   guint path_taps=rtp_path.attached;
   g_mutex_unlock(&rtp_path.lock);
   for(guint i=0;i<path_taps;i++)if(rtp_path.taps[i].stage==2){
@@ -89,6 +92,12 @@ static gboolean latch_vcl(GstPad *pad,GstBuffer *b){'''),
     fprintf(stderr,"C545D_RTP_PATH_WRITE,side=receiver,ok=%u\n",rtp_path_write("C545D_RTP_PATH_RECEIVER")?1u:0u);
     path_cleanup();
   }'''),
+    (WORKER, "    if(split.refusal&&!refusal_cutoff){",
+     "    if(split.refusal&&!refusal_cutoff){\n      pressure_event(1);"),
+    (WORKER, '        checkpoint("output_play_begin");',
+     '        pressure_event(2);\n        checkpoint("output_play_begin");'),
+    ("tests/c545d_native_graph_v2_ci.h", '"queue max-size-buffers=12',
+     '"queue name=pressure_encode_queue max-size-buffers=12'),
 ])
 
 def main():

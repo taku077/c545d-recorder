@@ -5,6 +5,7 @@
 #include <string.h>
 #define build_output stock_build_output
 #include "c545d_native_graph_v2_ci.h"
+#include "c545d_mux_pressure_ci.h"
 #undef build_output
 
 enum { WIRE_CAP=1500 };
@@ -12,6 +13,7 @@ static guint64 wire_count[2];
 static gchar wire_digest[2][WIRE_CAP][65];
 static gboolean wire_bad;
 static GMutex wire_lock;
+static gboolean inject_refusal,private_mux;
 static gboolean expected_plugin(GstElement *e,const gchar *name){
   GstPlugin *p=e?gst_plugin_feature_get_plugin(GST_PLUGIN_FEATURE(gst_element_get_factory(e))):NULL;
   const gchar *actual=p?gst_plugin_get_filename(p):NULL,*expected=g_getenv(name);
@@ -57,9 +59,12 @@ static GstElement *build_output(void){
     g_object_set(inner,"movie-timescale",48000u,"start-gap-threshold",(guint64)0,NULL);
     g_object_set_data_full(G_OBJECT(split),"c545d-ci-recording-generation",
       g_memdup2(&generation,sizeof generation),g_free);
-    g_object_set_data(G_OBJECT(split),"c545d-ci-rollover-enable",GINT_TO_POINTER(1));
-    g_object_set_data(G_OBJECT(inner),"c545d-ci-preserve-discont",GINT_TO_POINTER(1));
-    g_object_set_data(G_OBJECT(inner),"c545d-ci-inject-prefix-refusal",GINT_TO_POINTER(1));
+    if(private_mux){
+      g_object_set_data(G_OBJECT(split),"c545d-ci-rollover-enable",GINT_TO_POINTER(1));
+      g_object_set_data(G_OBJECT(inner),"c545d-ci-preserve-discont",GINT_TO_POINTER(1));
+    }
+    if(inject_refusal)g_object_set_data(G_OBJECT(inner),"c545d-ci-inject-prefix-refusal",GINT_TO_POINTER(1));
+    pressure_bind("qtmux_output",inner,FALSE,NULL,"src");
     ok=gst_pad_add_probe(a,GST_PAD_PROBE_TYPE_BUFFER|GST_PAD_PROBE_TYPE_BUFFER_LIST,
           wire_probe,GUINT_TO_POINTER(0),NULL)!=0&&
        gst_pad_add_probe(v,GST_PAD_PROBE_TYPE_BUFFER|GST_PAD_PROBE_TYPE_BUFFER_LIST,
@@ -79,14 +84,19 @@ int main(int argc,char **argv){
   if(argc!=2||g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||
      g_strcmp0(g_getenv("RUNNER_OS"),"Windows")||
      g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted"))return 2;
+  const gchar *arm=g_getenv("C545D_MUX_ARM");
+  inject_refusal=!g_strcmp0(arm,"refusal");
+  private_mux=inject_refusal||!g_strcmp0(arm,"private");
+  if(!private_mux&&g_strcmp0(arm,"stock"))return 2;
   const gchar *tags[]={NULL};
   setvbuf(stdout,NULL,_IONBF,0);setvbuf(stderr,NULL,_IONBF,0);
-  gst_init(NULL,NULL);g_mutex_init(&wire_lock);
+  gst_init(NULL,NULL);g_mutex_init(&wire_lock);g_mutex_init(&pressure.events_lock);
   gchar *path=g_build_filename(argv[1],"segment-%010d.mp4",NULL);
   C545dSession session={0};c545d_session_init(&session);
   gboolean ready=gst_meta_register_custom("C545dAACPrerollMeta",tags,NULL,NULL,NULL)&&
     proof_selftest()&&au_proof_selftest()&&census(0)&&c545d_epoch_begin(&session.epoch,3);
   gboolean ordinary=ready&&run(path,FALSE,3,&session,TRUE,NULL,STOP_AFTER_SPLIT);
+  gboolean trace_written=pressure_finish(argv[1]);
   /* Emit the same ordered per-track evidence after graph cleanup. Do not
    * hold the streaming lock across file-backed stdout writes. */
   guint64 count[2];gboolean evidence_bad;
@@ -106,6 +116,12 @@ int main(int argc,char **argv){
   g_print("C545D_REFUSAL_WORKER_RESULT,closure=%u,audio_aus=%" G_GUINT64_FORMAT
     ",video_aus=%" G_GUINT64_FORMAT ",normal_av_pass=0,publication=0\n",
     pass?1u:0u,count[0],count[1]);
+  gboolean normal=ordinary&&session.epoch.output_eos&&
+    session.epoch.eos_mask==C545D_EPOCH_ALL&&!evidence_bad&&count[0]&&count[1];
+  g_print("C545D_MUX_ARM_RESULT,arm=%s,normal=%u,refusal_closure=%u,trace=%u,closed=%llu\n",
+    arm,normal?1u:0u,pass?1u:0u,trace_written?1u:0u,
+    (unsigned long long)session.epoch.closed_fragments);
   c545d_session_clear(&session);g_free(path);gst_deinit();g_mutex_clear(&wire_lock);
-  return pass?0:1;
+  g_mutex_clear(&pressure.events_lock);
+  return trace_written&&(inject_refusal?pass:normal)?0:1;
 }

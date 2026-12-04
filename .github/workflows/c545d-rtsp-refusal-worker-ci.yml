@@ -9,6 +9,8 @@ on:
       - 'tests/c545d_native_sr_latch_recovery_ci.c'
       - 'tests/c545d_rtp_path_ci.h'
       - 'tests/c545d_rtp_path_audit_ci.py'
+      - 'tests/c545d_mux_pressure_ci.h'
+      - 'tests/c545d_mux_pressure_audit_ci.py'
   workflow_dispatch:
 permissions:
   contents: read
@@ -130,7 +132,13 @@ jobs:
           $serverExe=Join-Path $env:RUNNER_TEMP 'native-rtsp-server.exe'
           & cl.exe /nologo /W4 /MD /O2 /TC /DC545D_CI_RTSP_SYNC @inc tests/c545d_native_hour_server_ci.c "/Fe:$serverExe" /link "/LIBPATH:$sdk/lib" gstrtspserver-1.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
           if($LASTEXITCODE -ne 0){throw 'SERVER_COMPILE'}
-          $stage=Join-Path $env:RUNNER_TEMP ('c545d-rtsp-refusal-'+[guid]::NewGuid().ToString('N'))
+          $comparison=Join-Path $env:RUNNER_TEMP 'c545d-mux-comparison'
+          New-Item -ItemType Directory -Path $comparison|Out-Null
+          $failedArms=@()
+          foreach($arm in @('stock','private','refusal')){
+          $env:C545D_MUX_ARM=$arm
+          Write-Output "C545D_MUX_ARM_BEGIN,arm=$arm"
+          $stage=Join-Path $env:RUNNER_TEMP ('c545d-rtsp-'+$arm+'-'+[guid]::NewGuid().ToString('N'))
           New-Item -ItemType Directory -Path $stage|Out-Null
           $env:C545D_CI_AUDIO_IDENTITY='1'
           $server=$null;$worker=$null
@@ -141,7 +149,9 @@ jobs:
           $workerOut=Join-Path $stage 'worker.stdout'
           $workerErr=Join-Path $stage 'worker.stderr'
           try{
-            # The owned loopback RTSP source uses stock plugins.
+            # Reset the source to stock before each fresh matched workload.
+            $env:GST_PLUGIN_SYSTEM_PATH_1_0=$pluginRoot
+            $env:GST_REGISTRY=Join-Path $env:RUNNER_TEMP 'comparison-source-registry.bin'
             $server=Start-Process -FilePath $serverExe -ArgumentList 'server' -PassThru -RedirectStandardOutput $serverOut -RedirectStandardError "$serverOut.err"
             $deadline=[DateTime]::UtcNow.AddSeconds(30)
             while(!$server.HasExited -and !(Select-String -LiteralPath $serverOut -SimpleMatch 'C545D_FINITE_RTSP_SERVER,ready=1,loopback_only=1' -Quiet)){
@@ -149,10 +159,10 @@ jobs:
               Start-Sleep -Milliseconds 100
             }
             if($server.HasExited){throw 'SERVER_EXIT'}
-            $env:C545D_QTMUX_EXPECT=$dll
-            $env:C545D_SPLIT_EXPECT=$splitDll
-            $env:GST_PLUGIN_SYSTEM_PATH_1_0=$private
-            $env:GST_REGISTRY=Join-Path $env:RUNNER_TEMP 'refusal-private-registry.bin'
+            $env:C545D_QTMUX_EXPECT=if($arm -eq 'stock'){$stockPlugin}else{$dll}
+            $env:C545D_SPLIT_EXPECT=if($arm -eq 'stock'){$stockSplit}else{$splitDll}
+            $env:GST_PLUGIN_SYSTEM_PATH_1_0=if($arm -eq 'stock'){$pluginRoot}else{$private}
+            $env:GST_REGISTRY=Join-Path $env:RUNNER_TEMP "comparison-$arm-registry.bin"
             # Stock verified core for this scoped integration, no GIO experiment.
             $env:C545D_NATIVE_FROZEN_WORKER_DIR=Join-Path $sdk 'bin'
             $worker=Start-Process -FilePath $workerExe -ArgumentList ('"'+$stage+'"') -PassThru -RedirectStandardOutput $workerOut -RedirectStandardError $workerErr
@@ -170,6 +180,16 @@ jobs:
             if($worker.ExitCode -ne 0){throw 'REFUSAL_WORKER_CLOSURE'}
             if(!$server.HasExited){$server.Kill();$null=$server.WaitForExit(5000)}
             if(!$server.HasExited){throw 'SOURCE_NOT_QUIESCENT'}
+            if($arm -ne 'refusal'){
+              $files=@(Get-ChildItem -LiteralPath $stage -Filter 'segment-*.mp4' -File)
+              if($files.Count -lt 2){throw 'CONTROL_MP4_COUNT'}
+              foreach($file in $files){
+                & $ff7 -nostdin -v error -xerror -i $file.FullName -map 0:v:0 -map 0:a:0 -f null -
+                if($LASTEXITCODE -ne 0){throw 'CONTROL_AV_DECODE'}
+              }
+              Write-Output "C545D_MUX_CONTROL_DECODE_PASS,arm=$arm,files=$($files.Count)"
+              continue
+            }
             @'
           import hashlib,json,re,subprocess,sys
           from pathlib import Path
@@ -300,6 +320,9 @@ jobs:
           print("C545D_REFUSAL_ADMITTED_MARKER_READBACK_PASS,publication=0,normal_av_pass=0,release_HOLD=1",flush=True)
           '@ | python - $stage $ff7 $fp7
             if($LASTEXITCODE -ne 0){throw 'REFUSAL_INDEPENDENT_READBACK'}
+          }catch{
+            $failedArms+= $arm
+            Write-Output "C545D_MUX_ARM_FAIL,arm=$arm,reason=$($_.Exception.Message)"
           }finally{
             if($worker){
               if(!$worker.HasExited){$worker.Kill();$null=$worker.WaitForExit(5000)}
@@ -309,12 +332,26 @@ jobs:
               if(!$server.HasExited){$server.Kill();$null=$server.WaitForExit(5000)}
               $server.Dispose()
             }
-            if(Test-Path -LiteralPath $workerOut){Get-Content -LiteralPath $workerOut}
-            if(Test-Path -LiteralPath $workerErr){Get-Content -LiteralPath $workerErr}
-            if(Test-Path -LiteralPath $serverOut){
-              Get-Content -LiteralPath $serverOut | Where-Object {$_ -match '^C545D_(RTP_SOURCE_PAY|GAP_PAY_CENSUS|GAP_PAY_FLUSH_DONE)'} | Select-Object -First 8195
-              Get-Content -LiteralPath $serverOut | Where-Object {$_ -match '^C545D_(RTP_SOURCE_RAW|FRAME_SOURCE),'} | Select-Object -First 1320
+            $trace=Join-Path $stage 'pressure.csv'
+            if(Test-Path -LiteralPath $trace){Copy-Item -LiteralPath $trace -Destination (Join-Path $comparison "$arm.csv")}
+            if(Test-Path -LiteralPath $workerOut){
+              Get-Content -LiteralPath $workerOut|Where-Object {$_ -match '^C545D_(MUX_ARM_RESULT|REFUSAL_WORKER_)'}
+            }
+            if(Test-Path -LiteralPath $workerErr){
+              Get-Content -LiteralPath $workerErr|Where-Object {$_ -match '^C545D_(GAP_CLOCK|RTP_PATH_WRITE|NATIVE_(LIVE_RESULT|LIVE_EXIT|LIVE_QUEUE|AUDIO_QUEUE_RESULT|CLOCK_(GAP|RANGE)_(REJECT|DRAIN)|MUX_REFUSAL.*)),'}
             }
             Remove-Item -LiteralPath $stage -Recurse -Force
           }
+          }
+          python tests/c545d_mux_pressure_audit_ci.py $comparison
+          if($LASTEXITCODE -ne 0){throw 'MUX_PRESSURE_EVIDENCE_INCOMPLETE'}
           if((Get-FileHash -LiteralPath $stockPlugin).Hash -cne $stockHash -or (Get-FileHash -LiteralPath $dll).Hash -cne $candidateHash -or (Get-FileHash -LiteralPath $stockSplit).Hash -cne $stockSplitHash -or (Get-FileHash -LiteralPath $splitDll).Hash -cne $splitHash){throw 'PLUGIN_CHANGED'}
+          if($failedArms.Count){throw "MUX_COMPARISON_ARM_FAILURES:$($failedArms -join ',')"}
+      - name: Retain bounded numeric pressure traces
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: c545d-mux-pressure-traces
+          path: ${{ runner.temp }}/c545d-mux-comparison/
+          if-no-files-found: ignore
+          retention-days: 7
