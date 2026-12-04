@@ -1,13 +1,14 @@
 """Independent readback of actual AAC encoder + B-frame split candidate."""
 import argparse
 import array
+import math
 import os
 import json
 import re
 import struct
 import subprocess
 from pathlib import Path
-from c545d_split_qtmux_handoff_ci import probe, pcm, payload
+from c545d_split_qtmux_handoff_ci import probe, pcm, payload, adts
 from c545d_aac_offset_compare_ci import command, require, sha
 from check_c545d_aac_mp4_edits_ci import boxes, child, timescale
 
@@ -49,6 +50,33 @@ def packet_edges(p):
                 stream_duration_ts=p[2]["audio"].get("duration_ts"),
                 stream_start_pts=p[2]["audio"].get("start_pts"))
 
+def extract_original_aac(ff, path, out, expected_hashes):
+    # Diagnostic copy in disposable synthetic CI directory only.
+    # Ignore presentation edits solely to inventory all stored access units.
+    # Never use this path as ordinary playback acceptance.
+    require(not out.exists(), "raw diagnostic output already exists")
+    command(ff,"-nostdin","-v","error","-xerror","-ignore_editlist","1",
+            "-i",path,"-map","0:a:0","-c:a","copy","-f","adts",out)
+    data=out.read_bytes()
+    require(0<len(data)<2_000_000,"raw diagnostic bound")
+    frames,payloads=adts(data)
+    require([sha(p) for p in payloads]==expected_hashes,"raw extraction exact AU identity")
+    return len(frames)
+
+def metrics(a,b):
+    x=array.array("h",a)
+    y=array.array("h",b)
+    require(len(x)==len(y) and len(x)>0,"diagnostic interval census")
+    err=[u-v for u,v in zip(x,y)]
+    se=sum(e*e for e in err)
+    sy=sum(v*v for v in y)
+    return dict(samples=len(x),different=sum(e!=0 for e in err),
+                rms_error=math.sqrt(se/len(x)),
+                reference_rms=math.sqrt(sy/len(y)),
+                peak_error=max(abs(e) for e in err),
+                snr_db=(10*math.log10(sy/se) if se and sy else None),
+                exact=int(se==0))
+
 def main(a):
     require(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted" and os.environ.get("RUNNER_OS")=="Windows","hosted only")
     root=Path.cwd().resolve()
@@ -77,6 +105,16 @@ def main(a):
     digests=[native_audio(f,bounds[i+1]-bounds[i],offsets[i],sum(ds[bounds[i]:bounds[i+1]]),i) for i,f in enumerate(parts)]
     reference=Path("single.mp4")
     refhash=native_audio(reference,len(rows),0,sum(ds),0)
+    # Compare container and raw decode of precisely the SAME encoded audio.
+    # No source re-encoding, no changed encoder settings, no MP4 rewriting.
+    raw_ref=Path("diagnostic-single.aac")
+    raw_parts=[Path(f"diagnostic-part-{i}.aac") for i in range(2)]
+    require(extract_original_aac(a.ff7,reference,raw_ref,hashes)==len(rows),"raw reference packet count")
+    for i,f in enumerate(parts):
+        lo,hi=bounds[i:i+2]
+        require(extract_original_aac(a.ff7,f,raw_parts[i],hashes[lo-int(i>0):hi])
+                ==hi-lo+int(i>0),"raw fragment packet count")
+    raw_digests=[sha(f.read_bytes()) for f in [raw_ref,*raw_parts]]
     all_ok=True
     for ff,fp,v in ((a.ff7,a.fp7,"7.1.1"),(a.ff9,a.fp9,"9.1")):
         full=probe(fp,reference,True)
@@ -84,6 +122,13 @@ def main(a):
         ref_presented=probe(fp,reference)
         require(ref_presented[1]==0,"reference AV start")
         whole=pcm(ff,reference)
+        raw_whole=pcm(ff,raw_ref,True)
+        require(len(raw_whole)==len(rows)*1024*2,"raw reference decode census")
+        require(len(whole)>=sum(ds)*2,"ordinary reference covers valid interval")
+        print("C545D_AAC_STATE_REFERENCE,"+json.dumps(dict(
+            decoder=v,comparison=metrics(whole[:sum(ds)*2],raw_whole[:sum(ds)*2]),
+            raw_samples=len(raw_whole)//2,ordinary_samples=len(whole)//2,
+            publication=0)),flush=True)
         print("C545D_ACTUAL_ENCODER_REFERENCE,"+json.dumps(dict(
             decoder=v,valid_samples=sum(ds),decoded_samples=len(whole)//2,
             duration_delta=len(whole)//2-sum(ds),
@@ -113,6 +158,27 @@ def main(a):
             diff=[k for k,(x,y) in enumerate(zip(actual,target)) if x!=y]
             exact=len(target)==valid and len(actual)==valid and b==expected
             legacy_exact=b==whole[lo*1024*2:hi*1024*2]
+            raw_part=pcm(ff,raw_parts[i],True)
+            prefix=int(i>0)*1024
+            require(len(raw_part)==(hi-lo+int(i>0))*1024*2,"raw fragment decode census")
+            require(len(b)>=valid*2 and len(expected)==valid*2,"ordinary fragment covers valid interval")
+            # Reference slices are diagnostic coordinate selection only;
+            # original untrimmed b remains in all strict acceptance checks.
+            raw_window=raw_part[prefix*2:(prefix+valid)*2]
+            raw_target=raw_whole[start*2:(start+valid)*2]
+            ordinary_window=b[:valid*2]
+            raw_compare=metrics(raw_window,raw_target)
+            ordinary_compare=metrics(ordinary_window,expected)
+            print("C545D_AAC_STATE_CASE,"+json.dumps(dict(
+                decoder=v,fragment=i,raw_vs_continuous=raw_compare,
+                ordinary_vs_continuous=ordinary_compare,
+                raw_vs_ordinary=metrics(raw_window,ordinary_window),
+                raw_ref_vs_ordinary_ref=metrics(raw_target,expected),
+                same_error_vector=int(all(
+                    (u-v)==(w-z) for u,v,w,z in zip(
+                        array.array("h",raw_window),array.array("h",raw_target),
+                        array.array("h",ordinary_window),array.array("h",expected)))),
+                raw_packet_identity=1,publication=0)),flush=True)
             print("C545D_ACTUAL_ENCODER_SPLIT_CASE,"+json.dumps(dict(
                 decoder=v,fragment=i,original_aus=hi-lo,valid_samples=valid,
                 decoded_samples=len(actual),reference_valid_samples=len(target),
@@ -127,7 +193,9 @@ def main(a):
             all_ok &= exact and legacy_exact and len(b)//2==valid
         all_ok &= joined==whole and len(whole)//2==sum(ds)
         require(sha(reference.read_bytes())==refhash,"reference immutable")
+        require([sha(f.read_bytes()) for f in [raw_ref,*raw_parts]]==raw_digests,"raw diagnostic inputs immutable")
     print(f"C545D_ACTUAL_ENCODER_SPLIT_RESULT,original_aus={len(rows)},terminal_samples={ds[-1]},strict_pcm_pass={int(all_ok)},worker_bound=0,normal_av_pass=0,publication=0,release_HOLD=1",flush=True)
+    print("C545D_AAC_STATE_DIAGNOSTIC_COMPLETE,cases=4,strict_gate_unchanged=1,publication=0,release_HOLD=1",flush=True)
     require(all_ok,"strict decoder sample count and PCM")
 
 if __name__=="__main__":
