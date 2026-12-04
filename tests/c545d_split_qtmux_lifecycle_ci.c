@@ -23,13 +23,16 @@ int main(int argc,char **argv) {
   GstCaps *caps=NULL;
   GError *err=NULL;
   const gchar *tags[]={NULL};
-  guint i,epoch,opened=0,closed=0;
+  guint i,epoch=0,opened=0,closed=0;
+  const gchar *stage="init";
   GstElement *single_sink=NULL;
   gboolean refused=FALSE;
   int rc=1;
   if (argc!=1 || g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true") ||
       g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted") ||
       g_strcmp0(g_getenv("RUNNER_OS"),"Windows")) return 2;
+  setvbuf(stdout,NULL,_IONBF,0);
+  setvbuf(stderr,NULL,_IONBF,0);
   gst_init(&argc,&argv);
   if (!gst_meta_register_custom("C545dAACPrerollMeta",tags,NULL,NULL,NULL))
     return 2;
@@ -45,6 +48,7 @@ int main(int argc,char **argv) {
     g_free(name);
     if (exists) return 2;
   }
+  stage="parse";
   pipe=gst_parse_launch(
       "mp4mux name=one movie-timescale=48000 start-gap-threshold=0 ! filesink name=reference location=unused-single.mp4 "
       "splitmuxsink name=s location=unused-part-%02d.mp4 max-size-time=4000000000 max-size-bytes=0 "
@@ -57,7 +61,7 @@ int main(int argc,char **argv) {
       "! h264parse ! tee name=vt "
       "vt. ! queue max-size-buffers=0 max-size-bytes=0 max-size-time=0 ! one.video_0 "
       "vt. ! queue max-size-buffers=0 max-size-bytes=0 max-size-time=0 ! s.video",&err);
-  if (!pipe || err) goto done;
+  if (!pipe || err) do { fprintf(stderr,"C545D_LIFECYCLE_CHECK_FAIL,line=%d,stage=%s,epoch=%u,opened=%u,closed=%u,refused=%u\n",__LINE__,stage,epoch,opened,closed,(guint)refused); goto done; } while(0);
   split=gst_bin_get_by_name(GST_BIN(pipe),"s");
   a=gst_bin_get_by_name(GST_BIN(pipe),"a");
   single_sink=gst_bin_get_by_name(GST_BIN(pipe),"reference");
@@ -65,20 +69,21 @@ int main(int argc,char **argv) {
   mux=split ? gst_bin_get_by_name(GST_BIN(split),"muxer") : NULL;
   if (!a || !split || !mux || !single_sink ||
       !selected(split,g_getenv("C545D_SPLIT_EXPECT")) ||
-      !selected(mux,g_getenv("C545D_QTMUX_EXPECT"))) goto done;
+      !selected(mux,g_getenv("C545D_QTMUX_EXPECT"))) do { fprintf(stderr,"C545D_LIFECYCLE_CHECK_FAIL,line=%d,stage=%s,epoch=%u,opened=%u,closed=%u,refused=%u\n",__LINE__,stage,epoch,opened,closed,(guint)refused); goto done; } while(0);
   g_object_set(mux,"movie-timescale",48000u,"start-gap-threshold",(guint64)0,NULL);
   g_object_set_data(G_OBJECT(split),"c545d-ci-rollover-enable",GINT_TO_POINTER(1));
   caps=gst_caps_from_string("audio/mpeg,mpegversion=(int)4,stream-format=(string)raw,"
       "framed=(boolean)true,rate=(int)48000,channels=(int)1,codec_data=(buffer)1188");
-  if (!caps) goto done;
+  if (!caps) do { fprintf(stderr,"C545D_LIFECYCLE_CHECK_FAIL,line=%d,stage=%s,epoch=%u,opened=%u,closed=%u,refused=%u\n",__LINE__,stage,epoch,opened,closed,(guint)refused); goto done; } while(0);
   gst_app_src_set_caps(GST_APP_SRC(a),caps);
   for (epoch=0;epoch<3;++epoch) {
+  stage="epoch-setup";
   gchar *location=g_strdup_printf("epoch-%u-part-%%02d.mp4",epoch);
   gchar *single=g_strdup_printf("epoch-%u-single.mp4",epoch);
   GstElement *actual=gst_bin_get_by_name(GST_BIN(split),"muxer");
   if (actual!=mux) {
     if(actual) gst_object_unref(actual);
-    fprintf(stderr,"Muxer object not reused\n");goto done;
+    fprintf(stderr,"Muxer object not reused\n");do { fprintf(stderr,"C545D_LIFECYCLE_CHECK_FAIL,line=%d,stage=%s,epoch=%u,opened=%u,closed=%u,refused=%u\n",__LINE__,stage,epoch,opened,closed,(guint)refused); goto done; } while(0);
   }
   gst_object_unref(actual);
   g_object_set(split,"location",location,NULL);
@@ -86,26 +91,29 @@ int main(int argc,char **argv) {
   g_free(location);g_free(single);
   opened=closed=0;refused=FALSE;
   gst_app_src_set_caps(GST_APP_SRC(a),caps);
-  if (gst_element_set_state(pipe,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE) goto done;
+  stage="playing";
+  if (gst_element_set_state(pipe,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE) do { fprintf(stderr,"C545D_LIFECYCLE_CHECK_FAIL,line=%d,stage=%s,epoch=%u,opened=%u,closed=%u,refused=%u\n",__LINE__,stage,epoch,opened,closed,(guint)refused); goto done; } while(0);
+  stage="push";
   for (i=0;i<375;++i) {
     gchar *name=g_strdup_printf("au-%u-%03u.bin",epoch,i),*data=NULL;
     gsize size=0;
     GstBuffer *b;
     gboolean loaded=g_file_get_contents(name,&data,&size,&err);
     g_free(name);
-    if (!loaded || !size || size>8192) {g_free(data);goto done;}
+    if (!loaded || !size || size>8192) {g_free(data);do { fprintf(stderr,"C545D_LIFECYCLE_CHECK_FAIL,line=%d,stage=%s,epoch=%u,opened=%u,closed=%u,refused=%u\n",__LINE__,stage,epoch,opened,closed,(guint)refused); goto done; } while(0);}
     b=gst_buffer_new_allocate(NULL,size,NULL);
     if (!b || gst_buffer_fill(b,0,data,size)!=size) {
       if(b) gst_buffer_unref(b);
-      g_free(data);goto done;
+      g_free(data);do { fprintf(stderr,"C545D_LIFECYCLE_CHECK_FAIL,line=%d,stage=%s,epoch=%u,opened=%u,closed=%u,refused=%u\n",__LINE__,stage,epoch,opened,closed,(guint)refused); goto done; } while(0);
     }
     g_free(data);
     GST_BUFFER_PTS(b)=GST_BUFFER_DTS(b)=ns((guint64)i*1024);
     GST_BUFFER_DURATION(b)=ns((guint64)(i+1)*1024)-ns((guint64)i*1024);
     if (epoch==2 && i==188) GST_BUFFER_FLAG_SET(b,GST_BUFFER_FLAG_DISCONT);
-    if (gst_app_src_push_buffer(GST_APP_SRC(a),b)!=GST_FLOW_OK) goto done;
+    if (gst_app_src_push_buffer(GST_APP_SRC(a),b)!=GST_FLOW_OK) do { fprintf(stderr,"C545D_LIFECYCLE_CHECK_FAIL,line=%d,stage=%s,epoch=%u,opened=%u,closed=%u,refused=%u\n",__LINE__,stage,epoch,opened,closed,(guint)refused); goto done; } while(0);
   }
-  if (gst_app_src_end_of_stream(GST_APP_SRC(a))!=GST_FLOW_OK) goto done;
+  if (gst_app_src_end_of_stream(GST_APP_SRC(a))!=GST_FLOW_OK) do { fprintf(stderr,"C545D_LIFECYCLE_CHECK_FAIL,line=%d,stage=%s,epoch=%u,opened=%u,closed=%u,refused=%u\n",__LINE__,stage,epoch,opened,closed,(guint)refused); goto done; } while(0);
+  stage="wait-eos";
   bus=gst_element_get_bus(pipe);
   {
     gint64 until=g_get_monotonic_time()+60*G_TIME_SPAN_SECOND;
@@ -128,10 +136,10 @@ int main(int argc,char **argv) {
           g_clear_error(&err);
           break;
         }
-        goto done;
+        do { fprintf(stderr,"C545D_LIFECYCLE_CHECK_FAIL,line=%d,stage=%s,epoch=%u,opened=%u,closed=%u,refused=%u\n",__LINE__,stage,epoch,opened,closed,(guint)refused); goto done; } while(0);
       }
       if (GST_MESSAGE_TYPE(msg)==GST_MESSAGE_EOS) {
-        if (epoch==2 || opened!=2 || closed!=2) goto done;
+        if (epoch==2 || opened!=2 || closed!=2) do { fprintf(stderr,"C545D_LIFECYCLE_CHECK_FAIL,line=%d,stage=%s,epoch=%u,opened=%u,closed=%u,refused=%u\n",__LINE__,stage,epoch,opened,closed,(guint)refused); goto done; } while(0);
         refused=FALSE;
         break;
       }
@@ -144,17 +152,19 @@ int main(int argc,char **argv) {
     }
   }
   if (!msg || (epoch<2 && GST_MESSAGE_TYPE(msg)!=GST_MESSAGE_EOS) ||
-      (epoch==2 && !refused)) goto done;
+      (epoch==2 && !refused)) do { fprintf(stderr,"C545D_LIFECYCLE_CHECK_FAIL,line=%d,stage=%s,epoch=%u,opened=%u,closed=%u,refused=%u\n",__LINE__,stage,epoch,opened,closed,(guint)refused); goto done; } while(0);
   gst_message_unref(msg);msg=NULL;
   gst_object_unref(bus);bus=NULL;
+  stage="reset";
   if (gst_element_set_state(pipe,GST_STATE_NULL)!=GST_STATE_CHANGE_SUCCESS ||
       gst_element_get_state(pipe,NULL,NULL,5*GST_SECOND)!=GST_STATE_CHANGE_SUCCESS)
-    goto done;
+    do { fprintf(stderr,"C545D_LIFECYCLE_CHECK_FAIL,line=%d,stage=%s,epoch=%u,opened=%u,closed=%u,refused=%u\n",__LINE__,stage,epoch,opened,closed,(guint)refused); goto done; } while(0);
+  stage="carry-check";
   if (g_object_get_data(G_OBJECT(mux),"c545d-ci-rollover-enabled") ||
       g_object_get_data(G_OBJECT(mux),"c545d-ci-rollover-armed") ||
       g_object_get_data(G_OBJECT(mux),"c545d-ci-rollover-sealed") ||
       g_object_get_data(G_OBJECT(mux),"c545d-ci-rollover-last") ||
-      g_object_get_data(G_OBJECT(mux),"c545d-ci-rollover-caps")) goto done;
+      g_object_get_data(G_OBJECT(mux),"c545d-ci-rollover-caps")) do { fprintf(stderr,"C545D_LIFECYCLE_CHECK_FAIL,line=%d,stage=%s,epoch=%u,opened=%u,closed=%u,refused=%u\n",__LINE__,stage,epoch,opened,closed,(guint)refused); goto done; } while(0);
   printf("C545D_SPLIT_LIFECYCLE,epoch=%u,opened=%u,closed=%u,refused=%u,carry_cleared=1,publication=0\n",
       epoch,opened,closed,(guint)refused);
   }
