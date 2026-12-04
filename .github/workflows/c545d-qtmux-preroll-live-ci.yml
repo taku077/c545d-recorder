@@ -1,0 +1,114 @@
+name: C545D native qtmux preroll serialization (CI ONLY)
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-qtmux-preroll-live-ci.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  mux:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build private mux-only candidate and independently verify generated MP4
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'
+          $sdk=Join-Path $env:RUNNER_TEMP 'gst-1.28.9'
+          $installer=Join-Path $env:RUNNER_TEMP 'sdk.exe'
+          Invoke-WebRequest 'https://gstreamer.freedesktop.org/data/pkg/windows/1.28.9/msvc/gstreamer-1.0-msvc-x86_64-1.28.9.exe' -OutFile $installer -TimeoutSec 180
+          if((Get-FileHash -LiteralPath $installer).Hash -cne 'CE4008705E8C6FE92803535B82FB3D6551E183F438E6EF26682AC4D0ACA61076') { throw 'Installer identity' }
+          $p=Start-Process $installer -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/TYPE=devel',"/DIR=$sdk") -Wait -PassThru
+          if($p.ExitCode -ne 0){throw 'SDK installation failed'}
+          $ref='{"gio-2.0-0.dll":"37C13FBE3516E5D8E7D9816550A2E313F86A4E161B06C6561312D060C9C6FAF8","glib-2.0-0.dll":"D0AC72AE4C3B204742C56B5D9C1B74428B04EC9445BC67A5DB54C8800010EC10","gmodule-2.0-0.dll":"2178864CFE8DE39E9A49DB14CFFDD2C7F776BD6B7F2E5F1C2BC2DC3E560D623B","gobject-2.0-0.dll":"B43379235EF702D08C80108A6171434C3792F1ECDF843226127BE26E3BED0A65","gstreamer-1.0-0.dll":"87B7C83E8B32A8B7CF01CDDF89050A31876282334F54880AB2F9C0452F498271","gthread-2.0-0.dll":"849E352C94D981BE2BE237DD2F5ED9DBB3AEF06829252A9A65B994B63F70ACE9"}'|ConvertFrom-Json
+          foreach($e in $ref.PSObject.Properties){
+            if((Get-FileHash -LiteralPath (Join-Path "$sdk/bin" $e.Name)).Hash -cne $e.Value){throw 'SDK identity'}
+          }
+          $env:PATH="$sdk/bin;$env:PATH"
+          foreach($key in @('GST_TRACERS','GST_DEBUG','GST_PLUGIN_PATH','GST_PLUGIN_PATH_1_0','GST_PLUGIN_SYSTEM_PATH')){Remove-Item "Env:$key" -ErrorAction SilentlyContinue}
+          $env:GST_REGISTRY=Join-Path $env:RUNNER_TEMP ('split-registry-'+[guid]::NewGuid().ToString('N')+'.bin')
+          $env:GST_PLUGIN_SCANNER=Join-Path $sdk 'libexec/gstreamer-1.0/gst-plugin-scanner.exe'
+          $env:GST_PLUGIN_SYSTEM_PATH_1_0=Join-Path $sdk 'lib/gstreamer-1.0'
+          $archive=Join-Path $env:RUNNER_TEMP 'c545d-ffmpeg-7.1.1.zip'
+          $toolsDir=Join-Path $env:RUNNER_TEMP 'c545d-ffmpeg-7.1.1'
+          & curl.exe --fail --location --retry 2 --retry-delay 2 --max-time 180 --output $archive 'https://github.com/GyanD/codexffmpeg/releases/download/7.1.1/ffmpeg-7.1.1-full_build.zip'
+          if($LASTEXITCODE -ne 0){throw 'FFMPEG7_DOWNLOAD'}
+          if((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -cne 'D760E1B3574402ED18B4865851F87D87E73965A982E6453212DF8621FED1C508'){throw 'FFMPEG7_HASH'}
+          Expand-Archive -LiteralPath $archive -DestinationPath $toolsDir
+          $bin7=Join-Path $toolsDir 'ffmpeg-7.1.1-full_build\bin'
+          $ff7=(Get-Command (Join-Path $bin7 'ffmpeg.exe') -ErrorAction Stop).Source
+          $fp7=(Get-Command (Join-Path $bin7 'ffprobe.exe') -ErrorAction Stop).Source
+          $ff9=Get-Command ffmpeg.exe -ErrorAction SilentlyContinue
+          $fp9=Get-Command ffprobe.exe -ErrorAction SilentlyContinue
+          if(!$ff9 -or !$fp9 -or ((& $ff9.Source -version)[0] -notmatch '^ffmpeg version 9\.1(?:-|\.|\s|$)') -or ((& $fp9.Source -version)[0] -notmatch '^ffprobe version 9\.1(?:-|\.|\s|$)')){
+            & choco upgrade ffmpeg --version=9.1.0 -y --no-progress
+            if($LASTEXITCODE -ne 0){throw 'FFMPEG9_INSTALL'}
+            $candidates=@(Get-ChildItem -LiteralPath (Join-Path $env:ChocolateyInstall 'lib/ffmpeg/tools') -Recurse -Filter ffmpeg.exe -File)
+            $matching=@($candidates|Where-Object {((& $_.FullName -version)[0] -match '^ffmpeg version 9\.1(?:-|\.|\s|$)')})
+            if($matching.Count -ne 1){throw 'FFMPEG9_EXACT_PATH'}
+            $ff9=Get-Command $matching[0].FullName -ErrorAction Stop
+            $fp9=Get-Command (Join-Path $matching[0].DirectoryName 'ffprobe.exe') -ErrorAction Stop
+          }
+          $upstream=Join-Path $env:RUNNER_TEMP 'gst-upstream'
+          & git -c core.autocrlf=false clone --depth 1 --filter=blob:none --sparse --branch 1.28.9 https://github.com/GStreamer/gstreamer.git $upstream
+          if($LASTEXITCODE -ne 0){throw 'UPSTREAM_CLONE'}
+          & git -C $upstream -c core.autocrlf=false sparse-checkout set subprojects/gst-plugins-good/gst/isomp4
+          if($LASTEXITCODE -ne 0){throw 'UPSTREAM_SOURCE'}
+          $source=Join-Path $upstream 'subprojects/gst-plugins-good/gst/isomp4'
+          python tests/patch_c545d_qtmux_preroll_ci.py $source
+          if($LASTEXITCODE -ne 0){throw 'EXACT_SOURCE_PATCH'}
+          & git -C $upstream diff --check
+          if($LASTEXITCODE -ne 0){throw 'SOURCE_DIFF_CHECK'}
+          @'
+          #define VERSION "1.28.9"
+          #define PACKAGE "c545d-qtmux-ci"
+          #define PACKAGE_VERSION "1.28.9"
+          #define GETTEXT_PACKAGE "gst-plugins-good-1.0"
+          #define GST_LICENSE "LGPL"
+          #define GST_PACKAGE_NAME "C545D private qtmux CI only"
+          #define GST_PACKAGE_ORIGIN "https://github.com/GStreamer/gstreamer"
+          '@ | Set-Content -LiteralPath (Join-Path $source 'config.h') -Encoding ascii
+          $pluginRoot=Join-Path $sdk 'lib/gstreamer-1.0'
+          $stockPlugin=Join-Path $pluginRoot 'gstisomp4.dll'
+          $stockHash=(Get-FileHash -LiteralPath $stockPlugin).Hash
+          $private=Join-Path $env:RUNNER_TEMP 'qtmux-candidate-plugins'
+          New-Item -ItemType Directory -Path $private|Out-Null
+          foreach($name in @('gstcoreelements.dll','gstapp.dll','gstvideotestsrc.dll','gstx264.dll','gstvideoparsersbad.dll')){
+            Copy-Item -LiteralPath (Join-Path $pluginRoot $name) -Destination $private
+          }
+          $dll=Join-Path $private 'gstisomp4.dll'
+          $inc=@("/I$sdk/include/gstreamer-1.0","/I$sdk/include/glib-2.0","/I$sdk/lib/glib-2.0/include")
+          $sources=@('isomp4-plugin.c','gstisomp4element.c','gstqtmux.c','atoms.c','atomsrecovery.c','descriptors.c','properties.c','gstqtmuxmap.c')|ForEach-Object {Join-Path $source $_}
+          & cl.exe /nologo /W4 /MD /O2 /TC /LD /DHAVE_CONFIG_H @inc @sources /link "/LIBPATH:$sdk/lib" "/OUT:$dll" gstbase-1.0.lib gstaudio-1.0.lib gstvideo-1.0.lib gsttag-1.0.lib gstpbutils-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+          if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $dll)){throw 'QTMUX_COMPILE'}
+          $candidateHash=(Get-FileHash -LiteralPath $dll).Hash
+          if($candidateHash -ceq $stockHash){throw 'CANDIDATE_IDENTITY'}
+          Write-Output "C545D_QTMUX_BUILD_PASS,sha256=$candidateHash,publication=0"
+          $mux=Join-Path $env:RUNNER_TEMP 'qtmux-preroll.exe'
+          & cl.exe /nologo /W4 /MD /O2 /TC @inc tests/c545d_qtmux_preroll_live_ci.c "/Fe:$mux" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstaudio-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+          if($LASTEXITCODE -ne 0){throw 'FIXTURE_COMPILE'}
+          $env:C545D_QTMUX_STOCK=$stockPlugin
+          $env:C545D_QTMUX_CANDIDATE=$dll
+          $script=(Resolve-Path tests/c545d_qtmux_preroll_live_ci.py).Path
+          $stage=Join-Path $env:RUNNER_TEMP ('c545d-qtmux-preroll-'+[guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $stage|Out-Null
+          Push-Location $stage
+          try{
+            python $script --ff7 $ff7 --fp7 $fp7 --ff9 $ff9.Source --fp9 $fp9.Source --mux $mux
+            if($LASTEXITCODE -ne 0){throw 'QTMUX_READBACK'}
+          }finally{
+            Pop-Location
+            Remove-Item -LiteralPath $stage -Recurse -Force
+          }
+          if((Get-FileHash -LiteralPath $stockPlugin).Hash -cne $stockHash -or (Get-FileHash -LiteralPath $dll).Hash -cne $candidateHash){throw 'PLUGIN_CHANGED'}
