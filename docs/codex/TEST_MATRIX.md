@@ -50,3 +50,12 @@ The installed RC35-based 1.28.9 core-GIO product is a separate track. Its owner-
 | T07 | Existing scoped live closure/readback classification PASS 47321229936, retained; strict overall fault gate remains FAIL. | Must not reuse preroll across discontinuity, generation change, missing audio, fault stop, caps change, invalid predecessor or unqualified file. No publication or recovery authority changed. |
 
 This resolves the earlier synthetic positive-offset representation uncertainty, not production acceptance. No repeated decoder matrix is required without a new material change. P2 remains OPEN; T10/T11 integrated NOT_RUN; release HOLD.
+
+
+## 2026-12-04 — paired mux/split lifecycle and closed-file preservation (synthetic scope)
+| Case | Actual evidence | Remaining gate |
+|---|---|---|
+| T04/T09 | [47336878476/job145054407085](https://github.com/taku077/c545d-recorder/actions/runs/47336878476/job/145054407085) at 61212e95ceede2cbfcc8347979a55674a0bd08d9: three actual synchronous fragments, 563 original AAC AUs, 180 H264 frames, 576512 exact decoded samples, both FFmpeg versions, 6/6. | Actual RTSP recorder and hour-duration acceptance remain unqualified. |
+| T07/T08/T09 | [47347962296/job145092531338](https://github.com/taku077/c545d-recorder/actions/runs/47347962296/job/145092531338) at 65006128483dd5d2be0f993542a99dfd25a1e861: two clean same-object epochs 2/2 closed each, third explicit DISCONT refusal 2 opened/1 closed, all five closed files independently decoded (10/10 decoder cases), exact per-epoch AAC ownership/PCM, prior closed files unchanged across restart and refusal. | Fault in-progress fragment and admitted-data drain NOT qualified. Refusal unrefs original AU; not safe production preservation. No release or publication. |
+
+Normal synthetic split/lifecycle evidence can be reused only for this exact scope. No need to repeat unchanged synthetic matrix. Strict actual recorder P2 remains OPEN, P3 integrated NOT_RUN, release HOLD.
