@@ -68,3 +68,12 @@ Normal synthetic split/lifecycle evidence can be reused only for this exact scop
 | T07/T10/T11 | Scoped refusal retention and restart evidence retained. | Actual worker drain and integrated qualification NOT_RUN; HOLD. |
 
 No new CI without a materially new safe method. No acceptance threshold or quality change. No artifact.
+
+
+## 2026-12-04 — same-payload AAC decoder-state localization, strict gate retained
+| Case | Actual evidence | Remaining gate |
+|---|---|---|
+| T04/T09 | [47356556321/job145122524762](https://github.com/taku077/c545d-recorder/actions/runs/47356556321/job/145122524762) at aa65dd7bb0442ac63fa157cb6d72aa125b4d17bf: diagnostic complete4/4, actual MP4 and raw AAC valid-window PCM exactly match per corresponding decode; both decoders second-fragment error vector identical with/without container, RMS13.87 vs reference13589.36, signal-to-error59.82dB, 93639 differences, no missing valid samples, old decoder +901 tail also in unsplit. | Existing strict PCM/count FAIL, no subjective quality or all-player qualification. No additional unchanged muxer/PNS experiment. Any alternative acceptance criteria must be explicitly approved; no general error tolerance. |
+| T07 | Prior scoped encoded retention and closed-file preservation PASS retained. | Bind trusted fault notice to actual worker cutoff, generation/fragment and independent file disposition; late EOS notice and nonrecoverability mandatory. Actual RTSP drain NOT_RUN. |
+
+P2 strict OPEN; P3 integrated NOT_RUN; release HOLD. No artifact or product changes.
