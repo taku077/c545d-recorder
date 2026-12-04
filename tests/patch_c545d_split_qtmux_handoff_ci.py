@@ -152,6 +152,15 @@ c545d_copy_last_au (GstQTMux *qtmux, GstQTMuxPad *pad, GstBuffer *last)
 
     p=multifile/"gstsplitmuxsink.c"
     c=checked(p,"5050afa4c425e62b614e9d578ae5ce184c4cf9b6")
+    # On a full outer reset, the upstream context reset clears segments and
+    # queues but leaves in_eos from the preceding epoch. check_completed_gop
+    # then substitutes G_MAXINT64 for the next GOP's output boundary.
+    # Limit the candidate correction to the explicitly enabled CI path.
+    c=once(c, "  gst_segment_init (&ctx->in_segment, GST_FORMAT_UNDEFINED);\n  gst_segment_init (&ctx->out_segment, GST_FORMAT_UNDEFINED);",
+        """  if (g_object_get_data (G_OBJECT (ctx->splitmux), "c545d-ci-rollover-enable"))
+    ctx->in_eos = FALSE;
+  gst_segment_init (&ctx->in_segment, GST_FORMAT_UNDEFINED);
+  gst_segment_init (&ctx->out_segment, GST_FORMAT_UNDEFINED);""")
     helper="""/* Opt-in private test handshake. The token is NOT a release authorization.
  * Invalidate on outer graph reset, not the internal synchronous mux reset. */
 static void
