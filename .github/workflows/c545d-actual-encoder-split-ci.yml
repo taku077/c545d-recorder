@@ -4,6 +4,7 @@ on:
     branches: ['investigate/c545d-status-only-monitor-20261120']
     paths:
       - '.github/workflows/c545d-actual-encoder-split-ci.yml'
+      - 'tests/c545d_actual_encoder_split_ci.py'
   workflow_dispatch:
 permissions:
   contents: read

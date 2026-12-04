@@ -1,5 +1,6 @@
 """Independent readback of actual AAC encoder + B-frame split candidate."""
 import argparse
+import array
 import os
 import json
 import re
@@ -37,6 +38,17 @@ def native_audio(path, count, offset, duration, prefix):
         require(not any(b[0] in (b"sgpd",b"sbgp") for b in boxes(d,stbl[1],stbl[2])),"no prefix")
     return sha(d)
 
+def packet_edges(p):
+    rows=p[3]["audio"]
+    require(len(rows)>0,"audio packet census")
+    keys=("pts","dts","duration","flags","side_data_list")
+    return dict(first={k:rows[0].get(k) for k in keys},
+                last={k:rows[-1].get(k) for k in keys},
+                side_data=[dict(index=i,pts=r.get("pts"),side_data=r["side_data_list"])
+                           for i,r in enumerate(rows) if r.get("side_data_list")],
+                stream_duration_ts=p[2]["audio"].get("duration_ts"),
+                stream_start_pts=p[2]["audio"].get("start_pts"))
+
 def main(a):
     require(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted" and os.environ.get("RUNNER_OS")=="Windows","hosted only")
     root=Path.cwd().resolve()
@@ -69,8 +81,13 @@ def main(a):
     for ff,fp,v in ((a.ff7,a.fp7,"7.1.1"),(a.ff9,a.fp9,"9.1")):
         full=probe(fp,reference,True)
         require(full[0]["audio"]==hashes and len(full[0]["video"])==120,"original encoder payloads in reference")
-        require(probe(fp,reference)[1]==0,"reference AV start")
+        ref_presented=probe(fp,reference)
+        require(ref_presented[1]==0,"reference AV start")
         whole=pcm(ff,reference)
+        print("C545D_ACTUAL_ENCODER_REFERENCE,"+json.dumps(dict(
+            decoder=v,valid_samples=sum(ds),decoded_samples=len(whole)//2,
+            duration_delta=len(whole)//2-sum(ds),
+            edges=packet_edges(ref_presented),publication=0)),flush=True)
         command(ff,"-nostdin","-v","error","-xerror","-i",reference,"-map","0:v:0","-f","null","-")
         joined=b""
         for i,f in enumerate(parts):
@@ -78,14 +95,36 @@ def main(a):
             raw=probe(fp,f,True)
             require(raw[0]["audio"]==hashes[lo-int(i>0):hi],"original AU ownership")
             require(raw[0]["video"]==full[0]["video"][60*i:60*(i+1)],"video encoded identity")
-            require(probe(fp,f)[1]==offsets[i],"presented AV offset")
+            presented=probe(fp,f)
+            require(presented[1]==offsets[i],"presented AV offset")
             b=pcm(ff,f)
             joined+=b
             command(ff,"-nostdin","-v","error","-xerror","-i",f,"-map","0:v:0","-f","null","-")
             require(sha(f.read_bytes())==digests[i],"immutable")
-            exact=b==whole[lo*1024*2:hi*1024*2]
-            print("C545D_ACTUAL_ENCODER_SPLIT_CASE,"+json.dumps(dict(decoder=v,fragment=i,original_aus=hi-lo,valid_samples=sum(ds[lo:hi]),decoded_samples=len(b)//2,exact_pcm=int(exact),encoded_identity=1,offset_samples=offsets[i],publication=0)),flush=True)
-            all_ok &= exact and len(b)//2==sum(ds[lo:hi])
+            # Reference coordinates come from observed original AU durations.
+            # Never trim candidate output for acceptance. Report common-interval
+            # waveform separately; length mismatches still fail the strict gate.
+            valid=sum(ds[lo:hi])
+            start=sum(ds[:lo])
+            expected=whole[start*2:(start+valid)*2]
+            actual=array.array("h",b)
+            target=array.array("h",expected)
+            common=min(len(actual),len(target))
+            diff=[k for k,(x,y) in enumerate(zip(actual,target)) if x!=y]
+            exact=len(target)==valid and len(actual)==valid and b==expected
+            legacy_exact=b==whole[lo*1024*2:hi*1024*2]
+            print("C545D_ACTUAL_ENCODER_SPLIT_CASE,"+json.dumps(dict(
+                decoder=v,fragment=i,original_aus=hi-lo,valid_samples=valid,
+                decoded_samples=len(actual),reference_valid_samples=len(target),
+                common_samples=common,common_differences=len(diff),
+                first_difference=diff[0] if diff else None,
+                last_difference=diff[-1] if diff else None,
+                extra_samples=max(0,len(actual)-valid),
+                missing_samples=max(0,valid-len(actual)),
+                exact_pcm=int(exact),legacy_exact_pcm=int(legacy_exact),
+                encoded_identity=1,offset_samples=offsets[i],
+                edges=packet_edges(presented),publication=0)),flush=True)
+            all_ok &= exact and legacy_exact and len(b)//2==valid
         all_ok &= joined==whole and len(whole)//2==sum(ds)
         require(sha(reference.read_bytes())==refhash,"reference immutable")
     print(f"C545D_ACTUAL_ENCODER_SPLIT_RESULT,original_aus={len(rows)},terminal_samples={ds[-1]},strict_pcm_pass={int(all_ok)},worker_bound=0,normal_av_pass=0,publication=0,release_HOLD=1",flush=True)
