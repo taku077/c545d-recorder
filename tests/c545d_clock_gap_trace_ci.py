@@ -19,13 +19,33 @@ EDITS.extend([
      '  g_print("C545D_GAP_PAY_FLUSH_DONE\\n");'),
     (WORKER, "static gboolean latch_vcl(GstPad *pad,GstBuffer *b){", r'''#include "c545d_rtp_path_ci.h"
 static void path_jitter(GstElement *manager,GstElement *jitter,guint session,guint ssrc,gpointer data){
-  (void)manager;(void)session;(void)ssrc;(void)data;
+  (void)manager;(void)session;(void)data;
+  g_object_set_data(G_OBJECT(jitter),"c545d-ci-path-ssrc",GUINT_TO_POINTER(ssrc));
+  g_object_set(jitter,"post-drop-messages",TRUE,NULL);
   rtp_path_attach(jitter,"sink",1);
   rtp_path_attach(jitter,"src",2);
 }
 static void path_manager(GstElement *src,GstElement *manager,gpointer data){
   (void)src;(void)data;
   g_signal_connect(manager,"new-jitterbuffer",G_CALLBACK(path_jitter),NULL);
+}
+/* Count documented jitterbuffer drop messages before bus filtering. The
+ * plugin aggregates by its existing interval. Keep reasons distinct. */
+static GstBusSyncReply path_drop_message(GstBus *bus,GstMessage *msg,gpointer data){
+  (void)bus;(void)data;
+  if(GST_MESSAGE_TYPE(msg)==GST_MESSAGE_ELEMENT){
+    const GstStructure *drop=gst_message_get_structure(msg);
+    if(drop&&gst_structure_has_name(drop,"drop-msg")){
+      guint late=0,latency=0,seq=0;
+      gst_structure_get_uint(drop,"num-too-late",&late);
+      gst_structure_get_uint(drop,"num-drop-on-latency",&latency);
+      gst_structure_get_uint(drop,"seqnum",&seq);
+      fprintf(stderr,"C545D_RTP_JITTER_DROP,ssrc=%u,seq=%u,late=%u,latency=%u\n",
+        GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(GST_MESSAGE_SRC(msg)),"c545d-ci-path-ssrc")),
+        seq,late,latency);
+    }
+  }
+  return GST_BUS_PASS;
 }
 static void path_cleanup(void){
   for(guint i=0;i<rtp_path.attached;i++){
@@ -45,6 +65,9 @@ static gboolean latch_vcl(GstPad *pad,GstBuffer *b){'''),
     gst_object_unref(depay);
   }
   sr[0].new_manager=g_signal_connect(w,"new-manager",G_CALLBACK(sr_manager),&sr[0]);'''),
+    (WORKER, '  ib=gst_element_get_bus(in);ob=gst_element_get_bus(out);',
+     '  ib=gst_element_get_bus(in);ob=gst_element_get_bus(out);\n'
+     '  if(ib)gst_bus_set_sync_handler(ib,path_drop_message,NULL,NULL);'),
     (WORKER, '  checkpoint("cleanup_input_begin");',
      r'''  g_mutex_lock(&rtp_path.lock);
   guint path_taps=rtp_path.attached;
