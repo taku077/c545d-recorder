@@ -207,6 +207,25 @@ c545d_split_clear_carry (GstElement *muxer)
 
   if (splitmux->async_finalize) {
     if (splitmux->muxed_out_bytes > 0""")
+    # The synchronous sink remains unlocked after start_next_fragment.
+    # On the next outer NULL->READY, create_sink reuses it without locking it.
+    # Prevent the parent from reopening/truncating the prior filename on the
+    # next READY->PAUSED; let start_next_fragment set a NEW filename first.
+    c=once(c,"      g_signal_emit (splitmux, signals[SIGNAL_MUXER_ADDED], 0, splitmux->muxer);\n      g_signal_emit (splitmux, signals[SIGNAL_SINK_ADDED], 0, splitmux->sink);\n      GST_SPLITMUX_UNLOCK (splitmux);",
+        """      if (g_object_get_data (G_OBJECT (splitmux), "c545d-ci-rollover-enable")) {
+        GstState current = GST_STATE_VOID_PENDING;
+        if (gst_element_get_state (splitmux->active_sink, &current, NULL, 0)
+                != GST_STATE_CHANGE_SUCCESS || current != GST_STATE_NULL) {
+          ret = GST_STATE_CHANGE_FAILURE;
+          GST_SPLITMUX_UNLOCK (splitmux);
+          goto beach;
+        }
+        gst_element_set_locked_state (splitmux->active_sink, TRUE);
+        g_print ("C545D_SPLIT_SINK_HELD_NULL,publication=0\\n");
+      }
+      g_signal_emit (splitmux, signals[SIGNAL_MUXER_ADDED], 0, splitmux->muxer);
+      g_signal_emit (splitmux, signals[SIGNAL_SINK_ADDED], 0, splitmux->sink);
+      GST_SPLITMUX_UNLOCK (splitmux);""")
     # State transition cleanup must occur only after the child has stopped.
     c=once(c,"  ret = GST_ELEMENT_CLASS (parent_class)->change_state (element, transition);\n  if (ret == GST_STATE_CHANGE_FAILURE)",
         """  ret = GST_ELEMENT_CLASS (parent_class)->change_state (element, transition);

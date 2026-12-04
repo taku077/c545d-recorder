@@ -3,6 +3,7 @@
 #include <gst/app/gstappsrc.h>
 #include <stdio.h>
 #include <string.h>
+#include <glib/gstdio.h>
 static guint64 ns(guint64 samples) {
   return gst_util_uint64_scale_round(samples, GST_SECOND, 48000);
 }
@@ -27,6 +28,8 @@ int main(int argc,char **argv) {
   const gchar *stage="init";
   GstElement *single_sink=NULL;
   gboolean refused=FALSE;
+  gchar *sealed[3][2]={{NULL}};
+  guint e,j;
   int rc=1;
   if (argc!=1 || g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true") ||
       g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted") ||
@@ -145,8 +148,18 @@ int main(int argc,char **argv) {
       }
       s=gst_message_get_structure(msg);
       if (GST_MESSAGE_SRC(msg)==GST_OBJECT(split) && s) {
-        if (gst_structure_has_name(s,"splitmuxsink-fragment-opened")) ++opened;
-        if (gst_structure_has_name(s,"splitmuxsink-fragment-closed")) ++closed;
+        gboolean opening=gst_structure_has_name(s,"splitmuxsink-fragment-opened");
+        gboolean closing=gst_structure_has_name(s,"splitmuxsink-fragment-closed");
+        if(opening || closing) {
+          const gchar *actual=gst_structure_get_string(s,"location");
+          gchar *expected=g_strdup_printf("epoch-%u-part-%02u.mp4",epoch,opening?opened:closed);
+          gboolean correct=actual && !g_strcmp0(actual,expected);
+          fprintf(stderr,"C545D_LIFECYCLE_LOCATION,epoch=%u,opened=%u,closed=%u,name=%s,match=%u\n",
+              epoch,opened,closed,actual?actual:"none",(guint)correct);
+          g_free(expected);
+          if(!correct) goto done;
+          if(opening) ++opened; else ++closed;
+        }
       }
       gst_message_unref(msg);msg=NULL;
     }
@@ -165,11 +178,33 @@ int main(int argc,char **argv) {
       g_object_get_data(G_OBJECT(mux),"c545d-ci-rollover-sealed") ||
       g_object_get_data(G_OBJECT(mux),"c545d-ci-rollover-last") ||
       g_object_get_data(G_OBJECT(mux),"c545d-ci-rollover-caps")) do { fprintf(stderr,"C545D_LIFECYCLE_CHECK_FAIL,line=%d,stage=%s,epoch=%u,opened=%u,closed=%u,refused=%u\n",__LINE__,stage,epoch,opened,closed,(guint)refused); goto done; } while(0);
+  /* After NULL, verify earlier closed files survived later epochs unchanged.
+   * Bounded, synthetic test files only; never rewrite them. */
+  for(e=0;e<=epoch;++e) {
+    for(j=0;j<(e==2?1u:2u);++j) {
+      gchar *name=g_strdup_printf("epoch-%u-part-%02u.mp4",e,j);
+      GStatBuf statbuf;
+      gchar *data=NULL,*digest=NULL;
+      gsize length=0;
+      gboolean good=g_stat(name,&statbuf)==0 && statbuf.st_size>1000 &&
+          statbuf.st_size<32000000 && g_file_get_contents(name,&data,&length,NULL) &&
+          length==(gsize)statbuf.st_size;
+      if(good) digest=g_compute_checksum_for_data(G_CHECKSUM_SHA256,(const guchar *)data,length);
+      fprintf(stderr,"C545D_LIFECYCLE_FILE,after_epoch=%u,file=%s,bytes=%" G_GSIZE_FORMAT ",sha256=%s\n",
+          epoch,name,length,digest?digest:"invalid");
+      g_free(data);g_free(name);
+      if(!good || !digest || (e<epoch && (!sealed[e][j] || g_strcmp0(sealed[e][j],digest)))) {
+        g_free(digest);goto done;
+      }
+      if(e==epoch) sealed[e][j]=digest; else g_free(digest);
+    }
+  }
   printf("C545D_SPLIT_LIFECYCLE,epoch=%u,opened=%u,closed=%u,refused=%u,carry_cleared=1,publication=0\n",
       epoch,opened,closed,(guint)refused);
   }
   rc=0;
 done:
+  for(e=0;e<3;++e) for(j=0;j<2;++j) g_free(sealed[e][j]);
   if(pipe) gst_element_set_state(pipe,GST_STATE_NULL);
   if(err){fprintf(stderr,"%s\n",err->message);g_error_free(err);}
   if(msg) gst_message_unref(msg);
