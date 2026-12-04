@@ -128,6 +128,13 @@ static gboolean latch_vcl(GstPad *pad,GstBuffer *b){'''),
      '        gint64 normalize_started=g_get_monotonic_time();\n'
      '        stage=3;reason=normalize_raw(&segs[k],b,&normalized);\n'
      '        pressure_span(4,normalize_started);'),
+    (WORKER, r'''  fprintf(stderr,"C545D_AUDIO_ID_ADMITTED,generation=%llu,row=%llu,phase=%u,id=%d,pts_ns=%llu,duration_ns=%llu\n",
+    (unsigned long long)generation,(unsigned long long)row,phase,id,
+    (unsigned long long)pts,(unsigned long long)duration);
+  fflush(stderr);''', '  store_identity(2,generation,row,phase,id,pts,duration);'),
+    (WORKER, r'''  fprintf(stderr,"C545D_VIDEO_ID_ADMITTED,generation=%llu,track=%u,row=%llu,phase=%u,id=%d,pts_ns=%llu\n",
+    (unsigned long long)generation,k,(unsigned long long)row,phase,id,(unsigned long long)pts);
+  fflush(stderr);''', '  store_identity(k,generation,row,phase,id,pts,0);'),
 ])
 
 def main():

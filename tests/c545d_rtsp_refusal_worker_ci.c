@@ -76,6 +76,37 @@ static GstElement *build_output(void){
   g_print("C545D_REFUSAL_WORKER_PLUGINS,selected=1,publication=0\n");
   return out;
 }
+/* The finite worker has one serialized admission owner. Keep numeric
+ * evidence only and move formatted, flushed writes past graph teardown. */
+enum { IDENTITY_CAP=2*330+256 };
+typedef struct {
+  guint64 generation,row,pts,duration;
+  guint track,phase;
+  gint id;
+} DeferredIdentity;
+static DeferredIdentity identities[IDENTITY_CAP];
+static guint identity_count;
+static gboolean identity_overflow;
+
+static void store_identity(guint track,guint64 generation,guint64 row,
+                           guint phase,gint id,guint64 pts,guint64 duration){
+  if(identity_count==IDENTITY_CAP){identity_overflow=TRUE;return;}
+  identities[identity_count++]=(DeferredIdentity){generation,row,pts,duration,track,phase,id};
+}
+static void write_identities(void){
+  for(guint i=0;i<identity_count;i++){
+    const DeferredIdentity *m=&identities[i];
+    if(m->track==2)
+      fprintf(stderr,"C545D_AUDIO_ID_ADMITTED,generation=%llu,row=%llu,phase=%u,id=%d,pts_ns=%llu,duration_ns=%llu\n",
+        (unsigned long long)m->generation,(unsigned long long)m->row,m->phase,m->id,
+        (unsigned long long)m->pts,(unsigned long long)m->duration);
+    else
+      fprintf(stderr,"C545D_VIDEO_ID_ADMITTED,generation=%llu,track=%u,row=%llu,phase=%u,id=%d,pts_ns=%llu\n",
+        (unsigned long long)m->generation,m->track,(unsigned long long)m->row,m->phase,m->id,
+        (unsigned long long)m->pts);
+  }
+  fprintf(stderr,"C545D_IDENTITY_WRITE,rows=%u,overflow=%u\n",identity_count,identity_overflow?1u:0u);
+}
 #define main c545d_existing_worker_main
 #include "c545d_native_sr_latch_recovery_ci.c"
 #undef main
@@ -97,6 +128,7 @@ int main(int argc,char **argv){
     proof_selftest()&&au_proof_selftest()&&census(0)&&c545d_epoch_begin(&session.epoch,3);
   gboolean ordinary=ready&&run(path,FALSE,3,&session,TRUE,NULL,STOP_AFTER_SPLIT);
   gboolean trace_written=pressure_finish(argv[1]);
+  write_identities();
   /* Emit the same ordered per-track evidence after graph cleanup. Do not
    * hold the streaming lock across file-backed stdout writes. */
   guint64 count[2];gboolean evidence_bad;
@@ -123,5 +155,5 @@ int main(int argc,char **argv){
     (unsigned long long)session.epoch.closed_fragments);
   c545d_session_clear(&session);g_free(path);gst_deinit();g_mutex_clear(&wire_lock);
   g_mutex_clear(&pressure.events_lock);
-  return trace_written&&(inject_refusal?pass:normal)?0:1;
+  return trace_written&&!identity_overflow&&(inject_refusal?pass:normal)?0:1;
 }
