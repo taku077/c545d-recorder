@@ -24,6 +24,7 @@ int main(int argc,char **argv) {
   GError *err=NULL;
   const gchar *tags[]={NULL};
   guint i,opened=0,closed=0,refused=0;
+  const guint64 generation=G_GUINT64_CONSTANT(4294967303);
   int rc=1;
   if (argc!=1 || g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true") ||
       g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted") ||
@@ -60,6 +61,8 @@ int main(int argc,char **argv) {
       !selected(split,g_getenv("C545D_SPLIT_EXPECT")) ||
       !selected(mux,g_getenv("C545D_QTMUX_EXPECT"))) goto done;
   g_object_set(mux,"movie-timescale",48000u,"start-gap-threshold",(guint64)0,NULL);
+  g_object_set_data_full(G_OBJECT(split),"c545d-ci-recording-generation",
+      g_memdup2(&generation,sizeof(generation)),g_free);
   g_object_set_data(G_OBJECT(split),"c545d-ci-rollover-enable",GINT_TO_POINTER(1));
   g_object_set_data(G_OBJECT(mux),"c545d-ci-preserve-discont",GINT_TO_POINTER(1));
   caps=gst_caps_from_string("audio/mpeg,mpegversion=(int)4,stream-format=(string)raw,"
@@ -105,22 +108,32 @@ int main(int argc,char **argv) {
             g_object_get_data(G_OBJECT(mux),"c545d-ci-rollover-sealed") ||
             g_object_get_data(G_OBJECT(mux),"c545d-ci-rollover-last")) goto done;
         if(gst_element_set_state(pipe,GST_STATE_NULL)!=GST_STATE_CHANGE_SUCCESS ||
-           gst_element_get_state(pipe,NULL,NULL,5*GST_SECOND)!=GST_STATE_CHANGE_SUCCESS) goto done;
+           gst_element_get_state(pipe,NULL,NULL,5*GST_SECOND)!=GST_STATE_CHANGE_SUCCESS ||
+           g_object_get_data(G_OBJECT(mux),"c545d-ci-fragment-identity")) goto done;
         printf("C545D_PREFIX_PRESERVE_EOS,opened=%u,closed=%u,refused=%u,publication=0\n",opened,closed,refused);
         rc=0;goto done;
       }
       s=gst_message_get_structure(msg);
       if (s && gst_structure_has_name(s,"c545d-ci-prefix-refused-original-queued")) {
-        guint64 pts=0;
+        guint64 pts=0,notice_generation=0;
+        guint id=0;
         if(GST_MESSAGE_SRC(msg)!=GST_OBJECT(mux) || refused ||
+           !gst_structure_get_uint64(s,"generation",&notice_generation) || notice_generation!=generation ||
+           !gst_structure_get_uint(s,"fragment-id",&id) || id!=1 ||
            !gst_structure_get_uint64(s,"pts",&pts) || pts!=ns(188*1024) ||
            closed!=1) goto done;
         ++refused;
-        printf("C545D_PREFIX_REFUSED_ORIGINAL_QUEUED,pts=%" G_GUINT64_FORMAT ",publication=0\n",pts);
+        printf("C545D_PREFIX_REFUSED_ORIGINAL_QUEUED,pts=%" G_GUINT64_FORMAT ",generation=%" G_GUINT64_FORMAT ",fragment_id=%u,publication=0\n",pts,notice_generation,id);
       }
       if (GST_MESSAGE_SRC(msg)==GST_OBJECT(split) && s) {
-        if (gst_structure_has_name(s,"splitmuxsink-fragment-opened")) ++opened;
-        if (gst_structure_has_name(s,"splitmuxsink-fragment-closed")) ++closed;
+        if (gst_structure_has_name(s,"splitmuxsink-fragment-opened")) {
+          guint id=0;if(!gst_structure_get_uint(s,"fragment-id",&id)||id!=opened)goto done;
+          ++opened;
+        }
+        if (gst_structure_has_name(s,"splitmuxsink-fragment-closed")) {
+          guint id=0;if(!gst_structure_get_uint(s,"fragment-id",&id)||id!=closed)goto done;
+          ++closed;
+        }
       }
       gst_message_unref(msg);msg=NULL;
     }
