@@ -4,6 +4,9 @@ on:
     branches: ['investigate/c545d-status-only-monitor-20261120']
     paths:
       - '.github/workflows/c545d-rtsp-refusal-worker-ci.yml'
+      - 'tests/c545d_clock_gap_trace_ci.py'
+      - 'tests/c545d_rtp_path_ci.h'
+      - 'tests/c545d_rtp_path_audit_ci.py'
   workflow_dispatch:
 permissions:
   contents: read
@@ -130,6 +133,8 @@ jobs:
           $env:C545D_CI_AUDIO_IDENTITY='1'
           $server=$null;$worker=$null
           $serverOut=Join-Path $stage 'server.stdout'
+          $env:C545D_RTP_PATH_SOURCE=Join-Path $stage 'rtp-source.csv'
+          $env:C545D_RTP_PATH_RECEIVER=Join-Path $stage 'rtp-receiver.csv'
           $env:C545D_CI_GAP_PAY_FLUSH=Join-Path $stage 'gap-pay.flush'
           $workerOut=Join-Path $stage 'worker.stdout'
           $workerErr=Join-Path $stage 'worker.stderr'
@@ -158,6 +163,8 @@ jobs:
               Start-Sleep -Milliseconds 100
             }
             if(!(Select-String -LiteralPath $serverOut -SimpleMatch 'C545D_GAP_PAY_FLUSH_DONE' -Quiet)){throw 'GAP_PAY_TRACE_NOT_FLUSHED'}
+            python tests/c545d_rtp_path_audit_ci.py $stage
+            if($LASTEXITCODE -ne 0){throw 'RTP_PATH_EVIDENCE_INCOMPLETE'}
             if($worker.ExitCode -ne 0){throw 'REFUSAL_WORKER_CLOSURE'}
             if(!$server.HasExited){$server.Kill();$null=$server.WaitForExit(5000)}
             if(!$server.HasExited){throw 'SOURCE_NOT_QUIESCENT'}
