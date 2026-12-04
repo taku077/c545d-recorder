@@ -1,6 +1,7 @@
 """Check independent closed files after two same-object restarts and one refusal."""
 import os
 import argparse
+import subprocess
 from pathlib import Path
 from c545d_split_qtmux_handoff_ci import adts, pcm, probe, check_roll
 from c545d_aac_offset_compare_ci import command, require, sha
@@ -25,8 +26,11 @@ def main(a):
             with open(f"au-{epoch}-{i:03d}.bin","xb") as f:
                 f.write(p[i])
     require(len({row[187] for row in source})==3,"distinct predecessor identity")
-    output=command(a.mux).decode(errors="replace")
+    # Preserve evidence even on non-zero exit or timeout; do not relax gates.
+    result=subprocess.run([str(a.mux)],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=90,check=False)
+    output=result.stdout.decode(errors="replace")
     print(output,flush=True)
+    require(result.returncode==0,f"lifecycle executable exit {result.returncode}")
     for epoch in range(3):
         require(f"C545D_SPLIT_LIFECYCLE,epoch={epoch}," in output,"observed lifecycle")
     cases=0
