@@ -1,4 +1,4 @@
-name: C545D AAC prefix refusal original retention (CI ONLY)
+name: C545D AAC prefix refusal identity and original retention (CI ONLY)
 on:
   push:
     branches: ['investigate/c545d-status-only-monitor-20261120']
