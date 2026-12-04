@@ -88,9 +88,16 @@ jobs:
             Copy-Item -LiteralPath (Join-Path $pluginRoot $name) -Destination $private
           }
           $dll=Join-Path $private 'gstisomp4.dll'
-          $inc=@("/I$sdk/include/gstreamer-1.0","/I$sdk/include/glib-2.0","/I$sdk/lib/glib-2.0/include")
+          # gi18n-lib.h includes libintl.h from the same verified SDK.
+          # Keep the SDK dependency identity; do not acquire a different gettext.
+          $intlHeader=Join-Path $sdk 'include/libintl.h'
+          $intlLib=Join-Path $sdk 'lib/intl.lib'
+          if(!(Test-Path -LiteralPath $intlHeader -PathType Leaf)){throw 'SDK_LIBINTL_HEADER_MISSING'}
+          if(!(Test-Path -LiteralPath $intlLib -PathType Leaf)){throw 'SDK_INTL_IMPORT_LIB_MISSING'}
+          Write-Output "C545D_QTMUX_INTL_INPUT,header_sha256=$((Get-FileHash -LiteralPath $intlHeader).Hash),lib_sha256=$((Get-FileHash -LiteralPath $intlLib).Hash)"
+          $inc=@("/I$sdk/include","/I$sdk/include/gstreamer-1.0","/I$sdk/include/glib-2.0","/I$sdk/lib/glib-2.0/include")
           $sources=@('isomp4-plugin.c','gstisomp4element.c','gstqtmux.c','atoms.c','atomsrecovery.c','descriptors.c','properties.c','gstqtmuxmap.c')|ForEach-Object {Join-Path $source $_}
-          & cl.exe /nologo /W4 /MD /O2 /TC /LD /DHAVE_CONFIG_H @inc @sources /link "/LIBPATH:$sdk/lib" "/OUT:$dll" gstbase-1.0.lib gstaudio-1.0.lib gstvideo-1.0.lib gsttag-1.0.lib gstpbutils-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+          & cl.exe /nologo /W4 /MD /O2 /TC /LD /DHAVE_CONFIG_H @inc @sources /link "/LIBPATH:$sdk/lib" "/OUT:$dll" gstbase-1.0.lib gstaudio-1.0.lib gstvideo-1.0.lib gsttag-1.0.lib gstpbutils-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib $intlLib
           if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $dll)){throw 'QTMUX_COMPILE'}
           $candidateHash=(Get-FileHash -LiteralPath $dll).Hash
           if($candidateHash -ceq $stockHash){throw 'CANDIDATE_IDENTITY'}
