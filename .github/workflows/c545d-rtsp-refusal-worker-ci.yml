@@ -156,7 +156,8 @@ jobs:
           sys.path.insert(0,str(Path.cwd()/"tests"))
           from c545d_audio_admitted_readback_ci import evidence as audio_evidence,read_parts,inspect_windows
           from c545d_video_fault_readback_ci import evidence as video_evidence,read_video,census
-          from c545d_fault_tail_live_audit_ci import fragment_timing_report
+          from fractions import Fraction
+          from c545d_fault_tail_live_audit_ci import fragment_timing_report,decoded_intervals,decoded_interval,cross_fragment_report,media_coverage,ns
           root=Path(sys.argv[1])
           ff,fp=sys.argv[2:4]
           def need(v,msg):
@@ -216,6 +217,31 @@ jobs:
           need(len(timing)==len(files)==2,"same-fragment identity")
           pts=int(notices[0])
           need(fragments[1][2]<=pts<fragments[1][2]+fragments[1][3],"refusal PTS in associated fragment")
+          # Independent presentation measurement, before any marker gate.
+          # Offsets are the existing worker epoch coordinates, not clock truth.
+          spans=[]
+          coverage=[]
+          for file,fragment in zip(files,fragments):
+              offset=fragment[2]
+              tracks={}
+              for kind,selector in (("video","v:0"),("audio","a:0")):
+                  report=json.loads(subprocess.check_output([fp,"-v","error",
+                      "-select_streams",selector,"-show_streams","-show_frames",
+                      "-show_entries","stream=time_base,r_frame_rate,sample_rate:frame=pts,duration,pkt_duration,nb_samples",
+                      "-of","json",str(file)],timeout=30))
+                  streams=report.get("streams",[])
+                  frames=report.get("frames",[])
+                  need(len(streams)==1 and frames,"independent presentation stream")
+                  st=streams[0]
+                  need(st.get("r_frame_rate")=="15/1" if kind=="video" else st.get("sample_rate")=="48000","presentation rate")
+                  tracks[kind]=decoded_intervals(frames,Fraction(st["time_base"]),kind)
+              spans.append((offset,tracks))
+              coverage.append(dict(id=fragment[1],offset_ns=offset,**media_coverage(tracks["video"],tracks["audio"])))
+          boundaries=cross_fragment_report(spans)
+          print("C545D_REFUSAL_DECODED_BOUNDARIES,"+json.dumps(dict(
+              coordinate="nominal_offset_plus_local_decoded_pts",
+              nominal_timing=timing,boundaries=boundaries,coverage=coverage,
+              physical_sync_proof=0,normal_av_pass=0,publication=0)),flush=True)
           samples,counts,overlaps=read_parts(root,fragments,fp,ff)
           audio=inspect_windows(admitted,samples)
           holes=max(samples)-min(samples)+1-len(samples) if samples else None
