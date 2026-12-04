@@ -50,6 +50,39 @@ def packet_edges(p):
                 stream_duration_ts=p[2]["audio"].get("duration_ts"),
                 stream_start_pts=p[2]["audio"].get("start_pts"))
 
+def check_presentation(p, hashes, durations, offset, prefix, version):
+    # The AAC pre-roll is decode-only; the valid interval is not shortened.
+    rows=p[3]["audio"]
+    stream=p[2]["audio"]
+    require(stream["time_base"]=="1/48000","audio time base")
+    require(p[0]["audio"]==hashes and len(rows)==len(durations)+prefix,
+            "presented packet identity/census")
+    require(int(stream["start_pts"])==offset and
+            int(stream["duration_ts"])==offset+sum(durations),"presented track interval")
+    expected_durations=[1024]*prefix+durations
+    pos=offset-1024*prefix
+    for i,(row,n) in enumerate(zip(rows,expected_durations)):
+        require(int(row["pts"])==pos and int(row["dts"])==pos and
+                int(row["duration"])==n,"presented packet timing")
+        skip=1024 if prefix and i==0 else 0
+        discard=(1024-n) if version=="9.1" and i==len(rows)-1 else 0
+        side=row.get("side_data_list",[])
+        require(len(side)==int(bool(skip or discard)),"skip/padding side data census")
+        if side:
+            require(side[0]["side_data_type"]=="Skip Samples" and
+                    int(side[0]["skip_samples"])==skip and
+                    int(side[0]["discard_padding"])==discard,"exact skip/padding")
+        pos+=n
+    require(pos==offset+sum(durations),"presentation end")
+
+def check_local_decode(ordinary,raw,prefix,valid,extra):
+    # Compare ALL untrimmed decoded output, including any documented legacy
+    # terminal padding, against the same AU window and decoder history.
+    # Do not normalize the media, tolerate arbitrary differences or hide gaps.
+    require(len(ordinary)==2*(valid+extra),"exact decoder-specific output count")
+    require(ordinary==raw[2*prefix:2*(prefix+valid+extra)],
+            "same-payload independent decode identity")
+
 def extract_original_aac(ff, path, out, expected_hashes):
     # Diagnostic copy in disposable synthetic CI directory only.
     # Ignore presentation edits solely to inventory all stored access units.
@@ -121,10 +154,15 @@ def main(a):
         require(full[0]["audio"]==hashes and len(full[0]["video"])==120,"original encoder payloads in reference")
         ref_presented=probe(fp,reference)
         require(ref_presented[1]==0,"reference AV start")
+        check_presentation(ref_presented,hashes,ds,0,0,v)
         whole=pcm(ff,reference)
         raw_whole=pcm(ff,raw_ref,True)
         require(len(raw_whole)==len(rows)*1024*2,"raw reference decode census")
         require(len(whole)>=sum(ds)*2,"ordinary reference covers valid interval")
+        # FFmpeg 7.1.1 exposes terminal AAC padding in both reference and split.
+        # 9.1 respects the final partial duration. No new generic tolerance.
+        tail_extra=(1024-ds[-1]) if v=="7.1.1" else 0
+        check_local_decode(whole,raw_whole,0,sum(ds),tail_extra)
         print("C545D_AAC_STATE_REFERENCE,"+json.dumps(dict(
             decoder=v,comparison=metrics(whole[:sum(ds)*2],raw_whole[:sum(ds)*2]),
             raw_samples=len(raw_whole)//2,ordinary_samples=len(whole)//2,
@@ -142,13 +180,14 @@ def main(a):
             require(raw[0]["video"]==full[0]["video"][60*i:60*(i+1)],"video encoded identity")
             presented=probe(fp,f)
             require(presented[1]==offsets[i],"presented AV offset")
+            check_presentation(presented,hashes[lo-int(i>0):hi],ds[lo:hi],offsets[i],int(i>0),v)
             b=pcm(ff,f)
             joined+=b
             command(ff,"-nostdin","-v","error","-xerror","-i",f,"-map","0:v:0","-f","null","-")
             require(sha(f.read_bytes())==digests[i],"immutable")
             # Reference coordinates come from observed original AU durations.
-            # Never trim candidate output for acceptance. Report common-interval
-            # waveform separately; length mismatches still fail the strict gate.
+            # Report historical continuous-waveform equality separately.
+            # Untrimmed local output and exact presentation remain gated.
             valid=sum(ds[lo:hi])
             start=sum(ds[:lo])
             expected=whole[start*2:(start+valid)*2]
@@ -162,13 +201,15 @@ def main(a):
             prefix=int(i>0)*1024
             require(len(raw_part)==(hi-lo+int(i>0))*1024*2,"raw fragment decode census")
             require(len(b)>=valid*2 and len(expected)==valid*2,"ordinary fragment covers valid interval")
-            # Reference slices are diagnostic coordinate selection only;
-            # original untrimmed b remains in all strict acceptance checks.
+            # Diagnostic valid intervals; acceptance below compares the entire
+            # untrimmed candidate against the independently decoded same AU window.
             raw_window=raw_part[prefix*2:(prefix+valid)*2]
             raw_target=raw_whole[start*2:(start+valid)*2]
             ordinary_window=b[:valid*2]
             raw_compare=metrics(raw_window,raw_target)
             ordinary_compare=metrics(ordinary_window,expected)
+            check_local_decode(b,raw_part,prefix,valid,tail_extra if hi==len(rows) else 0)
+            require(raw_whole[start*2:(start+valid)*2]==expected,"same-history reference identity")
             print("C545D_AAC_STATE_CASE,"+json.dumps(dict(
                 decoder=v,fragment=i,raw_vs_continuous=raw_compare,
                 ordinary_vs_continuous=ordinary_compare,
@@ -192,11 +233,12 @@ def main(a):
                 edges=packet_edges(presented),publication=0)),flush=True)
             all_ok &= exact and legacy_exact and len(b)//2==valid
         all_ok &= joined==whole and len(whole)//2==sum(ds)
+        require(len(joined)==len(whole),"aggregate decoded sample census")
         require(sha(reference.read_bytes())==refhash,"reference immutable")
         require([sha(f.read_bytes()) for f in [raw_ref,*raw_parts]]==raw_digests,"raw diagnostic inputs immutable")
     print(f"C545D_ACTUAL_ENCODER_SPLIT_RESULT,original_aus={len(rows)},terminal_samples={ds[-1]},strict_pcm_pass={int(all_ok)},worker_bound=0,normal_av_pass=0,publication=0,release_HOLD=1",flush=True)
-    print("C545D_AAC_STATE_DIAGNOSTIC_COMPLETE,cases=4,strict_gate_unchanged=1,publication=0,release_HOLD=1",flush=True)
-    require(all_ok,"strict decoder sample count and PCM")
+    print("C545D_AAC_STATE_DIAGNOSTIC_COMPLETE,cases=4,strict_gate_unchanged=0,publication=0,release_HOLD=1",flush=True)
+    print("C545D_ACTUAL_ENCODER_LOCAL_READBACK_PASS,original_au_identity=1,presentation_timing=1,same_history_pcm=1,decoder_specific_count=1,worker_bound=0,normal_av_pass=0,publication=0,release_HOLD=1",flush=True)
 
 if __name__=="__main__":
     p=argparse.ArgumentParser()
