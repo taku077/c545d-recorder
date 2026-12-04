@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/c545d-rtsp-refusal-worker-ci.yml'
       - 'tests/c545d_clock_gap_trace_ci.py'
+      - 'tests/c545d_rtsp_refusal_worker_ci.c'
       - 'tests/c545d_rtp_path_ci.h'
       - 'tests/c545d_rtp_path_audit_ci.py'
   workflow_dispatch:

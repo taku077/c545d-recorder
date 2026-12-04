@@ -2,11 +2,14 @@
  * One explicit synthetic refusal, no camera, no production runtime changes.
  * Compare original encoded input against closed files independently.
  * This is NOT an oracle for every raw admitted sample. */
+#include <string.h>
 #define build_output stock_build_output
 #include "c545d_native_graph_v2_ci.h"
 #undef build_output
 
+enum { WIRE_CAP=1500 };
 static guint64 wire_count[2];
+static gchar wire_digest[2][WIRE_CAP][65];
 static gboolean wire_bad;
 static GMutex wire_lock;
 static gboolean expected_plugin(GstElement *e,const gchar *name){
@@ -18,22 +21,17 @@ static gboolean expected_plugin(GstElement *e,const gchar *name){
 }
 static void wire_buffer(guint track,GstBuffer *b){
   GstMapInfo map;
+  gchar *hash=NULL;
+  if(b&&gst_buffer_map(b,&map,GST_MAP_READ)){
+    if(map.size&&map.size<=16*1024*1024)
+      hash=g_compute_checksum_for_data(G_CHECKSUM_SHA256,map.data,map.size);
+    gst_buffer_unmap(b,&map);
+  }
   g_mutex_lock(&wire_lock);
-  if(!b||wire_count[track]>=1500||!gst_buffer_map(b,&map,GST_MAP_READ)){
-    wire_bad=TRUE;g_mutex_unlock(&wire_lock);return;
-  }
-  if(!map.size||map.size>16*1024*1024)wire_bad=TRUE;
-  else{
-    gchar *h=g_compute_checksum_for_data(G_CHECKSUM_SHA256,map.data,map.size);
-    if(!h)wire_bad=TRUE;
-    else{
-      g_print("C545D_REFUSAL_WIRE,track=%u,row=%" G_GUINT64_FORMAT ",sha256=%s\n",
-        track,wire_count[track]++,h);
-      g_free(h);
-    }
-  }
-  gst_buffer_unmap(b,&map);
+  if(!hash||wire_count[track]>=WIRE_CAP)wire_bad=TRUE;
+  else memcpy(wire_digest[track][wire_count[track]++],hash,65);
   g_mutex_unlock(&wire_lock);
+  g_free(hash);
 }
 static GstPadProbeReturn wire_probe(GstPad *pad,GstPadProbeInfo *info,gpointer data){
   guint track=GPOINTER_TO_UINT(data);
@@ -89,15 +87,25 @@ int main(int argc,char **argv){
   gboolean ready=gst_meta_register_custom("C545dAACPrerollMeta",tags,NULL,NULL,NULL)&&
     proof_selftest()&&au_proof_selftest()&&census(0)&&c545d_epoch_begin(&session.epoch,3);
   gboolean ordinary=ready&&run(path,FALSE,3,&session,TRUE,NULL,STOP_AFTER_SPLIT);
+  /* Emit the same ordered per-track evidence after graph cleanup. Do not
+   * hold the streaming lock across file-backed stdout writes. */
+  guint64 count[2];gboolean evidence_bad;
+  g_mutex_lock(&wire_lock);
+  memcpy(count,wire_count,sizeof count);evidence_bad=wire_bad;
+  g_mutex_unlock(&wire_lock);
+  for(guint track=0;track<2;track++)
+    for(guint64 i=0;i<count[track];i++)
+      g_print("C545D_REFUSAL_WIRE,track=%u,row=%" G_GUINT64_FORMAT ",sha256=%s\n",
+        track,i,wire_digest[track][i]);
   gboolean pass=ready&&!ordinary&&session.state==C545D_SESSION_FAILED&&
     session.epoch.phase==C545D_E_SEALED&&session.epoch.reason==C545D_E_MUX_REFUSAL&&
     session.epoch.output_eos&&session.epoch.eos_mask==C545D_EPOCH_ALL&&
     session.epoch.opened_fragments==2&&session.epoch.closed_fragments==2&&
     !c545d_epoch_recoverable(&session.epoch)&&!c545d_session_resume(&session,4)&&
-    !wire_bad&&wire_count[0]>0&&wire_count[1]>0&&census(3);
+    !evidence_bad&&count[0]>0&&count[1]>0&&census(3);
   g_print("C545D_REFUSAL_WORKER_RESULT,closure=%u,audio_aus=%" G_GUINT64_FORMAT
     ",video_aus=%" G_GUINT64_FORMAT ",normal_av_pass=0,publication=0\n",
-    pass?1u:0u,wire_count[0],wire_count[1]);
+    pass?1u:0u,count[0],count[1]);
   c545d_session_clear(&session);g_free(path);gst_deinit();g_mutex_clear(&wire_lock);
   return pass?0:1;
 }
