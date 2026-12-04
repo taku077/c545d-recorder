@@ -895,8 +895,8 @@ static void cutoff_snapshot(const gchar *marker,GstElement *sink[3],GstSample *p
 typedef enum { STOP_AFTER_SPLIT, STOP_BEFORE_CLOCK, STOP_STARTUP_DRAIN, STOP_BEFORE_SPLIT,
                STALL_LEFT, STALL_RIGHT, STALL_AUDIO, STALL_AUDIO_HOURLY, UPSTREAM_OBSERVE,
                OUTPUT_ERROR_FIRST, OUTPUT_ERROR_SECOND, DOMAIN_CONFLICT,
-               DOMAIN_DURATION, DOMAIN_CAPS, LIVE_EOS_FAILURE, CLOCK_GAP } StopPhase;
-static gboolean domain_phase(StopPhase p){return p==DOMAIN_CONFLICT||p==DOMAIN_DURATION||p==DOMAIN_CAPS||p==CLOCK_GAP;}
+               DOMAIN_DURATION, DOMAIN_CAPS, LIVE_EOS_FAILURE, CLOCK_GAP, CLOCK_RANGE } StopPhase;
+static gboolean domain_phase(StopPhase p){return p==DOMAIN_CONFLICT||p==DOMAIN_DURATION||p==DOMAIN_CAPS||p==CLOCK_GAP||p==CLOCK_RANGE;}
 
 /* Hosted-only fault injection on a private header of an actual received sample.
  * Do not modify the original sample or payload. Verify the input was trusted
@@ -913,6 +913,22 @@ static GstSample *domain_conflict_sample(GstSample *input,StopPhase phase){
     if(is_ntp_meta(candidate)){r=candidate;break;}
   }
   GstSample *sample=NULL;
+  if(phase==CLOCK_RANGE){
+    /* Hosted-only private rejected header. A 5 s reference-only shift
+     * exceeds the 2 s correction gate even at the opposite valid limit.
+     * Keep PTS/DTS, payload and all accepted samples unchanged. */
+    const guint64 jump=2*RT_MAX_CORRECTION+GST_SECOND;
+    if(r&&GST_BUFFER_PTS_IS_VALID(copy)&&r->timestamp<GST_CLOCK_TIME_NONE-jump){
+      gpointer state=NULL;GstMeta *meta;
+      while((meta=gst_buffer_iterate_meta_filtered(copy,&state,GST_REFERENCE_TIMESTAMP_META_API_TYPE))){
+        GstReferenceTimestampMeta *ntp=(GstReferenceTimestampMeta*)meta;
+        if(is_ntp_meta(ntp))ntp->timestamp+=jump;
+      }
+      if(audit_ntp(copy,&after)==RT_OK&&after.count==before.count)
+        sample=gst_sample_new(copy,gst_sample_get_caps(input),gst_sample_get_segment(input),NULL);
+    }
+    gst_buffer_unref(copy);return sample;
+  }
   if(phase==CLOCK_GAP){
     /* CI-only rejected sample: move both PTS and all identical NTP
      * references together so the existing correction guard is unchanged.
@@ -1482,6 +1498,17 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
           NtpAudit audit;
           if(audit_ntp(b,&audit)!=RT_OK)goto done;
           if(audit.count){
+            if(stop_phase==CLOCK_RANGE){
+              /* Prove the unmodified sample can map using a private clock
+               * copy, without enqueue or change to live state. */
+              RtClock trial=clock;GstBuffer *normal=NULL,*mapped=NULL;GstSegment zero_seg;
+              gst_segment_init(&zero_seg,GST_FORMAT_TIME);
+              RtResult original=normalize_raw(&segs[k],b,&normal);
+              if(original==RT_OK)original=rt_buffer(&trial,k,1,&zero_seg,normal,&mapped);
+              gboolean original_ok=original==RT_OK&&mapped&&GST_BUFFER_PTS(mapped)>=drain.origin;
+              gst_clear_buffer(&normal);gst_clear_buffer(&mapped);
+              if(!original_ok)goto done;
+            }
             GstSample *injected=domain_conflict_sample(pending[k],stop_phase);
             if(!injected)goto done;
             domain_before=clock;
@@ -1490,7 +1517,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
             gst_sample_unref(pending[k]);pending[k]=injected;
             b=gst_sample_get_buffer(pending[k]);domain_injected=TRUE;
             fprintf(stderr,"C545D_DOMAIN_CONFLICT_INJECTED,track=0,variant=%s,publication=0\n",
-              stop_phase==DOMAIN_CONFLICT?"timestamp":stop_phase==DOMAIN_DURATION?"duration":stop_phase==CLOCK_GAP?"gap":"caps");fflush(stderr);
+              stop_phase==DOMAIN_CONFLICT?"timestamp":stop_phase==DOMAIN_DURATION?"duration":stop_phase==CLOCK_GAP?"gap":stop_phase==CLOCK_RANGE?"range":"caps");fflush(stderr);
           }
         }
         input_progress[k].offered_at=now;
@@ -1510,7 +1537,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         }
         if(lead_enabled)lead_since[k]=0;
         if(domain_trial&&domain_injected&&
-           (ar!=C545D_RT_REJECT||why!=(stop_phase==CLOCK_GAP?RT_GAP:RT_DOMAIN)||!domain_clock_same(&clock,&domain_before)||
+           (ar!=C545D_RT_REJECT||why!=(stop_phase==CLOCK_GAP?RT_GAP:stop_phase==CLOCK_RANGE?RT_RANGE:RT_DOMAIN)||!domain_clock_same(&clock,&domain_before)||
             memcmp(sent,domain_sent,sizeof domain_sent)||
             memcmp(life->accepted,domain_accepted,sizeof domain_accepted)))goto done;
         if(ar==C545D_RT_FULL){
@@ -1835,7 +1862,7 @@ done:
       !memcmp(sent,domain_sent,sizeof domain_sent)&&
       !memcmp(life->accepted,domain_accepted,sizeof domain_accepted);
     gboolean pass=domain_injected&&domain_stop&&domain_track==0&&domain_safe&&unchanged&&
-      gap_stop==(stop_phase==CLOCK_GAP)&&
+      gap_stop==(stop_phase==CLOCK_GAP)&&range_stop==(stop_phase==CLOCK_RANGE)&&
       discarded>0&&!clean&&session->state==C545D_SESSION_FAILED&&life->reason==C545D_E_DOMAIN&&
       !c545d_epoch_recoverable(life)&&input_stopped&&tail_quiesced&&split.closed==1&&
       life->closed_fragments==1&&life->output_eos;
@@ -2052,6 +2079,7 @@ int main(int argc,char **argv){
     else if(!g_strcmp0(argv[2],"--domain-duration"))phase=DOMAIN_DURATION;
     else if(!g_strcmp0(argv[2],"--domain-caps"))phase=DOMAIN_CAPS;
     else if(!g_strcmp0(argv[2],"--clock-gap"))phase=CLOCK_GAP;
+    else if(!g_strcmp0(argv[2],"--clock-range"))phase=CLOCK_RANGE;
     else if(!g_strcmp0(argv[2],"--live-eos-failure"))phase=LIVE_EOS_FAILURE;
     else if(g_strcmp0(argv[2],"--multi-final")&&g_strcmp0(argv[2],"--operator-stop-final"))return 2;
     if(phase==OUTPUT_ERROR_FIRST||phase==OUTPUT_ERROR_SECOND||domain_phase(phase)||phase==LIVE_EOS_FAILURE){

@@ -488,7 +488,8 @@ jobs:
               @{id=17; mode='--domain-duration'},
               @{id=18; mode='--domain-caps'},
               @{id=19; mode='--live-eos-failure'},
-              @{id=20; mode='--clock-gap'}
+              @{id=20; mode='--clock-gap'},
+              @{id=21; mode='--clock-range'}
             )){
               $phase=$case.id
               $dir=Join-Path $root "phase-$phase"
@@ -502,7 +503,7 @@ jobs:
               $savedUpstreamTrack=[Environment]::GetEnvironmentVariable('C545D_CI_UPSTREAM_TRACK','Process')
               $savedUpstreamRequest=[Environment]::GetEnvironmentVariable('C545D_CI_UPSTREAM_REQUEST','Process')
               try{
-                $audioIdMode=if($phase -in @(2,7,8,9,11,12,13,16,17,18,20)){'1'}else{$null}
+                $audioIdMode=if($phase -in @(2,7,8,9,11,12,13,16,17,18,20,21)){'1'}else{$null}
                 [Environment]::SetEnvironmentVariable('C545D_CI_AUDIO_IDENTITY',$audioIdMode,'Process')
                 $sourceTarget=if($phase -in @(11,12,13)){[string]($phase-11)}else{$null}
                 $sourceRequest=if($phase -in @(11,12,13)){Join-Path $dir 'upstream.request'}else{$null}
@@ -538,13 +539,14 @@ jobs:
                   Write-Output "C545D_LIVE_EOS_DIAGNOSTIC_PASS,phase=19,unqualified_tail_files=$($tails.Count),normal_av_pass=0,publication=0"
                   continue
                 }
-                if($phase -in @(16,17,18,20)){
+                if($phase -in @(16,17,18,20,21)){
                   if(!$phaseWorker.WaitForExit(45000)){throw 'DOMAIN_CONFLICT_DEADLINE'}
                   $phaseDiag=@(Get-Content -LiteralPath $phaseErr)
                   $mark='C545D_DOMAIN_CONFLICT_FIXTURE,injected=1,observed=1,unchanged=1,safe=1,graphs_null=1,closed=1,recoverable=0,pass=1,publication=0'
                   if($phaseWorker.ExitCode -ne 0 -or @($phaseDiag|Where-Object {$_ -ceq $mark}).Count -ne 1){throw 'DOMAIN_CONFLICT_GATE'}
                   if(@($phaseDiag|Where-Object {$_ -ceq 'C545D_DOMAIN_CONFLICT_DRIVER,graphs=1,probes=0,pass=1,publication=0'}).Count -ne 1){throw 'DOMAIN_CONFLICT_DRIVER'}
                   if($phase -eq 20 -and (@($phaseDiag|Where-Object {$_ -ceq 'C545D_NATIVE_CLOCK_GAP_REJECT,generation=1,track=0,reason=7,publication=0'}).Count -ne 1 -or @($phaseDiag|Where-Object {$_ -ceq 'C545D_NATIVE_CLOCK_GAP_DRAIN,closed=1,closure=1,normal_av_pass=0,publication=0'}).Count -ne 1)){throw 'CLOCK_GAP_CLOSURE'}
+                  if($phase -eq 21 -and (@($phaseDiag|Where-Object {$_ -ceq 'C545D_DOMAIN_CONFLICT_INJECTED,track=0,variant=range,publication=0'}).Count -ne 1 -or @($phaseDiag|Where-Object {$_ -ceq 'C545D_NATIVE_CLOCK_RANGE_REJECT,generation=1,track=0,reason=4,publication=0'}).Count -ne 1 -or @($phaseDiag|Where-Object {$_ -ceq 'C545D_NATIVE_CLOCK_RANGE_DRAIN,closed=1,closure=1,normal_av_pass=0,publication=0'}).Count -ne 1)){throw 'CLOCK_RANGE_CLOSURE'}
                   $files=@(Get-ChildItem -LiteralPath $dir -Filter '*.mp4' -File)
                   if($files.Count -ne 1 -or $files[0].Name -cne 'segment-0000000000.mp4' -or (Get-StallInventoryStatus $files[0]) -cne 'av'){throw 'DOMAIN_CONFLICT_INVENTORY'}
                   python tests/c545d_audio_admitted_readback_ci.py --generation 1 --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $dir
