@@ -53,13 +53,12 @@ int main(int argc,char **argv) {
   if (!pipe || err) goto done;
   split=gst_bin_get_by_name(GST_BIN(pipe),"s");
   a=gst_bin_get_by_name(GST_BIN(pipe),"a");
-  mux=gst_element_factory_make("mp4mux",NULL);
+  /* Request-pad linking already created the actual synchronous muxer. */
+  mux=split ? gst_bin_get_by_name(GST_BIN(split),"muxer") : NULL;
   if (!a || !split || !mux ||
       !selected(split,g_getenv("C545D_SPLIT_EXPECT")) ||
       !selected(mux,g_getenv("C545D_QTMUX_EXPECT"))) goto done;
   g_object_set(mux,"movie-timescale",48000u,"start-gap-threshold",(guint64)0,NULL);
-  gst_object_ref_sink(mux);
-  g_object_set(split,"muxer",mux,NULL);
   g_object_set_data(G_OBJECT(split),"c545d-ci-rollover-enable",GINT_TO_POINTER(1));
   caps=gst_caps_from_string("audio/mpeg,mpegversion=(int)4,stream-format=(string)raw,"
       "framed=(boolean)true,rate=(int)48000,channels=(int)1,codec_data=(buffer)1188");
