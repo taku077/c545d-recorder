@@ -159,6 +159,7 @@ static void vr_meta_finish(VrProvenance *v,gboolean quiesced,guint64 ingress,gui
 }
 
 #include "../native/recorder/c545d_bus_gate.h"
+#include "../native/recorder/c545d_disposition_gate.h"
 #include "../native/recorder/c545d_session.h"
 #include "../native/recorder/c545d_track_progress.h"
 #include <gst/app/gstappsink.h>
@@ -565,14 +566,44 @@ static gchar *output_error_location(GstElement *mux,guint id,gpointer data){
   }
   return g_strdup_printf("%s%010u.mp4",trial->prefix,id);
 }
-static gchar *output_error_hash(const gchar *prefix){
-  gchar *path=g_strdup_printf("%s%010u.mp4",prefix,0u),*contents=NULL,*sum=NULL;
+static gchar *closed_fixture_hash(const gchar *prefix,guint id){
+  gchar *path=g_strdup_printf("%s%010u.mp4",prefix,id),*contents=NULL,*sum=NULL;
   GStatBuf st;gsize n=0;
   /* Only small, owned synthetic fixture fragments are read into memory. */
   if(!g_stat(path,&st)&&st.st_size>0&&st.st_size<=64*1024*1024&&
      g_file_get_contents(path,&contents,&n,NULL)&&n==(gsize)st.st_size)
     sum=g_compute_checksum_for_data(G_CHECKSUM_SHA256,(const guchar*)contents,n);
   g_free(contents);g_free(path);return sum;
+}
+static gchar *output_error_hash(const gchar *prefix){return closed_fixture_hash(prefix,0u);}
+
+/* CI-only closure evidence from the ACTUAL graph, never a reconstructed
+ * lifecycle or a changed session verdict. Readback is performed separately
+ * after the worker has exited, with the same file hashes. */
+static gboolean fault_disposition_closure(const C545dEpochGate *life,
+    const C545dFragmentGate *f,gboolean empty,gboolean quiesced){
+  C545dEpochGate snapshot=*life;
+  if(snapshot.reason!=C545D_E_STALL||snapshot.stop_latched||
+     snapshot.closed_fragments>4||!c545d_fragment_complete(f,&snapshot)||
+     !c545d_epoch_seal(&snapshot,snapshot.generation,empty,quiesced)||
+     c545d_epoch_recoverable(&snapshot))return FALSE;
+  for(guint i=0;i<(guint)snapshot.closed_fragments;i++){
+    gchar *sum=closed_fixture_hash(f->prefix,i);
+    C545dMediaEvidence m={0};
+    m.generation=snapshot.generation;m.fragment_id=i;
+    /* A closed file is not yet independent decode/admission evidence. */
+    C545dMediaDisposition result=c545d_media_disposition(&snapshot,f,&m);
+    if(!sum||result!=C545D_RETAIN_UNQUALIFIED){g_free(sum);return FALSE;}
+    fprintf(stderr,"C545D_DISPOSITION_CLOSED_FILE,generation=%llu,id=%u,sha256=%s,disposition=%u,publication=0\n",
+      (unsigned long long)snapshot.generation,i,sum,(guint)result);
+    g_free(sum);
+  }
+  fprintf(stderr,"C545D_DISPOSITION_CLOSURE,generation=%llu,opened=%llu,closed=%llu,eos_mask=%u,reason=%u,stop_latched=%u,fragment_generation=%llu,next_id=%llu,output_eos=%u,phase=%u,pending=%u,initialized=%u,publication=0\n",
+    (unsigned long long)snapshot.generation,(unsigned long long)snapshot.opened_fragments,
+    (unsigned long long)snapshot.closed_fragments,snapshot.eos_mask,(guint)snapshot.reason,
+    snapshot.stop_latched?1u:0u,(unsigned long long)f->generation,(unsigned long long)f->next_id,
+    snapshot.output_eos?1u:0u,(guint)snapshot.phase,f->pending?1u:0u,f->initialized?1u:0u);
+  fflush(stderr);return TRUE;
 }
 static gboolean output_trial_message(GstMessage *m,SplitAudit *a,C545dEpochGate *life,
     C545dBusGate *busgate,OutputErrorTrial *trial){
@@ -1553,6 +1584,12 @@ done:
   for(guint k=0;k<2;k++)vr_meta_finish(&vr_provenance[k],tail_quiesced,tail[k].n,tail[k+2].n,sent[k]);
   for(guint k=0;k<TAIL_TAPS;k++)tail_finish(&tail[k],tail_quiesced);
   checkpoint("cleanup_output_end");
+  if(stall_track==2 && !g_strcmp0(g_getenv("C545D_CI_DISPOSITION_BIND"),"1")){
+    gboolean proof=watchdog_stop&&stall_drained&&input_stopped&&tail_quiesced&&
+      fault_disposition_closure(life,&busgate.fragments,!drain.bytes,input_stopped&&tail_quiesced);
+    fprintf(stderr,"C545D_DISPOSITION_CLOSURE_RESULT,proof=%u,session_changed=0,publication=0\n",proof?1u:0u);
+    fflush(stderr);
+  }
   if(output_trial.handler&&mux)g_signal_handler_disconnect(mux,output_trial.handler);
   if(stop_before_activation){
     ok=(stop_phase!=STOP_BEFORE_CLOCK||stop_ready)&&life->stop_latched&&!split.opened&&
