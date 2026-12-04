@@ -63,3 +63,7 @@ Snapshot 2026-12-02 JST. PR62 open/draft, branch investigate/c545d-status-only-m
 
 ## Reuse map
 Read docs/AI_TRANSFER_START_HERE.md for source map and full history links. For resource thresholds and provenance inspect CORE_GIO_SDK_1288_REFERENCE.json, CORE_GIO_CANDIDATE_SAFETY_GATE.md, C545D_MEMORY_CLASSIFICATION_EXIT_GATE.md. For diagnostics/release inspect C545D_RECORDER_DIAGNOSTICS_RC_GATEBOARD_20261124.md, C545D_INITIAL_RC_OPERATIONAL_CHECKLIST_20261124.md, C545D_PARALLEL_RELEASE_DIAGNOSTICS_POLICY_20261124.md, C545D_OBSERVER_ONLY_MIGRATION_CANDIDATE.md. Existing Record.ps1 blob e56f96730180e0ba0db8e80e4427228bb5005b69. All evidence scoped; do not conflate different branches or runs.
+
+
+### 2026-12-05: retained RTP sequence deficit (P2 remains OPEN)
+[Run47400320965/job145276683920](https://github.com/taku077/c545d-recorder/actions/runs/47400320965/job/145276683920) FAIL/no artifact. Matched track0 endpoint sequence distance507 vs receiver depayloader sink Attr row distance82, ring not evicted, at least425 sequence positions unobserved in interval. This localizes observed deficit before depay/parser/decoder/mapping; not a proven network loss count or jitterbuffer root cause. Existing evidence only, no new CI. [Exact handoff analysis](https://github.com/taku077/c545d-recorder/blob/508d95b51c09cba94014cee728e5a304970f0070/docs/HANDOFF_CURRENT.md). Next isolate sender/receiver RTP and jitterbuffer input/output using existing logs first; maintain strict gates, stable branch unchanged, GPT-first, no automatic Codex transfer.
