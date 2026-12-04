@@ -117,6 +117,8 @@ jobs:
           $splitHash=(Get-FileHash -LiteralPath $splitDll).Hash
           if($splitHash -ceq $stockSplitHash){throw 'SPLITMUX_CANDIDATE_IDENTITY'}
           Write-Output "C545D_SPLIT_BUILD_PASS,sha256=$splitHash,publication=0"
+          python tests/c545d_clock_gap_trace_ci.py
+          if($LASTEXITCODE -ne 0){throw 'CLOCK_GAP_TRACE_SOURCE'}
           $workerExe=Join-Path $env:RUNNER_TEMP 'refusal-worker.exe'
           & cl.exe /nologo /W4 /MD /O2 /TC @inc tests/c545d_rtsp_refusal_worker_ci.c "/Fe:$workerExe" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib gio-2.0.lib psapi.lib
           if($LASTEXITCODE -ne 0){throw 'WORKER_COMPILE'}
@@ -291,6 +293,9 @@ jobs:
             }
             if(Test-Path -LiteralPath $workerOut){Get-Content -LiteralPath $workerOut}
             if(Test-Path -LiteralPath $workerErr){Get-Content -LiteralPath $workerErr}
+            if(Test-Path -LiteralPath $serverOut){
+              Get-Content -LiteralPath $serverOut | Where-Object {$_ -match '^C545D_(RTP_SOURCE_PAY|RTP_SOURCE_RAW|FRAME_SOURCE),'} | Select-Object -First 1980
+            }
             Remove-Item -LiteralPath $stage -Recurse -Force
           }
           if((Get-FileHash -LiteralPath $stockPlugin).Hash -cne $stockHash -or (Get-FileHash -LiteralPath $dll).Hash -cne $candidateHash -or (Get-FileHash -LiteralPath $stockSplit).Hash -cne $stockSplitHash -or (Get-FileHash -LiteralPath $splitDll).Hash -cne $splitHash){throw 'PLUGIN_CHANGED'}
