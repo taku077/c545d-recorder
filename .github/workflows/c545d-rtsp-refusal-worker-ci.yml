@@ -12,10 +12,36 @@ on:
       - 'tests/c545d_mux_pressure_ci.h'
       - 'tests/c545d_mux_pressure_audit_ci.py'
   workflow_dispatch:
+    inputs:
+      pressure_replay_run:
+        description: Existing run ID for offline pressure trace analysis
+        type: string
+        required: false
 permissions:
   contents: read
+  actions: read
 jobs:
+  pressure-replay:
+    if: ${{ inputs.pressure_replay_run != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: c545d-mux-pressure-traces
+          path: ${{ runner.temp }}/c545d-mux-pressure-replay/
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.pressure_replay_run }}
+      - shell: bash
+        run: |
+          set -euo pipefail
+          python3 tests/c545d_mux_pressure_audit_ci.py --selftest
+          python3 tests/c545d_mux_pressure_audit_ci.py "$RUNNER_TEMP/c545d-mux-pressure-replay"
   mux:
+    if: ${{ inputs.pressure_replay_run == '' }}
     runs-on: windows-2022
     timeout-minutes: 20
     steps:

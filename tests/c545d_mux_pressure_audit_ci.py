@@ -1,4 +1,4 @@
-"""Compare hosted queue histories on a common output-start clock."""
+"""Compare hosted queue histories on a common pre-input-start clock."""
 import csv
 import json
 from pathlib import Path
@@ -29,9 +29,9 @@ def load(path):
                 raise ValueError(f"invalid pressure row: {kind}")
     if len(stages) != int(used) or any(len(s) != int(rows) for s in stages.values()):
         raise ValueError(f"incomplete stage coverage: {path}")
-    if set(events) != {0, 1, 2, 3} or set(overruns) != stages.keys() or not events[2] or events[3] <= events[2]:
-        raise ValueError(f"no comparable output-start boundary: {path}")
-    return stages, events, overruns
+    if set(events) != {0, 1, 2, 3} or set(overruns) != stages.keys() or int(origin) <= 0 or events[3] <= int(origin):
+        raise ValueError(f"no comparable input observation window: {path}")
+    return stages, events, overruns, int(origin)
 
 
 def is_full(row):
@@ -83,17 +83,16 @@ def compare(root):
     inputs = {arm: load(root / f"{arm}.csv") for arm in ARMS}
     if any(inputs[arm][0].keys() != inputs["stock"][0].keys() for arm in ARMS):
         raise ValueError("different pad/queue coverage between arms")
-    def available(stages, events):
+    def available(stages, events, origin):
         return min(min(rows[-1][0] for rows in stages.values()), events[3],
-                   events[0] or events[3]) - events[2]
+                   events[0] or events[3]) - origin
 
-    horizon = min(available(stages, events) for stages, events, _ in inputs.values())
+    horizon = min(available(stages, events, origin) for stages, events, _, origin in inputs.values())
     if horizon <= 0:
-        raise ValueError("no shared interval after output startup")
+        raise ValueError("no shared interval after pre-input observation began")
     summaries = {}
-    for arm, (stages, events, overruns) in inputs.items():
-        start = events[2]
-        end = start + available(stages, events)
+    for arm, (stages, events, overruns, start) in inputs.items():
+        end = start + available(stages, events, start)
         metrics = {name: stage_summary(rows, start, end) for name, rows in stages.items()}
         common = {name: stage_summary(rows, start, start + horizon) for name, rows in stages.items()}
         for name, metric in metrics.items():
@@ -101,11 +100,21 @@ def compare(root):
             metric["queue_overrun_us"] = event - start if event and event <= end else None
         order = sorted((m["first_sustained_us"], name, m["longest_full_us"])
                        for name, m in metrics.items() if m["first_sustained_us"] is not None)
+        active_metrics = {}
+        if events[2]:
+            cutoff = min(min(rows[-1][0] for rows in stages.values()), events[3])
+            if cutoff > events[2]:
+                for name, rows in stages.items():
+                    if any(events[2] <= row[0] <= cutoff for row in rows):
+                        active_metrics[name] = stage_summary(
+                            [row for row in rows if row[0] >= events[2]], events[2], cutoff)
         summary = {
             "first_drop_us": events[0] - start if events[0] else None,
+            "output_play_us": events[2] - start if events[2] else None,
             "refusal_observed_us": events[1] - start if events[1] else None,
             "cutoff_us": events[3] - start if events[3] else None,
             "analysis_end_us": end - start, "sustained_order": order, "stages": metrics,
+            "active_until_cutoff": active_metrics,
             "common_end_us": horizon, "common_progress": {name: m["progress"] for name, m in common.items()},
         }
         summaries[arm] = summary
