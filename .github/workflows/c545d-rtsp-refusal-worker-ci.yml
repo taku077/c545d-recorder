@@ -130,6 +130,7 @@ jobs:
           $env:C545D_CI_AUDIO_IDENTITY='1'
           $server=$null;$worker=$null
           $serverOut=Join-Path $stage 'server.stdout'
+          $env:C545D_CI_GAP_PAY_FLUSH=Join-Path $stage 'gap-pay.flush'
           $workerOut=Join-Path $stage 'worker.stdout'
           $workerErr=Join-Path $stage 'worker.stderr'
           try{
@@ -149,6 +150,14 @@ jobs:
             $env:C545D_NATIVE_FROZEN_WORKER_DIR=Join-Path $sdk 'bin'
             $worker=Start-Process -FilePath $workerExe -ArgumentList ('"'+$stage+'"') -PassThru -RedirectStandardOutput $workerOut -RedirectStandardError $workerErr
             if(!$worker.WaitForExit(180000)){throw 'REFUSAL_WORKER_TIMEOUT'}
+            # Flush finite sender evidence even if worker closure fails.
+            New-Item -ItemType File -Path $env:C545D_CI_GAP_PAY_FLUSH|Out-Null
+            $flushDeadline=[DateTime]::UtcNow.AddSeconds(15)
+            while(!$server.HasExited -and !(Select-String -LiteralPath $serverOut -SimpleMatch 'C545D_GAP_PAY_FLUSH_DONE' -Quiet)){
+              if([DateTime]::UtcNow -ge $flushDeadline){break}
+              Start-Sleep -Milliseconds 100
+            }
+            if(!(Select-String -LiteralPath $serverOut -SimpleMatch 'C545D_GAP_PAY_FLUSH_DONE' -Quiet)){throw 'GAP_PAY_TRACE_NOT_FLUSHED'}
             if($worker.ExitCode -ne 0){throw 'REFUSAL_WORKER_CLOSURE'}
             if(!$server.HasExited){$server.Kill();$null=$server.WaitForExit(5000)}
             if(!$server.HasExited){throw 'SOURCE_NOT_QUIESCENT'}
@@ -294,7 +303,8 @@ jobs:
             if(Test-Path -LiteralPath $workerOut){Get-Content -LiteralPath $workerOut}
             if(Test-Path -LiteralPath $workerErr){Get-Content -LiteralPath $workerErr}
             if(Test-Path -LiteralPath $serverOut){
-              Get-Content -LiteralPath $serverOut | Where-Object {$_ -match '^C545D_(RTP_SOURCE_PAY|RTP_SOURCE_RAW|FRAME_SOURCE),'} | Select-Object -First 1980
+              Get-Content -LiteralPath $serverOut | Where-Object {$_ -match '^C545D_(RTP_SOURCE_PAY|GAP_PAY_CENSUS|GAP_PAY_FLUSH_DONE)'} | Select-Object -First 8195
+              Get-Content -LiteralPath $serverOut | Where-Object {$_ -match '^C545D_(RTP_SOURCE_RAW|FRAME_SOURCE),'} | Select-Object -First 1320
             }
             Remove-Item -LiteralPath $stage -Recurse -Force
           }
