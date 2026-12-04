@@ -1071,7 +1071,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   SrState sr[2]={0};Attr attr[2]={0};for(guint k=0;k<2;k++){g_mutex_init(&sr[k].lock);g_mutex_init(&attr[k].lock);attr[k].sr=&sr[k];}
   MetaProbe probes[2][4]={0};gboolean domain_stop=FALSE;guint domain_track=3;
   gboolean domain_trial=domain_phase(stop_phase),domain_injected=FALSE,domain_safe=FALSE;
-  gboolean gap_stop=FALSE;guint64 gap_drain_at=0;
+  gboolean gap_stop=FALSE,range_stop=FALSE;guint64 gap_drain_at=0;
   gboolean live_eos_trial=stop_phase==LIVE_EOS_FAILURE,live_eos_failed=FALSE;
   gchar *live_eos_prefix=NULL,*live_eos_hash=NULL;
   RtClock domain_before={0};guint64 domain_sent[3]={0},domain_accepted[3]={0};
@@ -1364,7 +1364,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         fprintf(stderr,"C545D_RECOVERY_DOMAIN_DRAIN_DONE,remaining=0,live_admission=0,publication=0\n");fflush(stderr);
         break;
       }
-      if(gap_stop){
+      if(gap_stop||range_stop){
         if(progress)gap_drain_at=gst_util_get_timestamp();
         else if(gst_util_get_timestamp()-gap_drain_at>5*GST_SECOND)goto done;
         g_usleep(1000);continue;
@@ -1520,13 +1520,21 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
           continue;
         }
         if(ar!=C545D_RT_PUSHED){
-          if(ar!=C545D_RT_REJECT||(why!=RT_DOMAIN&&why!=RT_GAP))goto done;
+          if(ar!=C545D_RT_REJECT||(why!=RT_DOMAIN&&why!=RT_GAP&&why!=RT_RANGE))goto done;
           NtpAudit n;
           if(why==RT_GAP){
             if(audit_ntp(b,&n)!=RT_OK||!n.count||!active||!drain.initialized)goto done;
             gap_stop=TRUE;gap_drain_at=gst_util_get_timestamp();
             cutoff_snapshot("C545D_NATIVE_CLOCK_GAP_CUTOFF",sink,pending,src,generation,sent,last_pts,last_dur);
             fprintf(stderr,"C545D_NATIVE_CLOCK_GAP_REJECT,generation=%llu,track=%u,reason=%u,publication=0\n",
+              (unsigned long long)generation,k,(guint)why);fflush(stderr);
+          }else if(why==RT_RANGE){
+            /* Mapping was rejected before enqueue. Preserve only the
+             * already admitted prefix through bounded EOS, without retry. */
+            if(!active||!drain.initialized)goto done;
+            range_stop=TRUE;gap_drain_at=gst_util_get_timestamp();
+            cutoff_snapshot("C545D_NATIVE_CLOCK_RANGE_CUTOFF",sink,pending,src,generation,sent,last_pts,last_dur);
+            fprintf(stderr,"C545D_NATIVE_CLOCK_RANGE_REJECT,generation=%llu,track=%u,reason=%u,publication=0\n",
               (unsigned long long)generation,k,(guint)why);fflush(stderr);
           }else{
             if(audit_ntp(b,&n)!=RT_DOMAIN)goto done;
@@ -1617,7 +1625,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     }
   }
   track=3;
-  if(!active||drain.bytes||!eos[0]||!eos[1]||!eos[2]||(stop_path&&!operator_stop&&!watchdog_stop&&!split.refusal&&!gap_stop)||(fault_mode&&!fault&&!domain_stop&&!watchdog_stop&&!split.refusal)){
+  if(!active||drain.bytes||!eos[0]||!eos[1]||!eos[2]||(stop_path&&!operator_stop&&!watchdog_stop&&!split.refusal&&!gap_stop&&!range_stop)||(fault_mode&&!fault&&!domain_stop&&!watchdog_stop&&!split.refusal)){
     stage=active?(drain.bytes?5:6):4;reason=RT_WAIT;goto done;
   }
   stage=7;
@@ -1667,15 +1675,16 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   }
   if(domain_stop){
     gboolean safe=split.eos&&split.closed&&split.opened==split.closed&&
-      (gap_stop||split.closed==1)&&!drain.bytes;
+      (gap_stop||range_stop||split.closed==1)&&!drain.bytes;
     for(guint k=0;k<3;k++)if(!eos[k]||pending[k]||drain.cursor[k]!=startup[k]||
       gst_app_src_get_current_level_buffers(src[k])||gst_app_src_get_current_level_bytes(src[k]))safe=FALSE;
-    if(gap_stop){
+    if(gap_stop||range_stop){
       gboolean quiesced=safe&&gst_element_get_state(in,NULL,NULL,10*GST_SECOND)==GST_STATE_CHANGE_SUCCESS&&
         gst_element_set_state(out,GST_STATE_NULL)!=GST_STATE_CHANGE_FAILURE&&
         gst_element_get_state(out,NULL,NULL,10*GST_SECOND)==GST_STATE_CHANGE_SUCCESS;
       safe=quiesced&&c545d_epoch_seal(life,generation,TRUE,TRUE)&&!c545d_epoch_recoverable(life);
-      fprintf(stderr,"C545D_NATIVE_CLOCK_GAP_DRAIN,closed=%u,closure=%u,normal_av_pass=0,publication=0\n",split.closed,safe?1u:0u);fflush(stderr);
+      fprintf(stderr,"%s,closed=%u,closure=%u,normal_av_pass=0,publication=0\n",
+        range_stop?"C545D_NATIVE_CLOCK_RANGE_DRAIN":"C545D_NATIVE_CLOCK_GAP_DRAIN",split.closed,safe?1u:0u);fflush(stderr);
     }
     domain_safe=safe;
     fprintf(stderr,"C545D_RECOVERY_DOMAIN_SAFE_STOP,ok=%u,eos=%u,transport_recovery_qualified=0,publication=0\n",safe,split.eos);fflush(stderr);
