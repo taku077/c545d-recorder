@@ -184,9 +184,12 @@ static inline void c545d_manager_created(GstElement *src,GstElement *manager,gpo
         c545d_manager_ref(w),c545d_manager_closure_free,(GConnectFlags)0);
     if (!w->pad_id) {w->bad=TRUE;w->bad_reasons|=64u;}
     g_mutex_unlock(&w->lock);
-    if (!gst_element_foreach_sink_pad(manager,c545d_manager_existing,w)) {
-        g_mutex_lock(&w->lock);w->bad=TRUE;w->bad_reasons|=128u;g_mutex_unlock(&w->lock);
-    }
+    /* new-manager precedes receive-pad requests in rtspsrc. The foreach
+     * API returns FALSE for an empty snapshot as well as callback rejection;
+     * our callback always returns TRUE and records attachment errors itself.
+     * pad-added was connected first, so later pads are still observed.
+     * A missing/unlinked/inactive slot is rejected by sampling as before. */
+    (void)gst_element_foreach_sink_pad(manager,c545d_manager_existing,w);
 }
 static inline C545dStartupManager *c545d_manager_watch(GstElement *src) {
     C545dStartupManager *w=g_new0(C545dStartupManager,1);
