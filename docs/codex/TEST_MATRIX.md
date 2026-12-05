@@ -1,6 +1,17 @@
 # 検証ケース・要求トレーサビリティ v1.1
 Status: test design only. No new recorder tests executed by this document. Exact current baseline EVIDENCE. PASS is limited to the described run/identity; do not turn inherited evidence into candidate release approval.
 
+## 2026-12-05 JST — P2 音声受信監視の共通化と対象Windows回帰PASS
+
+| 対象 | 判定 | 範囲 |
+|---|---|---|
+| P2／音声共通監視 | PASS | 正常、音声単独途絶、下流滞留、全入力停止、音声再進行、EOS、無効観測、世代切替、旧32ビット上限越えと64ビット飽和、停止・時刻・出力異常。Linux対照とWindows単体。 |
+| P2／T06・T07 音声自動復旧回帰 | PASS（合成限定） | PID 1500、世代1→2、9,390 msで資格済み音声転送。復旧後左38/38・右39/39・音声64/64。旧MP4 2/2ハッシュ一致。正常停止後の世代3なし。 |
+| T07 phase7 | FAIL（既存結果） | `audio_empty`。全マトリクス再実施なし。 |
+| 繰り返しの途絶・未復旧時の製品側再試行、実機、物理同期、PCM完全一致、長時間 | NOT_RUN | P2残課題と後続工程。 |
+
+対象SHA `4940585ae4059f13c4ff41ac766b00c10766a931`。 [Windows 47529064118/job145701979919](https://github.com/taku077/c545d-recorder/actions/runs/47529064118/job/145701979919)
+
 ## 2026-12-05 JST — 合成RTSPで同一録画プロセスの音声自動復旧 PASS
 
 | 対象 | 判定 | 実測・範囲 |

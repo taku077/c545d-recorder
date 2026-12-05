@@ -1,6 +1,11 @@
 # 実行計画 / milestone plan v1.0
 Development paused pending owner approval. One phase per task. Do not start next phase automatically. Release HOLD. Read AGENTS.md, EVIDENCE and selected gate docs; exact HEAD first. User's trial of Codex is separate from a production deployment decision.
 
+## 2026-12-05 JST — P2 音声受信監視の共通化と対象Windows回帰PASS
+
+- P2の共通受信監視は世代別・有界で、専用ゲートの既存条件を維持。実装・試験済み `4940585ae4059f13c4ff41ac766b00c10766a931` でLinuxの異常対照と対象Windows回帰がPASS。合成サーバー再起動、準備ファイル、試験の世代／時間上限、マーカー、独立デコードは試験ドライバー側。通常運用でのログの出力頻度やCPU予算はこの試験から確定しない。 [Windows 47529064118/job145701979919](https://github.com/taku077/c545d-recorder/actions/runs/47529064118/job/145701979919)
+- P2 OPEN。GPT側の次の作業は、TCP接続成功後も音声データが戻らない場合と復旧後に短時間で再途絶する場合の扱い。既存セッション制御を再利用し、新世代の時刻資格済み左右映像・音声が揃うまで復旧を計上せず、世代をまたぐ再試行間隔と停止を決定的な対照で検証する。phase7 FAILの通常A/V条件と故障末尾の保全を引き続き区別。長時間、GUI／EXE統合、実機、公開は別作業。
+
 ## 2026-12-05 JST — 合成RTSPで同一録画プロセスの音声自動復旧 PASS
 
 - P2の音声途絶からの同一プロセス復旧を、オプトインのWindows合成試験で確認。試験コードの対象SHAは `d7b6b4d9ee780b5fb78803adf3ba45a63fca0b84`。既存のセッション制御、時刻資格、EOS処理、MP4検証を再利用。従来5秒の監視期限で切り替え、早期候補は計測のみ。合成サーバーのみの再起動、旧録画の独立読戻し、旧ファイル保持、新世代の実音声と左右映像、正常停止後の再開防止を確認。 [47523548362/job145684928350](https://github.com/taku077/c545d-recorder/actions/runs/47523548362/job/145684928350)
