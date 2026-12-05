@@ -387,10 +387,11 @@ jobs:
           # Nominal duration is the maximum stream end, not the reference
           # cut. Require exact per-track adjacency and reconcile the nominal
           # extent; never waive actual gaps, overlaps or missing tracks.
-          # Diagnostic only: do not substitute a rounded output PTS for the
+          # First-fragment evidence: do not substitute a rounded output PTS for the
           # actual unrounded qtmux input. The moov-at-end finalizations are
           # ordered; require two rows and bind the first to the first MP4.
           edit_rows=re.findall(r"^C545D_QTMUX_EDIT_INPUT,movie_scale=(\d+),track_scale=(\d+),first_ns=(\d+),earliest_ns=(\d+),adjust_ns=(\d+),first_dts_ns=(\d+),media_ticks=(\d+),prefix=([01]),publication=0$",out,re.M)
+          edit_proof=None
           try:
               need(len(edit_rows)==len(files)==2,"edit input finalization census")
               movie_scale,track_scale,first,earliest,adjust,first_dts,media_ticks,prefix=map(int,edit_rows[0])
@@ -398,13 +399,77 @@ jobs:
                    and first<=earliest and earliest==first_dts and earliest<2**64-1,"unsupported first audio edit input")
               metadata=read_metadata(files[0])
               need(metadata[0]==movie_scale and metadata[2][b"soun"]["time"]==(track_scale,media_ticks),"edit input/media table mismatch")
-              edit_proof=verify_editlist(metadata,decoded_audio(files[0],fp),decoded_video(files[0],fp),
+              candidate=verify_editlist(metadata,decoded_audio(files[0],fp),decoded_video(files[0],fp),
                   earliest-first,timing[0]["duration_ns"])
               need(hashlib.sha256(files[0].read_bytes()).hexdigest()==digests[0],"edit evidence file changed")
+              edit_proof=candidate
               print("C545D_REFUSAL_FIRST_EDIT_PROOF,"+json.dumps(dict(edit_proof,sha256=digests[0],fragment=0)),flush=True)
           except (ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
               print("C545D_REFUSAL_FIRST_EDIT_UNQUALIFIED,"+str(error),flush=True)
-          boundary_proof=verify_refusal_boundary(timing,spans)
+          def verify_boundary_with_edit(timing,spans,proof):
+              # The existing gate still checks all original decoded intervals.
+              # For the independently verified first edit only, distinguish
+              # original input extent from the quantized presentation extent.
+              if proof is None:
+                  return verify_refusal_boundary(timing,spans)
+              need(len(timing)==len(spans)==2 and spans[0][0]==0,"first edit scope")
+              ns_rate=10**9
+              rate=48000
+              a=spans[0][1]["audio"]
+              v=spans[0][1]["video"]
+              gap=proof["input_gap_ns"]
+              ticks=proof["edit_gap_ticks"]
+              count=proof["audio_samples"]
+              need(type(gap) is int and 0<=gap<ns_rate and type(count) is int and count>0
+                   and count%1024==0 and ticks==(gap*rate+ns_rate//2)//ns_rate
+                   and proof["decoded_end_ticks"]==ticks+count,"first edit arithmetic")
+              need(a and v and len(a)*1024==count and
+                   all(b-x==Fraction(1024,rate) for x,b in a) and
+                   a[0][0]==Fraction(ticks,rate) and a[-1][1]==Fraction(ticks+count,rate)
+                   and v[0][0]==0,"first edit decoded extent binding")
+              raw=timing[0]["duration_ns"]
+              raw_extent=max(v[-1][1],Fraction(gap,ns_rate)+Fraction(count,rate))*ns_rate
+              lo=raw_extent.numerator//raw_extent.denominator
+              hi=-(-raw_extent.numerator//raw_extent.denominator)
+              need(raw==proof["nominal_ns"] and raw in (lo,hi)
+                   and timing[1]["adjacency_delta_ns"]==timing[1]["offset_ns"]-timing[0]["offset_ns"]-raw,
+                   "first edit original nominal provenance")
+              decoded_extent=max(v[-1][1],a[-1][1])*ns_rate
+              decoded_floor=decoded_extent.numerator//decoded_extent.denominator
+              # A separate decoded-coordinate representation, never a rewrite
+              # of the source timing evidence or of any media/timestamps.
+              decoded_timing=[dict(row) for row in timing]
+              decoded_timing[0]["duration_ns"]=decoded_floor
+              decoded_timing[1]["adjacency_delta_ns"]=timing[1]["offset_ns"]-timing[0]["offset_ns"]-decoded_floor
+              checked=verify_refusal_boundary(decoded_timing,spans)
+              checked[0].update(nominal_delta_ns=timing[1]["adjacency_delta_ns"],
+                  nominal_extent_floor_ns=lo,nominal_extent_ceil_ns=hi,
+                  decoded_extent_floor_ns=decoded_floor,
+                  decoded_extent_ceil_ns=-(-decoded_extent.numerator//decoded_extent.denominator),
+                  edit_gap_ticks=ticks,input_gap_ns=gap,edit_evidence=1)
+              return checked
+
+          boundary_proof=verify_boundary_with_edit(timing,spans,edit_proof)
+          # Mutation controls on the actual numeric evidence. Never write to
+          # MP4s. These do not replace the existing independent readback gates.
+          if edit_proof is not None:
+              import copy
+              for case in ("audio_gap","audio_overlap","wrong_nominal","wrong_gap","wrong_count","wrong_delta"):
+                  tt,ss,pp=copy.deepcopy((timing,spans,edit_proof))
+                  if case in ("audio_gap","audio_overlap"):
+                      shift=Fraction(1 if case=="audio_gap" else -1,48000)
+                      ss[1][1]["audio"]=[(a+shift,b+shift) for a,b in ss[1][1]["audio"]]
+                  elif case=="wrong_nominal":
+                      tt[0]["duration_ns"]+=2;tt[1]["adjacency_delta_ns"]-=2
+                  elif case=="wrong_gap": pp["input_gap_ns"]+=10**6
+                  elif case=="wrong_count": pp["audio_samples"]+=1024
+                  elif case=="wrong_delta": tt[1]["adjacency_delta_ns"]+=1
+                  try:
+                      verify_boundary_with_edit(tt,ss,pp)
+                  except ValueError:
+                      continue
+                  raise ValueError("first edit negative control accepted: "+case)
+              print("C545D_REFUSAL_EDIT_BOUNDARY_NEGATIVE_PASS,count=6,publication=0",flush=True)
           print("C545D_REFUSAL_BOUNDARY_CONTRACT_PASS,"+json.dumps(dict(
               boundaries=boundary_proof,nominal_adjacency=int(adjacent),
               normal_av_pass=0,physical_sync_proof=0,publication=0)),flush=True)
