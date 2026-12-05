@@ -1,4 +1,9 @@
 # 検証ケース・要求トレーサビリティ v1.1
+
+## 2026-12-05 JST — audio episode controls PASS / startup evidence pending
+
+- Windows [47530142330](https://github.com/taku077/c545d-recorder/actions/runs/47530142330): actual C545D_AUDIO_EPISODE_PASS and existing session/transport controls PASS; overall FAIL phase7 only. Pre-admission audio absence helper and numeric controls added at `9b9859ce286b5305a32e8e9f6d79db705a1d796e`; [47532091252](https://github.com/taku077/c545d-recorder/actions/runs/47532091252) pending. Actual RTSP startup integration, no-audio retry, stable qualification and product integration remain unproven. No new deadline or relaxed gate. See current HANDOFF.
+
 Status: test design only. No new recorder tests executed by this document. Exact current baseline EVIDENCE. PASS is limited to the described run/identity; do not turn inherited evidence into candidate release approval.
 
 ## 2026-12-05 JST — P2 音声受信監視の共通化と対象Windows回帰PASS

@@ -1,5 +1,10 @@
 # 実行計画 / milestone plan v1.0
 
+## 2026-12-05 JST — audio episode controls PASS / startup evidence pending
+
+- Windows [47530142330](https://github.com/taku077/c545d-recorder/actions/runs/47530142330): actual C545D_AUDIO_EPISODE_PASS and existing session/transport controls PASS; overall FAIL phase7 only. Pre-admission audio absence helper and numeric controls added at `9b9859ce286b5305a32e8e9f6d79db705a1d796e`; [47532091252](https://github.com/taku077/c545d-recorder/actions/runs/47532091252) pending. Actual RTSP startup integration, no-audio retry, stable qualification and product integration remain unproven. No new deadline or relaxed gate. See current HANDOFF.
+
+
 ## 2026-12-05 JST — audio recovery episode coordinator (CI pending)
 
 - Code SHA `228abd5392c8ee0b4043cba285e8895225ca7beb`: existing retry policy persists across audio recovery generations, separate evidence-gated empty startup abort and explicit stable qualification API. Synthetic coordinator tests added; actual RTSP startup/no-audio and sustained progress call sites not connected. No local GIO compile; [Windows CI 47530142330](https://github.com/taku077/c545d-recorder/actions/runs/47530142330) in progress at lookup. Preserve prior actual PASS and phase7 FAIL; no product, host, release, P3 or threshold change. See current HANDOFF for exact scope.
