@@ -239,7 +239,91 @@ static void verify_audio_loss_gate(void) {
     c545d_session_clear(&stopped);
     puts("C545D_AUDIO_LOSS_GATE_PASS,distinct_reason=1,synthetic_driver_resume=1,invalid_evidence_blocked=1,incomplete_drain_blocked=1,terminal_priority=1,stop_blocked=1,actual_rtsp=0,publication=0");
 }
+/* Actual coordinator with synthetic graph outcomes, no RTSP. */
+typedef struct {
+    unsigned graphs, probes;
+    uint64_t attempts[8];
+    gint64 at[8];
+    gboolean reset, terminal;
+} AudioEpisodeTrial;
+static gboolean episode_probe(GCancellable *cancel, gpointer data) {
+    AudioEpisodeTrial *t=data;
+    assert(t->probes<8);
+    t->at[t->probes++]=g_get_monotonic_time();
+    return !g_cancellable_is_cancelled(cancel);
+}
+static void episode_result(uint64_t attempts, gboolean connected, uint32_t delay, gpointer data) {
+    AudioEpisodeTrial *t=data;
+    assert(connected && !delay && t->probes);
+    t->attempts[t->probes-1]=attempts;
+}
+static gboolean episode_graph(C545dSession *s, uint64_t gen, gpointer data) {
+    AudioEpisodeTrial *t=data;
+    assert(gen==++t->graphs && c545d_session_claim_graph(s,gen));
+    if(gen==2){
+        assert(!c545d_session_audio_stable(s,gen,TRUE));
+        assert(!c545d_session_finish_audio_startup(s,gen,FALSE,TRUE,TRUE,TRUE));
+        assert(!c545d_session_finish_audio_startup(s,gen,TRUE,FALSE,TRUE,TRUE));
+        assert(!c545d_session_finish_audio_startup(s,gen,TRUE,TRUE,FALSE,TRUE));
+        assert(!c545d_session_finish_audio_startup(s,gen,TRUE,TRUE,TRUE,FALSE));
+        assert(!c545d_session_finish_audio_startup(s,gen+1,TRUE,TRUE,TRUE,TRUE));
+        assert(c545d_session_finish_audio_startup(s,gen,TRUE,TRUE,TRUE,TRUE));
+        assert(s->epoch.phase==C545D_E_EMPTY_AUDIO_ABORT && !s->epoch.output_eos);
+        return TRUE;
+    }
+    assert(c545d_epoch_fragment(&s->epoch,gen,TRUE));
+    for(unsigned k=0;k<3;k++)assert(c545d_epoch_accept(&s->epoch,gen,k));
+    if(gen==3 && t->reset){
+        assert(!c545d_session_audio_stable(s,gen,FALSE));
+        assert(!c545d_session_audio_stable(s,gen-1,TRUE));
+        assert(c545d_session_audio_stable(s,gen,TRUE));
+    }
+    assert(!c545d_session_finish_audio_startup(s,gen,TRUE,TRUE,TRUE,TRUE));
+    if(gen==3 && t->terminal) assert(c545d_epoch_request(&s->epoch,C545D_E_MUX_REFUSAL));
+    else if(gen==4 && t->reset) assert(c545d_epoch_request(&s->epoch,C545D_E_OPERATOR));
+    else assert(c545d_epoch_request_audio_loss(&s->epoch,gen,4,TRUE));
+    for(unsigned k=0;k<3;k++)assert(c545d_epoch_track_eos(&s->epoch,gen,k));
+    assert(c545d_epoch_fragment(&s->epoch,gen,FALSE));
+    assert(c545d_epoch_output_eos(&s->epoch,gen));
+    assert(c545d_epoch_seal(&s->epoch,gen,TRUE,TRUE));
+    return c545d_session_finish_graph(s,TRUE);
+}
+static gpointer stop_episode_wait(gpointer data) {
+    C545dSession *s=data;
+    g_mutex_lock(&s->lock);
+    gint64 deadline=g_get_monotonic_time()+5*G_TIME_SPAN_SECOND;
+    while(!s->waiting && !s->stopped)
+        if(!g_cond_wait_until(&s->cond,&s->lock,deadline))break;
+    gboolean waiting=s->waiting;
+    g_mutex_unlock(&s->lock);
+    assert(waiting);
+    assert(c545d_session_request_stop(s,s->id));
+    return NULL;
+}
+static void verify_audio_episode(void) {
+    for(unsigned mode=0;mode<3;mode++){
+        C545dSession s={0};c545d_session_init(&s);
+        AudioEpisodeTrial t={0};t.reset=mode==1;t.terminal=mode==2;
+        gboolean ok=c545d_session_run(&s,episode_graph,episode_probe,episode_result,&t,0,2);
+        assert(ok==t.reset);
+        assert(t.probes==(t.reset?3u:2u) && t.graphs==t.probes+1);
+        assert(t.attempts[0]==1 && t.attempts[1]==2);
+        assert(t.at[1]-t.at[0]>=250000);
+        if(t.reset) assert(t.attempts[2]==1);
+        if(t.terminal) assert(s.epoch.reason==C545D_E_MUX_REFUSAL);
+        c545d_session_clear(&s);
+    }
+    C545dSession s={0};c545d_session_init(&s);
+    AudioEpisodeTrial t={0};
+    GThread *stop=g_thread_new("audio-episode-stop",stop_episode_wait,&s);
+    assert(c545d_session_run(&s,episode_graph,episode_probe,episode_result,&t,0,0));
+    g_thread_join(stop);
+    assert(t.probes==1 && t.graphs==2 && c545d_session_stopped(&s));
+    c545d_session_clear(&s);
+    puts("C545D_AUDIO_EPISODE_PASS,empty_startup=1,cross_generation_limit=1,backoff=1,explicit_stable_reset=1,terminal_block=1,stop_wait=1,actual_rtsp=0");
+}
 int main(void) {
+    verify_audio_episode();
     verify_audio_loss_gate();
     verify_pending_connect();
     verify_session_isolation();
