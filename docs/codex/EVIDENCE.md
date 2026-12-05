@@ -1,4 +1,9 @@
 # 成果・証拠台帳 — concise baseline for Codex
+
+## 2026-12-05 JST — audio recovery episode coordinator (CI pending)
+
+- Code SHA `228abd5392c8ee0b4043cba285e8895225ca7beb`: existing retry policy persists across audio recovery generations, separate evidence-gated empty startup abort and explicit stable qualification API. Synthetic coordinator tests added; actual RTSP startup/no-audio and sustained progress call sites not connected. No local GIO compile; [Windows CI 47530142330](https://github.com/taku077/c545d-recorder/actions/runs/47530142330) in progress at lookup. Preserve prior actual PASS and phase7 FAIL; no product, host, release, P3 or threshold change. See current HANDOFF for exact scope.
+
 Snapshot 2026-12-02 JST. PR62 open/draft, branch investigate/c545d-status-only-monitor-20261120; frozen pre-transfer HEAD022af0b637032c720731e1eb29bd11b2c0a354bf; last recorder test code43fdfd5dc0c97f8bf49b0590e7eb9c9048faf129. PR base is another investigation branch, not main. No production/host approval. See [frozen history](https://github.com/taku077/c545d-recorder/blob/022af0b637032c720731e1eb29bd11b2c0a354bf/docs/HANDOFF_CURRENT.md) (~336k chars, 135 update headings); search specific issue/marker/commit only. Actual HEAD and live Actions must be checked. Keep this short; append material new evidence and link detail.
 
 ## 2026-12-05 JST — P2 音声受信監視の共通化と対象Windows回帰PASS

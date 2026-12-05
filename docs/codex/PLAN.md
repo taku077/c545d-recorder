@@ -1,4 +1,9 @@
 # 実行計画 / milestone plan v1.0
+
+## 2026-12-05 JST — audio recovery episode coordinator (CI pending)
+
+- Code SHA `228abd5392c8ee0b4043cba285e8895225ca7beb`: existing retry policy persists across audio recovery generations, separate evidence-gated empty startup abort and explicit stable qualification API. Synthetic coordinator tests added; actual RTSP startup/no-audio and sustained progress call sites not connected. No local GIO compile; [Windows CI 47530142330](https://github.com/taku077/c545d-recorder/actions/runs/47530142330) in progress at lookup. Preserve prior actual PASS and phase7 FAIL; no product, host, release, P3 or threshold change. See current HANDOFF for exact scope.
+
 Development paused pending owner approval. One phase per task. Do not start next phase automatically. Release HOLD. Read AGENTS.md, EVIDENCE and selected gate docs; exact HEAD first. User's trial of Codex is separate from a production deployment decision.
 
 ## 2026-12-05 JST — P2 音声受信監視の共通化と対象Windows回帰PASS
