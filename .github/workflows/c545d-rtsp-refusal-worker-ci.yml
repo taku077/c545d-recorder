@@ -12,6 +12,7 @@ on:
       - 'tests/c545d_mux_pressure_ci.h'
       - 'tests/c545d_mux_pressure_audit_ci.py'
       - 'tests/c545d_refusal_boundary_ci.py'
+      - 'tests/c545d_audio_editlist_evidence_ci.py'
   workflow_dispatch:
     inputs:
       pressure_replay_run:
@@ -120,7 +121,28 @@ jobs:
                   g_object_get_data (G_OBJECT (qtmux), "c545d-ci-inject-prefix-refusal"))) {"""
           if s.count(old)!=1:
               raise SystemExit("REFUSAL_INJECTION_ANCHOR")
-          p.write_bytes(s.replace(old,new).encode("utf-8"))
+          s=s.replace(old,new)
+          # The actual unrounded inputs to the MP4 edit calculation, emitted
+          # once per audio edit update in the finite refusal arm only.
+          # No timestamp or edit-list mutation. Keep the old strict gate.
+          old="      has_gap =\n          (qtpad->earliest_pts > (qtmux->first_ts + qtpad->dts_adjustment));"
+          if s.count(old)!=1:
+              raise SystemExit("EDIT_INPUT_EVIDENCE_ANCHOR")
+          trace=r"""      if (qtpad->fourcc == FOURCC_mp4a &&
+              qtmux->mux_mode == GST_QT_MUX_MODE_MOOV_AT_END &&
+              g_strcmp0 (g_getenv ("C545D_MUX_ARM"), "refusal") == 0) {
+            g_print ("C545D_QTMUX_EDIT_INPUT,movie_scale=%u,track_scale=%u,"
+                "first_ns=%" G_GUINT64_FORMAT ",earliest_ns=%" G_GUINT64_FORMAT
+                ",adjust_ns=%" G_GUINT64_FORMAT ",first_dts_ns=%" G_GUINT64_FORMAT
+                ",media_ticks=%" G_GUINT64_FORMAT ",prefix=%u,publication=0\n",
+                qtmux->timescale, atom_trak_get_timescale (qtpad->trak),
+                (guint64) qtmux->first_ts, (guint64) qtpad->earliest_pts,
+                (guint64) qtpad->dts_adjustment, (guint64) qtpad->first_dts,
+                (guint64) qtpad->trak->mdia.mdhd.time_info.duration,
+                qtpad->c545d_prefix ? 1u : 0u);
+          }
+          """
+          p.write_bytes(s.replace(old,trace+old).encode("utf-8"))
           '@ | python - $source
           if($LASTEXITCODE -ne 0){throw 'REFUSAL_INJECTION_PATCH'}
           & git -C $upstream diff --check
@@ -243,6 +265,7 @@ jobs:
           from fractions import Fraction
           from c545d_fault_tail_live_audit_ci import fragment_timing_report,decoded_intervals,decoded_interval,cross_fragment_report,media_coverage,ns
           from c545d_refusal_boundary_ci import verify as verify_refusal_boundary
+          from c545d_audio_editlist_evidence_ci import read_metadata,decoded_audio,decoded_video,verify as verify_editlist
           root=Path(sys.argv[1])
           ff,fp=sys.argv[2:4]
           def need(v,msg):
@@ -364,6 +387,23 @@ jobs:
           # Nominal duration is the maximum stream end, not the reference
           # cut. Require exact per-track adjacency and reconcile the nominal
           # extent; never waive actual gaps, overlaps or missing tracks.
+          # Diagnostic only: do not substitute a rounded output PTS for the
+          # actual unrounded qtmux input. The moov-at-end finalizations are
+          # ordered; require two rows and bind the first to the first MP4.
+          edit_rows=re.findall(r"^C545D_QTMUX_EDIT_INPUT,movie_scale=(\d+),track_scale=(\d+),first_ns=(\d+),earliest_ns=(\d+),adjust_ns=(\d+),first_dts_ns=(\d+),media_ticks=(\d+),prefix=([01]),publication=0$",out,re.M)
+          try:
+              need(len(edit_rows)==len(files)==2,"edit input finalization census")
+              movie_scale,track_scale,first,earliest,adjust,first_dts,media_ticks,prefix=map(int,edit_rows[0])
+              need(movie_scale==track_scale==48000 and prefix==0 and adjust==0
+                   and first<=earliest and earliest==first_dts and earliest<2**64-1,"unsupported first audio edit input")
+              metadata=read_metadata(files[0])
+              need(metadata[0]==movie_scale and metadata[2][b"soun"]["time"]==(track_scale,media_ticks),"edit input/media table mismatch")
+              edit_proof=verify_editlist(metadata,decoded_audio(files[0],fp),decoded_video(files[0],fp),
+                  earliest-first,timing[0]["duration_ns"])
+              need(hashlib.sha256(files[0].read_bytes()).hexdigest()==digests[0],"edit evidence file changed")
+              print("C545D_REFUSAL_FIRST_EDIT_PROOF,"+json.dumps(dict(edit_proof,sha256=digests[0],fragment=0)),flush=True)
+          except (ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
+              print("C545D_REFUSAL_FIRST_EDIT_UNQUALIFIED,"+str(error),flush=True)
           boundary_proof=verify_refusal_boundary(timing,spans)
           print("C545D_REFUSAL_BOUNDARY_CONTRACT_PASS,"+json.dumps(dict(
               boundaries=boundary_proof,nominal_adjacency=int(adjacent),
@@ -386,7 +426,7 @@ jobs:
             $trace=Join-Path $stage 'pressure.csv'
             if(Test-Path -LiteralPath $trace){Copy-Item -LiteralPath $trace -Destination (Join-Path $comparison "$arm.csv")}
             if(Test-Path -LiteralPath $workerOut){
-              Get-Content -LiteralPath $workerOut|Where-Object {$_ -match '^C545D_(MUX_ARM_RESULT|REFUSAL_WORKER_)'}
+              Get-Content -LiteralPath $workerOut|Where-Object {$_ -match '^C545D_(MUX_ARM_RESULT|REFUSAL_WORKER_|QTMUX_EDIT_INPUT)'}
             }
             if(Test-Path -LiteralPath $workerErr){
               Get-Content -LiteralPath $workerErr|Where-Object {$_ -match '^C545D_(GAP_CLOCK|RTP_PATH_WRITE|NATIVE_(LIVE_RESULT|LIVE_EXIT|LIVE_QUEUE|AUDIO_QUEUE_RESULT|CLOCK_(GAP|RANGE)_(REJECT|DRAIN)|MUX_REFUSAL.*)),'}
