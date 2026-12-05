@@ -1,6 +1,11 @@
 # 実行計画 / milestone plan v1.0
 Development paused pending owner approval. One phase per task. Do not start next phase automatically. Release HOLD. Read AGENTS.md, EVIDENCE and selected gate docs; exact HEAD first. User's trial of Codex is separate from a production deployment decision.
 
+## 2026-12-05 JST — 合成RTSPで同一録画プロセスの音声自動復旧 PASS
+
+- P2の音声途絶からの同一プロセス復旧を、オプトインのWindows合成試験で確認。試験コードの対象SHAは `d7b6b4d9ee780b5fb78803adf3ba45a63fca0b84`。既存のセッション制御、時刻資格、EOS処理、MP4検証を再利用。従来5秒の監視期限で切り替え、早期候補は計測のみ。合成サーバーのみの再起動、旧録画の独立読戻し、旧ファイル保持、新世代の実音声と左右映像、正常停止後の再開防止を確認。 [47523548362/job145684928350](https://github.com/taku077/c545d-recorder/actions/runs/47523548362/job/145684928350)
+- P2 OPEN。次はGPT側で、試験専用の合成サーバー操作・復旧解禁ファイル・有限条件を製品側に持ち込まず、本番候補の音声途絶根拠・復旧条件を整理する。phase7の通常A/V判定 `audio_empty` FAIL と、故障時の受入済みデータ保全を区別して扱う。音声早期候補の実トリガー化、同一サーバー内の復元、物理同期・PCM完全一致、P3の長時間検証は未達。今回の合格と既存P1証拠を再利用し、追加承認の範囲で進める。
+
 | Phase | Scope and deliverable | Completion evidence / exit |
 |---|---|---|
 | P0 | Cloud capability and evidence preservation (read-only first): confirm correct PR HEAD, repo source, actual Actions logs/artifact access, dependency availability, no local recorder PC use; preserve expiring E10 and real report privately if available | capability checklist, current usage observed if available, exact source links, backup verification or explicit missing artifact; no code changes |

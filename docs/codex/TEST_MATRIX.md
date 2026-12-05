@@ -1,6 +1,18 @@
 # 検証ケース・要求トレーサビリティ v1.1
 Status: test design only. No new recorder tests executed by this document. Exact current baseline EVIDENCE. PASS is limited to the described run/identity; do not turn inherited evidence into candidate release approval.
 
+## 2026-12-05 JST — 合成RTSPで同一録画プロセスの音声自動復旧 PASS
+
+| 対象 | 判定 | 実測・範囲 |
+|---|---|---|
+| P2／T07 音声単独途絶 | PASS（合成限定） | 受信側の専用停止分類、旧グラフEOS・解放、旧MP4 2本。受入IDは左右各105/105、音声90/90。旧2本目はAAC 0フレーム。 |
+| P2／T06・T07 音声復旧 | PASS（合成サーバー再起動） | PID 7920のまま世代1→2。遮断から初回の資格済み音声転送まで9,875 ms。新A/V MP4の独立デコード、左右各43/43、音声68/68。旧SHA256 2/2一致。 |
+| G3・G4関連の停止・再開防止 | PASS（該当試験と既存対照） | 復旧後の明示停止、3トラックEOS、MP4確定、世代3なし。既存の不完全EOS・不適格な原因・停止優先の対照PASS。統合受入全体は継続。 |
+| T07既存phase7と通常A/V | FAIL（直近全体試験） | `audio_empty`。今回の対象試験による判定変更なし。 |
+| 実機復旧・物理同期・PCM完全一致・P3長時間 | NOT_RUN | 試験ワーカーの合格対象外。 |
+
+対象Windows試験 `d7b6b4d9ee780b5fb78803adf3ba45a63fca0b84` と初回の範囲は [EVIDENCE](EVIDENCE.md) に記録。 [47523548362/job145684928350](https://github.com/taku077/c545d-recorder/actions/runs/47523548362/job/145684928350)
+
 | Case | Gate / requirement | Fixture and assertion | Existing status / next |
 |---|---|---|---|
 | T01 | G0/R6 | exact SDK 1.28.8 MSVC x64 reference, frozen DLL hashes, dependency/export parity, package tamper refusals | isolated evidence; exact final package pending |
