@@ -1,5 +1,10 @@
 # 検証ケース・要求トレーサビリティ v1.1
 
+## 2026-12-05 JST — actual mux comparison PASS / startup manager correction pending
+
+- [47533377292](https://github.com/taku077/c545d-recorder/actions/runs/47533377292) SUCCESS including actual nonzero first edit and strict audio/video boundary, ordinary stock/private and refusal. Native [47533047943](https://github.com/taku077/c545d-recorder/actions/runs/47533047943) FAIL phases3/7/13, healthy startup observer invalid. Pinned upstream shows select-stream caps are application/x-unknown before SETUP; header correction `ec1113eb4d5799b287a3365b2d3ca9eb81b3e8ab` pending [47534143862](https://github.com/taku077/c545d-recorder/actions/runs/47534143862). Actual startup no-audio retry still unimplemented; no gate relaxation. See current HANDOFF for detailed evidence and artifact metadata. P2 OPEN, phase7 FAIL, no release approval.
+
+
 ## 2026-12-05 JST — startup manager observation, CI pending
 
 - Code SHA `525bb65779760adef3bf6342a2714b6da1ca8ff6`: observe existing rtpbin receive pads before output activation, require healthy mapping/count proof in selected hosted trials. No actual absent-start retry trigger or product integration. Prior startup numeric controls PASS; new Windows native [47533047943](https://github.com/taku077/c545d-recorder/actions/runs/47533047943) and mux [47533047929](https://github.com/taku077/c545d-recorder/actions/runs/47533047929) automatically triggered, pending. No local compile, no gate relaxation or new threshold. See HANDOFF for scope and constraints. P2 OPEN, phase7 FAIL.
