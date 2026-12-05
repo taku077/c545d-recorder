@@ -11,6 +11,7 @@ on:
       - 'tests/c545d_rtp_path_audit_ci.py'
       - 'tests/c545d_mux_pressure_ci.h'
       - 'tests/c545d_mux_pressure_audit_ci.py'
+      - 'tests/c545d_refusal_boundary_ci.py'
   workflow_dispatch:
     inputs:
       pressure_replay_run:
@@ -58,6 +59,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Verify reference-boundary contract (positive and negative controls)
+        run: python tests/c545d_refusal_boundary_ci.py
       - name: Exercise existing RTSP worker with actual private mux refusal
         shell: pwsh
         env:
@@ -239,6 +242,7 @@ jobs:
           from c545d_video_fault_readback_ci import evidence as video_evidence,read_video,census
           from fractions import Fraction
           from c545d_fault_tail_live_audit_ci import fragment_timing_report,decoded_intervals,decoded_interval,cross_fragment_report,media_coverage,ns
+          from c545d_refusal_boundary_ci import verify as verify_refusal_boundary
           root=Path(sys.argv[1])
           ff,fp=sys.argv[2:4]
           def need(v,msg):
@@ -357,7 +361,13 @@ jobs:
               normal_av_pass=0,physical_sync_proof=0,publication=0,recovery=0,release_HOLD=1)),flush=True)
           need(primary,"actual live cutoff and closure: secondary refusal is not primary")
           need(audio_ok and video_ok,"existing admitted marker coverage gate")
-          need(adjacent,"existing strict fragment adjacency gate")
+          # Nominal duration is the maximum stream end, not the reference
+          # cut. Require exact per-track adjacency and reconcile the nominal
+          # extent; never waive actual gaps, overlaps or missing tracks.
+          boundary_proof=verify_refusal_boundary(timing,spans)
+          print("C545D_REFUSAL_BOUNDARY_CONTRACT_PASS,"+json.dumps(dict(
+              boundaries=boundary_proof,nominal_adjacency=int(adjacent),
+              normal_av_pass=0,physical_sync_proof=0,publication=0)),flush=True)
           print("C545D_REFUSAL_ADMITTED_MARKER_READBACK_PASS,publication=0,normal_av_pass=0,release_HOLD=1",flush=True)
           '@ | python - $stage $ff7 $fp7
             if($LASTEXITCODE -ne 0){throw 'REFUSAL_INDEPENDENT_READBACK'}
