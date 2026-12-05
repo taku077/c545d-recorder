@@ -1102,6 +1102,9 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   gboolean stall_injected=FALSE,stall_drained=FALSE;
   gboolean ownership_boundary=stop_phase==AUDIO_OWNERSHIP_BOUNDARY;
   gboolean ownership_trial=stop_phase==AUDIO_OWNERSHIP_STOP||ownership_boundary,ownership_started=FALSE;
+  /* Reuse existing normal and restored recordings as positive controls.
+   * Keep deliberate withholding, transport and startup-negative arms unchanged. */
+  gboolean ownership_healthy=!fault_mode&&(stop_phase==STOP_AFTER_SPLIT||stop_phase==AUDIO_LOSS_RESTORED);
   gboolean ownership_fault=FALSE,ownership_proven=FALSE,ownership_drained=FALSE;
   guint64 ownership_out=0,ownership_in=0,ownership_sent=0,ownership_checks=0;
   guint64 stall_baseline[3]={0};
@@ -1431,11 +1434,11 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         mask|=1u<<k;
         if(full_since[k]&&now-full_since[k]>3*GST_SECOND)full|=1u<<k;
       }
-      /* Hosted opt-in: owner is the sole pull/push caller. Read only the
+      /* Hosted ownership controls: owner is the sole pull/push caller. Read only the
        * two owner-mutated counters, not a cross-thread queue subtraction.
        * Nonleaky, single-buffer mode and the pre-flush live epoch are required.
        * Snapshot after startup drain with no pending audio. */
-      if(ownership_trial&&!eos[2]){
+      if((ownership_trial||ownership_healthy)&&!eos[2]){
         guint64 pulled=0,pushed=0,sink_drop=0,src_drop=0;
         gboolean lists=FALSE;
         gint sink_leaky=-1,src_leaky=-1;
@@ -1443,8 +1446,12 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         g_object_get(src[2],"in",&pushed,"dropped",&src_drop,"leaky-type",&src_leaky,NULL);
         gboolean configured=!lists&&!sink_leaky&&!src_leaky&&!sink_drop&&!src_drop;
         if(!ownership_started){
-          if(!configured||sent[2]!=life->accepted[2])goto done;
-          if(!pending[2]){
+          if(!configured||sent[2]!=life->accepted[2]){
+            if(!ownership_healthy)goto done;
+            ownership_fault=TRUE;
+            fprintf(stderr,"C545D_AUDIO_OWNERSHIP_BASELINE_INVALID,generation=%llu,configured=%u,publication=0\n",
+              (unsigned long long)generation,(guint)configured);fflush(stderr);
+          }else if(!pending[2]){
             ownership_started=TRUE;ownership_out=pulled;ownership_in=pushed;ownership_sent=sent[2];
           }
         }else{
@@ -1981,6 +1988,14 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
      !hour_census(elapsed,sent,src))goto done;
   stage=8;ok=TRUE;
   for(guint k=0;k<3;k++)if(gst_app_src_get_current_level_buffers(src[k])||gst_app_src_get_current_level_bytes(src[k]))ok=FALSE;
+  if(ownership_healthy){
+    gboolean covered=ownership_started&&ownership_checks&&sent[2]>ownership_sent&&!ownership_fault;
+    fprintf(stderr,"C545D_AUDIO_OWNERSHIP_HEALTHY,generation=%llu,baseline=%u,checks=%llu,admitted_delta=%llu,fault=%u,pass=%u,publication=0\n",
+      (unsigned long long)generation,(guint)ownership_started,(unsigned long long)ownership_checks,
+      (unsigned long long)(ownership_started&&sent[2]>=ownership_sent?sent[2]-ownership_sent:0),
+      (guint)ownership_fault,(guint)covered);fflush(stderr);
+    if(!covered)ok=FALSE; /* hosted qualification, not a product policy */
+  }
   if(ok){
     gboolean quiesced=gst_element_get_state(in,NULL,NULL,10*GST_SECOND)==GST_STATE_CHANGE_SUCCESS&&
       gst_element_set_state(out,GST_STATE_NULL)!=GST_STATE_CHANGE_FAILURE&&
