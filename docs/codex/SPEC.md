@@ -7,6 +7,8 @@ MUST: Windows 10, Tapo C545D, unattended continuous 24/7/365 recording. Eliminat
 ## R2 — Media contract
 MUST: stream1 wide left, stream6 tele right, one 2560x720 15fps MP4, x264 medium QP24, mono AAC 48kHz target192kbps from stream1. avdec_h264 preferred. Retain existing high-quality AAC selection, no silent fallback to voaacenc. Hourly 3600s segmentation, not 1GB split; existing naming, GUI, start/stop/restart behavior retained. Verify actual GOP-aligned duration tolerance against established contract (TBD final tolerance). Do not change media settings without evidence and owner approval.
 
+MUST (owner clarification 2026-12-05 JST): Audio is the highest-priority recorded content. Preserve its quality, timing, continuity and all received/qualified audio; prevent avoidable recorder-induced audio loss and prioritize safe audio recovery. Video preservation is secondary evidence during an audio fault, not a substitute for audio continuity or a normal-recording PASS. Existing synchronization, integrity, no fabricated media, stop/recovery safety and approval requirements remain. Specific fault recovery policy and thresholds still require evidence and review.
+
 ## R3 — Synchronization
 MUST: preserve physical left/right and audio timing, not just equal file PTS. Separate source clock, receiver PTS, mapped epoch, file-local time and physical exposure. Do not independently zero tracks or conceal faults with arbitrary trim, silence or stale repeats. Report missing matches and uncertainty. PROPOSED synthetic comparator: known paired source-clock skew <=66.666667ms (one frame); report coverage, phase and drift independently. Physical L/R, A/V and drift acceptance thresholds TBD; no proof from synthetic pairs alone.
 
