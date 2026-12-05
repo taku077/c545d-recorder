@@ -503,7 +503,8 @@ jobs:
               @{id=19; mode='--live-eos-failure'},
               @{id=20; mode='--clock-gap'},
               @{id=21; mode='--clock-range'},
-              @{id=22; mode='--stop-before-split'}
+              @{id=22; mode='--stop-before-split'},
+              @{id=23; mode='--audio-startup-recovery'}
             )){
               $phase=$case.id
               $dir=Join-Path $root "phase-$phase"
@@ -518,9 +519,9 @@ jobs:
               $savedUpstreamRequest=[Environment]::GetEnvironmentVariable('C545D_CI_UPSTREAM_REQUEST','Process')
               $savedStartupSilence=[Environment]::GetEnvironmentVariable('C545D_CI_STARTUP_SILENCE','Process')
               try{
-                $startupSilence=if($phase -eq 22){'1'}else{$null}
+                $startupSilence=if($phase -in @(22,23)){'1'}else{$null}
                 [Environment]::SetEnvironmentVariable('C545D_CI_STARTUP_SILENCE',$startupSilence,'Process')
-                $audioIdMode=if($phase -in @(2,7,8,9,11,12,13,16,17,18,20,21)){'1'}else{$null}
+                $audioIdMode=if($phase -in @(2,7,8,9,11,12,13,16,17,18,20,21,23)){'1'}else{$null}
                 [Environment]::SetEnvironmentVariable('C545D_CI_AUDIO_IDENTITY',$audioIdMode,'Process')
                 $sourceTarget=if($phase -in @(11,12,13)){[string]($phase-11)}else{$null}
                 $sourceRequest=if($phase -in @(11,12,13)){Join-Path $dir 'upstream.request'}else{$null}
@@ -540,7 +541,64 @@ jobs:
                 $request=Join-Path $dir 'stop.request'
                 $phaseArgument=if($phase -eq 4){$request}else{$dir}
                 $readyMarker=if($phase -eq 4){'retry_stop_ready'}else{'operator_stop_ready'}
+                if($phase -eq 23){
+                  $initialDir=Join-Path $dir 'old';$freshDir=Join-Path $dir 'restored'
+                  New-Item -ItemType Directory -Path $initialDir,$freshDir|Out-Null
+                }
                 $phaseWorker=Start-FrozenWorker ('"'+$phaseArgument+'" '+$case.mode) $phaseOut $phaseErr
+                if($phase -eq 23){
+                  $workerId=$phaseWorker.Id
+                  $emptyMark="C545D_INITIAL_AUDIO_EMPTY,pid=$workerId,generation=1,recoverable=1,publication=0"
+                  $deadline=[DateTime]::UtcNow.AddSeconds(30)
+                  while(!$phaseWorker.HasExited -and !$phaseServer.HasExited -and !(Select-String -LiteralPath $phaseErr -SimpleMatch $emptyMark -Quiet)){
+                    if([DateTime]::UtcNow -ge $deadline){throw 'INITIAL_AUDIO_EMPTY_DEADLINE'}
+                    Start-Sleep -Milliseconds 50
+                  }
+                  if($phaseWorker.HasExited -or $phaseServer.HasExited){throw 'INITIAL_AUDIO_EMPTY_EXIT'}
+                  $sourceDiag=@(Get-Content -LiteralPath $phaseSource)
+                  if(@($sourceDiag|Where-Object {$_ -ceq 'C545D_STARTUP_SOURCE_ATTACHED,wide_audio=1,tcp=1,rtp=1,rtcp=1,publication=0'}).Count -ne 1 -or
+                     @($sourceDiag|Where-Object {$_ -ceq 'C545D_STARTUP_SOURCE_DROP,kind=rtp,positive=1,publication=0'}).Count -ne 1 -or
+                     @($sourceDiag|Where-Object {$_ -cmatch '^C545D_(STARTUP_SOURCE_ATTACH_FAIL|SYNC_SOURCE_(ERROR|ATTACH_FAIL))'}).Count){throw 'INITIAL_AUDIO_SOURCE_PROOF'}
+                  if(@(Get-ChildItem -LiteralPath $initialDir -Filter '*.mp4' -File).Count){throw 'INITIAL_AUDIO_UNEXPECTED_MP4'}
+                  $phaseServer.Kill();if(!$phaseServer.WaitForExit(5000)){throw 'INITIAL_AUDIO_OLD_SOURCE_EXIT'}
+                  $phaseServer.Dispose();$phaseServer=$null
+                  $freshSource=Join-Path $freshDir 'server.stdout'
+                  $phaseServer=Start-Process -FilePath $serverExe -ArgumentList 'server' -PassThru -RedirectStandardOutput $freshSource -RedirectStandardError "$freshSource.err"
+                  $deadline=[DateTime]::UtcNow.AddSeconds(30)
+                  while(!$phaseServer.HasExited -and !$phaseWorker.HasExited -and !(Select-String -LiteralPath $freshSource -SimpleMatch 'C545D_FINITE_RTSP_SERVER,ready=1,loopback_only=1' -Quiet)){
+                    if([DateTime]::UtcNow -ge $deadline){throw 'INITIAL_AUDIO_FRESH_SOURCE_DEADLINE'}
+                    Start-Sleep -Milliseconds 50
+                  }
+                  if($phaseServer.HasExited -or $phaseWorker.HasExited){throw 'INITIAL_AUDIO_FRESH_SOURCE_EXIT'}
+                  New-Item -ItemType File -Path (Join-Path $dir 'verified-source.ready')|Out-Null
+                  $deadline=[DateTime]::UtcNow.AddSeconds(45)
+                  while(!$phaseWorker.HasExited -and !$phaseServer.HasExited -and !(Select-String -LiteralPath $phaseErr -SimpleMatch 'C545D_NATIVE_LIVE_CHECKPOINT,operator_stop_ready' -Quiet)){
+                    if([DateTime]::UtcNow -ge $deadline){throw 'INITIAL_AUDIO_FRESH_AV_DEADLINE'}
+                    Start-Sleep -Milliseconds 50
+                  }
+                  if($phaseServer.HasExited -or $phaseWorker.HasExited){throw 'INITIAL_AUDIO_FRESH_AV_EXIT'}
+                  New-Item -ItemType File -Path $request|Out-Null
+                  if(!$phaseWorker.WaitForExit(90000) -or $phaseWorker.ExitCode -ne 0){throw 'INITIAL_AUDIO_WORKER_STOP'}
+                  $phaseDiag=@(Get-Content -LiteralPath $phaseErr)
+                  if(@($phaseDiag|Where-Object {$_ -ceq $emptyMark}).Count -ne 1 -or
+                     @($phaseDiag|Where-Object {$_ -ceq "C545D_AUDIO_RECOVERY_GRAPH,generation=2,pid=$workerId"}).Count -ne 1 -or
+                     @($phaseDiag|Where-Object {$_ -ceq "C545D_AUDIO_RECOVERY_TERMINAL,pid=$workerId,graphs=2,pass=1"}).Count -ne 1 -or
+                     @($phaseDiag|Where-Object {$_ -cmatch "^C545D_AUDIO_RECOVERY_FIRST_TRANSFER,generation=2,pid=$workerId,tick_ms=[0-9]+$"}).Count -ne 1 -or
+                     @($phaseDiag|Where-Object {$_ -cmatch '^C545D_NATIVE_GATE_SEAL,generation=2,phase=2,admitted=[1-9][0-9]*/[1-9][0-9]*/[1-9][0-9]*,closed=1,recoverable=0,pass=1$'}).Count -ne 1){throw 'INITIAL_AUDIO_SAME_PROCESS_GATE'}
+                  $newFiles=@(Get-ChildItem -LiteralPath $freshDir -Filter '*.mp4' -File)
+                  if($newFiles.Count -ne 1 -or (Get-StallInventoryStatus $newFiles[0]) -cne 'av' -or
+                     @(Get-ChildItem -LiteralPath $initialDir -Filter '*.mp4' -File).Count){throw 'INITIAL_AUDIO_INVENTORY'}
+                  $second=@(Select-String -LiteralPath $phaseErr -SimpleMatch "C545D_AUDIO_RECOVERY_GRAPH,generation=2,pid=$workerId" -CaseSensitive)
+                  if($second.Count -ne 1){throw 'INITIAL_AUDIO_LOG_CENSUS'}
+                  Get-Content -LiteralPath $phaseErr|Select-Object -Skip ($second[0].LineNumber-1)|Set-Content -LiteralPath (Join-Path $freshDir 'worker.stderr') -Encoding utf8
+                  python tests/c545d_audio_admitted_readback_ci.py --generation 2 --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $freshDir
+                  if($LASTEXITCODE -ne 0){throw 'INITIAL_AUDIO_AUDIO_READBACK'}
+                  python tests/c545d_video_fault_readback_ci.py --generation 2 --exact-admission --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $freshDir
+                  if($LASTEXITCODE -ne 0){throw 'INITIAL_AUDIO_VIDEO_READBACK'}
+                  foreach($old in $priorHashes.Keys){if((Get-FileHash -LiteralPath $old).Hash -cne $priorHashes[$old]){throw 'INITIAL_AUDIO_OLD_FILE_CHANGED'}}
+                  Write-Output "C545D_INITIAL_AUDIO_ACTUAL_RECOVERY_PASS,pid=$workerId,empty=1,new_files=1,same_process=1,old_immutable=1,publication=0"
+                  continue
+                }
                 if($phase -eq 22){
                   if(!$phaseWorker.WaitForExit(30000)){throw 'STARTUP_ABSENCE_DEADLINE'}
                   $phaseDiag=@(Get-Content -LiteralPath $phaseErr)
@@ -835,7 +893,7 @@ jobs:
                 if($phaseServer){if(!$phaseServer.HasExited){$phaseServer.Kill();if(!$phaseServer.WaitForExit(5000)){throw 'STOP_PHASE_SERVER_CLEANUP'}};$phaseServer.Dispose()}
                 if(Test-Path -LiteralPath $phaseErr){Get-Content -LiteralPath $phaseErr}
                 if($phase -in @(11,12,13) -and (Test-Path -LiteralPath $phaseSource)){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_UPSTREAM_' -or $_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'}}
-                if($phase -eq 22 -and (Test-Path -LiteralPath $phaseSource)){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_STARTUP_SOURCE_' -or $_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'}}
+                if($phase -in @(22,23) -and (Test-Path -LiteralPath $phaseSource)){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_STARTUP_SOURCE_' -or $_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'}}
                 if($phase -in @(7,8,9,16,17,18) -and (Test-Path -LiteralPath $phaseSource)){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_AUDIO_ID_SOURCE,' -or $_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'}}
               }
             }

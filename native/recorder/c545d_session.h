@@ -114,18 +114,23 @@ static inline gboolean c545d_session_finish_graph(C545dSession *s, gboolean clea
     return valid;
 }
 
-/* Owner-only path for a retry generation that never admitted or opened
- * media. Keep the existing terminal path if any proof is missing. No actual
- * RTSP startup classifier is wired to this entry point yet. */
+/* Owner-only path for a first or audio-retry generation that never
+ * admitted or opened media. No fabricated EOS. Enter the first audio
+ * episode only after successful empty-abort validation under the stop lock. */
 static inline gboolean c545d_session_finish_audio_startup(C545dSession *s, uint64_t gen,
         gboolean evidence_qualified, gboolean output_never_started,
         gboolean empty, gboolean quiesced) {
     g_mutex_lock(&s->lock);
-    gboolean eligible = s->state == C545D_SESSION_GRAPH_OWNED && s->audio_episode &&
-        !s->stopped && c545d_epoch_empty_audio_abort(&s->epoch, gen,
+    gboolean eligible = s->state == C545D_SESSION_GRAPH_OWNED &&
+        (s->audio_episode || gen == 1) && !s->stopped &&
+        c545d_epoch_empty_audio_abort(&s->epoch, gen,
             evidence_qualified, output_never_started, empty, quiesced);
+    if (eligible) {
+        s->audio_episode = TRUE;
+        s->state = C545D_SESSION_SEALED;
+    }
     g_mutex_unlock(&s->lock);
-    return eligible && c545d_session_finish_graph(s, TRUE);
+    return eligible;
 }
 /* Only the owner may end an episode on independently sustained, qualified
  * three-track progress; neither TCP readiness nor elapsed wall time alone.

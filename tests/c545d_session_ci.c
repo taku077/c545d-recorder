@@ -244,7 +244,7 @@ typedef struct {
     unsigned graphs, probes;
     uint64_t attempts[8];
     gint64 at[8];
-    gboolean reset, terminal;
+    gboolean reset, terminal, initial;
 } AudioEpisodeTrial;
 static gboolean episode_probe(GCancellable *cancel, gpointer data) {
     AudioEpisodeTrial *t=data;
@@ -260,7 +260,7 @@ static void episode_result(uint64_t attempts, gboolean connected, uint32_t delay
 static gboolean episode_graph(C545dSession *s, uint64_t gen, gpointer data) {
     AudioEpisodeTrial *t=data;
     assert(gen==++t->graphs && c545d_session_claim_graph(s,gen));
-    if(gen==2){
+    if(gen==2||(gen==1&&t->initial)){
         assert(!c545d_session_audio_stable(s,gen,TRUE));
         assert(!c545d_session_finish_audio_startup(s,gen,FALSE,TRUE,TRUE,TRUE));
         assert(!c545d_session_finish_audio_startup(s,gen,TRUE,FALSE,TRUE,TRUE));
@@ -268,7 +268,7 @@ static gboolean episode_graph(C545dSession *s, uint64_t gen, gpointer data) {
         assert(!c545d_session_finish_audio_startup(s,gen,TRUE,TRUE,TRUE,FALSE));
         assert(!c545d_session_finish_audio_startup(s,gen+1,TRUE,TRUE,TRUE,TRUE));
         assert(c545d_session_finish_audio_startup(s,gen,TRUE,TRUE,TRUE,TRUE));
-        assert(s->epoch.phase==C545D_E_EMPTY_AUDIO_ABORT && !s->epoch.output_eos);
+        assert(s->audio_episode && s->epoch.phase==C545D_E_EMPTY_AUDIO_ABORT && !s->epoch.output_eos);
         return TRUE;
     }
     assert(c545d_epoch_fragment(&s->epoch,gen,TRUE));
@@ -321,6 +321,19 @@ static void verify_audio_episode(void) {
     assert(t.probes==1 && t.graphs==2 && c545d_session_stopped(&s));
     c545d_session_clear(&s);
     puts("C545D_AUDIO_EPISODE_PASS,empty_startup=1,cross_generation_limit=1,backoff=1,explicit_stable_reset=1,terminal_block=1,stop_wait=1,actual_rtsp=0");
+    C545dSession initial={0};c545d_session_init(&initial);
+    AudioEpisodeTrial first={0};first.initial=TRUE;first.reset=TRUE;
+    assert(c545d_session_run(&initial,episode_graph,episode_probe,episode_result,&first,0,2));
+    assert(first.graphs==4 && first.probes==3 && first.attempts[0]==1 &&
+        first.attempts[1]==2 && first.attempts[2]==1 && first.at[1]-first.at[0]>=250000);
+    c545d_session_clear(&initial);
+    C545dSession blocked={0};c545d_session_init(&blocked);
+    assert(c545d_epoch_begin(&blocked.epoch,1)&&c545d_session_claim_graph(&blocked,1));
+    assert(!c545d_session_finish_audio_startup(&blocked,1,FALSE,TRUE,TRUE,TRUE)&&!blocked.audio_episode);
+    assert(c545d_session_request_stop(&blocked,blocked.id));
+    assert(!c545d_session_finish_audio_startup(&blocked,1,TRUE,TRUE,TRUE,TRUE)&&!blocked.audio_episode);
+    c545d_session_clear(&blocked);
+    puts("C545D_INITIAL_AUDIO_EPISODE_PASS,first_empty=1,second_empty=1,shared_limit=1,reset=1,stop_block=1,actual_rtsp=0");
 }
 int main(void) {
     verify_audio_episode();
