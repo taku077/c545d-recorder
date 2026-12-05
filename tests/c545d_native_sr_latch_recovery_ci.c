@@ -896,7 +896,7 @@ typedef enum { STOP_AFTER_SPLIT, STOP_BEFORE_CLOCK, STOP_STARTUP_DRAIN, STOP_BEF
                STALL_LEFT, STALL_RIGHT, STALL_AUDIO, STALL_AUDIO_HOURLY, UPSTREAM_OBSERVE,
                OUTPUT_ERROR_FIRST, OUTPUT_ERROR_SECOND, DOMAIN_CONFLICT,
                DOMAIN_DURATION, DOMAIN_CAPS, LIVE_EOS_FAILURE, CLOCK_GAP, CLOCK_RANGE,
-               AUDIO_LOSS_RECOVER, AUDIO_LOSS_RESTORED, AUDIO_STARTUP_RETRY } StopPhase;
+               AUDIO_LOSS_RECOVER, AUDIO_LOSS_RESTORED, AUDIO_STARTUP_RETRY, AUDIO_OWNERSHIP_STOP } StopPhase;
 static gboolean domain_phase(StopPhase p){return p==DOMAIN_CONFLICT||p==DOMAIN_DURATION||p==DOMAIN_CAPS||p==CLOCK_GAP||p==CLOCK_RANGE;}
 
 /* Hosted-only fault injection on a private header of an actual received sample.
@@ -1100,6 +1100,9 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   guint64 stop_progress_at=0;
   guint64 phase_hold_at=0;
   gboolean stall_injected=FALSE,stall_drained=FALSE;
+  gboolean ownership_trial=stop_phase==AUDIO_OWNERSHIP_STOP,ownership_started=FALSE;
+  gboolean ownership_fault=FALSE,ownership_proven=FALSE,ownership_drained=FALSE;
+  guint64 ownership_out=0,ownership_in=0,ownership_sent=0,ownership_checks=0;
   guint64 stall_baseline[3]={0};
   /* Opt-in CI experiment, active ONLY after deliberate fixture withholding. */
   C545dLeadGuard lead_guard={0};
@@ -1118,7 +1121,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   guint64 startup_manager_next=0;
   gboolean startup_manager_required=stop_phase==STOP_BEFORE_SPLIT||audio_recovery||audio_restored||startup_retry;
   C545dRxHistory upstream_history={0};C545dAudioOnset audio_onset={0};
-  guint stall_track=stop_phase==STALL_AUDIO_HOURLY?2:
+  guint stall_track=(stop_phase==STALL_AUDIO_HOURLY||ownership_trial)?2:
     stop_phase>=STALL_LEFT&&stop_phase<=STALL_AUDIO?(guint)(stop_phase-STALL_LEFT):3;
   /* Separate hosted fixture windows; never change ordinary recording.
    * Relative to the observed first fragment close, not camera wall time. */
@@ -1156,7 +1159,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   GstSample *pending[3]={0};
   TailTap tail[TAIL_TAPS]={0};
   VrProvenance vr_provenance[2]={0};
-  if(stop_phase==STALL_AUDIO||stop_phase==STALL_AUDIO_HOURLY)
+  if(stop_phase==STALL_AUDIO||stop_phase==STALL_AUDIO_HOURLY||ownership_trial)
     for(guint k=0;k<TAIL_TAPS;k++)tail[k].full_ids=TRUE;
   Trace *tr=g_new0(Trace,2);AuTrace *au=g_new0(AuTrace,2);
   Decoded prev[2]={{0}};gboolean prior[2]={0};guint proven[2]={0},attempted[2]={0},disagree[2]={0};
@@ -1427,14 +1430,52 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         mask|=1u<<k;
         if(full_since[k]&&now-full_since[k]>3*GST_SECOND)full|=1u<<k;
       }
+      /* Hosted opt-in: owner is the sole pull/push caller. Read only the
+       * two owner-mutated counters, not a cross-thread queue subtraction.
+       * Nonleaky, single-buffer mode and the pre-flush live epoch are required.
+       * Snapshot after startup drain with no pending audio. */
+      if(ownership_trial&&!eos[2]){
+        guint64 pulled=0,pushed=0,sink_drop=0,src_drop=0;
+        gboolean lists=FALSE;
+        gint sink_leaky=-1,src_leaky=-1;
+        g_object_get(sink[2],"out",&pulled,"dropped",&sink_drop,"buffer-list",&lists,"leaky-type",&sink_leaky,NULL);
+        g_object_get(src[2],"in",&pushed,"dropped",&src_drop,"leaky-type",&src_leaky,NULL);
+        gboolean configured=!lists&&!sink_leaky&&!src_leaky&&!sink_drop&&!src_drop;
+        if(!ownership_started){
+          if(!configured||sent[2]!=life->accepted[2])goto done;
+          if(!pending[2]){
+            ownership_started=TRUE;ownership_out=pulled;ownership_in=pushed;ownership_sent=sent[2];
+          }
+        }else{
+          guint64 pulled_delta=pulled>=ownership_out?pulled-ownership_out:G_MAXUINT64;
+          guint64 pushed_delta=pushed>=ownership_in?pushed-ownership_in:G_MAXUINT64;
+          guint64 sent_delta=sent[2]>=ownership_sent?sent[2]-ownership_sent:G_MAXUINT64;
+          gboolean valid=configured&&pulled_delta!=G_MAXUINT64&&pushed_delta!=G_MAXUINT64&&
+            sent_delta<G_MAXUINT64-1&&sent[2]==life->accepted[2]&&pushed_delta==sent_delta;
+          guint64 expected=valid?sent_delta+(pending[2]?1u:0u):G_MAXUINT64;
+          if(!valid||pulled_delta!=expected){
+            ownership_fault=TRUE;
+            ownership_proven=valid&&expected<G_MAXUINT64&&pulled_delta==expected+1&&
+              ownership_checks>0&&sent_delta>0&&stall_injected&&!watchdog_mask&&!full;
+            fprintf(stderr,"C545D_AUDIO_OWNERSHIP_CUTOFF,valid=%u,pulled=%llu,pushed=%llu,admitted=%llu,pending=%u,healthy_checks=%llu,one_unaccounted=%u,publication=0\n",
+              (guint)valid,(unsigned long long)pulled_delta,(unsigned long long)pushed_delta,
+              (unsigned long long)sent_delta,pending[2]?1u:0u,(unsigned long long)ownership_checks,
+              (guint)ownership_proven);fflush(stderr);
+          }else{
+            if(ownership_checks==G_MAXUINT64)goto done;
+            ownership_checks++;
+          }
+        }
+      }
       if(!c545d_track_poll(&track_progress,now,counts,mask,5*GST_SECOND,&watchdog_mask))goto done;
+      if(watchdog_mask||full)ownership_proven=FALSE;
       gint emitted=g_atomic_int_get(&tail[4].emitted);
       if(emitted!=output_count){output_count=emitted;output_at=now;}
       if(upstream&&upstream_ready&&now>=upstream_next){
         upstream_rx_report(upstream_taps,upstream_pulled,sent,full_since,pending,&upstream_history,generation,&audio_onset,"sample");
         upstream_next=now+C545D_AUDIO_INPUT_SAMPLE_MS*GST_MSECOND;
       }
-      if(watchdog_mask||full||lead_expired){
+      if(watchdog_mask||full||lead_expired||ownership_fault){
         unsigned deliberate=0;
         if(lead_enabled)for(guint k=0;k<3;k++)if(lead_since[k]&&pending[k])deliberate|=1u<<k;
         C545dRxCandidate candidate={0};
@@ -1452,7 +1493,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         fprintf(stderr,"C545D_NATIVE_STALL_EVIDENCE,admission=%u,full=%u,withheld=%u,appsink_silent=%u,output_frames=%d,output_idle_ns=%llu\n",
           watchdog_mask,full,cause.withheld,cause.starved,output_count,
           (unsigned long long)(output_at?now-output_at:0));
-        watchdog_mask=cause.withheld?cause.withheld:cause.starved;
+        watchdog_mask=ownership_fault?4u:cause.withheld?cause.withheld:cause.starved;
         if(lead_enabled){
           fprintf(stderr,"C545D_NATIVE_LEAD_CUTOFF,deliberate=%u,expired=%u,attributed=%u,deferrals=%llu/%llu/%llu,peak_ns=%llu,publication=0\n",
             deliberate,lead_expired?1u:0u,watchdog_mask,(unsigned long long)lead_deferrals[0],
@@ -1517,6 +1558,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
       }
     }
     if(stall_track<3&&!stall_injected&&active&&!drain.bytes&&split_window_ready&&
+       (!ownership_trial||(ownership_started&&ownership_checks&&sent[2]>ownership_sent))&&
        sent[0]>startup[0]+10&&sent[1]>startup[1]+10&&sent[2]>startup[2]+10){
       if(lead_split_delay){
         fprintf(stderr,"C545D_NATIVE_LEAD_SPLIT_WINDOW,mode=%s,opened=%u,closed=%u,close_ns=%llu,audio_end_ns=%llu,delay_ns=%llu,publication=0\n",
@@ -1882,6 +1924,8 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     fprintf(stderr,"%s,mask=%u,eos_and_queues_ok=%u,recoverable=%u,publication=0\n",
       audio_recovery?"C545D_AUDIO_RECOVERY_DRAIN":"C545D_NATIVE_TRACK_STALL_DRAIN",
       watchdog_mask,safe?1u:0u,ok?1u:0u);fflush(stderr);
+    if(ownership_trial)ownership_drained=safe&&ownership_proven&&watchdog_mask==4&&
+      life->reason==C545D_E_STALL&&sent[2]==stall_baseline[2];
     if(stall_injected&&safe&&watchdog_mask==(1u<<stall_track)){
       stall_drained=TRUE;
       for(guint k=0;k<3;k++)if(k!=stall_track&&sent[k]<=stall_baseline[k])stall_drained=FALSE;
@@ -2139,6 +2183,13 @@ done:
         !clean&&session->state==C545D_SESSION_FAILED&&!c545d_epoch_recoverable(life));
     fprintf(stderr,"C545D_UPSTREAM_SAFE_STOP,mask=%u,closed=%u,pass=%u,publication=0\n",
       watchdog_mask,split.closed,pass?1u:0u);fflush(stderr);
+    return pass;
+  }
+  if(ownership_trial){
+    gboolean pass=ownership_drained&&!clean&&session->state==C545D_SESSION_FAILED&&
+      !c545d_epoch_recoverable(life)&&input_stopped&&tail_quiesced&&life->output_eos;
+    fprintf(stderr,"C545D_AUDIO_OWNERSHIP_FIXTURE,cutoff=%u,graphs_null=%u,closed=%u,pass=%u,publication=0\n",
+      (guint)ownership_proven,(guint)(input_stopped&&tail_quiesced),split.closed,(guint)pass);fflush(stderr);
     return pass;
   }
   if(stall_track<3){
@@ -2415,6 +2466,7 @@ int main(int argc,char **argv){
     else if(!g_strcmp0(argv[2],"--stall-right"))phase=STALL_RIGHT;
     else if(!g_strcmp0(argv[2],"--stall-audio"))phase=STALL_AUDIO;
     else if(!g_strcmp0(argv[2],"--stall-audio-hourly"))phase=STALL_AUDIO_HOURLY;
+    else if(!g_strcmp0(argv[2],"--audio-ownership-stop"))phase=AUDIO_OWNERSHIP_STOP;
     else if(!g_strcmp0(argv[2],"--upstream-observe"))phase=UPSTREAM_OBSERVE;
     else if(!g_strcmp0(argv[2],"--output-error-first"))phase=OUTPUT_ERROR_FIRST;
     else if(!g_strcmp0(argv[2],"--output-error-second"))phase=OUTPUT_ERROR_SECOND;

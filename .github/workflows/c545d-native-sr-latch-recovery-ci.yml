@@ -505,7 +505,8 @@ jobs:
               @{id=21; mode='--clock-range'},
               @{id=22; mode='--stop-before-split'},
               @{id=23; mode='--audio-startup-recovery'},
-              @{id=24; mode='--audio-startup-repeat'}
+              @{id=24; mode='--audio-startup-repeat'},
+              @{id=25; mode='--audio-ownership-stop'}
             )){
               $phase=$case.id
               $dir=Join-Path $root "phase-$phase"
@@ -522,7 +523,7 @@ jobs:
               try{
                 $startupSilence=if($phase -in @(22,23,24)){'1'}else{$null}
                 [Environment]::SetEnvironmentVariable('C545D_CI_STARTUP_SILENCE',$startupSilence,'Process')
-                $audioIdMode=if($phase -in @(2,7,8,9,11,12,13,16,17,18,20,21,23,24)){'1'}else{$null}
+                $audioIdMode=if($phase -in @(2,7,8,9,11,12,13,16,17,18,20,21,23,24,25)){'1'}else{$null}
                 [Environment]::SetEnvironmentVariable('C545D_CI_AUDIO_IDENTITY',$audioIdMode,'Process')
                 $sourceTarget=if($phase -in @(11,12,13)){[string]($phase-11)}else{$null}
                 $sourceRequest=if($phase -in @(11,12,13)){Join-Path $dir 'upstream.request'}else{$null}
@@ -814,6 +815,29 @@ jobs:
                       if(Test-Path -LiteralPath $restoreErr){Get-Content -LiteralPath $restoreErr|Where-Object {$_ -cmatch '^C545D_NATIVE_(AUDIO_ADMISSION|GATE_SEAL|STOP_PHASE|LIVE_EXIT|LIVE_QUEUE),'}}
                     }
                   }
+                  continue
+                }
+                if($phase -eq 25){
+                  if(!$phaseWorker.WaitForExit(45000)){throw 'AUDIO_OWNERSHIP_DEADLINE'}
+                  $phaseDiag=@(Get-Content -LiteralPath $phaseErr)
+                  $cut=@($phaseDiag|Where-Object {$_ -cmatch '^C545D_AUDIO_OWNERSHIP_CUTOFF,valid=1,pulled=[1-9][0-9]*,pushed=[1-9][0-9]*,admitted=[1-9][0-9]*,pending=[01],healthy_checks=[1-9][0-9]*,one_unaccounted=1,publication=0$'})
+                  $seal=@($phaseDiag|Where-Object {$_ -cmatch '^C545D_AUDIO_OWNERSHIP_FIXTURE,cutoff=1,graphs_null=1,closed=([1-9][0-9]*),pass=1,publication=0$'})
+                  if($phaseWorker.ExitCode -ne 0 -or $cut.Count -ne 1 -or $seal.Count -ne 1 -or
+                     $seal[0] -cnotmatch ',closed=([1-9][0-9]*),'){throw 'AUDIO_OWNERSHIP_CUTOFF_GATE'}
+                  $closed=[int]$Matches[1]
+                  $files=@(Get-ChildItem -LiteralPath $dir -Filter '*.mp4' -File)
+                  if($files.Count -ne $closed){throw 'AUDIO_OWNERSHIP_FRAGMENT_CENSUS'}
+                  foreach($file in $files){
+                    if((Get-StallInventoryStatus $file) -cne 'av'){throw 'AUDIO_OWNERSHIP_AUDIO_EMPTY'}
+                    & $decoder $file.FullName ids-only|Where-Object {$_ -cmatch '^C545D_NATIVE_DECODE_(MARK|TIMING),'}
+                    if($LASTEXITCODE -ne 0){throw 'AUDIO_OWNERSHIP_DECODE'}
+                  }
+                  python tests/c545d_audio_admitted_readback_ci.py --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $dir
+                  if($LASTEXITCODE -ne 0){throw 'AUDIO_OWNERSHIP_AUDIO_READBACK'}
+                  python tests/c545d_video_fault_readback_ci.py --exact-admission --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $dir
+                  if($LASTEXITCODE -ne 0){throw 'AUDIO_OWNERSHIP_VIDEO_READBACK'}
+                  foreach($old in $priorHashes.Keys){if((Get-FileHash -LiteralPath $old).Hash -cne $priorHashes[$old]){throw 'AUDIO_OWNERSHIP_OLD_FILE_CHANGED'}}
+                  Write-Output "C545D_AUDIO_OWNERSHIP_ACTUAL_PASS,files=$closed,one_unaccounted=1,old_immutable=1,normal_av_pass=0,phase7_waiver=0,publication=0"
                   continue
                 }
                 if($phase -ge 5 -and $phase -le 9){
