@@ -82,7 +82,52 @@ static C545dRxHistory replay(const C545dRxRow *r,unsigned n){
     return h;
 }
 #define LEN(x) ((unsigned)(sizeof(x)/sizeof((x)[0])))
+/* Synthetic numeric startup controls, not an actual RTSP handshake. */
+static void verify_audio_startup_absence(void){
+    C545dEpochGate e={0};assert(c545d_epoch_begin(&e,2));
+    for(unsigned mode=0;mode<15;mode++){
+        C545dRxHistory h;c545d_rx_begin(&h,mode==14?1:2);
+        C545dEpochGate epoch=e;
+        if(mode==10)assert(c545d_epoch_request(&epoch,C545D_E_OPERATOR));
+        if(mode==11)assert(c545d_epoch_accept(&epoch,2,0));
+        if(mode==12)assert(c545d_epoch_fragment(&epoch,2,true));
+        bool qualified=false;
+        for(unsigned j=0;j<=12;j++){
+            C545dRxRow row={0};
+            row.tick=j*200u;
+            row.ingress[0]=row.ingress[1]=100+j*5;
+            row.pulled[0]=row.pulled[1]=10+j;
+            if(mode==1)row.ingress[2]=1;
+            if(mode==2)row.pulled[2]=1;
+            if(mode==3)row.ingress[1]=100;
+            if(mode==4)row.pulled[1]=10;
+            if(mode==5)row.pressure=1;
+            if(mode==6)row.queued[2]=1;
+            if(mode==7)row.pending=4;
+            if(mode==8)row.tick=j*600u;
+            if(mode==9)row.admitted[0]=1;
+            if(mode==13)row.ingress[0]=UINT64_MAX;
+            qualified=c545d_audio_startup_absent(&h,&epoch,&row,7,7,j==12,true);
+            if(j<12)assert(!qualified);
+        }
+        assert(qualified==(mode==0));
+        assert(!c545d_audio_startup_absent(&h,&epoch,NULL,7,7,true,true));
+    }
+    C545dRxHistory h;c545d_rx_begin(&h,2);
+    C545dRxRow row={0};
+    for(unsigned j=0;j<13;j++){
+        row.tick=j*200u;row.ingress[0]=row.ingress[1]=j+1;
+        row.pulled[0]=row.pulled[1]=j+1;
+        assert(!c545d_audio_startup_absent(&h,&e,&row,7,7,false,true));
+    }
+    assert(!c545d_audio_startup_absent(&h,&e,&row,3,7,true,true));
+    assert(!c545d_audio_startup_absent(&h,&e,&row,7,3,true,true));
+    assert(!c545d_audio_startup_absent(&h,&e,&row,7,7,true,false));
+    assert(c545d_audio_startup_absent(&h,&e,&row,7,7,true,true));
+    puts("C545D_AUDIO_STARTUP_ABSENCE_PASS,positive=2,negative=17,actual_rtsp=0,publication=0");
+}
 int main(void){
+    verify_audio_startup_absence();
     C545dRxHistory a=replay(trial0,LEN(trial0)),b=replay(trial1,LEN(trial1)),c=replay(trial2,LEN(trial2));
     assert(c545d_rx_candidate(&a).mask==1);
     assert(c545d_rx_candidate(&b).mask==2);

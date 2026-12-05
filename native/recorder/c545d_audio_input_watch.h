@@ -120,4 +120,43 @@ static inline C545dAudioInputState c545d_audio_input_classify(C545dRxCandidate o
         observation.mask == C545D_AUDIO_TRACK_MASK) return C545D_AUDIO_INPUT_ABSENT;
     return C545D_AUDIO_INPUT_UNKNOWN;
 }
+
+/* Pre-admission recovery observation: deliberately separate from the live
+ * loss classifier, which requires previously admitted audio. The owner
+ * provides a FRESH successfully sampled row, verified negotiated/linked
+ * live tracks, and the existing bounded startup deadline result. A failed
+ * sample is NULL, never the previous row. This is receiver absence evidence
+ * only; it cannot authorize retry without the separate empty-graph cleanup
+ * and session-episode checks. No new startup deadline is set here. */
+static inline bool c545d_audio_startup_absent(C545dRxHistory *h,
+        const C545dEpochGate *epoch, const C545dRxRow *fresh,
+        unsigned negotiated, unsigned live, bool deadline_elapsed,
+        bool output_never_started) {
+    if (!h || !epoch || !fresh || !epoch->generation ||
+        epoch->phase != C545D_E_ACTIVE || epoch->reason != C545D_E_NONE ||
+        epoch->stop_latched || epoch->opened_fragments || epoch->closed_fragments ||
+        epoch->accepted[0] || epoch->accepted[1] || epoch->accepted[2] ||
+        epoch->eos_mask || epoch->output_eos || !output_never_started ||
+        negotiated != C545D_EPOCH_ALL || live != C545D_EPOCH_ALL) return false;
+    if (!c545d_rx_record(h, epoch->generation, fresh)) return false;
+    if (!deadline_elapsed) return false;
+    C545dRxCandidate v = c545d_rx_candidate(h);
+    if (!v.valid || v.generation != epoch->generation ||
+        (v.ingress_moving & 3u) != 3u || (v.moving & 4u) ||
+        (v.pressure & 4u)) return false;
+    const C545dRxRow *last = &h->row[h->n-1];
+    unsigned i=0;
+    while (i+1<h->n && last->tick-h->row[i].tick>2500) i++;
+    const C545dRxRow *first=&h->row[i];
+    if (last->ingress[2] || last->pulled[2] ||
+        last->pulled[0]<=first->pulled[0] || last->pulled[1]<=first->pulled[1])
+        return false;
+    for (unsigned j=i;j<h->n;j++) {
+        const C545dRxRow *row=&h->row[j];
+        if (row->pressure || row->pending || row->admitted[0] ||
+            row->admitted[1] || row->admitted[2] || row->queued[2])
+            return false;
+    }
+    return true;
+}
 #endif
