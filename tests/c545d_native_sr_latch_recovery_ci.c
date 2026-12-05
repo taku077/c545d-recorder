@@ -1272,6 +1272,18 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         ((stop_phase==STOP_BEFORE_SPLIT||audio_restored)&&active&&!drain.bytes&&split.opened==1&&!split.closed&&
          sent[0]>startup[0]&&sent[1]>startup[1]&&sent[2]>startup[2]&&
          GST_CLOCK_TIME_IS_VALID(last_pts[2])&&last_pts[2]>=2500*GST_MSECOND);
+      /* The restored fixture previously paused before the owner could
+       * observe any post-baseline audio. Qualify real live progress before
+       * announcing the fixture-ready marker; never delay an actual Stop. */
+      if(audio_restored&&!stop_ready&&active&&!drain.bytes&&
+         !c545d_session_stopped(session)&&!g_file_test(stop_path,G_FILE_TEST_EXISTS)){
+        gboolean covered=ownership_started&&ownership_checks&&sent[2]>ownership_sent&&!ownership_fault;
+        if(at_boundary&&!covered)at_boundary=FALSE;
+        if(!covered&&(split.closed||split.opened>1||
+           (GST_CLOCK_TIME_IS_VALID(last_pts[2])&&last_pts[2]>=split_time))){
+          checkpoint("restored_ownership_coverage_missed");goto done;
+        }
+      }
       if(at_boundary&&!stop_ready){
         stop_ready=TRUE;phase_hold_at=now;
         fprintf(stderr,"C545D_NATIVE_STOP_BOUNDARY,phase=%u,remaining=%llu,sent=%llu/%llu/%llu,opened=%u,closed=%u\n",
