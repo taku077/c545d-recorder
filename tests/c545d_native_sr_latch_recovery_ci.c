@@ -1089,6 +1089,13 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   gboolean domain_trial=domain_phase(stop_phase),domain_injected=FALSE,domain_safe=FALSE;
   gboolean gap_stop=FALSE,range_stop=FALSE;guint64 gap_drain_at=0;
   gboolean live_eos_trial=stop_phase==LIVE_EOS_FAILURE,live_eos_failed=FALSE;
+  /* One numeric snapshot of the phase19 startup decision; no media retained,
+   * no logging while receiving, no change to the admission predicate. */
+  struct {
+    gboolean captured,within_time,checked,checked_within_time,prior_valid,cur_valid,proof,oracle;
+    guint track,initial,final,rows,prior_id,cur_id;
+    guint64 age,checked_age,previous_run,previous_duration,current_run;
+  } startup_reject={0};
   gchar *live_eos_prefix=NULL,*live_eos_hash=NULL;
   RtClock domain_before={0};guint64 domain_sent[3]={0},domain_accepted[3]={0};
   SplitAudit split={0};C545dBusGate busgate={0};
@@ -1471,7 +1478,22 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
       if(!active){
         stage=3;reason=normalize_raw(&segs[k],b,&normalized);
         if(reason!=RT_OK)goto done;
-        reason=start_add(&gate,k,1,gst_util_get_timestamp(),&zero,normalized);
+        guint64 add_now=gst_util_get_timestamp();
+        reason=start_add(&gate,k,1,add_now,&zero,normalized);
+        if(live_eos_trial&&reason==RT_GAP){
+          startup_reject.captured=TRUE;startup_reject.track=k;
+          startup_reject.initial=reason;startup_reject.rows=gate.n[k];
+          startup_reject.within_time=start_time_ok(&gate,add_now);
+          startup_reject.age=add_now>=gate.started?add_now-gate.started:GST_CLOCK_TIME_NONE;
+          startup_reject.checked=FALSE;startup_reject.checked_within_time=FALSE;
+          startup_reject.checked_age=GST_CLOCK_TIME_NONE;
+          startup_reject.prior_valid=FALSE;startup_reject.cur_valid=FALSE;
+          startup_reject.prior_id=0;startup_reject.cur_id=0;
+          startup_reject.proof=FALSE;startup_reject.oracle=FALSE;
+          startup_reject.previous_run=gate.n[k]?gate.rows[k][gate.n[k]-1].run:GST_CLOCK_TIME_NONE;
+          startup_reject.previous_duration=gate.n[k]?gate.rows[k][gate.n[k]-1].duration:GST_CLOCK_TIME_NONE;
+          startup_reject.current_run=GST_BUFFER_PTS(normalized);
+        }
         if(k<2){
           Decoded cur={GST_BUFFER_PTS(b),GST_BUFFER_DURATION(b),0,FALSE};
           cur.valid=barcode(pending[k],k,&cur.id);
@@ -1480,12 +1502,28 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
             gboolean evidence=au_prove(&tr[k],&au[k],prev[k].pts,cur.pts,prev[k].dur);
             gboolean oracle=prev[k].valid&&cur.valid&&cur.id==prev[k].id+1;
             if(evidence!=oracle)disagree[k]++;
+            if(live_eos_trial&&startup_reject.captured){
+              startup_reject.prior_valid=prev[k].valid;startup_reject.cur_valid=cur.valid;
+              startup_reject.prior_id=prev[k].id;startup_reject.cur_id=cur.id;
+              startup_reject.proof=evidence;startup_reject.oracle=oracle;
+            }
             if(evidence){
-              reason=start_add_checked(&gate,k,1,gst_util_get_timestamp(),&zero,normalized,TRUE);
+              guint64 checked_now=gst_util_get_timestamp();
+              reason=start_add_checked(&gate,k,1,checked_now,&zero,normalized,TRUE);
+              if(live_eos_trial&&startup_reject.captured){
+                startup_reject.checked=TRUE;
+                startup_reject.checked_within_time=start_time_ok(&gate,checked_now);
+                startup_reject.checked_age=checked_now>=gate.started?checked_now-gate.started:GST_CLOCK_TIME_NONE;
+              }
               if(reason==RT_OK)proven[k]++;
             }
           }
           if(reason==RT_OK){prev[k]=cur;prior[k]=TRUE;}
+        }
+        if(live_eos_trial&&startup_reject.captured){
+          startup_reject.final=reason;
+          /* A corrected initial gap is not a rejected startup. */
+          if(reason==RT_OK)startup_reject.captured=FALSE;
         }
         gst_clear_buffer(&normalized);
         if(reason!=RT_OK)goto done;
@@ -1780,6 +1818,21 @@ done:
   for(guint k=0;k<2;k++)vr_meta_finish(&vr_provenance[k],tail_quiesced,tail[k].n,tail[k+2].n,sent[k]);
   for(guint k=0;k<TAIL_TAPS;k++)tail_finish(&tail[k],tail_quiesced);
   checkpoint("cleanup_output_end");
+  if(live_eos_trial){
+    fprintf(stderr,"C545D_PHASE19_STARTUP_DECISION,activated=%u,stage=%u,reason=%u,reject_captured=%u,publication=0\n",
+      active?1u:0u,stage,reason,startup_reject.captured?1u:0u);
+    if(startup_reject.captured){
+      fprintf(stderr,"C545D_PHASE19_STARTUP_REJECT,track=%u,initial=%u,final=%u,rows=%u,within_time=%u,age_ns=%llu,prev_run_ns=%llu,prev_duration_ns=%llu,run_ns=%llu,prior_valid=%u,prior_id=%u,cur_valid=%u,cur_id=%u,au_proof=%u,oracle=%u,checked=%u,checked_within_time=%u,checked_age_ns=%llu,publication=0\n",
+        startup_reject.track,startup_reject.initial,startup_reject.final,startup_reject.rows,
+        (guint)startup_reject.within_time,(unsigned long long)startup_reject.age,
+        (unsigned long long)startup_reject.previous_run,(unsigned long long)startup_reject.previous_duration,
+        (unsigned long long)startup_reject.current_run,(guint)startup_reject.prior_valid,startup_reject.prior_id,
+        (guint)startup_reject.cur_valid,startup_reject.cur_id,(guint)startup_reject.proof,(guint)startup_reject.oracle,
+        (guint)startup_reject.checked,(guint)startup_reject.checked_within_time,
+        (unsigned long long)startup_reject.checked_age);
+    }
+    fflush(stderr);
+  }
   if(stall_track==2 && !g_strcmp0(g_getenv("C545D_CI_DISPOSITION_BIND"),"1")){
     gboolean proof=watchdog_stop&&stall_drained&&input_stopped&&tail_quiesced&&
       fault_disposition_closure(life,&busgate.fragments,!drain.bytes,input_stopped&&tail_quiesced);
