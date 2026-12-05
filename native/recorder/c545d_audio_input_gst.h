@@ -120,7 +120,12 @@ static inline gboolean c545d_manager_select(GstElement *src, guint num, GstCaps 
     if (consistent) for (guint i=0;i<gst_caps_get_size(caps);i++) {
         const GstStructure *s=gst_caps_get_structure(caps,i);
         const gchar *m=gst_structure_get_string(s,"media");
-        if (!gst_structure_has_name(s,"application/x-rtp") || !m ||
+        /* In 1.28.8 select-stream runs BEFORE SETUP: SDP caps use
+         * application/x-unknown; transport configuration later renames
+         * them to application/x-rtp. This is selection evidence only.
+         * Actual RTP manager pad activity/link and counts remain required. */
+        if ((!gst_structure_has_name(s,"application/x-unknown") &&
+             !gst_structure_has_name(s,"application/x-rtp")) || !m ||
             (media && g_strcmp0(media,m))) {consistent=FALSE;break;}
         media=m;
     }
