@@ -2,8 +2,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$ServerExe,
-    [Parameter(Mandatory)][string]$FFmpeg,
-    [Parameter(Mandatory)][string]$FFprobe
+    [Parameter(Mandatory)][string]$FFmpegPath,
+    [Parameter(Mandatory)][string]$FFprobePath
 )
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Windows' -or
@@ -29,9 +29,9 @@ function Get-AudioLogMatch([string]$Log, [string]$Pattern) {
 }
 
 function Assert-AudioReadback([string]$Directory, [int]$Generation) {
-    python tests/c545d_audio_admitted_readback_ci.py --generation $Generation --ffprobe $FFprobe --ffmpeg $FFmpeg $Directory
+    python tests/c545d_audio_admitted_readback_ci.py --generation $Generation --ffprobe $FFprobePath --ffmpeg $FFmpegPath $Directory
     if ($LASTEXITCODE -ne 0) { throw "AUDIO_RECOVERY_AUDIO_READBACK:$Generation" }
-    python tests/c545d_video_fault_readback_ci.py --generation $Generation --exact-admission --ffprobe $FFprobe --ffmpeg $FFmpeg $Directory
+    python tests/c545d_video_fault_readback_ci.py --generation $Generation --exact-admission --ffprobe $FFprobePath --ffmpeg $FFmpegPath $Directory
     if ($LASTEXITCODE -ne 0) { throw "AUDIO_RECOVERY_VIDEO_READBACK:$Generation" }
 }
 
@@ -72,6 +72,7 @@ try {
     if (!$oldServer.WaitForExit(5000) -or $worker.HasExited) { throw 'AUDIO_RECOVERY_SOURCE_RESTART_BOUNDARY' }
     Get-Content -LiteralPath $workerErr -TotalCount $seal.LineNumber | Set-Content -LiteralPath $oldErr -Encoding utf8
     $cut = Get-AudioLogMatch $oldSource '^C545D_UPSTREAM_SOURCE_CUT,tick_ms=([0-9]+),track=2$'
+    Write-Host $cut.Line
     $cutTick = [long]$cut.Matches[0].Groups[1].Value
     $classification = Get-AudioLogMatch $oldErr '^C545D_AUDIO_RECOVERY_CLASSIFIED,audio_loss=1,tick_ms=([0-9]+)$'
     $classifiedTick = [long]$classification.Matches[0].Groups[1].Value

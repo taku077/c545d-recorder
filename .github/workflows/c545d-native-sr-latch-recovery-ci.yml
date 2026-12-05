@@ -238,7 +238,7 @@ jobs:
             return 'av'
           }
           if($env:C545D_AUDIO_RECOVERY_ONLY -ceq 'true'){
-            & ./tests/c545d_audio_auto_recovery_ci.ps1 -ServerExe $serverExe -FFmpeg $ffmpeg.Source -FFprobe $ffprobe.Source
+            & ./tests/c545d_audio_auto_recovery_ci.ps1 -ServerExe $serverExe -FFmpegPath $ffmpeg.Source -FFprobePath $ffprobe.Source
             return
           }
           $root=Join-Path $env:RUNNER_TEMP ('native-same-process-'+[guid]::NewGuid().ToString('N'))
