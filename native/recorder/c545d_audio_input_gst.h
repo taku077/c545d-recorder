@@ -93,10 +93,14 @@ typedef struct {
     C545dManagerSlot slot[C545D_MANAGER_PAD_CAP];
     guint selected, id[2]; /* video, audio; no guessed SDP numbering */
     gboolean closed, bad;
+    guint bad_reasons; /* diagnostic bit mask only */
 } C545dStartupManager;
 typedef struct {
     uint64_t video_packets, audio_packets;
     gboolean valid;
+    guint diagnostic, bad_reasons, selected, slots, counted, active, linked;
+    guint id_video, id_audio;
+    uint64_t observed_video, observed_audio; /* never eligibility evidence */
 } C545dStartupManagerSample;
 static inline C545dStartupManager *c545d_manager_ref(C545dStartupManager *w) {
     g_atomic_int_inc(&w->refs);
@@ -131,12 +135,12 @@ static inline gboolean c545d_manager_select(GstElement *src, guint num, GstCaps 
     }
     g_mutex_lock(&w->lock);
     if (!w->closed) {
-        if (!consistent) w->bad=TRUE;
+        if (!consistent) {w->bad=TRUE;w->bad_reasons|=1u;}
         else if (!g_strcmp0(media,"video") || !g_strcmp0(media,"audio")) {
             guint k=!g_strcmp0(media,"audio")?1u:0u, bit=1u<<k;
             if (num>=C545D_MANAGER_PAD_CAP ||
                 ((w->selected&bit) && w->id[k]!=num) ||
-                ((w->selected&(3u^bit)) && w->id[1u-k]==num)) w->bad=TRUE;
+                ((w->selected&(3u^bit)) && w->id[1u-k]==num)) {w->bad=TRUE;w->bad_reasons|=2u;}
             else {w->selected|=bit;w->id[k]=num;}
         }
     }
@@ -152,15 +156,15 @@ static inline void c545d_manager_attach_pad(C545dStartupManager *w, GstPad *pad)
     g_mutex_lock(&w->lock);
     if (w->closed) goto done;
     if (!g_ascii_isdigit(*suffix) || !end || *end || id>=C545D_MANAGER_PAD_CAP ||
-        GST_PAD_DIRECTION(pad)!=GST_PAD_SINK) {w->bad=TRUE;goto done;}
+        GST_PAD_DIRECTION(pad)!=GST_PAD_SINK) {w->bad=TRUE;w->bad_reasons|=4u;goto done;}
     C545dManagerSlot *s=&w->slot[id];
-    if (s->pad) {if (s->pad!=pad) w->bad=TRUE;goto done;}
+    if (s->pad) {if (s->pad!=pad) {w->bad=TRUE;w->bad_reasons|=8u;}goto done;}
     s->pad=gst_object_ref(pad);
     s->counter=g_new0(C545dRtpCounter,1);
     g_mutex_init(&s->counter->lock);
     s->token=gst_pad_add_probe(pad,GST_PAD_PROBE_TYPE_BUFFER|GST_PAD_PROBE_TYPE_BUFFER_LIST,
         c545d_rtp_tap_count,s->counter,c545d_rtp_counter_free);
-    if (!s->token) {s->counter=NULL;w->bad=TRUE;}
+    if (!s->token) {s->counter=NULL;w->bad=TRUE;w->bad_reasons|=16u;}
 done:
     g_mutex_unlock(&w->lock);
 }
@@ -174,14 +178,14 @@ static inline void c545d_manager_created(GstElement *src,GstElement *manager,gpo
     (void)src;C545dStartupManager *w=data;
     g_mutex_lock(&w->lock);
     if (w->closed) {g_mutex_unlock(&w->lock);return;}
-    if (w->manager) {w->bad=TRUE;g_mutex_unlock(&w->lock);return;}
+    if (w->manager) {w->bad=TRUE;w->bad_reasons|=32u;g_mutex_unlock(&w->lock);return;}
     w->manager=gst_object_ref(manager);
     w->pad_id=g_signal_connect_data(manager,"pad-added",G_CALLBACK(c545d_manager_pad_added),
         c545d_manager_ref(w),c545d_manager_closure_free,(GConnectFlags)0);
-    if (!w->pad_id) w->bad=TRUE;
+    if (!w->pad_id) {w->bad=TRUE;w->bad_reasons|=64u;}
     g_mutex_unlock(&w->lock);
     if (!gst_element_foreach_sink_pad(manager,c545d_manager_existing,w)) {
-        g_mutex_lock(&w->lock);w->bad=TRUE;g_mutex_unlock(&w->lock);
+        g_mutex_lock(&w->lock);w->bad=TRUE;w->bad_reasons|=128u;g_mutex_unlock(&w->lock);
     }
 }
 static inline C545dStartupManager *c545d_manager_watch(GstElement *src) {
@@ -191,7 +195,7 @@ static inline C545dStartupManager *c545d_manager_watch(GstElement *src) {
         c545d_manager_ref(w),c545d_manager_closure_free,(GConnectFlags)0);
     w->manager_id=g_signal_connect_data(src,"new-manager",G_CALLBACK(c545d_manager_created),
         c545d_manager_ref(w),c545d_manager_closure_free,(GConnectFlags)0);
-    if (!w->select_id || !w->manager_id) w->bad=TRUE;
+    if (!w->select_id || !w->manager_id) {w->bad=TRUE;w->bad_reasons|=256u;}
     return w;
 }
 /* Owner calls only before close. Never report a contended/ambiguous
@@ -200,25 +204,44 @@ static inline C545dStartupManager *c545d_manager_watch(GstElement *src) {
 static inline C545dStartupManagerSample c545d_manager_sample(C545dStartupManager *w) {
     C545dStartupManagerSample v={0};
     GstPad *pads[2]={0};uint64_t counts[2]={0};
-    if (!w || !g_mutex_trylock(&w->lock)) return v;
-    if (!w->closed && !w->bad && w->selected==3u && w->manager) {
-        v.valid=TRUE;
-        for (guint k=0;k<2;k++) {
-            C545dManagerSlot *s=&w->slot[w->id[k]];
-            if (!s->pad || !s->token || !s->counter || !g_mutex_trylock(&s->counter->lock)) {
-                v.valid=FALSE;break;
-            }
-            counts[k]=s->counter->packets;
-            g_mutex_unlock(&s->counter->lock);
-            pads[k]=gst_object_ref(s->pad);
-            if (counts[k]==UINT64_MAX) {v.valid=FALSE;break;}
+    /* diagnostic bits: 1 no watch, 2 lock contention, 4 closed,
+     * 8 sticky bad, 16 selection incomplete, 32 manager missing,
+     * 64 slot/counter missing, 128 counter contention, 256 saturation,
+     * 512 inactive, 1024 unlinked. Partial readings are diagnostic only. */
+    if (!w) {v.diagnostic=1u;return v;}
+    if (!g_mutex_trylock(&w->lock)) {v.diagnostic=2u;return v;}
+    v.selected=w->selected;v.bad_reasons=w->bad_reasons;
+    v.id_video=w->id[0];v.id_audio=w->id[1];
+    if (w->closed) v.diagnostic|=4u;
+    if (w->bad) v.diagnostic|=8u;
+    if (w->selected!=3u) v.diagnostic|=16u;
+    if (!w->manager) v.diagnostic|=32u;
+    for (guint k=0;k<C545D_MANAGER_PAD_CAP;k++)
+        if (w->slot[k].pad) v.slots|=1u<<k;
+    for (guint k=0;k<2;k++) {
+        guint bit=1u<<k;
+        if (!(w->selected&bit)) continue;
+        C545dManagerSlot *s=&w->slot[w->id[k]];
+        if (!s->pad || !s->token || !s->counter) {
+            v.diagnostic|=64u;continue;
         }
+        pads[k]=gst_object_ref(s->pad);
+        if (!g_mutex_trylock(&s->counter->lock)) {v.diagnostic|=128u;continue;}
+        counts[k]=s->counter->packets;v.counted|=bit;
+        g_mutex_unlock(&s->counter->lock);
+        if (counts[k]==UINT64_MAX) v.diagnostic|=256u;
     }
     g_mutex_unlock(&w->lock);
     for (guint k=0;k<2;k++) {
-        if (!pads[k] || !gst_pad_is_active(pads[k]) || !gst_pad_is_linked(pads[k])) v.valid=FALSE;
+        guint bit=1u<<k;
+        if (pads[k] && gst_pad_is_active(pads[k])) v.active|=bit;
+        else v.diagnostic|=512u;
+        if (pads[k] && gst_pad_is_linked(pads[k])) v.linked|=bit;
+        else v.diagnostic|=1024u;
         gst_clear_object(&pads[k]);
     }
+    v.observed_video=counts[0];v.observed_audio=counts[1];
+    v.valid=v.diagnostic==0 && v.counted==3u && v.active==3u && v.linked==3u;
     if (v.valid) {v.video_packets=counts[0];v.audio_packets=counts[1];}
     return v;
 }

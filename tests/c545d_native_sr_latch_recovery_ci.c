@@ -1067,7 +1067,9 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   guint64 upstream_next=0;uint64_t upstream_pulled[3]={0};
   C545dRtpTap upstream_taps[3]={0};
   C545dStartupManager *startup_manager=NULL;
-  C545dStartupManagerSample startup_manager_proof={0};
+  C545dStartupManagerSample startup_manager_proof={0},startup_manager_last={0};
+  guint startup_manager_samples=0,startup_manager_valid_samples=0,startup_manager_errors=0;
+  guint startup_manager_batch_video=0,startup_manager_batch_audio=0;
   guint64 startup_manager_next=0;
   gboolean startup_manager_required=stop_phase==STOP_BEFORE_SPLIT||audio_recovery||audio_restored;
   C545dRxHistory upstream_history={0};C545dAudioOnset audio_onset={0};
@@ -1674,14 +1676,19 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     if(!active&&gate_started){
       if(startup_manager&&!startup_manager_proof.valid&&now>=startup_manager_next){
         C545dStartupManagerSample v=c545d_manager_sample(startup_manager);
+        startup_manager_last=v;startup_manager_samples++;
+        startup_manager_errors|=v.diagnostic;if(v.valid)startup_manager_valid_samples++;
         if(v.valid&&v.video_packets&&v.audio_packets&&gate.n[0]&&gate.n[2])startup_manager_proof=v;
         startup_manager_next=now+C545D_AUDIO_INPUT_SAMPLE_MS*GST_MSECOND;
       }
       stage=4;track=3;
       reason=start_activate(&gate,gst_util_get_timestamp(),TRUE,TRUE,&clock,&batch);
       if(reason==RT_OK){
+        if(startup_manager){startup_manager_batch_video=batch.n[0];startup_manager_batch_audio=batch.n[2];}
         if(startup_manager&&!startup_manager_proof.valid){
           C545dStartupManagerSample v=c545d_manager_sample(startup_manager);
+        startup_manager_last=v;startup_manager_samples++;
+        startup_manager_errors|=v.diagnostic;if(v.valid)startup_manager_valid_samples++;
           if(v.valid&&v.video_packets&&v.audio_packets&&batch.n[0]&&batch.n[2])startup_manager_proof=v;
         }
         inferred=batch.inferred;
@@ -1829,6 +1836,10 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     (unsigned long long)life->closed_fragments,c545d_epoch_recoverable(life)?1u:0u,ok?1u:0u);fflush(stderr);
 done:
   if(startup_manager_required){
+    C545dStartupManagerSample v=startup_manager_last;
+    fprintf(stderr,"C545D_STARTUP_MANAGER_DIAGNOSTIC,generation=%llu,samples=%u,valid_samples=%u,last_error=%u,errors_seen=%u,bad_reasons=%u,selected=%u,slots=%u,counted=%u,active=%u,linked=%u,video_id=%u,audio_id=%u,observed_video=%llu,observed_audio=%llu,batch_video=%u,batch_audio=%u,publication=0\n",
+      (unsigned long long)generation,startup_manager_samples,startup_manager_valid_samples,v.diagnostic,startup_manager_errors,v.bad_reasons,v.selected,v.slots,v.counted,v.active,v.linked,v.id_video,v.id_audio,
+      (unsigned long long)v.observed_video,(unsigned long long)v.observed_audio,startup_manager_batch_video,startup_manager_batch_audio);
     fprintf(stderr,"C545D_STARTUP_MANAGER_OBSERVATION,generation=%llu,valid=%u,video_packets=%llu,audio_packets=%llu,before_output=1,absence_proof=0,publication=0\n",
       (unsigned long long)generation,startup_manager_proof.valid?1u:0u,
       (unsigned long long)startup_manager_proof.video_packets,(unsigned long long)startup_manager_proof.audio_packets);
