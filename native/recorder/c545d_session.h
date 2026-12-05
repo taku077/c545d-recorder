@@ -193,7 +193,8 @@ static inline gboolean c545d_session_run(C545dSession *s, C545dSessionGraph grap
         C545dRetryPolicy transport_policy = {0};
         if (!s->audio_episode) {
             audio_policy = (C545dRetryPolicy){0};
-            if (s->epoch.reason == C545D_E_AUDIO_SOURCE_LOSS)
+            if (s->epoch.reason == C545D_E_AUDIO_SOURCE_LOSS ||
+                s->epoch.reason == C545D_E_AUDIO_OWNERSHIP_LOSS)
                 s->audio_episode = TRUE;
         }
         C545dRetryPolicy *policy = s->audio_episode ? &audio_policy : &transport_policy;

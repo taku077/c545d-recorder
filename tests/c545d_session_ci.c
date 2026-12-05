@@ -239,12 +239,41 @@ static void verify_audio_loss_gate(void) {
     c545d_session_clear(&stopped);
     puts("C545D_AUDIO_LOSS_GATE_PASS,distinct_reason=1,synthetic_driver_resume=1,invalid_evidence_blocked=1,incomplete_drain_blocked=1,terminal_priority=1,stop_blocked=1,actual_rtsp=0,publication=0");
 }
+static void verify_audio_ownership_gate(void) {
+    C545dEpochGate e={0};
+    seed_audio_epoch(&e);
+    assert(!c545d_epoch_request(&e,C545D_E_AUDIO_OWNERSHIP_LOSS));
+    assert(!c545d_epoch_request_audio_ownership_loss(&e,2,4,true));
+    assert(!c545d_epoch_request_audio_ownership_loss(&e,1,4,false));
+    for(unsigned mask=0;mask<8;mask++) if(mask!=4)
+        assert(!c545d_epoch_request_audio_ownership_loss(&e,1,mask,true));
+    assert(c545d_epoch_request_audio_ownership_loss(&e,1,4,true));
+    assert(!c545d_epoch_request_audio_ownership_loss(&e,1,4,true));
+    assert(!c545d_epoch_recoverable(&e) && !c545d_epoch_resume(&e,2));
+    assert(c545d_epoch_request(&e,C545D_E_TRANSPORT));
+    assert(e.reason==C545D_E_AUDIO_OWNERSHIP_LOSS);
+    finish_audio_epoch(&e);
+    assert(c545d_epoch_resume(&e,2) && e.reason==C545D_E_NONE);
+    const C545dEpochReason blocked[]={C545D_E_DOMAIN,C545D_E_STALL,C545D_E_OPERATOR,C545D_E_MUX_REFUSAL};
+    for(unsigned i=0;i<sizeof(blocked)/sizeof(blocked[0]);i++){
+        memset(&e,0,sizeof(e));seed_audio_epoch(&e);
+        assert(c545d_epoch_request_audio_ownership_loss(&e,1,4,true));
+        assert(c545d_epoch_request(&e,blocked[i]));
+        finish_audio_epoch(&e);
+        assert(e.reason==blocked[i] && !c545d_epoch_recoverable(&e) && !c545d_epoch_resume(&e,2));
+    }
+    memset(&e,0,sizeof(e));seed_audio_epoch(&e);e.accepted[2]=0;
+    assert(!c545d_epoch_request_audio_ownership_loss(&e,1,4,true));
+    memset(&e,0,sizeof(e));assert(c545d_epoch_begin(&e,1));
+    assert(!c545d_epoch_request_audio_ownership_loss(&e,1,4,true));
+    puts("C545D_AUDIO_OWNERSHIP_GATE_PASS,distinct_reason=1,invalid_evidence_blocked=1,incomplete_drain_blocked=1,terminal_priority=1,actual_rtsp=0,publication=0");
+}
 /* Actual coordinator with synthetic graph outcomes, no RTSP. */
 typedef struct {
     unsigned graphs, probes;
     uint64_t attempts[8];
     gint64 at[8];
-    gboolean reset, terminal, initial;
+    gboolean reset, terminal, initial, ownership;
 } AudioEpisodeTrial;
 static gboolean episode_probe(GCancellable *cancel, gpointer data) {
     AudioEpisodeTrial *t=data;
@@ -281,6 +310,7 @@ static gboolean episode_graph(C545dSession *s, uint64_t gen, gpointer data) {
     assert(!c545d_session_finish_audio_startup(s,gen,TRUE,TRUE,TRUE,TRUE));
     if(gen==3 && t->terminal) assert(c545d_epoch_request(&s->epoch,C545D_E_MUX_REFUSAL));
     else if(gen==4 && t->reset) assert(c545d_epoch_request(&s->epoch,C545D_E_OPERATOR));
+    else if(t->ownership) assert(c545d_epoch_request_audio_ownership_loss(&s->epoch,gen,4,TRUE));
     else assert(c545d_epoch_request_audio_loss(&s->epoch,gen,4,TRUE));
     for(unsigned k=0;k<3;k++)assert(c545d_epoch_track_eos(&s->epoch,gen,k));
     assert(c545d_epoch_fragment(&s->epoch,gen,FALSE));
@@ -335,7 +365,29 @@ static void verify_audio_episode(void) {
     c545d_session_clear(&blocked);
     puts("C545D_INITIAL_AUDIO_EPISODE_PASS,first_empty=1,second_empty=1,shared_limit=1,reset=1,stop_block=1,actual_rtsp=0");
 }
+static void verify_ownership_episode(void) {
+    for(unsigned mode=0;mode<3;mode++){
+        C545dSession s={0};c545d_session_init(&s);
+        AudioEpisodeTrial t={0};t.ownership=TRUE;t.reset=mode==1;t.terminal=mode==2;
+        gboolean ok=c545d_session_run(&s,episode_graph,episode_probe,episode_result,&t,0,2);
+        assert(ok==t.reset && t.probes==(t.reset?3u:2u) && t.graphs==t.probes+1);
+        assert(t.attempts[0]==1 && t.attempts[1]==2 && t.at[1]-t.at[0]>=250000);
+        if(t.reset) assert(t.attempts[2]==1);
+        if(t.terminal) assert(s.epoch.reason==C545D_E_MUX_REFUSAL);
+        c545d_session_clear(&s);
+    }
+    C545dSession s={0};c545d_session_init(&s);
+    AudioEpisodeTrial t={0};t.ownership=TRUE;
+    GThread *stop=g_thread_new("ownership-episode-stop",stop_episode_wait,&s);
+    assert(c545d_session_run(&s,episode_graph,episode_probe,episode_result,&t,0,0));
+    g_thread_join(stop);
+    assert(t.probes==1 && t.graphs==2 && c545d_session_stopped(&s));
+    c545d_session_clear(&s);
+    puts("C545D_AUDIO_OWNERSHIP_EPISODE_PASS,shared_limit=1,backoff=1,explicit_stable_reset=1,terminal_block=1,stop_wait=1,actual_rtsp=0,publication=0");
+}
 int main(void) {
+    verify_audio_ownership_gate();
+    verify_ownership_episode();
     verify_audio_episode();
     verify_audio_loss_gate();
     verify_pending_connect();
