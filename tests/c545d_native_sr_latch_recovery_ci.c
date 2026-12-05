@@ -1151,6 +1151,8 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   OutputErrorTrial output_trial={0};
   guint64 next_sample=0;guint samples=0;guint64 elapsed=0;
   guint64 first=0,wall=gst_util_get_timestamp(),full_since[3]={0};
+  guint64 input_play_at=GST_CLOCK_TIME_NONE;
+  gboolean startup_absence_exit=FALSE;
   GstSample *pending[3]={0};
   TailTap tail[TAIL_TAPS]={0};
   VrProvenance vr_provenance[2]={0};
@@ -1235,7 +1237,14 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     goto done;
   }
   ib=gst_element_get_bus(in);ob=gst_element_get_bus(out);
-  stage=2;checkpoint("input_play_begin");if(!ib||!ob||gst_element_set_state(in,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;checkpoint("input_play_end");
+  stage=2;checkpoint("input_play_begin");
+  /* The receiver absence budget starts with the input PLAYING request.
+   * The independent media transaction still starts at the first pull.
+   * This avoids charging the first frame's capture duration before starting
+   * the receiver timeout. Only fresh qualified absence may exit early. */
+  input_play_at=gst_util_get_timestamp();
+  if(!ib||!ob||gst_element_set_state(in,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;
+  checkpoint("input_play_end");
   if(!hour_census(0,sent,src))goto done;
   next_sample=60*GST_SECOND;samples=1;
   while(gst_util_get_timestamp()-wall<150*GST_SECOND){
@@ -1312,10 +1321,14 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     }
     if(!active&&gate_started&&startup_manager_required&&!operator_stop&&!split.refusal){
       guint64 observe_now=gst_util_get_timestamp();
-      if(GST_CLOCK_TIME_IS_VALID(observe_now)&&observe_now>=gate.started&&observe_now-gate.started>START_TIME){
+      guint64 origin=(startup_retry||stop_phase==STOP_BEFORE_SPLIT)?input_play_at:gate.started;
+      if(GST_CLOCK_TIME_IS_VALID(origin)&&GST_CLOCK_TIME_IS_VALID(observe_now)&&
+         observe_now>=origin&&observe_now-origin>=START_TIME&&
+         (!startup_absence.deadline_seen||observe_now>=startup_absence.next)){
         startup_absence_observe(&startup_absence,startup_manager,upstream_taps,sink,pending,life,TRUE,!started_output);
-        if(startup_retry&&startup_absence.candidate){
-          startup_retry_deadline=TRUE;stage=4;track=3;reason=RT_GAP;goto done;
+        startup_absence.next=observe_now+C545D_AUDIO_INPUT_SAMPLE_MS*GST_MSECOND;
+        if((startup_retry||stop_phase==STOP_BEFORE_SPLIT)&&startup_absence.candidate){
+          startup_absence_exit=TRUE;startup_retry_deadline=startup_retry;stage=4;track=3;reason=RT_GAP;goto done;
         }
       }
     }
@@ -1573,6 +1586,14 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         if(reason!=RT_OK)goto done;
         guint64 add_now=gst_util_get_timestamp();
         reason=start_add(&gate,k,1,add_now,&zero,normalized);
+        if(startup_manager_required&&reason==RT_RANGE){
+          guint64 dur=GST_BUFFER_DURATION(normalized),size=gst_buffer_get_size(normalized);
+          fprintf(stderr,"C545D_STARTUP_RANGE_BOUND,generation=%llu,track=%u,rows=%u,media_ns=%llu,next_ns=%llu,bytes=%llu,next_bytes=%llu,row_limit=%u,time_limit=%u,byte_limit=%u,publication=0\n",
+            (unsigned long long)generation,k,gate.n[k],(unsigned long long)gate.duration[k],
+            (unsigned long long)dur,(unsigned long long)gate.bytes,(unsigned long long)size,
+            (guint)(gate.n[k]>=START_ROWS),(guint)(dur>START_TIME-gate.duration[k]),
+            (guint)(size>START_BYTES-gate.bytes));fflush(stderr);
+        }
         if(startup_reject_trace&&reason==RT_GAP){
           startup_reject.captured=TRUE;startup_reject.track=k;
           startup_reject.initial=reason;startup_reject.rows=gate.n[k];
@@ -1742,13 +1763,15 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
       }
       stage=4;track=3;
       guint64 observe_now=gst_util_get_timestamp();
-      gboolean expired=GST_CLOCK_TIME_IS_VALID(observe_now)&&observe_now>=gate.started&&observe_now-gate.started>START_TIME;
-      if(startup_manager_required&&(expired||observe_now>=startup_absence.next)){
+      guint64 origin=(startup_retry||stop_phase==STOP_BEFORE_SPLIT)?input_play_at:gate.started;
+      gboolean expired=GST_CLOCK_TIME_IS_VALID(origin)&&GST_CLOCK_TIME_IS_VALID(observe_now)&&
+        observe_now>=origin&&observe_now-origin>=START_TIME;
+      if(startup_manager_required&&((expired&&!startup_absence.deadline_seen)||observe_now>=startup_absence.next)){
         startup_absence_observe(&startup_absence,startup_manager,upstream_taps,sink,pending,life,expired,!started_output);
         startup_absence.next=observe_now+C545D_AUDIO_INPUT_SAMPLE_MS*GST_MSECOND;
       }
-      if(startup_retry&&expired&&startup_absence.candidate){
-        startup_retry_deadline=TRUE;reason=RT_GAP;goto done;
+      if((startup_retry||stop_phase==STOP_BEFORE_SPLIT)&&expired&&startup_absence.candidate){
+        startup_absence_exit=TRUE;startup_retry_deadline=startup_retry;reason=RT_GAP;goto done;
       }
       reason=start_activate(&gate,gst_util_get_timestamp(),TRUE,TRUE,&clock,&batch);
       if(reason==RT_OK){
@@ -1907,6 +1930,14 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     (unsigned long long)generation,(guint)life->phase,(unsigned long long)life->accepted[0],(unsigned long long)life->accepted[1],(unsigned long long)life->accepted[2],
     (unsigned long long)life->closed_fragments,c545d_epoch_recoverable(life)?1u:0u,ok?1u:0u);fflush(stderr);
 done:
+  if(startup_absence_exit){
+    guint64 end=gst_util_get_timestamp();
+    fprintf(stderr,"C545D_STARTUP_ABSENCE_DEADLINE,generation=%llu,receiver_age_ns=%llu,media_gate_age_ns=%llu,rows=%u/%u/%u,media_ns=%llu/%llu/%llu,bytes=%llu,publication=0\n",
+      (unsigned long long)generation,(unsigned long long)(end-input_play_at),
+      (unsigned long long)(end-gate.started),gate.n[0],gate.n[1],gate.n[2],
+      (unsigned long long)gate.duration[0],(unsigned long long)gate.duration[1],(unsigned long long)gate.duration[2],
+      (unsigned long long)gate.bytes);fflush(stderr);
+  }
   if(startup_manager_required){
     C545dStartupManagerSample v=startup_manager_last;
     fprintf(stderr,"C545D_STARTUP_MANAGER_DIAGNOSTIC,generation=%llu,samples=%u,valid_samples=%u,last_error=%u,errors_seen=%u,bad_reasons=%u,selected=%u,slots=%u,counted=%u,active=%u,linked=%u,video_id=%u,audio_id=%u,observed_video=%llu,observed_audio=%llu,batch_video=%u,batch_audio=%u,publication=0\n",
@@ -1943,17 +1974,18 @@ done:
       (unsigned long long)(src[k]?gst_app_src_get_current_level_bytes(src[k]):0),pending[k]?1u:0u);
   }
   fflush(stderr);
-  if(startup_retry_deadline){
+  if(startup_absence_exit){
     /* Deadline is explicit, never relabel another RT_GAP. Recheck terminal
      * bus messages before NULL flushes them, and the stop latch after cleanup. */
     GstMessage *late_in=gst_bus_pop_filtered(ib,GST_MESSAGE_ERROR|GST_MESSAGE_EOS);
     GstMessage *late_out=gst_bus_pop_filtered(ob,GST_MESSAGE_ERROR|GST_MESSAGE_EOS);
-    if(late_in||late_out)startup_retry_deadline=FALSE;
+    if(late_in||late_out)startup_absence_exit=FALSE;
     if(late_in)gst_message_unref(late_in);
     if(late_out)gst_message_unref(late_out);
     for(guint k=0;k<3;k++)
       if(pending[k]||sent[k]||gst_app_src_get_current_level_buffers(src[k])||
-         gst_app_src_get_current_level_bytes(src[k]))startup_retry_deadline=FALSE;
+         gst_app_src_get_current_level_bytes(src[k]))startup_absence_exit=FALSE;
+    if(!startup_absence_exit){startup_retry_deadline=FALSE;startup_absence.candidate=FALSE;}
   }
   checkpoint("cleanup_input_begin");
   gboolean input_stopped=in&&gst_element_set_state(in,GST_STATE_NULL)!=GST_STATE_CHANGE_FAILURE&&
@@ -2048,7 +2080,7 @@ done:
     gboolean empty=!active&&!started_output&&!split.opened&&!split.closed&&!split.eos&&
       !life->opened_fragments&&!life->closed_fragments&&!life->eos_mask&&!life->output_eos&&
       !life->accepted[0]&&!life->accepted[1]&&!life->accepted[2];
-    gboolean qualified=startup_absence.deadline_seen&&reason==RT_GAP&&(stage==3||stage==4)&&
+    gboolean qualified=startup_absence_exit&&startup_absence.deadline_seen&&reason==RT_GAP&&stage==4&&
       !operator_stop&&!c545d_session_stopped(session)&&life->reason==C545D_E_NONE;
     gboolean terminal=!clean&&session->state==C545D_SESSION_FAILED&&!c545d_epoch_recoverable(life);
     fprintf(stderr,"C545D_STARTUP_ABSENCE_EMPTY_TEARDOWN,qualified=%u,empty=%u,graphs_null=%u,terminal=%u,retry_authorized=0,publication=0\n",
