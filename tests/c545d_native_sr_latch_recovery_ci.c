@@ -1060,8 +1060,8 @@ static void startup_absence_observe(C545dStartupAbsenceObservation *o,C545dStart
 static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C545dSession *session,gboolean multi,const gchar *stop_path,StopPhase stop_phase){
   C545dEpochGate *life=&session->epoch;
   gboolean audio_recovery=stop_phase==AUDIO_LOSS_RECOVER&&generation==1;
-  gboolean audio_restored=stop_phase==AUDIO_LOSS_RESTORED&&generation==2;
-  gboolean startup_retry=stop_phase==AUDIO_STARTUP_RETRY&&generation==1,startup_retry_deadline=FALSE;
+  gboolean audio_restored=stop_phase==AUDIO_LOSS_RESTORED&&(generation==2||generation==3);
+  gboolean startup_retry=stop_phase==AUDIO_STARTUP_RETRY&&(generation==1||session->audio_episode),startup_retry_deadline=FALSE;
   if((audio_recovery||audio_restored||startup_retry)&&stop_path&&g_file_test(stop_path,G_FILE_TEST_EXISTS))
     return c545d_session_request_stop(session,session->id);
   if(stop_path&&((!multi&&stop_phase==STOP_AFTER_SPLIT)||g_file_test(stop_path,G_FILE_TEST_EXISTS)))return FALSE;
@@ -2287,8 +2287,8 @@ static gboolean recovery_graph(C545dSession *session,uint64_t generation,gpointe
 
 typedef struct {
   C545dSession *session;
-  const gchar *paths[2],*stop_path,*verified_source;
-  guint graphs;
+  const gchar *paths[3],*stop_path,*verified_source,*verified_source_second;
+  guint graphs,expected_graphs;
   gboolean initial_startup;
 } AudioRecoveryFixture;
 
@@ -2302,7 +2302,8 @@ static gboolean audio_recovery_probe(GCancellable *cancel,gpointer data){
   AudioRecoveryFixture *fixture=data;
   /* The parent independently verifies old media, then starts the new
    * synthetic source. The old listening socket is not a recovery signal. */
-  if(audio_recovery_stopped(fixture)||!g_file_test(fixture->verified_source,G_FILE_TEST_IS_REGULAR))
+  const gchar *ready=fixture->graphs==1?fixture->verified_source:fixture->verified_source_second;
+  if(audio_recovery_stopped(fixture)||!ready||!g_file_test(ready,G_FILE_TEST_IS_REGULAR))
     return FALSE;
   gboolean connected=probe(cancel,NULL);
   return !audio_recovery_stopped(fixture)&&connected;
@@ -2311,18 +2312,20 @@ static gboolean audio_recovery_probe(GCancellable *cancel,gpointer data){
 static gboolean audio_recovery_graph(C545dSession *session,uint64_t generation,gpointer data){
   AudioRecoveryFixture *fixture=data;
   if(audio_recovery_stopped(fixture))return TRUE;
-  if(generation!=fixture->graphs+1||generation>G_N_ELEMENTS(fixture->paths))return FALSE;
+  if(generation!=fixture->graphs+1||generation>fixture->expected_graphs||
+     generation>G_N_ELEMENTS(fixture->paths)||!fixture->paths[generation-1])return FALSE;
   fixture->graphs++;
-  StopPhase phase=generation==1?(fixture->initial_startup?AUDIO_STARTUP_RETRY:AUDIO_LOSS_RECOVER):AUDIO_LOSS_RESTORED;
+  StopPhase phase=generation==fixture->expected_graphs?AUDIO_LOSS_RESTORED:
+    fixture->initial_startup?AUDIO_STARTUP_RETRY:AUDIO_LOSS_RECOVER;
   fprintf(stderr,"C545D_AUDIO_RECOVERY_GRAPH,generation=%llu,pid=%lu\n",
     (unsigned long long)generation,(unsigned long)GetCurrentProcessId());fflush(stderr);
   if(!run(fixture->paths[generation-1],FALSE,generation,session,TRUE,fixture->stop_path,phase)||
      !census((guint)generation))return FALSE;
-  if(generation==1&&fixture->initial_startup){
+  if(generation<fixture->expected_graphs&&fixture->initial_startup){
     if(session->epoch.phase!=C545D_E_EMPTY_AUDIO_ABORT||!session->audio_episode||
        !c545d_epoch_recoverable(&session->epoch))return FALSE;
-    fprintf(stderr,"C545D_INITIAL_AUDIO_EMPTY,pid=%lu,generation=1,recoverable=1,publication=0\n",
-      (unsigned long)GetCurrentProcessId());fflush(stderr);
+    fprintf(stderr,"C545D_INITIAL_AUDIO_EMPTY,pid=%lu,generation=%llu,recoverable=1,publication=0\n",
+      (unsigned long)GetCurrentProcessId(),(unsigned long long)generation);fflush(stderr);
   }else if(generation==1&&c545d_epoch_recoverable(&session->epoch)){
     fprintf(stderr,"C545D_AUDIO_RECOVERY_OLD_SEALED,pid=%lu,closed=%llu\n",
       (unsigned long)GetCurrentProcessId(),(unsigned long long)session->epoch.closed_fragments);
@@ -2331,24 +2334,27 @@ static gboolean audio_recovery_graph(C545dSession *session,uint64_t generation,g
   return TRUE;
 }
 
-static gboolean audio_recovery_trial(const gchar *root,gboolean initial_startup){
+static gboolean audio_recovery_trial(const gchar *root,gboolean initial_startup,gboolean repeat_startup){
   C545dSession session={0};c545d_session_init(&session);
   gchar *old=g_build_filename(root,"old","segment-%010d.mp4",NULL);
   gchar *restored=g_build_filename(root,"restored","segment-%010d.mp4",NULL);
   gchar *stop=g_build_filename(root,"stop.request",NULL);
   gchar *ready=g_build_filename(root,"verified-source.ready",NULL);
-  AudioRecoveryFixture fixture={&session,{old,restored},stop,ready,0,initial_startup};
+  gchar *ready_second=g_build_filename(root,"verified-source-2.ready",NULL);
+  gchar *still_absent=g_build_filename(root,"still-absent","segment-%010d.mp4",NULL);
+  AudioRecoveryFixture fixture={&session,{old,repeat_startup?still_absent:restored,repeat_startup?restored:NULL},
+    stop,ready,ready_second,0,repeat_startup?3u:2u,initial_startup};
   gboolean ok=proof_selftest()&&au_proof_selftest()&&census(0)&&
     c545d_session_run(&session,audio_recovery_graph,audio_recovery_probe,log_probe,&fixture,
       90*G_TIME_SPAN_SECOND,64);
-  ok=ok&&fixture.graphs==2&&session.epoch.generation==2&&
+  ok=ok&&fixture.graphs==fixture.expected_graphs&&session.epoch.generation==fixture.expected_graphs&&
     session.state==C545D_SESSION_STOPPED&&session.epoch.reason==C545D_E_OPERATOR&&
     session.epoch.phase==C545D_E_SEALED&&session.epoch.stop_latched&&
     !c545d_epoch_recoverable(&session.epoch);
   fprintf(stderr,"C545D_AUDIO_RECOVERY_TERMINAL,pid=%lu,graphs=%u,pass=%u\n",
     (unsigned long)GetCurrentProcessId(),fixture.graphs,ok?1u:0u);fflush(stderr);
   c545d_session_clear(&session);
-  g_free(old);g_free(restored);g_free(stop);g_free(ready);
+  g_free(old);g_free(restored);g_free(stop);g_free(ready);g_free(ready_second);g_free(still_absent);
   return ok;
 }
 
@@ -2356,9 +2362,11 @@ int main(int argc,char **argv){
   if((argc!=2&&argc!=3)||g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||g_strcmp0(g_getenv("RUNNER_OS"),"Windows")||
      g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted"))return 2;
   if(argc==3){
-    if(!g_strcmp0(argv[2],"--audio-auto-recovery")||!g_strcmp0(argv[2],"--audio-startup-recovery")){
+    if(!g_strcmp0(argv[2],"--audio-auto-recovery")||!g_strcmp0(argv[2],"--audio-startup-recovery")||
+       !g_strcmp0(argv[2],"--audio-startup-repeat")){
       gst_init(NULL,NULL);
-      gboolean ok=audio_recovery_trial(argv[1],!g_strcmp0(argv[2],"--audio-startup-recovery"));
+      gboolean repeat=!g_strcmp0(argv[2],"--audio-startup-repeat");
+      gboolean ok=audio_recovery_trial(argv[1],repeat||!g_strcmp0(argv[2],"--audio-startup-recovery"),repeat);
       gst_deinit();return ok?0:8;
     }
     if(!g_strcmp0(argv[2],"--stop-retry-ready")){
