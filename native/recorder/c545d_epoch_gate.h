@@ -45,8 +45,7 @@ static inline bool c545d_epoch_request(C545dEpochGate *g, C545dEpochReason reaso
 }
 /* Explicit, serialized audio-loss eligibility. The caller owns evidence
  * collection: receiver silence alone or TCP readiness is not source proof.
- * This does not authorize a retry until the epoch is safely sealed.
- * Current hosted adapter is not connected to this entry point yet. */
+ * This does not authorize a retry until the epoch is safely sealed. */
 static inline bool c545d_epoch_request_audio_loss(C545dEpochGate *g, uint64_t gen,
         unsigned mask, bool evidence_qualified) {
     if (!g || !gen || g->generation != gen || g->phase != C545D_E_ACTIVE ||

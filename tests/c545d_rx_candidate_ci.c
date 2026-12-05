@@ -1,4 +1,4 @@
-#include "c545d_rx_candidate_ci.h"
+#include "../native/recorder/c545d_audio_input_watch.h"
 #include <assert.h>
 #include <stdio.h>
 /* Replay numeric Windows synthetic observations, run46961933577.
@@ -76,7 +76,10 @@ static const C545dRxRow trial2[]={
     {5203, {612,612,71}, {107,107,71}, {106,106,71}, 3, {10,10,0}, 0},
 };
 static C545dRxHistory replay(const C545dRxRow *r,unsigned n){
-    C545dRxHistory h={0};for(unsigned j=0;j<n;j++)assert(c545d_rx_record(&h,&r[j]));return h;
+    C545dRxHistory h;
+    c545d_rx_begin(&h,1);
+    for(unsigned j=0;j<n;j++)assert(c545d_rx_record(&h,1,&r[j]));
+    return h;
 }
 #define LEN(x) ((unsigned)(sizeof(x)/sizeof((x)[0])))
 int main(void){
@@ -92,9 +95,79 @@ int main(void){
     x=a;x.row[x.n-1].pulled[0]++;assert(c545d_rx_candidate(&x).mask==0);
     x=a;for(unsigned j=0;j<x.n;j++)x.row[j].ingress[1]=x.row[0].ingress[1];assert(c545d_rx_candidate(&x).mask==0);
     x=a;x.n=2;assert(!c545d_rx_candidate(&x).valid);
-    x=a;C545dRxRow row=x.row[x.n-1];row.tick+=1000;assert(c545d_rx_record(&x,&row));assert(!c545d_rx_candidate(&x).valid);
-    x=a;row=x.row[x.n-1];row.ingress[0]=0;assert(!c545d_rx_record(&x,&row));assert(!c545d_rx_candidate(&x).valid);
-    x=a;row=x.row[x.n-1];row.tick--;assert(!c545d_rx_record(&x,&row));assert(!c545d_rx_candidate(&x).valid);
+    x=a;C545dRxRow row=x.row[x.n-1];row.tick+=1000;assert(c545d_rx_record(&x,1,&row));assert(!c545d_rx_candidate(&x).valid);
+    x=a;row=x.row[x.n-1];row.ingress[0]=0;assert(!c545d_rx_record(&x,1,&row));assert(!c545d_rx_candidate(&x).valid);
+    x=a;row=x.row[x.n-1];row.tick--;assert(!c545d_rx_record(&x,1,&row));assert(!c545d_rx_candidate(&x).valid);
+    C545dEpochGate epoch={0};
+    assert(c545d_epoch_begin(&epoch,1));
+    const C545dTrackCause audio_silent={0,4}, withheld={4,0};
+    C545dRxCandidate obs=c545d_rx_candidate(&c);
+    assert(c545d_audio_input_classify(obs,&epoch,7,4,0,audio_silent)==C545D_AUDIO_INPUT_ABSENT);
+    assert(c545d_audio_input_classify(obs,&epoch,7,0,0,audio_silent)==C545D_AUDIO_INPUT_UNKNOWN);
+    assert(c545d_audio_input_classify(obs,&epoch,7,4,1,audio_silent)==C545D_AUDIO_INPUT_PRESSURE);
+    assert(c545d_audio_input_classify(obs,&epoch,7,4,0,withheld)==C545D_AUDIO_INPUT_PRESSURE);
+    assert(c545d_audio_input_classify(obs,&epoch,3,4,0,audio_silent)==C545D_AUDIO_INPUT_EOS);
+    assert(c545d_audio_input_classify(obs,&epoch,7,8,0,audio_silent)==C545D_AUDIO_INPUT_UNKNOWN);
+    assert(c545d_audio_input_classify((C545dRxCandidate){0},&epoch,7,4,0,audio_silent)==C545D_AUDIO_INPUT_UNKNOWN);
+    assert(c545d_audio_input_classify(c545d_rx_candidate(&a),&epoch,7,0,0,(C545dTrackCause){0})==
+        C545D_AUDIO_INPUT_PROGRESS);
+
+    x=c;
+    row=x.row[x.n-1];
+    row.tick+=200;
+    row.ingress[2]++;
+    row.pulled[2]++;
+    row.admitted[2]++;
+    assert(c545d_rx_record(&x,1,&row));
+    assert(c545d_audio_input_classify(c545d_rx_candidate(&x),&epoch,7,4,0,audio_silent)==
+        C545D_AUDIO_INPUT_PROGRESS);
+
+    x=c;
+    for(unsigned j=0;j<x.n;j++){
+        row.tick=x.row[j].tick;
+        x.row[j]=x.row[0];
+        x.row[j].tick=row.tick;
+    }
+    assert(c545d_audio_input_classify(c545d_rx_candidate(&x),&epoch,7,7,0,(C545dTrackCause){0,7})==
+        C545D_AUDIO_INPUT_ALL_QUIET);
+
+    x=c;
+    x.row[x.n-1].queued[2]=1;
+    assert(c545d_audio_input_classify(c545d_rx_candidate(&x),&epoch,7,4,0,audio_silent)==
+        C545D_AUDIO_INPUT_PRESSURE);
+
+    const C545dEpochReason terminal[]={C545D_E_OPERATOR,C545D_E_DOMAIN,C545D_E_STALL,C545D_E_MUX_REFUSAL};
+    for(unsigned k=0;k<LEN(terminal);k++){
+        C545dEpochGate stopped=epoch;
+        assert(c545d_epoch_request(&stopped,terminal[k]));
+        assert(c545d_audio_input_classify(obs,&stopped,7,4,0,audio_silent)==C545D_AUDIO_INPUT_TERMINAL);
+        assert(!c545d_epoch_request_audio_loss(&stopped,1,4,true));
+        assert(!c545d_epoch_recoverable(&stopped));
+    }
+    assert(!c545d_epoch_request_audio_loss(&epoch,1,4,true)); /* No accepted batch or MP4. */
+
+    uint64_t packets=INT32_MAX;
+    c545d_rx_count_add(&packets,10);
+    assert(packets==UINT64_C(2147483657));
+    packets=UINT64_MAX-3;
+    c545d_rx_count_add(&packets,2);
+    assert(packets==UINT64_MAX-1);
+    c545d_rx_count_add(&packets,10);
+    c545d_rx_count_add(&packets,1);
+    assert(packets==UINT64_MAX);
+    x=c;row=x.row[x.n-1];row.ingress[2]=packets;
+    assert(!c545d_rx_record(&x,1,&row)&&x.bad&&!c545d_rx_candidate(&x).valid);
+    x=c;row=x.row[x.n-1];row.pressure=8;
+    assert(!c545d_rx_record(&x,1,&row)&&x.bad);
+
+    c545d_rx_begin(&x,2);
+    assert(x.n==0&&!x.bad&&!c545d_rx_candidate(&x).valid);
+    assert(!c545d_rx_record(&x,1,&trial2[0])&&!x.bad);
+    for(unsigned j=0;j<LEN(trial2);j++)assert(c545d_rx_record(&x,2,&trial2[j]));
+    C545dRxCandidate newer=c545d_rx_candidate(&x);
+    assert(newer.mask==4&&newer.generation==2&&x.n==C545D_RX_HISTORY);
+    assert(c545d_audio_input_classify(newer,&epoch,7,4,0,audio_silent)==C545D_AUDIO_INPUT_UNKNOWN);
     printf("C545D_RX_CANDIDATE_SELFTEST_PASS,replay=3,negative=10,publication=0\n");
+    puts("C545D_AUDIO_INPUT_WATCH_PASS,windows_ms=2000-2500,history=16,generation=1,pressure=1,stop_and_fault=1,saturation=1");
     return 0;
 }
