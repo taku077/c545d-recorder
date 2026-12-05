@@ -1014,6 +1014,49 @@ static C545dRxCandidate upstream_rx_report(C545dRtpTap taps[3],const uint64_t pu
   fflush(stderr);
   return candidate;
 }
+/* Hosted startup receiver adapter: only fresh, fully qualified rows reach
+ * the existing absence classifier. No permission to retry or alter a gate.
+ * The two audio ingress counters cover different stages: their maximum is
+ * used solely to ensure that zero means zero at BOTH observed stages. */
+typedef struct {
+  C545dRxHistory history;
+  uint64_t pulled[3];
+  guint64 next;
+  guint samples,valid_samples;
+  gboolean audio_seen,deadline_seen,candidate;
+} C545dStartupAbsenceObservation;
+static void startup_absence_observe(C545dStartupAbsenceObservation *o,C545dStartupManager *manager,
+    C545dRtpTap taps[3],GstElement *sink[3],GstSample *pending[3],
+    const C545dEpochGate *life,gboolean expired,gboolean output_never_started){
+  C545dRxRow row={0};
+  C545dStartupManagerSample v=c545d_manager_sample(manager);
+  guint live=0;
+  gboolean valid=v.valid;
+  o->samples++;
+  o->deadline_seen|=expired;
+  o->candidate=FALSE;
+  for(guint k=0;k<3;k++){
+    GstState current=GST_STATE_NULL;
+    if(!c545d_rtp_tap_sample(&taps[k],&row,k))valid=FALSE;
+    if(!sink[k]||gst_element_get_state(sink[k],&current,NULL,0)==GST_STATE_CHANGE_FAILURE||
+       current!=GST_STATE_PLAYING||gst_app_sink_is_eos(GST_APP_SINK(sink[k])))valid=FALSE;
+    else live|=1u<<k;
+    row.pulled[k]=o->pulled[k];row.admitted[k]=life->accepted[k];
+    if(pending[k])row.pending|=1u<<k;
+  }
+  if(!valid||!v.video_packets||!row.ingress[1]||!row.pulled[0]||!row.pulled[1]){
+    /* A contended or incomplete reading cannot bridge a missing interval. */
+    o->history.n=0;return;
+  }
+  row.ingress[2]=MAX(v.audio_packets,row.ingress[2]);
+  row.tick=GetTickCount64();
+  o->valid_samples++;
+  if(row.ingress[2]&&row.pulled[2])o->audio_seen=TRUE;
+  /* Valid mapped/active/linked wide manager pads plus positively received
+   * and pulled right video establish receiver-local expected/live tracks. */
+  o->candidate=c545d_audio_startup_absent(&o->history,life,&row,C545D_EPOCH_ALL,live,
+      expired,output_never_started);
+}
 static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C545dSession *session,gboolean multi,const gchar *stop_path,StopPhase stop_phase){
   C545dEpochGate *life=&session->epoch;
   gboolean audio_recovery=stop_phase==AUDIO_LOSS_RECOVER&&generation==1;
@@ -1067,6 +1110,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   guint64 upstream_next=0;uint64_t upstream_pulled[3]={0};
   C545dRtpTap upstream_taps[3]={0};
   C545dStartupManager *startup_manager=NULL;
+  C545dStartupAbsenceObservation startup_absence={0};
   C545dStartupManagerSample startup_manager_proof={0},startup_manager_last={0};
   guint startup_manager_samples=0,startup_manager_valid_samples=0,startup_manager_errors=0;
   guint startup_manager_batch_video=0,startup_manager_batch_audio=0;
@@ -1118,8 +1162,11 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   checkpoint("construct_end");if(!in||!out)goto done;
   w=gst_bin_get_by_name(GST_BIN(in),"w");t=gst_bin_get_by_name(GST_BIN(in),"t");mux=gst_bin_get_by_name(GST_BIN(out),"mux");
   if(!w||!t||!mux)goto done;
-  if(startup_manager_required)startup_manager=c545d_manager_watch(w);
-  if(upstream){
+  if(startup_manager_required){
+    startup_manager=c545d_manager_watch(w);
+    c545d_rx_begin(&startup_absence.history,generation);
+  }
+  if(upstream||startup_manager_required){
     const gchar *names[3]={"ingress0","ingress1","ingress2"};
     c545d_rx_begin(&upstream_history,generation);
     for(guint k=0;k<3;k++){
@@ -1261,6 +1308,11 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     while((msg=gst_bus_pop(ob))!=NULL){
       gboolean good=output_trial_message(msg,&split,life,&busgate,&output_trial);gst_message_unref(msg);msg=NULL;
       if(!good||split.eos)goto done;
+    }
+    if(!active&&gate_started&&startup_manager_required&&!operator_stop&&!split.refusal){
+      guint64 observe_now=gst_util_get_timestamp();
+      if(GST_CLOCK_TIME_IS_VALID(observe_now)&&observe_now>=gate.started&&observe_now-gate.started>START_TIME)
+        startup_absence_observe(&startup_absence,startup_manager,upstream_taps,sink,pending,life,TRUE,!started_output);
     }
     if(split.refusal&&!refusal_cutoff){
       if(!active||!drain.initialized)goto done;
@@ -1496,6 +1548,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         sample=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),5*GST_MSECOND);
         if(!sample)continue;
         if(upstream)c545d_rx_count_add(&upstream_pulled[k],1);
+        if(startup_manager_required&&!active)c545d_rx_count_add(&startup_absence.pulled[k],1);
         GstBuffer *b=gst_sample_get_buffer(sample);GstCaps *cap=gst_sample_get_caps(sample);
         const GstSegment *seg=gst_sample_get_segment(sample);
         if(!b||!seg||!check_caps(cap,k)||(caps[k]&&!gst_caps_is_equal(caps[k],cap))||
@@ -1683,8 +1736,18 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         startup_manager_next=now+C545D_AUDIO_INPUT_SAMPLE_MS*GST_MSECOND;
       }
       stage=4;track=3;
+      guint64 observe_now=gst_util_get_timestamp();
+      gboolean expired=GST_CLOCK_TIME_IS_VALID(observe_now)&&observe_now>=gate.started&&observe_now-gate.started>START_TIME;
+      if(startup_manager_required&&(expired||observe_now>=startup_absence.next)){
+        startup_absence_observe(&startup_absence,startup_manager,upstream_taps,sink,pending,life,expired,!started_output);
+        startup_absence.next=observe_now+C545D_AUDIO_INPUT_SAMPLE_MS*GST_MSECOND;
+      }
       reason=start_activate(&gate,gst_util_get_timestamp(),TRUE,TRUE,&clock,&batch);
       if(reason==RT_OK){
+        if(startup_manager_required&&!startup_absence.audio_seen)
+          startup_absence_observe(&startup_absence,startup_manager,upstream_taps,sink,pending,life,FALSE,!started_output);
+        if(startup_manager_required&&!upstream)
+          for(guint k=0;k<3;k++)c545d_rtp_tap_detach(&upstream_taps[k]);
         if(startup_manager){startup_manager_batch_video=batch.n[0];startup_manager_batch_audio=batch.n[2];}
         if(startup_manager&&!startup_manager_proof.valid){
           C545dStartupManagerSample v=c545d_manager_sample(startup_manager);
@@ -1844,7 +1907,10 @@ done:
     fprintf(stderr,"C545D_STARTUP_MANAGER_OBSERVATION,generation=%llu,valid=%u,video_packets=%llu,audio_packets=%llu,before_output=1,absence_proof=0,publication=0\n",
       (unsigned long long)generation,startup_manager_proof.valid?1u:0u,
       (unsigned long long)startup_manager_proof.video_packets,(unsigned long long)startup_manager_proof.audio_packets);
-    if(ok&&!startup_manager_proof.valid)ok=FALSE; /* CI-only healthy observation control */
+    fprintf(stderr,"C545D_STARTUP_ABSENCE_ADAPTER,generation=%llu,samples=%u,valid_samples=%u,audio_seen=%u,deadline_seen=%u,candidate=%u,retry_authorized=0,publication=0\n",
+      (unsigned long long)generation,startup_absence.samples,startup_absence.valid_samples,
+      (guint)startup_absence.audio_seen,(guint)startup_absence.deadline_seen,(guint)startup_absence.candidate);
+    if(ok&&(!startup_manager_proof.valid||!startup_absence.audio_seen||startup_absence.candidate))ok=FALSE; /* CI-only healthy observation control */
   }
   fprintf(stderr,"C545D_NATIVE_AUDIO_QUEUE_RESULT,generation=%llu,observed_peak_buffers=%llu,observed_peak_bytes=%llu,live_full_attempts=%llu,pass=%u\n",
     (unsigned long long)generation,(unsigned long long)audio_peak_buffers,
