@@ -644,7 +644,27 @@ static gboolean output_trial_message(GstMessage *m,SplitAudit *a,C545dEpochGate 
       trial->error?1u:0u,mux_child?1u:0u,error?error->code:-1);
     g_clear_error(&error);g_free(debug);fflush(stderr);
   }
+  const guint prior_phase=(guint)life->phase;
   gboolean good=output_message(m,a,life,busgate);
+  if(!good){
+    /* Bounded failure-only evidence; no paths, debug strings or addresses. */
+    GstObject *source=GST_MESSAGE_SRC(m);
+    const GstStructure *s=GST_MESSAGE_TYPE(m)==GST_MESSAGE_ELEMENT?gst_message_get_structure(m):NULL;
+    guint kind=GST_MESSAGE_TYPE(m)==GST_MESSAGE_EOS?1u:GST_MESSAGE_TYPE(m)==GST_MESSAGE_ERROR?2u:
+      s&&gst_structure_has_name(s,"splitmuxsink-fragment-opened")?3u:
+      s&&gst_structure_has_name(s,"splitmuxsink-fragment-closed")?4u:5u;
+    GError *err=NULL;
+    if(kind==2)gst_message_parse_error(m,&err,NULL);
+    guint error_domain=err?(err->domain==GST_RESOURCE_ERROR?1u:err->domain==GST_STREAM_ERROR?2u:
+      err->domain==GST_CORE_ERROR?3u:err->domain==GST_LIBRARY_ERROR?4u:5u):0u;
+    fprintf(stderr,"C545D_NATIVE_OUTPUT_REJECT,kind=%u,pipeline=%u,mux=%u,mux_child=%u,prior_phase=%u,reason=%u,eos_mask=%u,opened=%u,closed=%u,fragment_pending=%u,fragment_complete=%u,error_domain=%u,error_code=%d,publication=0\n",
+      kind,(guint)(source==busgate->pipeline),(guint)(source==busgate->mux),
+      (guint)(source&&busgate->mux&&gst_object_has_as_ancestor(source,GST_OBJECT(busgate->mux))),
+      prior_phase,(guint)life->reason,life->eos_mask,a->opened,a->closed,
+      (guint)busgate->fragments.pending,(guint)c545d_fragment_complete(&busgate->fragments,life),
+      error_domain,err?err->code:0);
+    g_clear_error(&err);fflush(stderr);
+  }
   if(trial->enabled&&good&&a->closed>before&&a->closed==1){
     trial->first_hash=output_error_hash(trial->prefix);
     if(!trial->first_hash)trial->hash_bad=TRUE;
@@ -1949,6 +1969,10 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     if(msg){gboolean good=output_trial_message(msg,&split,life,&busgate,&output_trial);gst_message_unref(msg);msg=NULL;if(!good)goto done;}
   }
   checkpoint("output_eos_wait_end");
+  if(!split.eos){
+    fprintf(stderr,"C545D_NATIVE_OUTPUT_EOS_MISSING,generation=%llu,phase=%u,eos_mask=%u,opened=%u,closed=%u,publication=0\n",
+      (unsigned long long)generation,(guint)life->phase,life->eos_mask,split.opened,split.closed);fflush(stderr);
+  }
   elapsed=gst_util_get_timestamp()-wall;
   if(split.refusal){
     gboolean safe=split.eos&&split.opened==split.closed&&split.refusal_id<split.closed&&
