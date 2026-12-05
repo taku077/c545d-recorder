@@ -502,7 +502,8 @@ jobs:
               @{id=18; mode='--domain-caps'},
               @{id=19; mode='--live-eos-failure'},
               @{id=20; mode='--clock-gap'},
-              @{id=21; mode='--clock-range'}
+              @{id=21; mode='--clock-range'},
+              @{id=22; mode='--stop-before-split'}
             )){
               $phase=$case.id
               $dir=Join-Path $root "phase-$phase"
@@ -515,7 +516,10 @@ jobs:
               $savedAudioId=[Environment]::GetEnvironmentVariable('C545D_CI_AUDIO_IDENTITY','Process')
               $savedUpstreamTrack=[Environment]::GetEnvironmentVariable('C545D_CI_UPSTREAM_TRACK','Process')
               $savedUpstreamRequest=[Environment]::GetEnvironmentVariable('C545D_CI_UPSTREAM_REQUEST','Process')
+              $savedStartupSilence=[Environment]::GetEnvironmentVariable('C545D_CI_STARTUP_SILENCE','Process')
               try{
+                $startupSilence=if($phase -eq 22){'1'}else{$null}
+                [Environment]::SetEnvironmentVariable('C545D_CI_STARTUP_SILENCE',$startupSilence,'Process')
                 $audioIdMode=if($phase -in @(2,7,8,9,11,12,13,16,17,18,20,21)){'1'}else{$null}
                 [Environment]::SetEnvironmentVariable('C545D_CI_AUDIO_IDENTITY',$audioIdMode,'Process')
                 $sourceTarget=if($phase -in @(11,12,13)){[string]($phase-11)}else{$null}
@@ -524,6 +528,7 @@ jobs:
                 [Environment]::SetEnvironmentVariable('C545D_CI_UPSTREAM_REQUEST',$sourceRequest,'Process')
                 $phaseServer=Start-Process -FilePath $serverExe -ArgumentList 'server' -PassThru -RedirectStandardOutput $phaseSource -RedirectStandardError "$phaseSource.err"
                 # Source injection target is not inherited by the receiver.
+                [Environment]::SetEnvironmentVariable('C545D_CI_STARTUP_SILENCE',$null,'Process')
                 [Environment]::SetEnvironmentVariable('C545D_CI_UPSTREAM_TRACK',$null,'Process')
                 [Environment]::SetEnvironmentVariable('C545D_CI_UPSTREAM_REQUEST',$null,'Process')
                 $deadline=[DateTime]::UtcNow.AddSeconds(30)
@@ -536,6 +541,24 @@ jobs:
                 $phaseArgument=if($phase -eq 4){$request}else{$dir}
                 $readyMarker=if($phase -eq 4){'retry_stop_ready'}else{'operator_stop_ready'}
                 $phaseWorker=Start-FrozenWorker ('"'+$phaseArgument+'" '+$case.mode) $phaseOut $phaseErr
+                if($phase -eq 22){
+                  if(!$phaseWorker.WaitForExit(30000)){throw 'STARTUP_ABSENCE_DEADLINE'}
+                  $phaseDiag=@(Get-Content -LiteralPath $phaseErr)
+                  $sourceDiag=@(Get-Content -LiteralPath $phaseSource)
+                  if($phaseServer.HasExited){throw 'STARTUP_ABSENCE_SOURCE_EXIT'}
+                  if(@($sourceDiag|Where-Object {$_ -ceq 'C545D_STARTUP_SOURCE_ATTACHED,wide_audio=1,tcp=1,rtp=1,rtcp=1,publication=0'}).Count -ne 1 -or
+                     @($sourceDiag|Where-Object {$_ -ceq 'C545D_STARTUP_SOURCE_DROP,kind=rtp,positive=1,publication=0'}).Count -ne 1 -or
+                     @($sourceDiag|Where-Object {$_ -cmatch '^C545D_(STARTUP_SOURCE_ATTACH_FAIL|SYNC_SOURCE_(ERROR|ATTACH_FAIL))'}).Count){throw 'STARTUP_ABSENCE_SOURCE_PROOF'}
+                  if($phaseWorker.ExitCode -ne 5 -or @($phaseDiag|Where-Object {$_ -cmatch '^C545D_STARTUP_ABSENCE_ADAPTER,generation=3,samples=[1-9][0-9]*,valid_samples=[1-9][0-9]*,audio_seen=0,deadline_seen=1,candidate=1,retry_authorized=0,publication=0$'}).Count -ne 1){throw 'STARTUP_ABSENCE_RECEIVER_PROOF'}
+                  if(@($phaseDiag|Where-Object {$_ -ceq 'C545D_STARTUP_ABSENCE_EMPTY_TEARDOWN,qualified=1,empty=1,graphs_null=1,terminal=1,retry_authorized=0,publication=0'}).Count -ne 1){throw 'STARTUP_ABSENCE_EMPTY_TEARDOWN'}
+                  if(@(Get-ChildItem -LiteralPath $dir -Filter '*.mp4' -File).Count){throw 'STARTUP_ABSENCE_UNEXPECTED_MP4'}
+                  if(@($phaseDiag|Where-Object {$_ -cmatch '^C545D_NATIVE_(GATE_RESUME|RECONNECT_ATTEMPT|RECONNECT_READY),'}).Count){throw 'STARTUP_ABSENCE_IMPLICIT_RETRY'}
+                  foreach($old in $priorHashes.Keys){
+                    if((Get-FileHash -LiteralPath $old).Hash -cne $priorHashes[$old]){throw 'STARTUP_ABSENCE_OLD_FILE_CHANGED'}
+                  }
+                  Write-Output 'C545D_STARTUP_ABSENCE_ACTUAL_RTSP_PASS,source=1,receiver=1,empty=1,graphs_null=1,old_immutable=1,retry_authorized=0,publication=0'
+                  continue
+                }
                 if($phase -eq 19){
                   if(!$phaseWorker.WaitForExit(45000)){throw 'LIVE_EOS_DEADLINE'}
                   $phaseDiag=@(Get-Content -LiteralPath $phaseErr)
@@ -807,10 +830,12 @@ jobs:
                 [Environment]::SetEnvironmentVariable('C545D_CI_AUDIO_IDENTITY',$savedAudioId,'Process')
                 [Environment]::SetEnvironmentVariable('C545D_CI_UPSTREAM_TRACK',$savedUpstreamTrack,'Process')
                 [Environment]::SetEnvironmentVariable('C545D_CI_UPSTREAM_REQUEST',$savedUpstreamRequest,'Process')
+                [Environment]::SetEnvironmentVariable('C545D_CI_STARTUP_SILENCE',$savedStartupSilence,'Process')
                 if($phaseWorker){if(!$phaseWorker.HasExited){$phaseWorker.Kill();$null=$phaseWorker.WaitForExit(5000)};$phaseWorker.Dispose()}
                 if($phaseServer){if(!$phaseServer.HasExited){$phaseServer.Kill();if(!$phaseServer.WaitForExit(5000)){throw 'STOP_PHASE_SERVER_CLEANUP'}};$phaseServer.Dispose()}
                 if(Test-Path -LiteralPath $phaseErr){Get-Content -LiteralPath $phaseErr}
                 if($phase -in @(11,12,13) -and (Test-Path -LiteralPath $phaseSource)){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_UPSTREAM_' -or $_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'}}
+                if($phase -eq 22 -and (Test-Path -LiteralPath $phaseSource)){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_STARTUP_SOURCE_' -or $_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'}}
                 if($phase -in @(7,8,9,16,17,18) -and (Test-Path -LiteralPath $phaseSource)){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_AUDIO_ID_SOURCE,' -or $_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'}}
               }
             }

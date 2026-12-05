@@ -1134,7 +1134,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   gboolean domain_trial=domain_phase(stop_phase),domain_injected=FALSE,domain_safe=FALSE;
   gboolean gap_stop=FALSE,range_stop=FALSE;guint64 gap_drain_at=0;
   gboolean live_eos_trial=stop_phase==LIVE_EOS_FAILURE,live_eos_failed=FALSE;
-  gboolean startup_reject_trace=live_eos_trial||audio_recovery;
+  gboolean startup_reject_trace=live_eos_trial||upstream;
   /* One numeric snapshot of the phase19 startup decision; no media retained,
    * no logging while receiving, no change to the admission predicate. */
   struct {
@@ -1948,7 +1948,7 @@ done:
   for(guint k=0;k<TAIL_TAPS;k++)tail_finish(&tail[k],tail_quiesced);
   checkpoint("cleanup_output_end");
   if(startup_reject_trace){
-    const char *startup_trace_name=live_eos_trial?"C545D_PHASE19":"C545D_AUDIO_RECOVERY";
+    const char *startup_trace_name=live_eos_trial?"C545D_PHASE19":audio_recovery?"C545D_AUDIO_RECOVERY":"C545D_UPSTREAM";
     fprintf(stderr,"%s_STARTUP_DECISION,activated=%u,stage=%u,reason=%u,reject_captured=%u,publication=0\n",
       startup_trace_name,active?1u:0u,stage,reason,startup_reject.captured?1u:0u);
     if(startup_reject.captured){
@@ -2014,6 +2014,16 @@ done:
   printf("C545D_NATIVE_LIVE_RESULT,stage=%u,track=%u,reason=%u,activated=%u,inferred=%u,eos=%u,pass=%u\n",
     stage,track,reason,active?1u:0u,inferred,split.eos?1u:0u,ok?1u:0u);
   gboolean clean=c545d_session_finish_graph(session,ok);
+  if(startup_manager_required&&startup_absence.candidate){
+    gboolean empty=!active&&!started_output&&!split.opened&&!split.closed&&!split.eos&&
+      !life->opened_fragments&&!life->closed_fragments&&!life->eos_mask&&!life->output_eos&&
+      !life->accepted[0]&&!life->accepted[1]&&!life->accepted[2];
+    gboolean qualified=startup_absence.deadline_seen&&reason==RT_GAP&&(stage==3||stage==4)&&
+      !operator_stop&&!c545d_session_stopped(session)&&life->reason==C545D_E_NONE;
+    gboolean terminal=!clean&&session->state==C545D_SESSION_FAILED&&!c545d_epoch_recoverable(life);
+    fprintf(stderr,"C545D_STARTUP_ABSENCE_EMPTY_TEARDOWN,qualified=%u,empty=%u,graphs_null=%u,terminal=%u,retry_authorized=0,publication=0\n",
+      (guint)qualified,(guint)empty,(guint)(input_stopped&&tail_quiesced),(guint)terminal);fflush(stderr);
+  }
   if(output_trial.enabled){
     gchar *after=output_trial.first_hash?output_error_hash(output_trial.prefix):NULL;
     gboolean hash_ok=output_trial.fail_at==0?!output_trial.first_hash:

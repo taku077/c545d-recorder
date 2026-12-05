@@ -50,6 +50,59 @@
 #define SYNC_AUDIO " "
 #endif
 
+#if defined(C545D_CI_RTSP_SYNC) && defined(G_OS_WIN32)
+/* Hosted-only fault: preserve SDP, preroll and RTP-Info. Replace only the
+ * wide PCMA TCP transport's callbacks after SETUP, before PLAY. This
+ * suppresses RTP AND RTCP at the client send boundary, not at the payloader.
+ * The first dropped item is logged once; no media bytes or channel IDs. */
+static gboolean startup_silence;
+static gint startup_rtp_dropped,startup_rtcp_dropped;
+static void startup_silence_count(gpointer data,guint n){
+  gint *counter=data;
+  if(n&&g_atomic_int_add(counter,(gint)n)==0){
+    g_print("C545D_STARTUP_SOURCE_DROP,kind=%s,positive=1,publication=0\n",
+      counter==&startup_rtp_dropped?"rtp":"rtcp");fflush(stdout);
+  }
+}
+static gboolean startup_drop_one(GstBuffer *buffer,guint8 channel,gpointer data){
+  (void)channel;if(!buffer)return FALSE;startup_silence_count(data,1);return TRUE;
+}
+static gboolean startup_drop_list(GstBufferList *list,guint8 channel,gpointer data){
+  (void)channel;if(!list)return FALSE;startup_silence_count(data,gst_buffer_list_length(list));return TRUE;
+}
+/* The public callback API shares user_data between RTP and RTCP. Use
+ * separate wrappers rather than inferring kind from an interleaved number. */
+static gboolean startup_drop_rtp(GstBuffer *b,guint8 c,gpointer unused){
+  (void)unused;return startup_drop_one(b,c,&startup_rtp_dropped);
+}
+static gboolean startup_drop_rtcp(GstBuffer *b,guint8 c,gpointer unused){
+  (void)unused;return startup_drop_one(b,c,&startup_rtcp_dropped);
+}
+static gboolean startup_drop_rtp_list(GstBufferList *b,guint8 c,gpointer unused){
+  (void)unused;return startup_drop_list(b,c,&startup_rtp_dropped);
+}
+static gboolean startup_drop_rtcp_list(GstBufferList *b,guint8 c,gpointer unused){
+  (void)unused;return startup_drop_list(b,c,&startup_rtcp_dropped);
+}
+static void startup_silence_setup(GstRTSPClient *client,GstRTSPContext *ctx,gpointer unused){
+  (void)client;(void)unused;
+  if(!ctx||!ctx->media||!ctx->stream||!ctx->trans||
+     !g_object_get_data(G_OBJECT(ctx->media),"c545d-ci-wide")||
+     gst_rtsp_stream_get_index(ctx->stream)!=1)return;
+  const GstRTSPTransport *transport=gst_rtsp_stream_transport_get_transport(ctx->trans);
+  if(!transport||transport->lower_transport!=GST_RTSP_LOWER_TRANS_TCP){
+    g_print("C545D_STARTUP_SOURCE_ATTACH_FAIL\n");fflush(stdout);return;
+  }
+  gst_rtsp_stream_transport_set_callbacks(ctx->trans,startup_drop_rtp,startup_drop_rtcp,NULL,NULL);
+  gst_rtsp_stream_transport_set_list_callbacks(ctx->trans,startup_drop_rtp_list,startup_drop_rtcp_list,NULL,NULL);
+  g_print("C545D_STARTUP_SOURCE_ATTACHED,wide_audio=1,tcp=1,rtp=1,rtcp=1,publication=0\n");fflush(stdout);
+}
+static void startup_silence_client(GstRTSPServer *server,GstRTSPClient *client,gpointer unused){
+  (void)server;(void)unused;
+  g_signal_connect(client,"setup-request",G_CALLBACK(startup_silence_setup),NULL);
+}
+#endif
+
 static void
 on_media_configure(GstRTSPMediaFactory *factory, GstRTSPMedia *media, gpointer user_data)
 {
@@ -57,6 +110,10 @@ on_media_configure(GstRTSPMediaFactory *factory, GstRTSPMedia *media, gpointer u
   (void) factory;
   (void) media;
 #ifdef C545D_CI_RTSP_SYNC
+#ifdef G_OS_WIN32
+  if(startup_silence&&!strcmp(mount,"stream1"))
+    g_object_set_data(G_OBJECT(media),"c545d-ci-wide",GINT_TO_POINTER(1));
+#endif
   sync_media(media,strcmp(mount,"stream1")==0);
 #endif
   /* Fixed-safe CI-only evidence of actual RTSP session construction. */
@@ -97,6 +154,11 @@ static int run_server(void)
 #ifdef C545D_CI_RTSP_SYNC
 #ifdef G_OS_WIN32
   if(!upstream_configure())return 3;
+  startup_silence=!g_strcmp0(g_getenv("C545D_CI_STARTUP_SILENCE"),"1");
+  if(startup_silence){
+    if(upstream_target<3)return 3;
+    g_signal_connect(server,"client-connected",G_CALLBACK(startup_silence_client),NULL);
+  }
 #endif
   sync_clock=gst_system_clock_obtain();
   truth_origin=gst_clock_get_time(sync_clock);
