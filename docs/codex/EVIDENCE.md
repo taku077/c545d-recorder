@@ -1,5 +1,10 @@
 # 成果・証拠台帳 — concise baseline for Codex
 
+## 2026-12-05 JST — startup manager observation, CI pending
+
+- Code SHA `525bb65779760adef3bf6342a2714b6da1ca8ff6`: observe existing rtpbin receive pads before output activation, require healthy mapping/count proof in selected hosted trials. No actual absent-start retry trigger or product integration. Prior startup numeric controls PASS; new Windows native [47533047943](https://github.com/taku077/c545d-recorder/actions/runs/47533047943) and mux [47533047929](https://github.com/taku077/c545d-recorder/actions/runs/47533047929) automatically triggered, pending. No local compile, no gate relaxation or new threshold. See HANDOFF for scope and constraints. P2 OPEN, phase7 FAIL.
+
+
 ## 2026-12-05 JST — audio episode controls PASS / startup evidence pending
 
 - Windows [47530142330](https://github.com/taku077/c545d-recorder/actions/runs/47530142330): actual C545D_AUDIO_EPISODE_PASS and existing session/transport controls PASS; overall FAIL phase7 only. Pre-admission audio absence helper and numeric controls added at `9b9859ce286b5305a32e8e9f6d79db705a1d796e`; [47532091252](https://github.com/taku077/c545d-recorder/actions/runs/47532091252) pending. Actual RTSP startup integration, no-audio retry, stable qualification and product integration remain unproven. No new deadline or relaxed gate. See current HANDOFF.
