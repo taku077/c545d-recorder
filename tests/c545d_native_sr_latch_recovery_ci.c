@@ -896,7 +896,7 @@ typedef enum { STOP_AFTER_SPLIT, STOP_BEFORE_CLOCK, STOP_STARTUP_DRAIN, STOP_BEF
                STALL_LEFT, STALL_RIGHT, STALL_AUDIO, STALL_AUDIO_HOURLY, UPSTREAM_OBSERVE,
                OUTPUT_ERROR_FIRST, OUTPUT_ERROR_SECOND, DOMAIN_CONFLICT,
                DOMAIN_DURATION, DOMAIN_CAPS, LIVE_EOS_FAILURE, CLOCK_GAP, CLOCK_RANGE,
-               AUDIO_LOSS_RECOVER, AUDIO_LOSS_RESTORED, AUDIO_STARTUP_RETRY, AUDIO_OWNERSHIP_STOP } StopPhase;
+               AUDIO_LOSS_RECOVER, AUDIO_LOSS_RESTORED, AUDIO_STARTUP_RETRY, AUDIO_OWNERSHIP_STOP, AUDIO_OWNERSHIP_BOUNDARY } StopPhase;
 static gboolean domain_phase(StopPhase p){return p==DOMAIN_CONFLICT||p==DOMAIN_DURATION||p==DOMAIN_CAPS||p==CLOCK_GAP||p==CLOCK_RANGE;}
 
 /* Hosted-only fault injection on a private header of an actual received sample.
@@ -1100,7 +1100,8 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   guint64 stop_progress_at=0;
   guint64 phase_hold_at=0;
   gboolean stall_injected=FALSE,stall_drained=FALSE;
-  gboolean ownership_trial=stop_phase==AUDIO_OWNERSHIP_STOP,ownership_started=FALSE;
+  gboolean ownership_boundary=stop_phase==AUDIO_OWNERSHIP_BOUNDARY;
+  gboolean ownership_trial=stop_phase==AUDIO_OWNERSHIP_STOP||ownership_boundary,ownership_started=FALSE;
   gboolean ownership_fault=FALSE,ownership_proven=FALSE,ownership_drained=FALSE;
   guint64 ownership_out=0,ownership_in=0,ownership_sent=0,ownership_checks=0;
   guint64 stall_baseline[3]={0};
@@ -1557,6 +1558,20 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         split_window_ready=audio_end>=split.last_close&&audio_end-split.last_close>=lead_split_delay;
       }
     }
+    /* A single bounded near-first-split control: same fault, same automatic
+     * split, no artificial video lead and no changed admission policy.
+     * Missing the requested window is a failed fixture, not a pass. */
+    if(ownership_boundary&&!stall_injected){
+      split_window_ready=FALSE;
+      if(active&&!drain.bytes&&GST_CLOCK_TIME_IS_VALID(last_pts[2])&&
+         GST_CLOCK_TIME_IS_VALID(last_dur[2])&&last_dur[2]&&
+         last_dur[2]<GST_CLOCK_TIME_NONE-last_pts[2]){
+        guint64 end=last_pts[2]+last_dur[2];
+        if(end>=4*GST_SECOND){checkpoint("ownership_boundary_window_missed");goto done;}
+        split_window_ready=end>=3900*GST_MSECOND&&!pending[2]&&
+          split.opened<=1&&!split.closed;
+      }
+    }
     if(stall_track<3&&!stall_injected&&active&&!drain.bytes&&split_window_ready&&
        (!ownership_trial||(ownership_started&&ownership_checks&&sent[2]>ownership_sent))&&
        sent[0]>startup[0]+10&&sent[1]>startup[1]+10&&sent[2]>startup[2]+10){
@@ -1564,6 +1579,16 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         fprintf(stderr,"C545D_NATIVE_LEAD_SPLIT_WINDOW,mode=%s,opened=%u,closed=%u,close_ns=%llu,audio_end_ns=%llu,delay_ns=%llu,publication=0\n",
           lead_window,split.opened,split.closed,(unsigned long long)split.last_close,
           (unsigned long long)(last_pts[2]+last_dur[2]),(unsigned long long)lead_split_delay);fflush(stderr);
+      }
+      if(ownership_boundary){
+        guint64 ends[3]={0};
+        for(guint k=0;k<3;k++){
+          if(!GST_CLOCK_TIME_IS_VALID(last_pts[k])||!GST_CLOCK_TIME_IS_VALID(last_dur[k])||
+             !last_dur[k]||last_dur[k]>=GST_CLOCK_TIME_NONE-last_pts[k])goto done;
+          ends[k]=last_pts[k]+last_dur[k];
+        }
+        fprintf(stderr,"C545D_AUDIO_OWNERSHIP_BOUNDARY_WINDOW,audio_end_ns=%llu,left_end_ns=%llu,right_end_ns=%llu,split_ns=4000000000,opened=%u,closed=%u,publication=0\n",
+          (unsigned long long)ends[2],(unsigned long long)ends[0],(unsigned long long)ends[1],split.opened,split.closed);fflush(stderr);
       }
       memcpy(stall_baseline,sent,sizeof sent);
       stall_injected=TRUE;
@@ -2467,6 +2492,7 @@ int main(int argc,char **argv){
     else if(!g_strcmp0(argv[2],"--stall-audio"))phase=STALL_AUDIO;
     else if(!g_strcmp0(argv[2],"--stall-audio-hourly"))phase=STALL_AUDIO_HOURLY;
     else if(!g_strcmp0(argv[2],"--audio-ownership-stop"))phase=AUDIO_OWNERSHIP_STOP;
+    else if(!g_strcmp0(argv[2],"--audio-ownership-boundary"))phase=AUDIO_OWNERSHIP_BOUNDARY;
     else if(!g_strcmp0(argv[2],"--upstream-observe"))phase=UPSTREAM_OBSERVE;
     else if(!g_strcmp0(argv[2],"--output-error-first"))phase=OUTPUT_ERROR_FIRST;
     else if(!g_strcmp0(argv[2],"--output-error-second"))phase=OUTPUT_ERROR_SECOND;
