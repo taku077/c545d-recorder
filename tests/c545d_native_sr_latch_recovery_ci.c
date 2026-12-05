@@ -896,7 +896,7 @@ typedef enum { STOP_AFTER_SPLIT, STOP_BEFORE_CLOCK, STOP_STARTUP_DRAIN, STOP_BEF
                STALL_LEFT, STALL_RIGHT, STALL_AUDIO, STALL_AUDIO_HOURLY, UPSTREAM_OBSERVE,
                OUTPUT_ERROR_FIRST, OUTPUT_ERROR_SECOND, DOMAIN_CONFLICT,
                DOMAIN_DURATION, DOMAIN_CAPS, LIVE_EOS_FAILURE, CLOCK_GAP, CLOCK_RANGE,
-               AUDIO_LOSS_RECOVER, AUDIO_LOSS_RESTORED, AUDIO_STARTUP_RETRY, AUDIO_OWNERSHIP_STOP, AUDIO_OWNERSHIP_BOUNDARY } StopPhase;
+               AUDIO_LOSS_RECOVER, AUDIO_LOSS_RESTORED, AUDIO_STARTUP_RETRY, AUDIO_OWNERSHIP_STOP, AUDIO_OWNERSHIP_BOUNDARY, AUDIO_OWNERSHIP_RECOVER } StopPhase;
 static gboolean domain_phase(StopPhase p){return p==DOMAIN_CONFLICT||p==DOMAIN_DURATION||p==DOMAIN_CAPS||p==CLOCK_GAP||p==CLOCK_RANGE;}
 
 /* Hosted-only fault injection on a private header of an actual received sample.
@@ -1060,12 +1060,13 @@ static void startup_absence_observe(C545dStartupAbsenceObservation *o,C545dStart
 static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C545dSession *session,gboolean multi,const gchar *stop_path,StopPhase stop_phase){
   C545dEpochGate *life=&session->epoch;
   gboolean audio_recovery=stop_phase==AUDIO_LOSS_RECOVER&&generation==1;
+  gboolean ownership_recovery=stop_phase==AUDIO_OWNERSHIP_RECOVER&&generation==1;
   gboolean audio_restored=stop_phase==AUDIO_LOSS_RESTORED&&(generation==2||generation==3);
   gboolean startup_retry=stop_phase==AUDIO_STARTUP_RETRY&&(generation==1||session->audio_episode),startup_retry_deadline=FALSE;
-  if((audio_recovery||audio_restored||startup_retry)&&stop_path&&g_file_test(stop_path,G_FILE_TEST_EXISTS))
+  if((audio_recovery||ownership_recovery||audio_restored||startup_retry)&&stop_path&&g_file_test(stop_path,G_FILE_TEST_EXISTS))
     return c545d_session_request_stop(session,session->id);
   if(stop_path&&((!multi&&stop_phase==STOP_AFTER_SPLIT)||g_file_test(stop_path,G_FILE_TEST_EXISTS)))return FALSE;
-  if(multi&&(fault_mode||(generation!=3&&!audio_recovery&&!audio_restored&&!startup_retry&&
+  if(multi&&(fault_mode||(generation!=3&&!audio_recovery&&!ownership_recovery&&!audio_restored&&!startup_retry&&
      stop_phase!=OUTPUT_ERROR_FIRST&&stop_phase!=OUTPUT_ERROR_SECOND&&stop_phase!=LIVE_EOS_FAILURE)))return FALSE;
   if(!c545d_session_claim_graph(session,generation))return FALSE;
   if(c545d_session_stopped(session)){
@@ -1101,7 +1102,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   guint64 phase_hold_at=0;
   gboolean stall_injected=FALSE,stall_drained=FALSE;
   gboolean ownership_boundary=stop_phase==AUDIO_OWNERSHIP_BOUNDARY;
-  gboolean ownership_trial=stop_phase==AUDIO_OWNERSHIP_STOP||ownership_boundary,ownership_started=FALSE;
+  gboolean ownership_trial=stop_phase==AUDIO_OWNERSHIP_STOP||ownership_boundary||ownership_recovery,ownership_started=FALSE;
   /* Reuse existing normal and restored recordings as positive controls.
    * Keep deliberate withholding, transport and startup-negative arms unchanged. */
   gboolean ownership_healthy=!fault_mode&&(stop_phase==STOP_AFTER_SPLIT||stop_phase==AUDIO_LOSS_RESTORED);
@@ -1521,8 +1522,18 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         }
         /* Keep the existing watchdog deadline. Receiver-side evidence
          * gates the dedicated reason only in the hosted recovery trial. */
-        if(!(exclusive_audio&&c545d_epoch_request_audio_loss(life,generation,watchdog_mask,TRUE))&&
+        /* Only the dedicated hosted recovery arm may authorize this reason.
+         * Require no pending owner samples or competing pressure/timeout;
+         * all already admitted rows are drained unchanged. */
+        gboolean ownership_retry=ownership_recovery&&ownership_proven&&!full&&!lead_expired&&
+          !pending[0]&&!pending[1]&&!pending[2]&&mask==7&&!c545d_session_stopped(session);
+        if(!(ownership_retry&&c545d_epoch_request_audio_ownership_loss(life,generation,watchdog_mask,TRUE))&&
+           !(exclusive_audio&&c545d_epoch_request_audio_loss(life,generation,watchdog_mask,TRUE))&&
            !c545d_epoch_request(life,C545D_E_STALL))goto done;
+        if(ownership_recovery){
+          fprintf(stderr,"C545D_AUDIO_OWNERSHIP_RECOVERY_CLASSIFIED,qualified=%u,tick_ms=%llu,publication=0\n",
+            (guint)(life->reason==C545D_E_AUDIO_OWNERSHIP_LOSS),(unsigned long long)GetTickCount64());fflush(stderr);
+        }
         if(audio_recovery){
           fprintf(stderr,"C545D_AUDIO_RECOVERY_CLASSIFIED,audio_loss=%u,tick_ms=%llu\n",
             life->reason==C545D_E_AUDIO_SOURCE_LOSS?1u:0u,
@@ -1959,7 +1970,9 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     for(guint k=0;k<3;k++)if(!eos[k]||pending[k]||drain.cursor[k]!=startup[k]||
       gst_app_src_get_current_level_buffers(src[k])||gst_app_src_get_current_level_bytes(src[k]))safe=FALSE;
     if(upstream)upstream_safe=upstream_ready&&safe;
-    if(upstream_safe&&audio_recovery&&life->reason==C545D_E_AUDIO_SOURCE_LOSS){
+    if((upstream_safe&&audio_recovery&&life->reason==C545D_E_AUDIO_SOURCE_LOSS)||
+       (safe&&ownership_recovery&&ownership_proven&&life->reason==C545D_E_AUDIO_OWNERSHIP_LOSS&&
+        sent[2]==stall_baseline[2]&&!discarded)){
       gboolean quiesced=gst_element_get_state(in,NULL,NULL,10*GST_SECOND)==GST_STATE_CHANGE_SUCCESS&&
         gst_element_set_state(out,GST_STATE_NULL)!=GST_STATE_CHANGE_FAILURE&&
         gst_element_get_state(out,NULL,NULL,10*GST_SECOND)==GST_STATE_CHANGE_SUCCESS;
@@ -2124,7 +2137,7 @@ done:
     fprintf(stderr,"C545D_NATIVE_PRE_CLOCK_CANCEL,graphs_null=%u,admitted=0,opened=%u,pass=%u\n",
       ok?1u:0u,split.opened,ok?1u:0u);
   }
-  if(audio_recovery)ok=ok&&input_stopped&&tail_quiesced;
+  if(audio_recovery||ownership_recovery)ok=ok&&input_stopped&&tail_quiesced;
   for(guint k=0;k<2;k++)for(guint j=0;j<4;j++){
     MetaProbe *p=&probes[k][j];
     if(p->token)gst_pad_remove_probe(p->pad,p->token);
@@ -2171,6 +2184,8 @@ done:
     retry_clean=c545d_session_finish_audio_startup(session,generation,TRUE,!started_output,
       empty,input_stopped&&tail_quiesced);
   }
+  if(ownership_recovery&&stop_path&&g_file_test(stop_path,G_FILE_TEST_EXISTS))
+    c545d_session_request_stop(session,session->id);
   gboolean clean=retry_clean||c545d_session_finish_graph(session,ok);
   if(startup_manager_required&&startup_absence.candidate&&!startup_retry){
     gboolean empty=!active&&!started_output&&!split.opened&&!split.closed&&!split.eos&&
@@ -2235,6 +2250,13 @@ done:
         !clean&&session->state==C545D_SESSION_FAILED&&!c545d_epoch_recoverable(life));
     fprintf(stderr,"C545D_UPSTREAM_SAFE_STOP,mask=%u,closed=%u,pass=%u,publication=0\n",
       watchdog_mask,split.closed,pass?1u:0u);fflush(stderr);
+    return pass;
+  }
+  if(ownership_recovery){
+    gboolean pass=clean&&input_stopped&&tail_quiesced&&life->output_eos&&
+      session->state==C545D_SESSION_SEALED&&life->reason==C545D_E_AUDIO_OWNERSHIP_LOSS&&c545d_epoch_recoverable(life);
+    fprintf(stderr,"C545D_AUDIO_OWNERSHIP_RECOVERY_SEAL,qualified=%u,graphs_null=%u,closed=%u,pass=%u,publication=0\n",
+      (guint)ownership_proven,(guint)(input_stopped&&tail_quiesced),split.closed,(guint)pass);fflush(stderr);
     return pass;
   }
   if(ownership_trial){
@@ -2424,7 +2446,7 @@ typedef struct {
   C545dSession *session;
   const gchar *paths[3],*stop_path,*verified_source,*verified_source_second;
   guint graphs,expected_graphs;
-  gboolean initial_startup;
+  gboolean initial_startup,ownership_recovery;
 } AudioRecoveryFixture;
 
 static gboolean audio_recovery_stopped(AudioRecoveryFixture *fixture){
@@ -2451,7 +2473,7 @@ static gboolean audio_recovery_graph(C545dSession *session,uint64_t generation,g
      generation>G_N_ELEMENTS(fixture->paths)||!fixture->paths[generation-1])return FALSE;
   fixture->graphs++;
   StopPhase phase=generation==fixture->expected_graphs?AUDIO_LOSS_RESTORED:
-    fixture->initial_startup?AUDIO_STARTUP_RETRY:AUDIO_LOSS_RECOVER;
+    fixture->initial_startup?AUDIO_STARTUP_RETRY:fixture->ownership_recovery?AUDIO_OWNERSHIP_RECOVER:AUDIO_LOSS_RECOVER;
   fprintf(stderr,"C545D_AUDIO_RECOVERY_GRAPH,generation=%llu,pid=%lu\n",
     (unsigned long long)generation,(unsigned long)GetCurrentProcessId());fflush(stderr);
   if(!run(fixture->paths[generation-1],FALSE,generation,session,TRUE,fixture->stop_path,phase)||
@@ -2469,7 +2491,7 @@ static gboolean audio_recovery_graph(C545dSession *session,uint64_t generation,g
   return TRUE;
 }
 
-static gboolean audio_recovery_trial(const gchar *root,gboolean initial_startup,gboolean repeat_startup){
+static gboolean audio_recovery_trial(const gchar *root,gboolean initial_startup,gboolean repeat_startup,gboolean ownership_recovery){
   C545dSession session={0};c545d_session_init(&session);
   gchar *old=g_build_filename(root,"old","segment-%010d.mp4",NULL);
   gchar *restored=g_build_filename(root,"restored","segment-%010d.mp4",NULL);
@@ -2478,7 +2500,7 @@ static gboolean audio_recovery_trial(const gchar *root,gboolean initial_startup,
   gchar *ready_second=g_build_filename(root,"verified-source-2.ready",NULL);
   gchar *still_absent=g_build_filename(root,"still-absent","segment-%010d.mp4",NULL);
   AudioRecoveryFixture fixture={&session,{old,repeat_startup?still_absent:restored,repeat_startup?restored:NULL},
-    stop,ready,ready_second,0,repeat_startup?3u:2u,initial_startup};
+    stop,ready,ready_second,0,repeat_startup?3u:2u,initial_startup,ownership_recovery};
   gboolean ok=proof_selftest()&&au_proof_selftest()&&census(0)&&
     c545d_session_run(&session,audio_recovery_graph,audio_recovery_probe,log_probe,&fixture,
       90*G_TIME_SPAN_SECOND,64);
@@ -2498,10 +2520,11 @@ int main(int argc,char **argv){
      g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted"))return 2;
   if(argc==3){
     if(!g_strcmp0(argv[2],"--audio-auto-recovery")||!g_strcmp0(argv[2],"--audio-startup-recovery")||
-       !g_strcmp0(argv[2],"--audio-startup-repeat")){
+       !g_strcmp0(argv[2],"--audio-startup-repeat")||!g_strcmp0(argv[2],"--audio-ownership-recovery")){
       gst_init(NULL,NULL);
       gboolean repeat=!g_strcmp0(argv[2],"--audio-startup-repeat");
-      gboolean ok=audio_recovery_trial(argv[1],repeat||!g_strcmp0(argv[2],"--audio-startup-recovery"),repeat);
+      gboolean ok=audio_recovery_trial(argv[1],repeat||!g_strcmp0(argv[2],"--audio-startup-recovery"),repeat,
+        !g_strcmp0(argv[2],"--audio-ownership-recovery"));
       gst_deinit();return ok?0:8;
     }
     if(!g_strcmp0(argv[2],"--stop-retry-ready")){
