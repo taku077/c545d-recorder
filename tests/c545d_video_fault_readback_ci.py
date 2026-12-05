@@ -66,7 +66,7 @@ def census(parts, expected, *, actual_ids=None):
 
 
 def evidence(lines, *, exact=False, generation=3):
-    require(generation in (1,3),'expected generation')
+    require(generation in (1,2,3),'expected generation')
     queues = {}; starts = {}; fragments = []; admitted = [[], []]
     for line in lines:
         if line.startswith(('C545D_NATIVE_LIVE_QUEUE,track=0,','C545D_NATIVE_LIVE_QUEUE,track=1,')):
@@ -152,7 +152,9 @@ def selftest(ffprobe='ffprobe',ffmpeg='ffmpeg'):
         raise AssertionError('invalid exact evidence accepted')
     gen1=[x.replace('generation=3,','generation=1,') for x in log+admitted]
     assert evidence(gen1,exact=True,generation=1)==evidence(log+admitted,exact=True)
-    for fixture,generation in ((gen1,3),(log+admitted,1),
+    gen2=[x.replace('generation=3,','generation=2,') for x in log+admitted]
+    assert evidence(gen2,exact=True,generation=2)==evidence(log+admitted,exact=True)
+    for fixture,generation in ((gen1,3),(log+admitted,1),(gen2,1),(gen1,2),
         (gen1[:3]+[gen1[3].replace('generation=1,','generation=3,')]+gen1[4:],1),
         (gen1[:2]+[gen1[2].replace('generation=1,','generation=3,')]+gen1[3:],1),
         (gen1,2)):
@@ -163,7 +165,7 @@ def selftest(ffprobe='ffprobe',ffmpeg='ffmpeg'):
 
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--selftest',action='store_true');p.add_argument('--exact-admission',action='store_true');p.add_argument('--generation',type=int,choices=(1,3),default=3);p.add_argument('--ffprobe',default='ffprobe');p.add_argument('--ffmpeg',default='ffmpeg');p.add_argument('root',nargs='?');a=p.parse_args()
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--selftest',action='store_true');p.add_argument('--exact-admission',action='store_true');p.add_argument('--generation',type=int,choices=(1,2,3),default=3);p.add_argument('--ffprobe',default='ffprobe');p.add_argument('--ffmpeg',default='ffmpeg');p.add_argument('root',nargs='?');a=p.parse_args()
     if a.selftest:selftest(a.ffprobe,a.ffmpeg);return
     if not a.root:p.error('synthetic fixture root required')
     root=pathlib.Path(a.root);log=root/'worker.stderr';require(log.stat().st_size<=8*1024*1024,'log bound')

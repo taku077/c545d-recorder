@@ -27,8 +27,14 @@ on:
       - 'tests/c545d_ingress_evidence_ci.c'
       - 'tests/c545d_rx_candidate_ci.h'
       - 'tests/c545d_rx_candidate_ci.c'
+      - 'tests/c545d_audio_auto_recovery_ci.ps1'
       - '.github/workflows/c545d-native-sr-latch-recovery-ci.yml'
   workflow_dispatch:
+    inputs:
+      audio_recovery_only:
+        description: Run only the same-process synthetic audio recovery case
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
@@ -79,8 +85,10 @@ jobs:
           }
           "C545D_FROZEN_DIR=$dir"|Out-File $env:GITHUB_ENV -Append -Encoding utf8
           Write-Host 'C545D_FROZEN_INPUT_REUSE_PASS,run_identity=1,outer_digest=1,manifest=1,dll_hashes=3,rebuild=0,release_HOLD=1'
-      - name: Disconnect owned RTSP server after admission and validate two recording epochs
+      - name: Verify native recorder recovery with the owned RTSP fixture
         shell: pwsh
+        env:
+          C545D_AUDIO_RECOVERY_ONLY: ${{ inputs.audio_recovery_only }}
         run: |
           $ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'
           $sdk=Join-Path $env:RUNNER_TEMP 'gst-1.28.8'
@@ -184,6 +192,55 @@ jobs:
           $serverExe=Join-Path $env:RUNNER_TEMP 'native-rtsp-server.exe'
           & cl.exe /nologo /W4 /MD /O2 /TC /DC545D_CI_RTSP_SYNC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_hour_server_ci.c "/Fe:$serverExe" /link "/LIBPATH:$sdk/lib" gstrtspserver-1.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
           if($LASTEXITCODE -ne 0){throw 'SERVER_COMPILE'}
+          $ffmpeg=Get-Command ffmpeg.exe -ErrorAction SilentlyContinue
+          $ffprobe=Get-Command ffprobe.exe -ErrorAction SilentlyContinue
+          if(!$ffmpeg -or !$ffprobe){
+            # Pinned, hash-verified synthetic-test dependency; no Chocolatey feed or shim.
+            # Source: Microsoft winget-pkgs Gyan.FFmpeg 7.1.1 installer manifest.
+            $archive=Join-Path $env:RUNNER_TEMP 'c545d-ffmpeg-7.1.1.zip'
+            $toolsDir=Join-Path $env:RUNNER_TEMP 'c545d-ffmpeg-7.1.1'
+            $url='https://github.com/GyanD/codexffmpeg/releases/download/7.1.1/ffmpeg-7.1.1-full_build.zip'
+            $sha='D760E1B3574402ED18B4865851F87D87E73965A982E6453212DF8621FED1C508'
+            & curl.exe --fail --location --retry 2 --retry-delay 2 --max-time 180 --output $archive $url
+            if($LASTEXITCODE -ne 0){throw 'PINNED_FFMPEG_DOWNLOAD_FAILED'}
+            if((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $sha){throw 'PINNED_FFMPEG_HASH_MISMATCH'}
+            Expand-Archive -LiteralPath $archive -DestinationPath $toolsDir
+            $bin=Join-Path $toolsDir 'ffmpeg-7.1.1-full_build\bin'
+            $ffmpeg=Get-Command (Join-Path $bin 'ffmpeg.exe') -ErrorAction Stop
+            $ffprobe=Get-Command (Join-Path $bin 'ffprobe.exe') -ErrorAction Stop
+          }
+          python tests/c545d_video_fault_readback_ci.py --selftest --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source
+          if($LASTEXITCODE -ne 0){throw 'VIDEO_FAULT_SELFTEST_FAILED'}
+          function Get-StallInventoryStatus($file){
+            $inventory=& $ffprobe.Source -v error -count_packets -count_frames -show_entries 'format=format_name,duration:stream=index,codec_type,codec_name,nb_read_packets,nb_read_frames' -of json $file.FullName
+            $probeExit=$LASTEXITCODE
+            Write-Host "C545D_STALL_CONTAINER,file=$($file.Name),probe_rc=$probeExit,json=$($inventory -join '')"
+            if($probeExit -ne 0){return 'container_error'}
+            $streams=($inventory -join "`n"|ConvertFrom-Json).streams
+            foreach($kind in @('video','audio')){
+              $stream=@($streams|Where-Object {$_.codec_type -ceq $kind})
+              if($stream.Count -ne 1){
+                Write-Host "C545D_STALL_TRACK,file=$($file.Name),type=$kind,streams=$($stream.Count)"
+                return "${kind}_stream_count"
+              }
+              $frames=0L;$packets=0L
+              $null=[long]::TryParse([string]$stream[0].nb_read_frames,[ref]$frames)
+              $null=[long]::TryParse([string]$stream[0].nb_read_packets,[ref]$packets)
+              if(!$packets -and !$frames){
+                Write-Host "C545D_STALL_TRACK,file=$($file.Name),type=$kind,present=1,packets=0,frames=0"
+                return "${kind}_empty"
+              }
+              & $ffmpeg.Source -nostdin -v error -xerror -i $file.FullName -map "0:$($stream[0].index)" -f null -
+              $decodeExit=$LASTEXITCODE
+              Write-Host "C545D_STALL_TRACK,file=$($file.Name),type=$kind,present=1,packets=$packets,frames=$frames,decode_rc=$decodeExit"
+              if($decodeExit -ne 0 -or !$frames){return "${kind}_decode_error"}
+            }
+            return 'av'
+          }
+          if($env:C545D_AUDIO_RECOVERY_ONLY -ceq 'true'){
+            & ./tests/c545d_audio_auto_recovery_ci.ps1 -ServerExe $serverExe -FFmpeg $ffmpeg.Source -FFprobe $ffprobe.Source
+            return
+          }
           $root=Join-Path $env:RUNNER_TEMP ('native-same-process-'+[guid]::NewGuid().ToString('N'))
           New-Item -ItemType Directory -Path $root,(Join-Path $root 'fault'),(Join-Path $root 'fault2'),(Join-Path $root 'normal')|Out-Null
           $stdout=Join-Path $root 'worker.stdout'
@@ -424,51 +481,6 @@ jobs:
             # processes. Keep the previous session's files for isolation checks.
             if(!$worker.HasExited){throw 'PREVIOUS_SESSION_RUNNING'}
             $phaseFailures=@()
-            $ffmpeg=Get-Command ffmpeg.exe -ErrorAction SilentlyContinue
-            $ffprobe=Get-Command ffprobe.exe -ErrorAction SilentlyContinue
-            if(!$ffmpeg -or !$ffprobe){
-              # Pinned, hash-verified synthetic-test dependency; no Chocolatey feed or shim.
-              # Source: Microsoft winget-pkgs Gyan.FFmpeg 7.1.1 installer manifest.
-              $archive=Join-Path $env:RUNNER_TEMP 'c545d-ffmpeg-7.1.1.zip'
-              $toolsDir=Join-Path $env:RUNNER_TEMP 'c545d-ffmpeg-7.1.1'
-              $url='https://github.com/GyanD/codexffmpeg/releases/download/7.1.1/ffmpeg-7.1.1-full_build.zip'
-              $sha='D760E1B3574402ED18B4865851F87D87E73965A982E6453212DF8621FED1C508'
-              & curl.exe --fail --location --retry 2 --retry-delay 2 --max-time 180 --output $archive $url
-              if($LASTEXITCODE -ne 0){throw 'PINNED_FFMPEG_DOWNLOAD_FAILED'}
-              if((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $sha){throw 'PINNED_FFMPEG_HASH_MISMATCH'}
-              Expand-Archive -LiteralPath $archive -DestinationPath $toolsDir
-              $bin=Join-Path $toolsDir 'ffmpeg-7.1.1-full_build\bin'
-              $ffmpeg=Get-Command (Join-Path $bin 'ffmpeg.exe') -ErrorAction Stop
-              $ffprobe=Get-Command (Join-Path $bin 'ffprobe.exe') -ErrorAction Stop
-            }
-            python tests/c545d_video_fault_readback_ci.py --selftest --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source
-            if($LASTEXITCODE -ne 0){throw 'VIDEO_FAULT_SELFTEST_FAILED'}
-            function Get-StallInventoryStatus($file){
-              $inventory=& $ffprobe.Source -v error -count_packets -count_frames -show_entries 'format=format_name,duration:stream=index,codec_type,codec_name,nb_read_packets,nb_read_frames' -of json $file.FullName
-              $probeExit=$LASTEXITCODE
-              Write-Host "C545D_STALL_CONTAINER,file=$($file.Name),probe_rc=$probeExit,json=$($inventory -join '')"
-              if($probeExit -ne 0){return 'container_error'}
-              $streams=($inventory -join "`n"|ConvertFrom-Json).streams
-              foreach($kind in @('video','audio')){
-                $stream=@($streams|Where-Object {$_.codec_type -ceq $kind})
-                if($stream.Count -ne 1){
-                  Write-Host "C545D_STALL_TRACK,file=$($file.Name),type=$kind,streams=$($stream.Count)"
-                  return "${kind}_stream_count"
-                }
-                $frames=0L;$packets=0L
-                $null=[long]::TryParse([string]$stream[0].nb_read_frames,[ref]$frames)
-                $null=[long]::TryParse([string]$stream[0].nb_read_packets,[ref]$packets)
-                if(!$packets -and !$frames){
-                  Write-Host "C545D_STALL_TRACK,file=$($file.Name),type=$kind,present=1,packets=0,frames=0"
-                  return "${kind}_empty"
-                }
-                & $ffmpeg.Source -nostdin -v error -xerror -i $file.FullName -map "0:$($stream[0].index)" -f null -
-                $decodeExit=$LASTEXITCODE
-                Write-Host "C545D_STALL_TRACK,file=$($file.Name),type=$kind,present=1,packets=$packets,frames=$frames,decode_rc=$decodeExit"
-                if($decodeExit -ne 0 -or !$frames){return "${kind}_decode_error"}
-              }
-              return 'av'
-            }
             foreach($case in @(
               @{id=1; mode='--stop-before-clock'},
               @{id=2; mode='--stop-startup-drain'},

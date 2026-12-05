@@ -32,7 +32,7 @@ def rows(lines, pattern, prefix):
 
 
 def evidence(source, worker, *, startup_only=False, generation=3):
-    require(generation in (1,3), 'expected generation')
+    require(generation in (1,2,3), 'expected generation')
     s = rows(source, SOURCE, 'C545D_AUDIO_ID_SOURCE,')
     a = rows(worker, ADMIT, 'C545D_AUDIO_ID_ADMITTED,')
     f = rows(worker, CLOSE, 'C545D_NATIVE_FRAGMENT_TIMING,')
@@ -123,7 +123,9 @@ def selftest():
         raise AssertionError('bad evidence accepted')
     gen1=[x.replace('generation=3,','generation=1,') for x in w]
     assert evidence(s,gen1,generation=1)[1]==[(1,*r[1:]) for r in a]
-    for fixture,generation in ((gen1,3),(w,1),
+    gen2=[x.replace('generation=3,','generation=2,') for x in w]
+    assert evidence(s,gen2,generation=2)[1]==[(2,*r[1:]) for r in a]
+    for fixture,generation in ((gen1,3),(w,1),(gen2,1),(gen1,2),
         ([gen1[0].replace('generation=1,','generation=3,')]+gen1[1:],1),
         (gen1[:4]+[gen1[4].replace('generation=1,','generation=3,')]+gen1[5:],1),
         (gen1,2)):
@@ -134,7 +136,7 @@ def selftest():
 
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--selftest',action='store_true');p.add_argument('--startup-only',action='store_true');p.add_argument('--generation',type=int,choices=(1,3),default=3);p.add_argument('--ffprobe',default='ffprobe');p.add_argument('--ffmpeg',default='ffmpeg');p.add_argument('root',nargs='?');a=p.parse_args()
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--selftest',action='store_true');p.add_argument('--startup-only',action='store_true');p.add_argument('--generation',type=int,choices=(1,2,3),default=3);p.add_argument('--ffprobe',default='ffprobe');p.add_argument('--ffmpeg',default='ffmpeg');p.add_argument('root',nargs='?');a=p.parse_args()
     if a.selftest:selftest();return
     if not a.root:p.error('synthetic fixture root required')
     root=pathlib.Path(a.root)

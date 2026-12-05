@@ -895,7 +895,8 @@ static void cutoff_snapshot(const gchar *marker,GstElement *sink[3],GstSample *p
 typedef enum { STOP_AFTER_SPLIT, STOP_BEFORE_CLOCK, STOP_STARTUP_DRAIN, STOP_BEFORE_SPLIT,
                STALL_LEFT, STALL_RIGHT, STALL_AUDIO, STALL_AUDIO_HOURLY, UPSTREAM_OBSERVE,
                OUTPUT_ERROR_FIRST, OUTPUT_ERROR_SECOND, DOMAIN_CONFLICT,
-               DOMAIN_DURATION, DOMAIN_CAPS, LIVE_EOS_FAILURE, CLOCK_GAP, CLOCK_RANGE } StopPhase;
+               DOMAIN_DURATION, DOMAIN_CAPS, LIVE_EOS_FAILURE, CLOCK_GAP, CLOCK_RANGE,
+               AUDIO_LOSS_RECOVER, AUDIO_LOSS_RESTORED } StopPhase;
 static gboolean domain_phase(StopPhase p){return p==DOMAIN_CONFLICT||p==DOMAIN_DURATION||p==DOMAIN_CAPS||p==CLOCK_GAP||p==CLOCK_RANGE;}
 
 /* Hosted-only fault injection on a private header of an actual received sample.
@@ -1000,7 +1001,7 @@ typedef struct {
   guint64 first_ms,span_ms,first_admitted,cutoff_ms;
   gboolean seen,admission_advanced_after;
 } C545dAudioOnset;
-static void upstream_rx_report(UpstreamTap taps[3],const guint64 pulled[3],const guint64 sent[3],
+static C545dRxCandidate upstream_rx_report(UpstreamTap taps[3],const guint64 pulled[3],const guint64 sent[3],
     const guint64 full_since[3],GstSample *pending[3],C545dRxHistory *history,
     C545dAudioOnset *onset,const gchar *stage){
   guint pressure=0,q[3]={0};guint bytes[3]={0},max_bytes[3]={0},max_buffers[3]={0};
@@ -1038,11 +1039,17 @@ static void upstream_rx_report(UpstreamTap taps[3],const guint64 pulled[3],const
     fprintf(stderr,"C545D_UPSTREAM_RX_CANDIDATE,mask=%u,valid=%u,span_ms=%llu,pending=%u,publication=0\n",candidate.mask,candidate.valid,(unsigned long long)candidate.span_ms,row.pending);
   }
   fflush(stderr);
+  return candidate;
 }
 static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C545dSession *session,gboolean multi,const gchar *stop_path,StopPhase stop_phase){
   C545dEpochGate *life=&session->epoch;
+  gboolean audio_recovery=stop_phase==AUDIO_LOSS_RECOVER&&generation==1;
+  gboolean audio_restored=stop_phase==AUDIO_LOSS_RESTORED&&generation==2;
+  if((audio_recovery||audio_restored)&&stop_path&&g_file_test(stop_path,G_FILE_TEST_EXISTS))
+    return c545d_session_request_stop(session,session->id);
   if(stop_path&&((!multi&&stop_phase==STOP_AFTER_SPLIT)||g_file_test(stop_path,G_FILE_TEST_EXISTS)))return FALSE;
-  if(multi&&(fault_mode||(generation!=3&&stop_phase!=OUTPUT_ERROR_FIRST&&stop_phase!=OUTPUT_ERROR_SECOND&&stop_phase!=LIVE_EOS_FAILURE)))return FALSE;
+  if(multi&&(fault_mode||(generation!=3&&!audio_recovery&&!audio_restored&&
+     stop_phase!=OUTPUT_ERROR_FIRST&&stop_phase!=OUTPUT_ERROR_SECOND&&stop_phase!=LIVE_EOS_FAILURE)))return FALSE;
   if(!c545d_session_claim_graph(session,generation))return FALSE;
   if(c545d_session_stopped(session)){
     c545d_epoch_request(life,C545D_E_OPERATOR);
@@ -1082,7 +1089,8 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   guint64 lead_since[3]={0},lead_deferrals[3]={0};
   gboolean lead_enabled=FALSE,lead_expired=FALSE;
   guint64 lead_peak=0;
-  gboolean upstream=stop_phase==UPSTREAM_OBSERVE,upstream_ready=FALSE,upstream_safe=FALSE;
+  gboolean upstream=stop_phase==UPSTREAM_OBSERVE||audio_recovery,upstream_ready=FALSE,upstream_safe=FALSE;
+  gboolean first_restored_audio=FALSE;
   guint64 upstream_next=0,upstream_pulled[3]={0};
   UpstreamTap upstream_taps[3]={0};
   C545dRxHistory upstream_history={0};C545dAudioOnset audio_onset={0};
@@ -1207,7 +1215,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         (stop_phase==STOP_STARTUP_DRAIN&&active&&drain.bytes&&(sent[0]||sent[1]||sent[2]))||
         /* The short-content oracle's first audio marker arrives just after
          * 2s. Keep 2.5s of live media for readback, below the 4s split. */
-        (stop_phase==STOP_BEFORE_SPLIT&&active&&!drain.bytes&&split.opened==1&&!split.closed&&
+        ((stop_phase==STOP_BEFORE_SPLIT||audio_restored)&&active&&!drain.bytes&&split.opened==1&&!split.closed&&
          sent[0]>startup[0]&&sent[1]>startup[1]&&sent[2]>startup[2]&&
          GST_CLOCK_TIME_IS_VALID(last_pts[2])&&last_pts[2]>=2500*GST_MSECOND);
       if(at_boundary&&!stop_ready){
@@ -1317,6 +1325,12 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         sent[k]+=advanced;
         if(advanced)progress=TRUE;
       }
+      if(audio_restored&&!first_restored_audio&&drain.cursor[2]>before[2]){
+        first_restored_audio=TRUE;
+        fprintf(stderr,"C545D_AUDIO_RECOVERY_FIRST_TRANSFER,generation=%llu,pid=%lu,tick_ms=%llu\n",
+          (unsigned long long)generation,(unsigned long)GetCurrentProcessId(),
+          (unsigned long long)GetTickCount64());fflush(stderr);
+      }
       if(dr==C545D_DRAIN_DONE&&!announced_drain){announced_drain=TRUE;checkpoint("startup_drained");}
     }
     /* Readiness is a coverage condition for the hosted trial, not a
@@ -1363,9 +1377,12 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
       if(watchdog_mask||full||lead_expired){
         unsigned deliberate=0;
         if(lead_enabled)for(guint k=0;k<3;k++)if(lead_since[k]&&pending[k])deliberate|=1u<<k;
-        if(upstream)upstream_rx_report(upstream_taps,upstream_pulled,sent,full_since,pending,&upstream_history,&audio_onset,"cutoff");
+        C545dRxCandidate candidate={0};
+        if(upstream)candidate=upstream_rx_report(upstream_taps,upstream_pulled,sent,full_since,pending,&upstream_history,&audio_onset,"cutoff");
         C545dTrackCause cause=c545d_track_cause(input_progress,now,mask&~deliberate,watchdog_mask,full,
           3*GST_SECOND,5*GST_SECOND);
+        gboolean exclusive_audio=audio_recovery&&upstream_ready&&watchdog_mask==4u&&
+          !full&&!cause.withheld&&cause.starved==4u&&candidate.valid&&candidate.mask==4u;
         fprintf(stderr,"C545D_NATIVE_STALL_EVIDENCE,admission=%u,full=%u,withheld=%u,appsink_silent=%u,output_frames=%d,output_idle_ns=%llu\n",
           watchdog_mask,full,cause.withheld,cause.starved,output_count,
           (unsigned long long)(output_at?now-output_at:0));
@@ -1375,7 +1392,15 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
             deliberate,lead_expired?1u:0u,watchdog_mask,(unsigned long long)lead_deferrals[0],
             (unsigned long long)lead_deferrals[1],(unsigned long long)lead_deferrals[2],(unsigned long long)lead_peak);fflush(stderr);
         }
-        if(!c545d_epoch_request(life,C545D_E_STALL))goto done;
+        /* Keep the existing watchdog deadline. Receiver-side evidence
+         * gates the dedicated reason only in the hosted recovery trial. */
+        if(!(exclusive_audio&&c545d_epoch_request_audio_loss(life,generation,watchdog_mask,TRUE))&&
+           !c545d_epoch_request(life,C545D_E_STALL))goto done;
+        if(audio_recovery){
+          fprintf(stderr,"C545D_AUDIO_RECOVERY_CLASSIFIED,audio_loss=%u,tick_ms=%llu\n",
+            life->reason==C545D_E_AUDIO_SOURCE_LOSS?1u:0u,
+            (unsigned long long)audio_onset.cutoff_ms);fflush(stderr);
+        }
         watchdog_stop=TRUE;
         /* CI-only: observe the stall cutoff before discarding pending input.
          * Queue levels are observational, not an atomic three-track snapshot. */
@@ -1743,14 +1768,21 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     gboolean safe=split.eos&&split.opened&&split.opened==split.closed&&!drain.bytes;
     for(guint k=0;k<3;k++)if(!eos[k]||pending[k]||drain.cursor[k]!=startup[k]||
       gst_app_src_get_current_level_buffers(src[k])||gst_app_src_get_current_level_bytes(src[k]))safe=FALSE;
-    fprintf(stderr,"C545D_NATIVE_TRACK_STALL_DRAIN,mask=%u,eos_and_queues_ok=%u,recoverable=0,publication=0\n",
-      watchdog_mask,safe?1u:0u);fflush(stderr);
     if(upstream)upstream_safe=upstream_ready&&safe;
+    if(upstream_safe&&audio_recovery&&life->reason==C545D_E_AUDIO_SOURCE_LOSS){
+      gboolean quiesced=gst_element_get_state(in,NULL,NULL,10*GST_SECOND)==GST_STATE_CHANGE_SUCCESS&&
+        gst_element_set_state(out,GST_STATE_NULL)!=GST_STATE_CHANGE_FAILURE&&
+        gst_element_get_state(out,NULL,NULL,10*GST_SECOND)==GST_STATE_CHANGE_SUCCESS;
+      ok=c545d_epoch_seal(life,generation,TRUE,quiesced)&&c545d_epoch_recoverable(life);
+    }
+    fprintf(stderr,"%s,mask=%u,eos_and_queues_ok=%u,recoverable=%u,publication=0\n",
+      audio_recovery?"C545D_AUDIO_RECOVERY_DRAIN":"C545D_NATIVE_TRACK_STALL_DRAIN",
+      watchdog_mask,safe?1u:0u,ok?1u:0u);fflush(stderr);
     if(stall_injected&&safe&&watchdog_mask==(1u<<stall_track)){
       stall_drained=TRUE;
       for(guint k=0;k<3;k++)if(k!=stall_track&&sent[k]<=stall_baseline[k])stall_drained=FALSE;
     }
-    goto done; /* Not a passed recording or qualified transport recovery. */
+    goto done; /* This closure alone does not prove media recovery. */
   }
   if(domain_stop){
     gboolean safe=split.eos&&split.closed&&split.opened==split.closed&&
@@ -1860,6 +1892,7 @@ done:
     fprintf(stderr,"C545D_NATIVE_PRE_CLOCK_CANCEL,graphs_null=%u,admitted=0,opened=%u,pass=%u\n",
       ok?1u:0u,split.opened,ok?1u:0u);
   }
+  if(audio_recovery)ok=ok&&input_stopped&&tail_quiesced;
   for(guint k=0;k<2;k++)for(guint j=0;j<4;j++){
     MetaProbe *p=&probes[k][j];
     if(p->token)gst_pad_remove_probe(p->pad,p->token);
@@ -1944,8 +1977,10 @@ done:
       (unsigned long long)audio_onset.span_ms,(unsigned long long)audio_onset.first_admitted,
       (unsigned long long)audio_onset.cutoff_ms,audio_onset.admission_advanced_after?1u:0u,
       upstream_history.bad?1u:0u);fflush(stderr);
-    gboolean pass=upstream_safe&&!clean&&session->state==C545D_SESSION_FAILED&&
-      !c545d_epoch_recoverable(life)&&input_stopped&&tail_quiesced;
+    gboolean pass=upstream_safe&&input_stopped&&tail_quiesced&&
+      (audio_recovery?clean&&session->state==C545D_SESSION_SEALED&&
+        life->reason==C545D_E_AUDIO_SOURCE_LOSS&&c545d_epoch_recoverable(life):
+        !clean&&session->state==C545D_SESSION_FAILED&&!c545d_epoch_recoverable(life));
     fprintf(stderr,"C545D_UPSTREAM_SAFE_STOP,mask=%u,closed=%u,pass=%u,publication=0\n",
       watchdog_mask,split.closed,pass?1u:0u);fflush(stderr);
     return pass;
@@ -2126,10 +2161,76 @@ static gboolean recovery_graph(C545dSession *session,uint64_t generation,gpointe
     final?fixture->stop_path:NULL);
 }
 
+typedef struct {
+  C545dSession *session;
+  const gchar *paths[2],*stop_path,*verified_source;
+  guint graphs;
+} AudioRecoveryFixture;
+
+static gboolean audio_recovery_stopped(AudioRecoveryFixture *fixture){
+  if(g_file_test(fixture->stop_path,G_FILE_TEST_EXISTS))
+    c545d_session_request_stop(fixture->session,fixture->session->id);
+  return c545d_session_stopped(fixture->session);
+}
+
+static gboolean audio_recovery_probe(GCancellable *cancel,gpointer data){
+  AudioRecoveryFixture *fixture=data;
+  /* The parent independently verifies old media, then starts the new
+   * synthetic source. The old listening socket is not a recovery signal. */
+  if(audio_recovery_stopped(fixture)||!g_file_test(fixture->verified_source,G_FILE_TEST_IS_REGULAR))
+    return FALSE;
+  gboolean connected=probe(cancel,NULL);
+  return !audio_recovery_stopped(fixture)&&connected;
+}
+
+static gboolean audio_recovery_graph(C545dSession *session,uint64_t generation,gpointer data){
+  AudioRecoveryFixture *fixture=data;
+  if(audio_recovery_stopped(fixture))return TRUE;
+  if(generation!=fixture->graphs+1||generation>G_N_ELEMENTS(fixture->paths))return FALSE;
+  fixture->graphs++;
+  StopPhase phase=generation==1?AUDIO_LOSS_RECOVER:AUDIO_LOSS_RESTORED;
+  fprintf(stderr,"C545D_AUDIO_RECOVERY_GRAPH,generation=%llu,pid=%lu\n",
+    (unsigned long long)generation,(unsigned long)GetCurrentProcessId());fflush(stderr);
+  if(!run(fixture->paths[generation-1],FALSE,generation,session,TRUE,fixture->stop_path,phase)||
+     !census((guint)generation))return FALSE;
+  if(generation==1&&c545d_epoch_recoverable(&session->epoch)){
+    fprintf(stderr,"C545D_AUDIO_RECOVERY_OLD_SEALED,pid=%lu,closed=%llu\n",
+      (unsigned long)GetCurrentProcessId(),(unsigned long long)session->epoch.closed_fragments);
+    fflush(stderr);
+  }
+  return TRUE;
+}
+
+static gboolean audio_recovery_trial(const gchar *root){
+  C545dSession session={0};c545d_session_init(&session);
+  gchar *old=g_build_filename(root,"old","segment-%010d.mp4",NULL);
+  gchar *restored=g_build_filename(root,"restored","segment-%010d.mp4",NULL);
+  gchar *stop=g_build_filename(root,"stop.request",NULL);
+  gchar *ready=g_build_filename(root,"verified-source.ready",NULL);
+  AudioRecoveryFixture fixture={&session,{old,restored},stop,ready,0};
+  gboolean ok=proof_selftest()&&au_proof_selftest()&&census(0)&&
+    c545d_session_run(&session,audio_recovery_graph,audio_recovery_probe,log_probe,&fixture,
+      90*G_TIME_SPAN_SECOND,64);
+  ok=ok&&fixture.graphs==2&&session.epoch.generation==2&&
+    session.state==C545D_SESSION_STOPPED&&session.epoch.reason==C545D_E_OPERATOR&&
+    session.epoch.phase==C545D_E_SEALED&&session.epoch.stop_latched&&
+    !c545d_epoch_recoverable(&session.epoch);
+  fprintf(stderr,"C545D_AUDIO_RECOVERY_TERMINAL,pid=%lu,graphs=%u,pass=%u\n",
+    (unsigned long)GetCurrentProcessId(),fixture.graphs,ok?1u:0u);fflush(stderr);
+  c545d_session_clear(&session);
+  g_free(old);g_free(restored);g_free(stop);g_free(ready);
+  return ok;
+}
+
 int main(int argc,char **argv){
   if((argc!=2&&argc!=3)||g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||g_strcmp0(g_getenv("RUNNER_OS"),"Windows")||
      g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted"))return 2;
   if(argc==3){
+    if(!g_strcmp0(argv[2],"--audio-auto-recovery")){
+      gst_init(NULL,NULL);
+      gboolean ok=audio_recovery_trial(argv[1]);
+      gst_deinit();return ok?0:8;
+    }
     if(!g_strcmp0(argv[2],"--stop-retry-ready")){
       gst_init(NULL,NULL);
       gboolean ok=frozen_modules(3)&&stop_ready_trial(argv[1]);
