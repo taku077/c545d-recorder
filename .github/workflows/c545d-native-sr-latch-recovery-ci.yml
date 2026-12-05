@@ -561,25 +561,25 @@ jobs:
                     Start-Sleep -Milliseconds 50
                   }
                   if($phaseWorker.HasExited -or $phaseServer.HasExited){throw 'OWNERSHIP_RECOVERY_OLD_EXIT'}
+                  $readyWatch=[Diagnostics.Stopwatch]::StartNew()
                   $oldDiag=@(Get-Content -LiteralPath $phaseErr)
                   if(@($oldDiag|Where-Object {$_ -cmatch '^C545D_AUDIO_OWNERSHIP_RECOVERY_SEAL,qualified=1,graphs_null=1,closed=1,pass=1,publication=0$'}).Count -ne 1 -or
                      @($oldDiag|Where-Object {$_ -cmatch '^C545D_AUDIO_OWNERSHIP_RECOVERY_CLASSIFIED,qualified=1,tick_ms=[0-9]+,publication=0$'}).Count -ne 1){throw 'OWNERSHIP_RECOVERY_OLD_GATE'}
                   $oldFiles=@(Get-ChildItem -LiteralPath $initialDir -Filter '*.mp4' -File)
-                  if($oldFiles.Count -ne 1 -or (Get-StallInventoryStatus $oldFiles[0]) -cne 'av'){throw 'OWNERSHIP_RECOVERY_OLD_INVENTORY'}
+                  if($oldFiles.Count -ne 1 -or $oldFiles[0].Length -le 0){throw 'OWNERSHIP_RECOVERY_OLD_INVENTORY'}
                   $oldHash=(Get-FileHash -LiteralPath $oldFiles[0].FullName).Hash
                   $oldDiag|Set-Content -LiteralPath (Join-Path $initialDir 'worker.stderr') -Encoding utf8
                   $sourceBefore=@(Get-Content -LiteralPath $phaseSource)
                   if(@($sourceBefore|Where-Object {$_ -cmatch '^C545D_AUDIO_ID_SOURCE,id=0,'}).Count -ne 1){throw 'OWNERSHIP_RECOVERY_SOURCE_OLD_CENSUS'}
                   $sourceBefore|Set-Content -LiteralPath (Join-Path $initialDir 'server.stdout') -Encoding utf8
-                  $oldAudio=@(python tests/c545d_audio_admitted_readback_ci.py --generation 1 --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $initialDir)
-                  if($LASTEXITCODE -ne 0 -or $oldAudio.Count -ne 1 -or $oldAudio[0] -cnotmatch '^C545D_AUDIO_ADMITTED_READBACK,(\{.*\})$'){throw 'OWNERSHIP_RECOVERY_OLD_AUDIO'}
-                  $oldRead=$Matches[1]|ConvertFrom-Json;Write-Output $oldAudio[0]
-                  python tests/c545d_video_fault_readback_ci.py --generation 1 --exact-admission --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $initialDir
-                  if($LASTEXITCODE -ne 0){throw 'OWNERSHIP_RECOVERY_OLD_VIDEO'}
                   # Keep the SAME server process. Its media generation may still
                   # change; do not claim continuous source availability.
                   if($phaseServer.HasExited -or $phaseWorker.HasExited){throw 'OWNERSHIP_RECOVERY_BEFORE_READY'}
+                  # Hosted experiment: authorize only after the verified graph seal
+                  # and immutable-file snapshot. Decode both epochs before PASS,
+                  # but do not artificially block reconnect on the decoder.
                   New-Item -ItemType File -Path (Join-Path $dir 'verified-source.ready')|Out-Null
+                  $readySnapshotMs=$readyWatch.ElapsedMilliseconds
                   $deadline=[DateTime]::UtcNow.AddSeconds(45)
                   while(!$phaseWorker.HasExited -and !$phaseServer.HasExited -and !(Select-String -LiteralPath $phaseErr -SimpleMatch 'C545D_NATIVE_LIVE_CHECKPOINT,operator_stop_ready' -Quiet)){
                     if([DateTime]::UtcNow -ge $deadline){throw 'OWNERSHIP_RECOVERY_FRESH_DEADLINE'}
@@ -589,6 +589,12 @@ jobs:
                   New-Item -ItemType File -Path $request|Out-Null
                   if(!$phaseWorker.WaitForExit(90000) -or $phaseWorker.ExitCode -ne 0 -or $phaseServer.HasExited){throw 'OWNERSHIP_RECOVERY_TERMINAL'}
                   $phaseDiag=@(Get-Content -LiteralPath $phaseErr)
+                  if((Get-StallInventoryStatus $oldFiles[0]) -cne 'av'){throw 'OWNERSHIP_RECOVERY_OLD_INVENTORY'}
+                  $oldAudio=@(python tests/c545d_audio_admitted_readback_ci.py --generation 1 --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $initialDir)
+                  if($LASTEXITCODE -ne 0 -or $oldAudio.Count -ne 1 -or $oldAudio[0] -cnotmatch '^C545D_AUDIO_ADMITTED_READBACK,(\{.*\})$'){throw 'OWNERSHIP_RECOVERY_OLD_AUDIO'}
+                  $oldRead=$Matches[1]|ConvertFrom-Json;Write-Output $oldAudio[0]
+                  python tests/c545d_video_fault_readback_ci.py --generation 1 --exact-admission --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $initialDir
+                  if($LASTEXITCODE -ne 0){throw 'OWNERSHIP_RECOVERY_OLD_VIDEO'}
                   $second=@(Select-String -LiteralPath $phaseErr -SimpleMatch "C545D_AUDIO_RECOVERY_GRAPH,generation=2,pid=$workerId" -CaseSensitive)
                   if($second.Count -ne 1 -or
                      @($phaseDiag|Where-Object {$_ -ceq "C545D_AUDIO_RECOVERY_TERMINAL,pid=$workerId,graphs=2,pass=1"}).Count -ne 1){throw 'OWNERSHIP_RECOVERY_GENERATION'}
@@ -607,14 +613,22 @@ jobs:
                   if((Get-FileHash -LiteralPath $oldFiles[0].FullName).Hash -cne $oldHash){throw 'OWNERSHIP_RECOVERY_OLD_CHANGED'}
                   foreach($old in $priorHashes.Keys){if((Get-FileHash -LiteralPath $old).Hash -cne $priorHashes[$old]){throw 'OWNERSHIP_RECOVERY_PRIOR_CHANGED'}}
                   # Only marker-associated source clock endpoints, not exact PCM
-                  # or a recorder-only outage. Includes the independent audit wait.
+                  # or a recorder-only outage. Excludes independent decode wait,
+                  # but includes the lightweight ready-marker handshake.
                   $oldRow=@($sourceBefore|Where-Object {$_ -cmatch "^C545D_AUDIO_ID_SOURCE,id=$($oldRead.last_id),pts_ns=[0-9]+,truth_valid=1,offset_ns=[0-9]+$"})
                   $newRow=@(Get-Content -LiteralPath (Join-Path $freshDir 'server.stdout')|Where-Object {$_ -cmatch "^C545D_AUDIO_ID_SOURCE,id=$($newRead.first_id),pts_ns=[0-9]+,truth_valid=1,offset_ns=[0-9]+$"})
                   if($oldRow.Count -ne 1 -or $newRow.Count -ne 1){throw 'OWNERSHIP_RECOVERY_COMMON_CLOCK_ENDPOINT'}
                   $oldEnd=[long]($oldRow[0] -creplace '^.*offset_ns=','')+40000000
                   $newStart=[long]($newRow[0] -creplace '^.*offset_ns=','')
                   if($newStart -lt $oldEnd){throw 'OWNERSHIP_RECOVERY_COMMON_CLOCK_ORDER'}
-                  Write-Output "C545D_AUDIO_OWNERSHIP_RECOVERY_ACTUAL_PASS,pid=$workerId,server_pid=$($phaseServer.Id),old_end_ns=$oldEnd,new_start_ns=$newStart,marker_span_ns=$($newStart-$oldEnd),audit_wait_included=1,source_continuity_proof=0,recorder_only_gap_proof=0,old_immutable=1,normal_av_pass=0,phase7_waiver=0,publication=0"
+                  $cut=@($phaseDiag|Where-Object {$_ -cmatch '^C545D_AUDIO_OWNERSHIP_RECOVERY_CLASSIFIED,qualified=1,tick_ms=[0-9]+,publication=0$'})
+                  $transfer=@($phaseDiag|Where-Object {$_ -cmatch "^C545D_AUDIO_RECOVERY_FIRST_TRANSFER,generation=2,pid=$workerId,tick_ms=[0-9]+$"})
+                  if($cut.Count -ne 1 -or $transfer.Count -ne 1){throw 'OWNERSHIP_RECOVERY_LATENCY_CENSUS'}
+                  $cutTick=[long]($cut[0] -creplace '^.*tick_ms=([0-9]+),publication=0$','$1')
+                  $transferTick=[long]($transfer[0] -creplace '^.*tick_ms=','')
+                  if($transferTick -lt $cutTick){throw 'OWNERSHIP_RECOVERY_LATENCY_ORDER'}
+                  Write-Output "C545D_AUDIO_OWNERSHIP_RECOVERY_LATENCY,ready_snapshot_ms=$readySnapshotMs,classification_to_first_transfer_ms=$($transferTick-$cutTick),publication=0"
+                  Write-Output "C545D_AUDIO_OWNERSHIP_RECOVERY_ACTUAL_PASS,pid=$workerId,server_pid=$($phaseServer.Id),old_end_ns=$oldEnd,new_start_ns=$newStart,marker_span_ns=$($newStart-$oldEnd),audit_wait_included=0,source_continuity_proof=0,recorder_only_gap_proof=0,old_immutable=1,normal_av_pass=0,phase7_waiver=0,publication=0"
                   continue
                 }
                 if($phase -in @(23,24)){
