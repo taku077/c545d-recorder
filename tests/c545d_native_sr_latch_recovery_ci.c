@@ -1703,6 +1703,21 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         if(reason!=RT_OK)goto done;
         guint64 add_now=gst_util_get_timestamp();
         reason=start_add(&gate,k,1,add_now,&zero,normalized);
+        if(k==2&&reason==RT_GAP){
+          const StartRow *previous=gate.n[k]?&gate.rows[k][gate.n[k]-1]:NULL;
+          guint64 run=GST_BUFFER_PTS(normalized);
+          guint64 previous_run=previous?previous->run:GST_CLOCK_TIME_NONE;
+          guint64 previous_duration=previous?previous->duration:GST_CLOCK_TIME_NONE;
+          guint64 delta=previous&&run>previous_run?run-previous_run:0;
+          guint64 distance=previous&&run>previous_run?rt_distance(delta,previous_duration):GST_CLOCK_TIME_NONE;
+          fprintf(stderr,"C545D_AUDIO_STARTUP_GAP,generation=%llu,rows=%u,within_time=%u,age_ns=%llu,prior_run_ns=%llu,prior_duration_ns=%llu,current_run_ns=%llu,current_duration_ns=%llu,delta_ns=%llu,distance_ns=%llu,tolerance_ns=%llu,nonincreasing=%u,publication=0\n",
+            (unsigned long long)generation,gate.n[k],(guint)start_time_ok(&gate,add_now),
+            (unsigned long long)(add_now>=gate.started?add_now-gate.started:GST_CLOCK_TIME_NONE),
+            (unsigned long long)previous_run,(unsigned long long)previous_duration,
+            (unsigned long long)run,(unsigned long long)GST_BUFFER_DURATION(normalized),
+            (unsigned long long)delta,(unsigned long long)distance,(unsigned long long)START_TOL,
+            (guint)(previous&&run<=previous_run));fflush(stderr);
+        }
         if(startup_manager_required&&reason==RT_RANGE){
           guint64 dur=GST_BUFFER_DURATION(normalized),size=gst_buffer_get_size(normalized);
           fprintf(stderr,"C545D_STARTUP_RANGE_BOUND,generation=%llu,track=%u,rows=%u,media_ns=%llu,next_ns=%llu,bytes=%llu,next_bytes=%llu,row_limit=%u,time_limit=%u,byte_limit=%u,publication=0\n",

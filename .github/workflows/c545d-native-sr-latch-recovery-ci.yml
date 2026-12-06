@@ -1126,6 +1126,15 @@ jobs:
                 if(Test-Path -LiteralPath $phaseErr){Get-Content -LiteralPath $phaseErr}
                 if($phase -in @(11,12,13) -and (Test-Path -LiteralPath $phaseSource)){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_UPSTREAM_' -or $_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'}}
                 if($phase -in @(22,23,24) -and (Test-Path -LiteralPath $phaseSource)){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_STARTUP_SOURCE_' -or $_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'}}
+                if($phase -eq 28 -and (Test-Path -LiteralPath $phaseSource)){
+                  # Bounded synthetic numeric evidence only; no stderr paths,
+                  # arbitrary text, media or credentials.
+                  Get-Content -LiteralPath $phaseSource|Where-Object {
+                    $_ -cmatch '^C545D_CONTINUOUS_SOURCE_(STARTED|BLOCK|MAP|ERROR),' -or
+                    $_ -cmatch '^C545D_AUDIO_ID_SOURCE,' -or
+                    $_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'
+                  }|Select-Object -First 1024
+                }
                 if($phase -eq 24 -and (Test-Path -LiteralPath (Join-Path $dir 'still-absent/server.stdout'))){Get-Content -LiteralPath (Join-Path $dir 'still-absent/server.stdout')|Where-Object {$_ -cmatch '^C545D_STARTUP_SOURCE_' -or $_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'}}
                 if($phase -in @(7,8,9,16,17,18) -and (Test-Path -LiteralPath $phaseSource)){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_AUDIO_ID_SOURCE,' -or $_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'}}
               }
