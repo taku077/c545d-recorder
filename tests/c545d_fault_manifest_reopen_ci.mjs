@@ -8,9 +8,11 @@ function verify(manifest,files){
  const obj=x=>x!==null&&typeof x==="object"&&!Array.isArray(x);
  const integer=(x,min,max)=>Number.isSafeInteger(x)&&x>=min&&x<=max;
  const sha=x=>typeof x==="string"&&/^[0-9a-f]{64}$/.test(x);
- require(obj(manifest)&&manifest.schema===2&&manifest.scope==="hosted_fixture_only"&&manifest.status==="private_fault_candidate"&&manifest.generation===3,"manifest scope");
+ require(obj(manifest)&&[2,3].includes(manifest.schema)&&manifest.scope==="hosted_fixture_only"&&manifest.status==="private_fault_candidate"&&manifest.generation===3,"manifest scope");
  require([manifest.normal_av_pass,manifest.publication,manifest.recovery].every(x=>x===0),"forbidden disposition");
  const phase=manifest.phase,end=manifest.last_audio_end_ns,rows=manifest.fragments;
+ const trackMode=manifest.schema===3;
+ require(trackMode?manifest.track_continuity_retention===1&&[7,9].includes(phase):manifest.track_continuity_retention===undefined,"track retention scope");
  require([7,8,9].includes(phase)&&integer(end,1,30000000000)&&Array.isArray(rows)&&(phase===8?rows.length===1:integer(rows.length,2,4)),"manifest inventory");
  require(Array.isArray(files)&&files.length===rows.length,"file census");
  const map=new Map();
@@ -21,10 +23,11 @@ function verify(manifest,files){
   require(s.internal_gap_ns<=s.end_ns-s.first_ns&&s.internal_overlap_ns<=s.end_ns-s.first_ns,"decoded span continuity");
   return s;
  }
- let offset=0,earlierAudio=false,empty=0,video=0,tailNs=0;
+ let offset=0,earlierAudio=false,empty=0,video=0,tailNs=0,previous=null,nonadjacent=false;
  for(let i=0;i<rows.length;i++){
   const row=rows[i],name=`segment-${String(i).padStart(10,"0")}.mp4`;
-  require(obj(row)&&row.id===i&&row.name===name&&row.offset_ns===offset&&integer(row.duration_ns,1,30000000000)&&integer(row.video_frames,1,330)&&integer(row.audio_frames,0,2048),"fragment identity");
+  require(obj(row)&&row.id===i&&row.name===name&&integer(row.offset_ns,0,29999999999)&&(trackMode?(i===0?row.offset_ns===0:row.offset_ns>previous.offset_ns):row.offset_ns===offset)&&integer(row.duration_ns,1,30000000000)&&integer(row.video_frames,1,330)&&integer(row.audio_frames,0,2048),"fragment identity");
+  if(trackMode){nonadjacent ||= row.offset_ns!==offset;offset=row.offset_ns}
   require(sha(row.sha256)&&map.get(name)?.sha256===row.sha256,"media digest");
   if(row.audio_frames>0){require(row.observed_status==="av_present_unqualified","audio classification");earlierAudio=true}
   else{require(earlierAudio&&end<=offset&&row.observed_status==="empty_audio_after_last_admitted_end","unresolved empty audio");empty+=row.video_frames}
@@ -35,10 +38,17 @@ function verify(manifest,files){
   require(row.decoded_endpoint_delta_ns===delta,"endpoint delta");
   const tail=a?Math.max(0,v.end_ns-Math.max(v.first_ns,a.end_ns)):v.end_ns-v.first_ns;
   require(row.video_after_audio_end_ns===tail,"video after audio end");
+  if(trackMode){
+   require(a&&v.first_ns===offset&&[v,a].every(t=>t.internal_gap_ns===0&&t.internal_overlap_ns===0),"track continuity inventory");
+   require(Math.abs(Math.max(v.end_ns,a.end_ns)-(offset+row.duration_ns))<=1,"aggregate end unexplained");
+   if(previous)require(previous.decoded_video.end_ns===v.first_ns&&previous.decoded_audio.end_ns===a.first_ns,"track boundary");
+   previous=row;
+  }
   tailNs+=tail;
   video+=row.video_frames;offset+=row.duration_ns;
  }
  require(earlierAudio&&end<=offset,"inconsistent admission end");
+ if(trackMode)require(nonadjacent&&end<=previous.decoded_audio.end_ns,"track retention evidence");
  return {status:"private_fault_candidate_reopened",fragments:rows.length,video_frames:video,empty_audio_video_frames:empty,video_after_audio_end_ns:tailNs,normal_av_pass:0,publication:0,recovery:0};
 }
 function selftest(){
@@ -48,6 +58,9 @@ function selftest(){
  for(const mutate of [x=>x.files.pop(),x=>x.files.push({...x.files[0]}),x=>x.files[1].sha256="c".repeat(64),x=>x.files[1].regular=false,x=>x.manifest.publication=1,x=>x.manifest.normal_av_pass=1,x=>x.manifest.recovery=1,x=>x.manifest.last_audio_end_ns=4000000001,x=>x.manifest.fragments[1].offset_ns++,x=>x.manifest.fragments[1].name="../other.mp4",x=>x.manifest.fragments[1].observed_status="av_present_unqualified",x=>x.manifest.fragments[0].audio_frames=0,x=>x.manifest.generation=4,x=>x.files[0].size=0,x=>x.manifest.schema=1,x=>x.manifest.fragments[0].decoded_endpoint_delta_ns++,x=>x.manifest.fragments[1].video_after_audio_end_ns++,x=>x.manifest.fragments[1].admitted_audio_intersections=1,x=>x.manifest.fragments[1].decoded_audio={},x=>x.manifest.fragments[0].decoded_video.internal_gap_ns=-1]){
   const y=make();mutate(y);let rejected=false;try{verify(y.manifest,y.files)}catch{rejected=true}check(rejected);
  }
+ const track=()=>{const y=make();const m=y.manifest,[a,b]=m.fragments;m.schema=3;m.track_continuity_retention=1;m.last_audio_end_ns=7000000000;a.duration_ns=4010666666;a.decoded_audio.end_ns=4010666667;a.decoded_endpoint_delta_ns=-10666667;a.video_after_audio_end_ns=0;b.audio_frames=140;b.observed_status="av_present_unqualified";b.decoded_audio={first_ns:4010666667,end_ns:7000000000,internal_gap_ns:0,internal_overlap_ns:0};b.admitted_audio_intersections=80;b.decoded_endpoint_delta_ns=133333333;b.video_after_audio_end_ns=133333333;return y};
+ const good=track();check(verify(good.manifest,good.files).empty_audio_video_frames===0);
+ for(const mutate of [m=>m.fragments[1].decoded_audio.first_ns+=20833,m=>m.fragments[1].decoded_audio.first_ns-=20833,m=>m.fragments[0].duration_ns-=3,m=>m.fragments[1].decoded_video.internal_gap_ns=1,m=>m.track_continuity_retention=0,m=>m.last_audio_end_ns++,m=>m.schema=2]){const y=track();mutate(y.manifest);let rejected=false;try{verify(y.manifest,y.files)}catch{rejected=true}check(rejected)}
  return n;
 }
 function reopen(root){

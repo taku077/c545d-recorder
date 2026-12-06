@@ -718,6 +718,7 @@ jobs:
                       python tests/c545d_fault_manifest_candidate_ci.py
                       if($LASTEXITCODE -ne 0){throw 'FAULT_MANIFEST_SELFTEST'}
                       $manifestArgs=@('--candidate-manifest')
+                      if($useGuardedWindows -and $phase -in @(7,9)){$manifestArgs+='--track-continuity-retention'}
                     }
                     python tests/c545d_fault_tail_live_audit_ci.py --phase $phase --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source @manifestArgs $dir
                     $tailAuditRC=$LASTEXITCODE

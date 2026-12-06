@@ -451,7 +451,8 @@ def inspect_fragments(root, ffprobe, ffmpeg, admitted, fragments):
     return end, out, coverage, boundary_rows
 
 
-def inspect(root, ffprobe, ffmpeg, phase, capture_rejected=False):
+def inspect(root, ffprobe, ffmpeg, phase, capture_rejected=False, track_retention=False):
+    require(not track_retention or capture_rejected, 'track retention requires independent readback')
     def log(name):
         p = root / name
         require(p.stat().st_size <= 8*1024*1024, 'log bounds')
@@ -478,6 +479,7 @@ def inspect(root, ffprobe, ffmpeg, phase, capture_rejected=False):
     print('C545D_FAULT_CROSS_FRAGMENT,' + json.dumps(dict(phase=phase,
           coordinate='nominal_offset_plus_local_decoded_pts',boundaries=boundaries,
           normal_av_pass=0,publication=0)),flush=True)
+    candidate = False
     if len(fragments) >= 2:
         try:
             candidate = track_continuity_candidate(fragments, boundary_rows)
@@ -490,13 +492,20 @@ def inspect(root, ffprobe, ffmpeg, phase, capture_rejected=False):
         video_admitted=expected, fragments=out, empty_tail_frames=sum(r['video_frames'] for r in out if r['audio_frames']==0),
         normal_av_pass=0, publication=0, recovery=0)
     reasons = rejection_reasons(split_covered, adjacent, out, stages)
-    if capture_rejected and reasons:
+    # Opt-in hosted fault retention only: exact decoded continuity explains
+    # the sole aggregate metadata rejection. No ordinary A/V qualification.
+    alternate = (track_retention and phase in (7,9) and candidate
+                 and reasons == ['fragment span adjacency'])
+    if alternate:
+        audit['track_continuity_retention'] = 1
+        print('C545D_FAULT_TRACK_RETENTION_ALTERNATE,strict_aggregate_pass=0,normal_av_pass=0,publication=0',flush=True)
+    if capture_rejected and reasons and not alternate:
         rejected = record_rejected(root,audit,timing,boundaries,stages,reasons)
         print('C545D_FAULT_REJECTED_EVIDENCE,'+json.dumps(rejected),flush=True)
     # The original acceptance gates are unchanged. A rejected-evidence
     # record is NOT a successful candidate manifest.
     require(split_covered, 'split coverage')
-    require(adjacent, 'fragment span adjacency')
+    require(adjacent or alternate, 'fragment span adjacency')
     require(not any(r['status'] == 'empty_audio_unresolved' for r in out), 'unresolved empty audio')
     print('C545D_FAULT_TAIL_LIVE_AUDIT,' + json.dumps(audit), flush=True)
     require(not any(r['missing'] or r['extra'] for r in stages), 'stage ID coverage')
@@ -597,6 +606,7 @@ if __name__ == '__main__':
     p.add_argument('--selftest', action='store_true')
     p.add_argument('--phase', type=int, choices=(7,8,9), default=9)
     p.add_argument('--candidate-manifest', action='store_true')
+    p.add_argument('--track-continuity-retention', action='store_true')
     p.add_argument('--ffprobe', default='ffprobe')
     p.add_argument('--ffmpeg', default='ffmpeg')
     p.add_argument('root', nargs='?')
@@ -609,7 +619,8 @@ if __name__ == '__main__':
         if not a.root:
             p.error('synthetic fixture root required')
         root = pathlib.Path(a.root)
-        audit = inspect(root, a.ffprobe, a.ffmpeg, a.phase, capture_rejected=a.candidate_manifest)
+        audit = inspect(root, a.ffprobe, a.ffmpeg, a.phase, capture_rejected=a.candidate_manifest,
+                        track_retention=a.track_continuity_retention)
         if a.candidate_manifest:
             # Caller only enables this after both independent readbacks
             # succeeded in the same quiescent synthetic fixture directory.

@@ -62,11 +62,21 @@ def record(root, audit, *, audio_rc, video_rc, audit_rc):
     require(type(end) is int and 0 < end <= 30_000_000_000, 'admission end')
     names = [f'segment-{i:010d}.mp4' for i in range(len(rows))]
     require(sorted(p.name for p in root.glob('*.mp4')) == names, 'file census')
+    mode = audit.get('track_continuity_retention', 0)
+    require(type(mode) is int and mode in (0,1) and (not mode or phase in (7,9)), 'track retention scope')
     offset = 0
     earlier_audio = False
+    previous = None
+    nonadjacent = False
     records = []
     for i, (row, name) in enumerate(zip(rows, names)):
-        require(row.get('id') == i and row.get('offset_ns') == offset, 'fragment identity')
+        start = row.get('offset_ns')
+        require(row.get('id') == i and type(start) is int and 0 <= start < 30_000_000_000
+                and ((start == offset) if not mode else
+                     (start == 0 if i == 0 else start > previous['offset_ns'])), 'fragment identity')
+        if mode:
+            nonadjacent |= start != offset
+            offset = start
         duration = row.get('duration_ns')
         require(type(duration) is int and 0 < duration <= 30_000_000_000, 'fragment duration')
         vf, af = row.get('video_frames'), row.get('audio_frames')
@@ -80,11 +90,26 @@ def record(root, audit, *, audio_rc, video_rc, audit_rc):
         require(isinstance(sha, str) and re.fullmatch('[0-9a-f]{64}', sha) is not None and digest(root / name) == sha, 'media digest')
         records.append(dict(id=i, name=name, offset_ns=offset, duration_ns=duration,
                             video_frames=vf, audio_frames=af, observed_status=status, sha256=sha, **coverage(row)))
+        if mode:
+            current = records[-1]
+            v, a = current['decoded_video'], current['decoded_audio']
+            require(a is not None and v['first_ns'] == offset and
+                    all(t['internal_gap_ns'] == t['internal_overlap_ns'] == 0 for t in (v,a)),
+                    'track continuity inventory')
+            require(abs(max(v['end_ns'],a['end_ns'])-(offset+duration)) <= 1, 'aggregate end unexplained')
+            if previous is not None:
+                require(all(previous[k]['end_ns'] == current[k]['first_ns']
+                            for k in ('decoded_video','decoded_audio')), 'track boundary')
+            previous = current
         offset += duration
         earlier_audio |= af > 0
-    manifest = dict(schema=2, scope='hosted_fixture_only', phase=phase, generation=3,
+    if mode:
+        require(nonadjacent and end <= previous['decoded_audio']['end_ns'], 'track retention evidence')
+    manifest = dict(schema=3 if mode else 2, scope='hosted_fixture_only', phase=phase, generation=3,
                     status='private_fault_candidate', normal_av_pass=0, publication=0, recovery=0,
                     last_audio_end_ns=end, fragments=records)
+    if mode:
+        manifest['track_continuity_retention'] = 1
     data = (json.dumps(manifest, sort_keys=True, separators=(',', ':'))+'\n').encode('utf-8')
     temp = None
     try:
@@ -181,6 +206,37 @@ def selftest():
             self.audit['fragments'][1]['admitted_audio_intersections'] = 1
             with self.assertRaises(ValueError): self.run_record()
             self.assertFalse((self.root / NAME).exists()); self.assert_media()
+        def track_fixture(self):
+            self.audit['track_continuity_retention'] = 1
+            self.audit['last_audio_end_ns'] = 7_500_000_000
+            a,b = self.audit['fragments']
+            a['duration_ns'] = 4_010_666_666
+            a['decoded_audio']['end_ns'] = 4_010_666_667
+            a['decoded_endpoint_delta_ns'] = -10_666_667
+            b.update(audio_frames=160,status='av_present_unqualified',admitted_audio_intersections=80,
+                     decoded_audio=dict(first_ns=4_010_666_667,end_ns=7_600_000_000,
+                                        internal_gap_ns=0,internal_overlap_ns=0),
+                     decoded_endpoint_delta_ns=400_000_000)
+        def test_track_retention(self):
+            self.track_fixture()
+            result = self.run_record()
+            self.assertEqual(result['schema'],3)
+            self.assertEqual(result['fragments'][1]['offset_ns'],4_000_000_000)
+            self.assert_media()
+        def test_track_retention_rejects_discontinuity(self):
+            self.track_fixture()
+            baseline=copy.deepcopy(self.audit)
+            for mutate in (
+                lambda x: x['fragments'][1]['decoded_audio'].__setitem__('first_ns',4_010_687_500),
+                lambda x: x['fragments'][1]['decoded_audio'].__setitem__('first_ns',4_010_645_833),
+                lambda x: x['fragments'][0].__setitem__('duration_ns',4_010_666_664),
+                lambda x: x['fragments'][1]['decoded_video'].__setitem__('internal_gap_ns',1),
+                lambda x: x.__setitem__('track_continuity_retention',0),
+                lambda x: x.__setitem__('last_audio_end_ns',7_600_000_001)):
+                self.audit=copy.deepcopy(baseline)
+                mutate(self.audit)
+                with self.assertRaises(ValueError): self.run_record()
+                self.assertFalse((self.root / NAME).exists()); self.assert_media()
         def test_link_error(self):
             from unittest.mock import patch
             with patch('os.link', side_effect=OSError('injected link failure')):
