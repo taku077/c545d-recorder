@@ -2,7 +2,7 @@
  * parser-header latch and rejection diagnostics with controlled RTCP bytes.
  * No network, no encoded picture or claim of source-clock truth. */
 #define main c545d_hour_reject_worker_main
-#include "c545d_native_sr_latch_hour_reject_ci.c"
+#include "c545d_native_sr_latch_hour_ci.c"
 #undef main
 #define REQUIRE(x) do{if(!(x)){fprintf(stderr,"C545D_SR_REJECT_FIXTURE_FAIL,line=%d\n",__LINE__);goto done;}}while(0)
 static gboolean inject_sr(SrState *s,guint32 tick,guint64 ns){
@@ -72,7 +72,15 @@ static gboolean trial(gint64 shift,gboolean accept){
   copy=latch_parser(&a,pad,conflict,0);
   NtpAudit raw,out;REQUIRE(audit_ntp(conflict,&raw)==RT_DOMAIN&&raw.span==(guint64)(shift>0?shift:-shift));
   REQUIRE(a.attempted==17&&a.fixed==(accept?1u:0u)&&a.rejected==(accept?0u:1u));
-  if(accept){REQUIRE(copy&&audit_ntp(copy,&out)==RT_OK&&out.count==1&&a.have_prev);}
+  if(accept){
+    REQUIRE(copy&&copy!=conflict&&audit_ntp(copy,&out)==RT_OK&&out.count==1&&a.have_prev);
+    GstReferenceTimestampMeta *meta=gst_buffer_get_reference_timestamp_meta(copy,domain);
+    guint8 original[6],repaired[6];
+    REQUIRE(meta&&meta->timestamp==r2&&a.prev.ref==r2&&GST_BUFFER_PTS(copy)==GST_BUFFER_PTS(conflict));
+    REQUIRE(gst_buffer_get_size(copy)==sizeof repaired&&gst_buffer_get_size(conflict)==sizeof original&&
+      gst_buffer_extract(conflict,0,original,sizeof original)==sizeof original&&
+      gst_buffer_extract(copy,0,repaired,sizeof repaired)==sizeof repaired&&!memcmp(original,repaired,sizeof original));
+  }
   else REQUIRE(!copy&&!a.have_prev);
   printf("C545D_SR_REJECT_FIXTURE_PASS,shift_ns=%lld,accepted=%u,attempted=17,original_unchanged=1,sr_count=2,fixture_only=1\n",
     (long long)shift,accept?1u:0u);
@@ -86,5 +94,9 @@ done:
 }
 int main(void){
   if(g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||g_strcmp0(g_getenv("RUNNER_OS"),"Windows"))return 2;
-  gst_init(NULL,NULL);gboolean ok=trial(225890,TRUE)&&trial(1389890,FALSE)&&trial(-1389890,FALSE);gst_deinit();return ok?0:3;
+  gst_init(NULL,NULL);
+  gboolean ok=trial(225890,TRUE)&&trial(500000,TRUE)&&trial(-500000,TRUE)&&
+    trial(500001,FALSE)&&trial(-500001,FALSE)&&trial(948223,FALSE)&&trial(-948223,FALSE)&&
+    trial(1389890,FALSE)&&trial(-1389890,FALSE);
+  gst_deinit();return ok?0:3;
 }

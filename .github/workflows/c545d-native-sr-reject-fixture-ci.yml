@@ -4,7 +4,7 @@ on:
     branches: ['investigate/c545d-status-only-monitor-20261120']
     paths:
       - 'tests/c545d_native_sr_reject_fixture_ci.c'
-      - 'tests/c545d_native_sr_latch_hour_reject_ci.c'
+      - 'tests/c545d_native_sr_latch_hour_ci.c'
       - '.github/workflows/c545d-native-sr-reject-fixture-ci.yml'
   workflow_dispatch:
 permissions:
@@ -51,14 +51,17 @@ jobs:
           $rows
           $diag
           if($rc -ne 0){throw 'SR_REJECT_FIXTURE'}
-          foreach($shift in @(225890,1389890,-1389890)){
-            $accept=if($shift -eq 225890){1}else{0}
+          foreach($shift in @(225890,500000,-500000,500001,-500001,948223,-948223,1389890,-1389890)){
+            $accept=if([Math]::Abs($shift) -le 500000){1}else{0}
             if(@($rows|Where-Object {$_ -ceq "C545D_SR_REJECT_FIXTURE_PASS,shift_ns=$shift,accepted=$accept,attempted=17,original_unchanged=1,sr_count=2,fixture_only=1"}).Count -ne 1){throw 'SR_FIXTURE_MARKER'}
           }
-          if(@($diag|Where-Object {$_ -cmatch '^C545D_NATIVE_SR_LATCH_REJECT,track=0,reason=intra_bound,pts_ns=133333334,rows=5,refs=0,span_ns=1389890,intra_max_ns=1389890,adjacent_error_ns=[0-9]+,prior=1,first_version=1,last_version=2$'}).Count -ne 2){throw 'SR_REJECT_REASON'}
-          if(@($diag|Where-Object {$_ -cmatch '^C545D_NATIVE_PACKET_ATTR,track=0,pts_ns=133333334,rows=5,valid=5,markers=1,breaks=0,other_group=0,boundary=1,refs=2,matched=2,input_span_ns=1389890,attributed=1$'}).Count -ne 2){throw 'SR_REJECT_ATTRIBUTION'}
-          if(@($diag|Where-Object {$_ -cmatch '^C545D_NATIVE_SR_COMPARE,track=0,rank=[01],age_ns=[0-9]+,refs=2,min_abs_ns=0,max_abs_ns=1389890,min_signed_ns=-?[0-9]+,max_signed_ns=-?[0-9]+,exact=1$'}).Count -ne 4){throw 'SR_REJECT_PROJECTION'}
-          Write-Output 'C545D_SR_REJECT_DIAGNOSTICS_PASS,rejected=2,accepted=1,late_logging=1,bound_ns=500000,fixture_only=1'
+          foreach($span in @(500001,948223,1389890)){
+            if(@($diag|Where-Object {$_ -ceq "C545D_NATIVE_SR_LATCH_REASON,track=0,reason=packet_reference_span,row=2,packet_span_ns=$span,au_span_ns=$span,limit_ns=500000,publication=0"}).Count -ne 2){throw 'SR_REJECT_REASON'}
+            if(@($diag|Where-Object {$_ -ceq "C545D_NATIVE_SR_LATCH,track=0,rows=5,refs=0,transition=0,accepted=0,span_ns=$span"}).Count -ne 2){throw 'SR_REJECT_LATE_LOG'}
+          }
+          if(@($rows|Where-Object {$_.StartsWith('C545D_SR_REJECT_FIXTURE_PASS,')}).Count -ne 9){throw 'SR_FIXTURE_CENSUS'}
+          if(@($diag|Where-Object {$_.StartsWith('C545D_NATIVE_SR_LATCH_REASON,')}).Count -ne 6){throw 'SR_REASON_CENSUS'}
+          Write-Output 'C545D_SR_REJECT_DIAGNOSTICS_PASS,rejected=6,accepted=3,late_logging=1,bound_ns=500000,current_hour_source=1,fixture_only=1'
           foreach($entry in $ref.dll_sha256.PSObject.Properties){
             if((Get-FileHash (Join-Path "$sdk/bin" $entry.Name)).Hash -cne $entry.Value){throw 'SDK_CHANGED'}
           }
