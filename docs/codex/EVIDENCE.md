@@ -1,5 +1,10 @@
 # 成果・証拠台帳 — concise baseline for Codex
 
+## 2026-12-06 JST — qualified audio recovery retention classification
+
+- Candidate fix [00971c769c692224e03e88b7a13d184c1c82464b](https://github.com/taku077/c545d-recorder/commit/00971c769c692224e03e88b7a13d184c1c82464b): original disposition gate excluded newer qualified audio reasons. Added both to verified partial retention candidate only; strict normal AV and recovery/publication policy unchanged. Focused Windows/Linux [47663922687](https://github.com/taku077/c545d-recorder/actions/runs/47663922687), [{"id":146127495533,"name":"windows","status":"completed","conclusion":"success"},{"id":146127495816,"name":"linux","status":"completed","conclusion":"success"}] at lookup; actual run not yet qualified unless logs independently checked. No new hour/media run. See HANDOFF for details. Conventional audio additional200ms; separate socket control80ms (synthetic, unmatched cutoff); Phase7 FAIL, P2 OPEN, P3 NOT QUALIFIED, release HOLD. Stable branch and product unchanged.
+
+
 ## 2026-12-05 JST — actual mux comparison PASS / startup manager correction pending
 
 - [47533377292](https://github.com/taku077/c545d-recorder/actions/runs/47533377292) SUCCESS including actual nonzero first edit and strict audio/video boundary, ordinary stock/private and refusal. Native [47533047943](https://github.com/taku077/c545d-recorder/actions/runs/47533047943) FAIL phases3/7/13, healthy startup observer invalid. Pinned upstream shows select-stream caps are application/x-unknown before SETUP; header correction `ec1113eb4d5799b287a3365b2d3ca9eb81b3e8ab` pending [47534143862](https://github.com/taku077/c545d-recorder/actions/runs/47534143862). Actual startup no-audio retry still unimplemented; no gate relaxation. See current HANDOFF for detailed evidence and artifact metadata. P2 OPEN, phase7 FAIL, no release approval.
