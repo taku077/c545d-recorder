@@ -508,7 +508,8 @@ jobs:
               @{id=24; mode='--audio-startup-repeat'},
               @{id=25; mode='--audio-ownership-stop'},
               @{id=26; mode='--audio-ownership-boundary'},
-              @{id=27; mode='--audio-ownership-recovery'}
+              @{id=27; mode='--audio-ownership-recovery'},
+              @{id=28; mode='--audio-ownership-recovery'}
             )){
               $phase=$case.id
               $dir=Join-Path $root "phase-$phase"
@@ -522,17 +523,21 @@ jobs:
               $savedUpstreamTrack=[Environment]::GetEnvironmentVariable('C545D_CI_UPSTREAM_TRACK','Process')
               $savedUpstreamRequest=[Environment]::GetEnvironmentVariable('C545D_CI_UPSTREAM_REQUEST','Process')
               $savedStartupSilence=[Environment]::GetEnvironmentVariable('C545D_CI_STARTUP_SILENCE','Process')
+              $savedContinuous=[Environment]::GetEnvironmentVariable('C545D_CI_CONTINUOUS_AUDIO','Process')
               try{
+                $continuous=if($phase -eq 28){'1'}else{$null}
+                [Environment]::SetEnvironmentVariable('C545D_CI_CONTINUOUS_AUDIO',$continuous,'Process')
                 $startupSilence=if($phase -in @(22,23,24)){'1'}else{$null}
                 [Environment]::SetEnvironmentVariable('C545D_CI_STARTUP_SILENCE',$startupSilence,'Process')
-                $audioIdMode=if($phase -in @(2,7,8,9,11,12,13,16,17,18,20,21,23,24,25,26,27)){'1'}else{$null}
+                $audioIdMode=if($phase -in @(2,7,8,9,11,12,13,16,17,18,20,21,23,24,25,26,27,28)){'1'}else{$null}
                 [Environment]::SetEnvironmentVariable('C545D_CI_AUDIO_IDENTITY',$audioIdMode,'Process')
                 $sourceTarget=if($phase -in @(11,12,13)){[string]($phase-11)}else{$null}
                 $sourceRequest=if($phase -in @(11,12,13)){Join-Path $dir 'upstream.request'}else{$null}
                 [Environment]::SetEnvironmentVariable('C545D_CI_UPSTREAM_TRACK',$sourceTarget,'Process')
                 [Environment]::SetEnvironmentVariable('C545D_CI_UPSTREAM_REQUEST',$sourceRequest,'Process')
                 $phaseServer=Start-Process -FilePath $serverExe -ArgumentList 'server' -PassThru -RedirectStandardOutput $phaseSource -RedirectStandardError "$phaseSource.err"
-                # Source injection target is not inherited by the receiver.
+                # Source-only options are not inherited by the receiver.
+                [Environment]::SetEnvironmentVariable('C545D_CI_CONTINUOUS_AUDIO',$null,'Process')
                 [Environment]::SetEnvironmentVariable('C545D_CI_STARTUP_SILENCE',$null,'Process')
                 [Environment]::SetEnvironmentVariable('C545D_CI_UPSTREAM_TRACK',$null,'Process')
                 [Environment]::SetEnvironmentVariable('C545D_CI_UPSTREAM_REQUEST',$null,'Process')
@@ -545,14 +550,14 @@ jobs:
                 $request=Join-Path $dir 'stop.request'
                 $phaseArgument=if($phase -eq 4){$request}else{$dir}
                 $readyMarker=if($phase -eq 4){'retry_stop_ready'}else{'operator_stop_ready'}
-                if($phase -in @(23,24,27)){
+                if($phase -in @(23,24,27,28)){
                   $initialDir=Join-Path $dir 'old';$freshDir=Join-Path $dir 'restored'
                   $stillAbsentDir=Join-Path $dir 'still-absent'
                   New-Item -ItemType Directory -Path $initialDir,$freshDir|Out-Null
                   if($phase -eq 24){New-Item -ItemType Directory -Path $stillAbsentDir|Out-Null}
                 }
                 $phaseWorker=Start-FrozenWorker ('"'+$phaseArgument+'" '+$case.mode) $phaseOut $phaseErr
-                if($phase -eq 27){
+                if($phase -in @(27,28)){
                   $workerId=$phaseWorker.Id
                   $seal="C545D_AUDIO_RECOVERY_OLD_SEALED,pid=$workerId,closed=1"
                   $deadline=[DateTime]::UtcNow.AddSeconds(45)
@@ -633,6 +638,50 @@ jobs:
                   $lastGeneratedEnd=[long]($lastGenerated[0] -creplace '^.*offset_ns=','')+40000000
                   $firstGeneratedStart=[long]($firstGenerated[0] -creplace '^.*offset_ns=','')
                   if($lastGeneratedEnd -lt $oldEnd -or $newStart -lt $firstGeneratedStart){throw 'OWNERSHIP_RECOVERY_SOURCE_EDGE_ORDER'}
+                  if($phase -eq 28){
+                    # The producer is independent of RTSP graph lifetime.
+                    # Require real observed blocks and exact ID association;
+                    # absence of evidence is a failed diagnostic, not zero loss.
+                    if(@($srcAll|Where-Object {$_ -ceq 'C545D_CONTINUOUS_SOURCE_STARTED,limit=256,block_ns=40000000,publication=0'}).Count -ne 1 -or
+                       @($srcAll|Where-Object {$_ -cmatch '^C545D_CONTINUOUS_SOURCE_ERROR'}).Count){throw 'CONTINUOUS_SOURCE_STATE'}
+                    $refRows=@{}
+                    foreach($line in $srcAll){
+                      if($line -cmatch '^C545D_CONTINUOUS_SOURCE_BLOCK,id=([0-9]+),pts_ns=([0-9]+),clock_ns=([0-9]+)$'){
+                        $rid=[int]$Matches[1];$rp=[long]$Matches[2];$rc=[long]$Matches[3]
+                        if($refRows.ContainsKey($rid) -or $rid -ne $refRows.Count){throw 'CONTINUOUS_SOURCE_CENSUS'}
+                        $refRows[$rid]=@{pts=$rp;clock=$rc}
+                      }
+                    }
+                    $maps=@()
+                    foreach($sourcePart in @(@{rows=$sourceBefore;read=$oldRead},@{rows=$sourceAfter;read=$newRead})){
+                      $map=@{}
+                      foreach($line in $sourcePart.rows){
+                        if($line -cmatch '^C545D_CONTINUOUS_SOURCE_MAP,local_id=([0-9]+),reference_id=([0-9]+)$'){
+                          $lid=[int]$Matches[1];$rid=[int]$Matches[2]
+                          if($map.ContainsKey($lid) -or !$refRows.ContainsKey($rid)){throw 'CONTINUOUS_MAP_CENSUS'}
+                          $map[$lid]=$rid
+                        }
+                      }
+                      $a=[int]$sourcePart.read.first_id;$b=[int]$sourcePart.read.last_id
+                      if($b-$a+1 -ne $sourcePart.read.matched){throw 'CONTINUOUS_MAP_ADMITTED_RANGE'}
+                      for($k=$a;$k -le $b;$k++){
+                        if(!$map.ContainsKey($k) -or ($k -gt $a -and $map[$k] -ne $map[$k-1]+1)){throw 'CONTINUOUS_MAP_ADMITTED_SEQUENCE'}
+                      }
+                      $maps+=@{first=[int]$map[$a];last=[int]$map[$b]}
+                    }
+                    $left=$maps[0].last;$right=$maps[1].first
+                    if($right -le $left){throw 'CONTINUOUS_SOURCE_ORDER'}
+                    $maxObservedStep=0L
+                    for($k=$left+1;$k -le $right;$k++){
+                      if(!$refRows.ContainsKey($k) -or !$refRows.ContainsKey($k-1)){throw 'CONTINUOUS_SOURCE_MISSING'}
+                      $step=$refRows[$k].clock-$refRows[$k-1].clock
+                      if($refRows[$k].pts-$refRows[$k-1].pts -ne 40000000 -or $step -le 0){throw 'CONTINUOUS_SOURCE_TIMING'}
+                      $maxObservedStep=[Math]::Max($maxObservedStep,[long]$step)
+                    }
+                    $skipped=$right-$left-1
+                    $observed=$refRows[$right].clock-$refRows[$left].clock
+                    Write-Output "C545D_CONTINUOUS_RECOVERY_RESULT,last_saved_reference=$left,first_saved_reference=$right,missing_generated_blocks=$skipped,missing_generated_ns=$([long]$skipped*40000000),observed_source_span_ns=$observed,max_observed_step_ns=$maxObservedStep,generated_census=1,recorder_only_gap_proof=0,normal_av_pass=0,publication=0"
+                  }
                   Write-Output "C545D_AUDIO_OWNERSHIP_RECOVERY_SOURCE_EDGES,old_generated_tail_blocks=$($lastOldId-$oldRead.last_id),new_generated_prefix_blocks=$($newRead.first_id),old_tail_ns=$($lastGeneratedEnd-$oldEnd),source_unobserved_signed_ns=$($firstGeneratedStart-$lastGeneratedEnd),new_prefix_ns=$($newStart-$firstGeneratedStart),source_continuity_proof=0,publication=0"
                   Write-Output "C545D_AUDIO_OWNERSHIP_RECOVERY_LATENCY,owner_snapshot_ms=$ownerSnapshotMs,parent_ready_wait=0,classification_to_first_transfer_ms=$($transferTick-$cutTick),publication=0"
                   Write-Output "C545D_AUDIO_OWNERSHIP_RECOVERY_ACTUAL_PASS,pid=$workerId,server_pid=$($phaseServer.Id),old_end_ns=$oldEnd,new_start_ns=$newStart,marker_span_ns=$($newStart-$oldEnd),audit_wait_included=0,source_continuity_proof=0,recorder_only_gap_proof=0,old_immutable=1,normal_av_pass=0,phase7_waiver=0,publication=0"
@@ -1071,6 +1120,7 @@ jobs:
                 [Environment]::SetEnvironmentVariable('C545D_CI_UPSTREAM_TRACK',$savedUpstreamTrack,'Process')
                 [Environment]::SetEnvironmentVariable('C545D_CI_UPSTREAM_REQUEST',$savedUpstreamRequest,'Process')
                 [Environment]::SetEnvironmentVariable('C545D_CI_STARTUP_SILENCE',$savedStartupSilence,'Process')
+                [Environment]::SetEnvironmentVariable('C545D_CI_CONTINUOUS_AUDIO',$savedContinuous,'Process')
                 if($phaseWorker){if(!$phaseWorker.HasExited){$phaseWorker.Kill();$null=$phaseWorker.WaitForExit(5000)};$phaseWorker.Dispose()}
                 if($phaseServer){if(!$phaseServer.HasExited){$phaseServer.Kill();if(!$phaseServer.WaitForExit(5000)){throw 'STOP_PHASE_SERVER_CLEANUP'}};$phaseServer.Dispose()}
                 if(Test-Path -LiteralPath $phaseErr){Get-Content -LiteralPath $phaseErr}

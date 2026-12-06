@@ -114,6 +114,9 @@ on_media_configure(GstRTSPMediaFactory *factory, GstRTSPMedia *media, gpointer u
   if(startup_silence&&!strcmp(mount,"stream1"))
     g_object_set_data(G_OBJECT(media),"c545d-ci-wide",GINT_TO_POINTER(1));
 #endif
+  if(continuous_audio&&!strcmp(mount,"stream1")&&!continuous_start()){
+    g_print("C545D_CONTINUOUS_SOURCE_ERROR,reason=start\n");fflush(stdout);
+  }
   sync_media(media,strcmp(mount,"stream1")==0);
 #endif
   /* Fixed-safe CI-only evidence of actual RTSP session construction. */
@@ -129,14 +132,24 @@ static int run_server(void)
   GMainLoop *loop;
   guint id;
   const gchar *wide_format=!g_strcmp0(g_getenv("C545D_CI_AUDIO_IDENTITY"),"1")?",format=S16LE":"";
+  const gchar *wide_audio="audiotestsrc is-live=true num-buffers=" C545D_AUDIO_BUFFERS " samplesperbuffer=320 wave=sine freq=" C545D_WIDE_FREQ " ";
+#ifdef C545D_CI_RTSP_SYNC
+  continuous_audio=!g_strcmp0(g_getenv("C545D_CI_CONTINUOUS_AUDIO"),"1");
+  if(continuous_audio){
+    if(g_strcmp0(wide_format,",format=S16LE"))return 3;
+    wide_audio="udpsrc address=127.0.0.1 port=15554 reuse=false "
+      "caps=\"application/x-rtp,media=audio,clock-rate=8000,encoding-name=L16,channels=1,payload=96\" "
+      "! rtpjitterbuffer latency=50 ! rtpL16depay ! audioconvert ";
+  }
+#endif
   gchar *wide_launch = g_strdup_printf(
     "( videotestsrc is-live=true num-buffers=" C545D_VIDEO_BUFFERS " pattern=" C545D_WIDE_PATTERN " "
     "! video/x-raw,format=I420,width=1280,height=720,framerate=15/1" SYNC_VIDEO
     "! x264enc speed-preset=ultrafast tune=zerolatency key-int-max=30 "
     "! h264parse ! rtph264pay config-interval=1 pt=96 name=pay0 "
-    "audiotestsrc is-live=true num-buffers=" C545D_AUDIO_BUFFERS " samplesperbuffer=320 wave=sine freq=" C545D_WIDE_FREQ " "
+    "%s"
     "! audio/x-raw,rate=8000,channels=1%s" SYNC_AUDIO
-    "! audioconvert ! alawenc ! rtppcmapay pt=8 name=pay1 )",wide_format);
+    "! audioconvert ! alawenc ! rtppcmapay pt=8 name=pay1 )",wide_audio,wide_format);
   const char *tele_launch =
     "( videotestsrc is-live=true num-buffers=" C545D_VIDEO_BUFFERS " pattern=" C545D_TELE_PATTERN " "
     "! video/x-raw,format=I420,width=1280,height=720,framerate=15/1" SYNC_VIDEO
@@ -191,6 +204,9 @@ static int run_server(void)
 #endif
   g_main_loop_run(loop);
   g_main_loop_unref(loop);
+#ifdef C545D_CI_RTSP_SYNC
+  if(continuous_pipeline){gst_element_set_state(continuous_pipeline,GST_STATE_NULL);gst_object_unref(continuous_pipeline);}
+#endif
   g_source_remove(id);
   g_object_unref(server);
   return 0;

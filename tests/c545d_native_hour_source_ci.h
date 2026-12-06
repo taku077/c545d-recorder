@@ -85,7 +85,54 @@ static gboolean truth_poll(gpointer unused){
 }
 static GstClockTime sync_epoch=GST_CLOCK_TIME_NONE;
 static const guint offsets_ms[4]={2000,8000,14000,20000};
+static gboolean continuous_audio;
+static GstElement *continuous_pipeline;
+static guint continuous_sequence;
 typedef struct { guint track, emitted, sequence; gboolean failed, audio_ids; } SyncTrack;
+/* Actual generated blocks are identified BEFORE RTSP session construction.
+ * The finite unique-ID budget is deliberately not wrapped or extrapolated. */
+static GstPadProbeReturn continuous_probe(GstPad *pad,GstPadProbeInfo *info,gpointer data){
+  (void)pad;(void)data;
+  GstBuffer *b=GST_PAD_PROBE_INFO_BUFFER(info);
+  guint id=continuous_sequence;
+  if(!b||id>=C545D_AUDIO_ID_LIMIT||!GST_BUFFER_PTS_IS_VALID(b)||
+     GST_BUFFER_DURATION(b)!=40*GST_MSECOND){
+    g_print("C545D_CONTINUOUS_SOURCE_ERROR,reason=buffer\n");fflush(stdout);return GST_PAD_PROBE_DROP;
+  }
+  b=gst_buffer_make_writable(b);
+  if(!b)return GST_PAD_PROBE_DROP;
+  GST_PAD_PROBE_INFO_DATA(info)=b;
+  GstMapInfo map;
+  if(!gst_buffer_map(b,&map,GST_MAP_WRITE))return GST_PAD_PROBE_DROP;
+  gboolean ok=c545d_audio_id_fill(map.data,map.size,id)!=0;
+  gst_buffer_unmap(b,&map);
+  if(!ok){g_print("C545D_CONTINUOUS_SOURCE_ERROR,reason=marker\n");fflush(stdout);return GST_PAD_PROBE_DROP;}
+  continuous_sequence++;
+  g_print("C545D_CONTINUOUS_SOURCE_BLOCK,id=%u,pts_ns=%llu,clock_ns=%llu\n",id,
+    (unsigned long long)GST_BUFFER_PTS(b),(unsigned long long)gst_clock_get_time(sync_clock));
+  fflush(stdout);
+  return GST_PAD_PROBE_OK;
+}
+static gboolean continuous_start(void){
+  if(continuous_pipeline)return TRUE;
+  GError *error=NULL;
+  GstElement *p=gst_parse_launch("audiotestsrc is-live=true num-buffers=256 samplesperbuffer=320 "
+    "! audio/x-raw,format=S16LE,rate=8000,channels=1 ! identity name=reference "
+    "! audioconvert ! audio/x-raw,format=S16BE,rate=8000,channels=1 "
+    "! rtpL16pay pt=96 min-ptime=40000000 max-ptime=40000000 "
+    "! udpsink host=127.0.0.1 port=15554 sync=true async=false",&error);
+  if(error||!p){if(error)g_error_free(error);if(p)gst_object_unref(p);return FALSE;}
+  GstElement *e=gst_bin_get_by_name(GST_BIN(p),"reference");
+  GstPad *pad=e?gst_element_get_static_pad(e,"src"):NULL;
+  if(e)gst_object_unref(e);
+  gboolean ok=pad&&gst_pad_add_probe(pad,GST_PAD_PROBE_TYPE_BUFFER,continuous_probe,NULL,NULL)!=0;
+  if(pad)gst_object_unref(pad);
+  if(ok){gst_pipeline_use_clock(GST_PIPELINE(p),sync_clock);ok=gst_element_set_state(p,GST_STATE_PLAYING)!=GST_STATE_CHANGE_FAILURE;}
+  if(!ok){gst_element_set_state(p,GST_STATE_NULL);gst_object_unref(p);return FALSE;}
+  continuous_pipeline=p;
+  g_print("C545D_CONTINUOUS_SOURCE_STARTED,limit=256,block_ns=40000000,publication=0\n");fflush(stdout);
+  return TRUE;
+}
 static void sync_fail(SyncTrack *s){
   if(!s->failed){
     s->failed=TRUE;
@@ -188,13 +235,20 @@ static GstPadProbeReturn sync_probe(GstPad *pad,GstPadProbeInfo *info,gpointer d
     GstMapInfo map;
     if(!good||!gst_buffer_map(buf,&map,GST_MAP_WRITE)){sync_fail(s);return GST_PAD_PROBE_DROP;}
     guint id=s->sequence++;
-    good=c545d_audio_id_fill(map.data,map.size,id)!=0;
+    /* Preserve a provable relation between the independent producer and
+     * existing generation-local marker audits; do not change product PCM. */
+    gint reference_id=continuous_audio?c545d_audio_id_read(map.data,map.size):-1;
+    good=(!continuous_audio||reference_id>=0)&&c545d_audio_id_fill(map.data,map.size,id)!=0;
     gst_buffer_unmap(buf,&map);
     if(!good){sync_fail(s);return GST_PAD_PROBE_DROP;}
     gboolean valid=GST_CLOCK_TIME_IS_VALID(absolute)&&absolute>=truth_origin;
     g_print("C545D_AUDIO_ID_SOURCE,id=%u,pts_ns=%llu,truth_valid=%u,offset_ns=%llu\n",
       id,(unsigned long long)GST_BUFFER_PTS(buf),(guint)valid,
       (unsigned long long)(valid?absolute-truth_origin:0));
+    if(continuous_audio){
+      GST_BUFFER_DURATION(buf)=40*GST_MSECOND;
+      g_print("C545D_CONTINUOUS_SOURCE_MAP,local_id=%u,reference_id=%d\n",id,reference_id);
+    }
     fflush(stdout);
   }else{
     if(s->audio_ids&&s->sequence==C545D_AUDIO_ID_LIMIT){
