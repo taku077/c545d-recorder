@@ -127,7 +127,11 @@ def compare(root, arms=ARMS):
         call_names = ("pull_l", "pull_r", "pull_a", "start_activate", "normalize_raw")
         summary["slowest_startup_calls_us"] = {
             call_names[k]: [a - start, b - start, b - a]
-            for k, (a, b) in spans.items() if a}
+            for k, (a, b) in spans.items() if a and 0 <= k < 5}
+        live_names = ("pull_l", "pull_r", "pull_a", "startup_drain", "admit_l", "admit_r", "admit_a", "owner_loop")
+        summary["slowest_live_calls_us"] = {
+            live_names[k - 5]: [a - start, b - start, b - a]
+            for k, (a, b) in spans.items() if a and 5 <= k < 13}
         summaries[arm] = summary
         print("C545D_MUX_PRESSURE," + json.dumps(dict(arm=arm, **summary), separators=(",", ":")))
     (root / "summary.json").write_text(json.dumps(summaries, indent=2), encoding="utf-8")

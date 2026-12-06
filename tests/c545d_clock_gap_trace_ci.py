@@ -119,7 +119,7 @@ static gboolean latch_vcl(GstPad *pad,GstBuffer *b){'''),
     (WORKER, '        sample=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),5*GST_MSECOND);',
      '        gint64 pull_started=g_get_monotonic_time();\n'
      '        sample=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),5*GST_MSECOND);\n'
-     '        if(!active)pressure_span(k,pull_started);'),
+     '        pressure_span(active?5+k:k,pull_started);'),
     (WORKER, '      reason=start_activate(&gate,gst_util_get_timestamp(),TRUE,TRUE,&clock,&batch);',
      '      gint64 qualify_started=g_get_monotonic_time();\n'
      '      reason=start_activate(&gate,gst_util_get_timestamp(),TRUE,TRUE,&clock,&batch);\n'
@@ -135,6 +135,15 @@ static gboolean latch_vcl(GstPad *pad,GstBuffer *b){'''),
     (WORKER, r'''  fprintf(stderr,"C545D_VIDEO_ID_ADMITTED,generation=%llu,track=%u,row=%llu,phase=%u,id=%d,pts_ns=%llu\n",
     (unsigned long long)generation,k,(unsigned long long)row,phase,id,(unsigned long long)pts);
   fflush(stderr);''', '  store_identity(k,generation,row,phase,id,pts,0);'),
+])
+
+# Extend the existing bounded trace only in the hosted MUX checkout.
+EDITS.extend([
+    (WORKER, "  while(gst_util_get_timestamp()-wall<150*GST_SECOND){", "  gint64 previous_live_loop=0;\n  while(gst_util_get_timestamp()-wall<150*GST_SECOND){\n    if(active&&!domain_stop&&!operator_stop&&!watchdog_stop&&!split.refusal){\n      if(previous_live_loop)pressure_span(12,previous_live_loop);\n      previous_live_loop=g_get_monotonic_time();\n    }else previous_live_loop=0;"),
+    (WORKER, "      C545dDrainResult dr=c545d_drain_step(&drain,&batch,src,limits,bytes);", "      gint64 drain_started=g_get_monotonic_time();\n      C545dDrainResult dr=c545d_drain_step(&drain,&batch,src,limits,bytes);\n      pressure_span(8,drain_started);"),
+    (WORKER, "        C545dRtAdmission ar=lead_enabled?", "        gint64 admit_started=g_get_monotonic_time();\n        C545dRtAdmission ar=lead_enabled?"),
+    (WORKER, "        reason=why;\n        if(lead_enabled&&(ar==C545D_RT_DEFER", "        pressure_span(9+k,admit_started);\n        reason=why;\n        if(lead_enabled&&(ar==C545D_RT_DEFER"),
+    (WORKER, "          }else if(why==RT_RANGE){", "          }else if(why==RT_RANGE){\n            /* Read-only replay of range predicates on unchanged clock and input. */\n            guint64 ref=GST_CLOCK_TIME_NONE,mapped=GST_CLOCK_TIME_NONE;\n            guint64 raw_run=gst_segment_to_running_time(&segs[k],GST_FORMAT_TIME,GST_BUFFER_PTS(b));\n            gpointer ri=NULL;GstMeta *rm;guint refs=0;\n            while((rm=gst_buffer_iterate_meta_filtered(b,&ri,GST_REFERENCE_TIMESTAMP_META_API_TYPE))){\n              GstReferenceTimestampMeta *rr=(GstReferenceTimestampMeta*)rm;\n              if(is_ntp_meta(rr)){ref=rr->timestamp;refs++;}\n            }\n            gboolean valid=refs==1&&GST_CLOCK_TIME_IS_VALID(raw_run)&&GST_CLOCK_TIME_IS_VALID(ref);\n            gboolean translated=valid&&rt_translate(clock.run_anchor,clock.ref_anchor,ref,&mapped);\n            guint64 correction=translated?rt_distance(mapped,raw_run):0;\n            guint64 deficit=translated&&mapped<drain.origin?drain.origin-mapped:0;\n            guint predicate=!valid?0:!translated?1:correction>RT_MAX_CORRECTION?2:deficit?3:0;\n            fprintf(stderr,\"C545D_LIVE_RANGE_DETAIL,track=%u,predicate=%u,refs=%u,correction_ns=%llu,origin_deficit_ns=%llu,publication=0\\n\",\n              k,predicate,refs,(unsigned long long)correction,(unsigned long long)deficit);fflush(stderr);"),
 ])
 
 def main():

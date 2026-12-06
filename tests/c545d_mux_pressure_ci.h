@@ -30,7 +30,7 @@ static struct {
   gint stop;
   gint64 origin,event[PRESSURE_REASONS];
   GMutex events_lock;
-  gint64 span_begin[5],span_end[5];
+  gint64 span_begin[13],span_end[13];
   GThread *thread;
   PressureStage *appsink[3];
 } pressure;
@@ -178,7 +178,7 @@ static gboolean pressure_finish(const gchar *directory){
           pressure.overflow?1u:0u,pressure.missing?1u:0u);
   for(guint k=0;k<PRESSURE_REASONS;k++)
     fprintf(file,"event,%u,%lld\n",k,(long long)pressure.event[k]);
-  for(guint k=0;k<5;k++)
+  for(guint k=0;k<G_N_ELEMENTS(pressure.span_begin);k++)
     fprintf(file,"span,%u,%lld,%lld\n",k,(long long)pressure.span_begin[k],(long long)pressure.span_end[k]);
   for(guint k=0;k<pressure.used;k++)
     fprintf(file,"overrun,%s,%lld\n",pressure.stages[k].name,(long long)pressure.stages[k].first_overrun);
