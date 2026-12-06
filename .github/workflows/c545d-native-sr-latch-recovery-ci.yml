@@ -1283,7 +1283,10 @@ jobs:
                     $_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'
                   }|Select-Object -First 1024
                   Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_CONTINUOUS_BRIDGE_(SUMMARY|ROW),'}|Select-Object -First 257
-                  if($phase -eq 30){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_CONTINUOUS_SOCKET_ATTACH,'}|Select-Object -First 2}
+                  if($phase -eq 30){
+                    Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_CONTINUOUS_SOCKET_ATTACH,'}|Select-Object -First 2
+                    Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_CONTINUOUS_JITTER_(SUMMARY|ROW),'}|Select-Object -First 257
+                  }
                 }
                 if($phase -eq 24 -and (Test-Path -LiteralPath (Join-Path $dir 'still-absent/server.stdout'))){Get-Content -LiteralPath (Join-Path $dir 'still-absent/server.stdout')|Where-Object {$_ -cmatch '^C545D_STARTUP_SOURCE_' -or $_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'}}
                 if($phase -in @(7,8,9,16,17,18) -and (Test-Path -LiteralPath $phaseSource)){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_AUDIO_ID_SOURCE,' -or $_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'}}

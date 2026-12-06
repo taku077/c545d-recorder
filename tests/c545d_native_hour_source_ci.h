@@ -96,12 +96,12 @@ static struct { guint64 pts,clock; } continuous_rows[C545D_AUDIO_ID_LIMIT];
 /* Opt-in bridge census: no payload copies or logging in streaming callbacks.
  * RTP identities at payloader output and udpsrc output are not wire captures. */
 #define BRIDGE_ROWS (C545D_AUDIO_ID_LIMIT*2u)
-typedef struct { guint32 ssrc,rtp; guint16 seq; guint len; guint64 pts; } BridgeRow;
+typedef struct { guint32 ssrc,rtp; guint16 seq; guint len,generation; guint64 pts; } BridgeRow;
 typedef struct { BridgeRow row[BRIDGE_ROWS]; guint n,bad,overflow; } BridgeCensus;
 static GMutex bridge_lock;
-static BridgeCensus bridge[2];
-static guint bridge_attached[2],bridge_attach_failed;
-static void bridge_packet(GstBuffer *b,guint stage){
+static BridgeCensus bridge[3];
+static guint bridge_attached[3],bridge_attach_failed,bridge_jitter_attach_failed;
+static void bridge_packet(GstBuffer *b,guint stage,guint generation){
   GstRTPBuffer rtp=GST_RTP_BUFFER_INIT;
   BridgeRow row={0};gboolean ok=b&&gst_rtp_buffer_map(b,GST_MAP_READ,&rtp);
   if(ok){
@@ -109,7 +109,7 @@ static void bridge_packet(GstBuffer *b,guint stage){
     row.rtp=gst_rtp_buffer_get_timestamp(&rtp);
     row.seq=gst_rtp_buffer_get_seq(&rtp);
     row.len=gst_rtp_buffer_get_payload_len(&rtp);
-    row.pts=GST_BUFFER_PTS(b);
+    row.pts=GST_BUFFER_PTS(b);row.generation=generation;
     ok=gst_rtp_buffer_get_payload_type(&rtp)==96&&row.len==C545D_AUDIO_ID_BYTES;
     gst_rtp_buffer_unmap(&rtp);
   }
@@ -121,12 +121,12 @@ static void bridge_packet(GstBuffer *b,guint stage){
   g_mutex_unlock(&bridge_lock);
 }
 static GstPadProbeReturn bridge_probe(GstPad *pad,GstPadProbeInfo *info,gpointer data){
-  (void)pad;guint stage=GPOINTER_TO_UINT(data);
+  (void)pad;guint code=GPOINTER_TO_UINT(data),stage=code%3,generation=code/3;
   if(GST_PAD_PROBE_INFO_TYPE(info)&GST_PAD_PROBE_TYPE_BUFFER)
-    bridge_packet(GST_PAD_PROBE_INFO_BUFFER(info),stage);
+    bridge_packet(GST_PAD_PROBE_INFO_BUFFER(info),stage,generation);
   else if(GST_PAD_PROBE_INFO_TYPE(info)&GST_PAD_PROBE_TYPE_BUFFER_LIST){
     GstBufferList *list=GST_PAD_PROBE_INFO_BUFFER_LIST(info);
-    for(guint i=0;i<gst_buffer_list_length(list);i++)bridge_packet(gst_buffer_list_get(list,i),stage);
+    for(guint i=0;i<gst_buffer_list_length(list);i++)bridge_packet(gst_buffer_list_get(list,i),stage,generation);
   }
   return GST_PAD_PROBE_OK;
 }
@@ -134,18 +134,24 @@ static void bridge_attach(GstElement *bin,const gchar *name,guint stage){
   GstElement *e=gst_bin_get_by_name_recurse_up(GST_BIN(bin),name);
   GstPad *pad=e?gst_element_get_static_pad(e,"src"):NULL;
   if(e)gst_object_unref(e);
-  gulong token=pad?gst_pad_add_probe(pad,GST_PAD_PROBE_TYPE_BUFFER|GST_PAD_PROBE_TYPE_BUFFER_LIST,
-    bridge_probe,GUINT_TO_POINTER(stage),NULL):0;
-  if(pad)gst_object_unref(pad);
+  /* Media configuration occurs before the corresponding source starts.
+   * Serialize attachment ordinal assignment across media constructors. */
   g_mutex_lock(&bridge_lock);
-  if(token)bridge_attached[stage]++;else bridge_attach_failed++;
+  guint generation=bridge_attached[stage]+1;
+  gulong token=pad?gst_pad_add_probe(pad,GST_PAD_PROBE_TYPE_BUFFER|GST_PAD_PROBE_TYPE_BUFFER_LIST,
+    bridge_probe,GUINT_TO_POINTER(generation*3+stage),NULL):0;
+  if(token)bridge_attached[stage]++;
+  else if(stage==2)bridge_jitter_attach_failed++;
+  else bridge_attach_failed++;
   g_mutex_unlock(&bridge_lock);
+  if(pad)gst_object_unref(pad);
 }
 static void bridge_dump(void){
-  BridgeCensus snapshot[2];guint attached[2],failed;
+  BridgeCensus snapshot[3];guint attached[3],failed,jitter_failed;
   g_mutex_lock(&bridge_lock);
   memcpy(snapshot,bridge,sizeof snapshot);
   memcpy(attached,bridge_attached,sizeof attached);failed=bridge_attach_failed;
+  jitter_failed=bridge_jitter_attach_failed;
   g_mutex_unlock(&bridge_lock);
   BridgeCensus *tx=&snapshot[0],*rx=&snapshot[1];
   gboolean valid=attached[0]==1&&attached[1]>0&&!failed&&tx->n==C545D_AUDIO_ID_LIMIT&&
@@ -169,6 +175,30 @@ static void bridge_dump(void){
     (guint)valid,tx->n,rx->n,attached[0],attached[1],failed,tx->bad,rx->bad,tx->overflow,rx->overflow,unknown);
   if(valid)for(guint i=0;i<C545D_AUDIO_ID_LIMIT;i++)
     g_print("C545D_CONTINUOUS_BRIDGE_ROW,id=%u,tx=1,rx=%u,publication=0\n",i,matched[i]);
+  if(g_strcmp0(g_getenv("C545D_CI_PERSISTENT_UDP"),"1"))return;
+  /* Separate diagnostic validity: do not alter the existing bridge gate.
+   * Match exact RTP identity and media attachment ordinal. */
+  guint counts[2][2][C545D_AUDIO_ID_LIMIT]={0},unmatched=0;
+  gboolean jitter_valid=valid&&attached[1]==2&&attached[2]==2&&
+    !jitter_failed&&!snapshot[2].bad&&!snapshot[2].overflow;
+  if(jitter_valid)for(guint stage=1;stage<=2;stage++){
+    BridgeCensus *c=&snapshot[stage];
+    for(guint j=0;j<c->n;j++){
+      BridgeRow *b=&c->row[j];
+      guint i=(guint16)(b->seq-tx->row[0].seq);
+      if(i>=tx->n||b->ssrc!=tx->row[i].ssrc||b->rtp!=tx->row[i].rtp||
+         b->generation<1||b->generation>2){unmatched++;continue;}
+      counts[stage-1][b->generation-1][i]++;
+    }
+  }
+  if(jitter_valid)for(guint g=0;g<2;g++)for(guint i=0;i<C545D_AUDIO_ID_LIMIT;i++)
+    if(counts[1][g][i]>counts[0][g][i])unmatched++;
+  jitter_valid=jitter_valid&&!unmatched;
+  g_print("C545D_CONTINUOUS_JITTER_SUMMARY,valid=%u,attached=%u,attach_failed=%u,rows=%u,bad=%u,overflow=%u,unmatched=%u,publication=0\n",
+    (guint)jitter_valid,attached[2],jitter_failed,snapshot[2].n,snapshot[2].bad,snapshot[2].overflow,unmatched);
+  if(jitter_valid)for(guint i=0;i<C545D_AUDIO_ID_LIMIT;i++)
+    g_print("C545D_CONTINUOUS_JITTER_ROW,id=%u,old_rx=%u,new_rx=%u,old_out=%u,new_out=%u,publication=0\n",
+      i,counts[0][0][i],counts[0][1][i],counts[1][0][i],counts[1][1][i]);
 }
 static gboolean continuous_dump_poll(gpointer unused){
   (void)unused;
@@ -424,7 +454,11 @@ static void sync_media(GstRTSPMedia *media,gboolean wide){
   GstElement *bin=gst_rtsp_media_get_element(media);
   gboolean ok=bin&&sync_attach(bin,"syncv",wide?0:1);
   if(ok&&wide)ok=sync_attach(bin,"synca",2);
-  if(ok&&wide&&continuous_deferred)bridge_attach(bin,"continuous_rx",1);
+  if(ok&&wide&&continuous_deferred){
+    bridge_attach(bin,"continuous_rx",1);
+    if(!g_strcmp0(g_getenv("C545D_CI_PERSISTENT_UDP"),"1"))
+      bridge_attach(bin,"continuous_jitter",2);
+  }
 #ifdef G_OS_WIN32
   if(ok)ok=upstream_attach(bin,"pay0",wide?0:1);
   if(ok&&wide)ok=upstream_attach(bin,"pay1",2);

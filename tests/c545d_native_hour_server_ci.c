@@ -197,7 +197,7 @@ static int run_server(void)
     if(g_strcmp0(wide_format,",format=S16LE"))return 3;
     wide_audio="udpsrc name=continuous_rx address=127.0.0.1 port=15554 reuse=false "
       "caps=\"application/x-rtp,media=audio,clock-rate=8000,encoding-name=L16,channels=1,payload=96\" "
-      "! rtpjitterbuffer latency=50 mode=none ! rtpL16depay ! audioconvert ";
+      "! rtpjitterbuffer name=continuous_jitter latency=50 mode=none ! rtpL16depay ! audioconvert ";
   }
 #endif
   gchar *wide_launch = g_strdup_printf(
