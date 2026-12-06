@@ -150,7 +150,20 @@ jobs:
             $rows=@(Get-Content -LiteralPath $stdout);$diag=@(Get-Content -LiteralPath $stderr)
             $diag|Select-Object -Skip $shown
             $rows
-            if($rc -ne 0){throw 'HOUR_WORKER_FAILED'}
+            if($rc -ne 0){
+              # Classify a live startup range failure using the already tested
+              # transaction diagnostics; this remains a failing recording.
+              $rangeExit=@($diag|Where-Object {$_ -ceq 'C545D_NATIVE_LIVE_EXIT,stage=4,track=3,reason=4,active=0'})
+              if($rangeExit.Count -eq 1){
+                $range=@($diag|Where-Object {$_.StartsWith('C545D_START_RANGE_REASON,')})
+                if($range.Count -ne 1 -or $range[0] -cnotmatch '^C545D_START_RANGE_REASON,reason=[1-6],track=[0-2],row=[0-9]+,origin_ns=[0-9]+,ref_delta_ns=[0-9]+,correction_ns=[0-9]+,limit_ns=2000000000,publication=0$'){
+                  throw 'START_RANGE_DIAGNOSTIC_MISSING'
+                }
+                Write-Output "C545D_NATIVE_START_RANGE_CLASSIFIED,mode=$env:C545D_NATIVE_RECEIVER_MODE,normal_pass=0,publication=0"
+                $range[0]
+              }
+              throw 'HOUR_WORKER_FAILED'
+            }
             $modeRows=@($diag|Where-Object {$_.StartsWith('C545D_NATIVE_RECEIVER_MODE,')})
             if($env:C545D_NATIVE_RECEIVER_MODE -ceq 'none'){
               if($modeRows.Count -ne 2){throw 'RECEIVER_MODE_CENSUS'}
