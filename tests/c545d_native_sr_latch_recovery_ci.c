@@ -1138,6 +1138,12 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
    * This is a fixture precondition, not permission to recover mixed faults. */
   gboolean isolated_ownership=ownership_trial&&!ownership_boundary&&
     !g_strcmp0(g_getenv("C545D_CI_ISOLATED_OWNERSHIP"),"1");
+  const gchar *gap_arm=g_getenv("C545D_CI_AUDIO_GAP_ARM");
+  gboolean matched_cut=ownership_recovery&&isolated_ownership&&gap_arm!=NULL;
+  gboolean overlap_eos=matched_cut&&!g_strcmp0(gap_arm,"overlap");
+  /* Terminal-only candidate: a valid growing owner deficit is observable
+   * before the admission watchdog. No injection flag or source marker input. */
+  gboolean monitor_deficit=!g_strcmp0(gap_arm,"terminal");
   gboolean ownership_fault=FALSE,ownership_proven=FALSE,ownership_drained=FALSE;
   guint64 ownership_out=0,ownership_in=0,ownership_sent=0,ownership_checks=0;
   guint64 stall_baseline[3]={0};
@@ -1487,7 +1493,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
        * two owner-mutated counters, not a cross-thread queue subtraction.
        * Nonleaky, single-buffer mode and the pre-flush live epoch are required.
        * Snapshot after startup drain with no pending audio. */
-      if((ownership_trial||ownership_healthy)&&!eos[2]){
+      if((ownership_trial||ownership_healthy||monitor_deficit)&&!eos[2]){
         guint64 pulled=0,pushed=0,sink_drop=0,src_drop=0;
         gboolean lists=FALSE;
         gint sink_leaky=-1,src_leaky=-1;
@@ -1496,8 +1502,9 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         gboolean configured=!lists&&!sink_leaky&&!src_leaky&&!sink_drop&&!src_drop;
         if(!ownership_started){
           if(!configured||sent[2]!=life->accepted[2]){
-            if(!ownership_healthy)goto done;
-            ownership_fault=TRUE;
+            if(monitor_deficit)monitor_deficit=FALSE;
+            else if(!ownership_healthy)goto done;
+            else ownership_fault=TRUE;
             fprintf(stderr,"C545D_AUDIO_OWNERSHIP_BASELINE_INVALID,generation=%llu,configured=%u,publication=0\n",
               (unsigned long long)generation,(guint)configured);fflush(stderr);
           }else if(!pending[2]){
@@ -1510,7 +1517,16 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
           gboolean valid=configured&&pulled_delta!=G_MAXUINT64&&pushed_delta!=G_MAXUINT64&&
             sent_delta<G_MAXUINT64-1&&sent[2]==life->accepted[2]&&pushed_delta==sent_delta;
           guint64 expected=valid?sent_delta+(pending[2]?1u:0u):G_MAXUINT64;
-          if(!valid||pulled_delta!=expected){
+          if(monitor_deficit){
+            /* A nonleaky, single-owner sink has relinquished these samples.
+             * Require multiple missing pulls and actual prior admissions.
+             * Leave ambiguous observations to the existing watchdog. */
+            if(valid&&sent_delta&&!full&&!lead_expired&&pulled_delta>expected&&pulled_delta-expected>=2){
+              ownership_fault=TRUE;
+              fprintf(stderr,"C545D_AUDIO_OWNER_DEFICIT,missing=%llu,admitted=%llu,retry=0\n",
+                (unsigned long long)(pulled_delta-expected),(unsigned long long)sent_delta);
+            }
+          }else if(!valid||pulled_delta!=expected){
             ownership_fault=TRUE;
             ownership_proven=valid&&expected<G_MAXUINT64&&pulled_delta==expected+1&&
               ownership_checks>0&&sent_delta>0&&stall_injected&&!watchdog_mask&&!full;
@@ -1583,6 +1599,13 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
           (unsigned long long)generation,watchdog_mask,full);fflush(stderr);
         for(guint k=0;k<3;k++)if(pending[k]){
           gst_sample_unref(pending[k]);pending[k]=NULL;discarded++;
+        }
+        /* The owner has frozen live admission. Output can finish previously
+         * admitted media while the independent TCP input graph shuts down.
+         * Reconnect still requires both NULL graphs and the same seal. */
+        if(overlap_eos&&ownership_retry){
+          if(c545d_drain_finish_eos(&drain,&batch,src,pending,eos)!=C545D_DRAIN_DONE)goto done;
+          checkpoint("ownership_output_eos_submitted_before_input_null");
         }
         if(gst_element_set_state(in,GST_STATE_NULL)==GST_STATE_CHANGE_FAILURE)goto done;
         if(ownership_retry){
@@ -1752,14 +1775,16 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
             id=c545d_audio_id_read(map.data,map.size);gst_buffer_unmap(b,&map);
           }
           if(id<0||GST_BUFFER_DURATION(b)!=40*GST_MSECOND)goto done;
-          memcpy(stall_baseline,sent,sizeof sent);stall_injected=TRUE;
-          fprintf(stderr,"C545D_NATIVE_STALL_INJECTED,track=2\n");
-          fprintf(stderr,"C545D_AUDIO_ISOLATED_WINDOW,generation=%llu,video_pending=0,audio_previous_pending=0,full_since=0,local_id=%d,duration_ns=40000000,publication=0\n",
-            (unsigned long long)generation,id);
-          fprintf(stderr,"C545D_AUDIO_OWNERSHIP_INJECTED,generation=%llu,local_id=%d,duration_ns=40000000,publication=0\n",
-            (unsigned long long)generation,id);fflush(stderr);
-          gst_sample_unref(pending[k]);pending[k]=NULL;
-          continue;
+          if(!matched_cut||id>=90){
+            memcpy(stall_baseline,sent,sizeof sent);stall_injected=TRUE;
+            fprintf(stderr,"C545D_NATIVE_STALL_INJECTED,track=2\n");
+            fprintf(stderr,"C545D_AUDIO_ISOLATED_WINDOW,generation=%llu,video_pending=0,audio_previous_pending=0,full_since=0,local_id=%d,duration_ns=40000000,publication=0\n",
+              (unsigned long long)generation,id);
+            fprintf(stderr,"C545D_AUDIO_OWNERSHIP_INJECTED,generation=%llu,local_id=%d,duration_ns=40000000,publication=0\n",
+              (unsigned long long)generation,id);fflush(stderr);
+            gst_sample_unref(pending[k]);pending[k]=NULL;
+            continue;
+          }
         }
       }
       GstBuffer *b=gst_sample_get_buffer(pending[k]);

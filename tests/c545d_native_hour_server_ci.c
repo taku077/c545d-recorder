@@ -114,6 +114,98 @@ static guint control_attached;
 static gboolean control_enabled(void){
   return !g_strcmp0(g_getenv("C545D_CI_PERSISTENT_UDP"),"1");
 }
+/* The bounded trace is enabled in both matched arms on the pinned 1.28.8
+ * fixture. The chain's "Pushed packet" means inserted into the jitter queue;
+ * the existing src-pad probe separately proves delivery. No payload copies. */
+typedef struct {
+  guint16 seq[BRIDGE_ROWS];
+  guint inserted, overflow, flushes, late_msgs, latency_msgs;
+} OldJitterTrace;
+static OldJitterTrace old_trace;
+static void old_jitter_log(GstDebugCategory *category,GstDebugLevel level,
+    const gchar *file,const gchar *function,gint line,GObject *obj,
+    GstDebugMessage *message,gpointer jitter){
+  if(level<=GST_LEVEL_WARNING)
+    gst_debug_log_default(category,level,file,function,line,obj,message,NULL);
+  if(obj!=jitter||level!=GST_LEVEL_DEBUG)return;
+  if(!strcmp(function,"gst_rtp_jitter_buffer_chain")){
+    guint seq;
+    if(sscanf(gst_debug_message_get(message),"Pushed packet #%u,",&seq)!=1||seq>G_MAXUINT16)return;
+    g_mutex_lock(&bridge_lock);
+    if(old_trace.inserted<BRIDGE_ROWS)old_trace.seq[old_trace.inserted++]=(guint16)seq;
+    else old_trace.overflow++;
+    g_mutex_unlock(&bridge_lock);
+  }else if(!strcmp(function,"gst_rtp_jitter_buffer_flush_start")&&
+           !strcmp(gst_debug_message_get(message),"Disabling pop on queue")){
+    g_mutex_lock(&bridge_lock);old_trace.flushes++;g_mutex_unlock(&bridge_lock);
+  }
+}
+static gboolean old_jitter_message(GstRTSPMedia *media,GstMessage *message,gpointer jitter){
+  (void)media;
+  const GstStructure *s=gst_message_get_structure(message);
+  if(GST_MESSAGE_SRC(message)==jitter&&s&&gst_structure_has_name(s,"drop-msg")){
+    guint seq;
+    const gchar *reason=gst_structure_get_string(s,"reason");
+    if(gst_structure_get_uint(s,"seqnum",&seq)){
+      if(!g_strcmp0(reason,"too-late"))old_trace.late_msgs++;
+      if(!g_strcmp0(reason,"drop-on-latency"))old_trace.latency_msgs++;
+      g_print("C545D_JITTER_DROP,seq=%u,late=%u,latency=%u\n",seq,
+        (guint)!g_strcmp0(reason,"too-late"),(guint)!g_strcmp0(reason,"drop-on-latency"));
+    }
+  }
+  return TRUE;
+}
+static void old_jitter_target(GstRTSPMedia *media,GstState state,gpointer jitter){
+  (void)media;(void)jitter;
+  if(state!=GST_STATE_NULL)return;
+  g_mutex_lock(&bridge_lock);
+  guint inserts=old_trace.inserted,rx=bridge[1].n,out=bridge[2].n;
+  g_mutex_unlock(&bridge_lock);
+  g_print("C545D_JITTER_NULL_REQUEST,inserted=%u,rx=%u,out=%u\n",inserts,rx,out);
+}
+static void old_jitter_unprepared(GstRTSPMedia *media,gpointer jitter){
+  (void)media;
+  gst_debug_remove_log_function_by_data(jitter);
+  gst_debug_unset_threshold_for_name("rtpjitterbuffer");
+  GstStructure *s=NULL;
+  gboolean drop_latency=TRUE;
+  guint64 pushed=0,late=0,lost=0,duplicates=0;
+  g_object_get(jitter,"stats",&s,"drop-on-latency",&drop_latency,NULL);
+  gboolean valid=s&&gst_structure_get_uint64(s,"num-pushed",&pushed)&&
+    gst_structure_get_uint64(s,"num-late",&late)&&gst_structure_get_uint64(s,"num-lost",&lost)&&
+    gst_structure_get_uint64(s,"num-duplicates",&duplicates);
+  if(s)gst_structure_free(s);
+  /* Old media has completed NULL. Its streaming tasks are quiesced. TX
+   * may still grow. Copy only the first TX identity under the probe lock. */
+  g_mutex_lock(&bridge_lock);
+  guint16 first=bridge[0].row[0].seq;
+  valid=valid&&bridge[0].n>0&&old_trace.inserted>0&&!old_trace.overflow;
+  g_mutex_unlock(&bridge_lock);
+  g_print("C545D_JITTER_UNPREPARED,valid=%u,inserted=%u,pushed=%llu,late=%llu,lost=%llu,duplicates=%llu,late_msg=%u,latency_msg=%u,drop_latency=%u,flushes=%u\n",
+    (guint)valid,old_trace.inserted,(unsigned long long)pushed,(unsigned long long)late,
+    (unsigned long long)lost,(unsigned long long)duplicates,old_trace.late_msgs,
+    old_trace.latency_msgs,(guint)drop_latency,old_trace.flushes);
+  if(valid)for(guint i=0;i<old_trace.inserted;i++)
+    g_print("C545D_JITTER_INSERT,ref=%u\n",(guint)(guint16)(old_trace.seq[i]-first));
+  fflush(stdout);
+}
+static gboolean audit_old_jitter(GstRTSPMedia *media){
+  GstElement *bin=gst_rtsp_media_get_element(media);
+  GstElement *jitter=bin?gst_bin_get_by_name_recurse_up(GST_BIN(bin),"continuous_jitter"):NULL;
+  if(bin)gst_object_unref(bin);
+  if(!jitter)return FALSE;
+  g_object_set(jitter,"post-drop-messages",TRUE,"drop-messages-interval",0u,NULL);
+  g_object_set_data_full(G_OBJECT(media),"c545d-audited-jitter",jitter,gst_object_unref);
+  g_signal_connect(media,"handle-message::element",G_CALLBACK(old_jitter_message),jitter);
+  g_signal_connect(media,"target-state",G_CALLBACK(old_jitter_target),jitter);
+  g_signal_connect(media,"unprepared",G_CALLBACK(old_jitter_unprepared),jitter);
+  /* Isolated synthetic server; avoid writing per-packet GST_DEBUG to disk.
+   * The numeric recorder and RTSP source evidence uses separate outputs. */
+  gst_debug_remove_log_function(gst_debug_log_default);
+  gst_debug_add_log_function(old_jitter_log,jitter,NULL);
+  gst_debug_set_threshold_for_name("rtpjitterbuffer",GST_LEVEL_DEBUG);
+  return TRUE;
+}
 static gboolean control_socket_attach(GstRTSPMedia *media){
   GstElement *bin=gst_rtsp_media_get_element(media);
   GstElement *src=bin?gst_bin_get_by_name_recurse_up(GST_BIN(bin),"continuous_rx"):NULL;
@@ -141,6 +233,8 @@ static gboolean control_socket_attach(GstRTSPMedia *media){
   g_object_get(src,"socket",&readback,"close-socket",&close,NULL);
   ok=readback==control_socket&&!close;
   if(readback)g_object_unref(readback);
+  if(ok&&control_attached==0&&g_getenv("C545D_CI_AUDIO_GAP_ARM"))
+    ok=audit_old_jitter(media);
   if(ok){
     if(control_previous)gst_object_unref(control_previous);
     control_previous=gst_object_ref(src);
