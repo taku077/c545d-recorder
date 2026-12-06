@@ -101,7 +101,8 @@ jobs:
         shell: pwsh
         env:
           C545D_AUDIO_RECOVERY_ONLY: ${{ inputs.audio_recovery_only }}
-          C545D_AUDIO_GAP_PAIR: ${{ inputs.audio_gap_pair }}
+          # Explicit opt-in for a focused push when manual dispatch is unavailable.
+          C545D_AUDIO_GAP_PAIR: ${{ inputs.audio_gap_pair || (github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-audio-gap-pair]')) }}
           C545D_AUDIO_RETENTION_ONLY: ${{ inputs.audio_retention_only }}
         run: |
           $ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'

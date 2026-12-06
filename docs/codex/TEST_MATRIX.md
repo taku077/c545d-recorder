@@ -1,5 +1,9 @@
 # 検証ケース・要求トレーサビリティ v1.1
 
+## 2026-12-07 JST — GPT resumes interrupted Codex audio-priority comparison
+- Exact Codex HEAD `2bf25b4c1686c1ab7b3d2d5f6f41163ec91aec73` (parent `d286f405ad2ac6e75c6a455e3cf03973facce58e`); owner asked GPT to continue while Codex quota is exhausted. Actual [47667246925/job146137973145](https://github.com/taku077/c545d-recorder/actions/runs/47667246925/job/146137973145) FAIL: both arms last saved89, injection90; first saved94 vs98, additional120 vs280 ms. Serial old jitter inserted94/pushed92, overlap98/97, late/lost/drop notifications0 in both, flushes1; no causal claim for individual missing packets or production TCP. Both retention binding rejected noncanonical fixture root; terminal control rejected split coverage. Original Phase7 remains FAIL. Do not adopt overlap based on these results.
+- Codex latest fixes canonical separate temp roots, bounded optional extra nonblocking audio admission per round, removes overlap EOS arm, separate after-split terminal control. Source review only, Windows not yet verified. Existing normal/partial evidence gates unchanged; after-split control cannot waive Phase7. Official https://gstreamer.freedesktop.org/documentation/applib/gstappsink.html describes internal buffering and timed pull. Explicit short CI push opt-in `[c545d-audio-gap-pair]` selects the existing audio_gap_pair mode, ordinary push behavior unchanged; existing workflow_dispatch preserved. This is an invocation-only change because current GPT connector lacks workflow dispatch. No long-request paths, stable/product source, thresholds, or host changes. One focused serial/priority comparison with same cutoff and separate post-split control, result pending at commit; do not repeat blindly if invalid. P2 OPEN, P3 NOT QUALIFIED, release HOLD. Read actual CI before claims. Codex resumes only on owner request, re-fetch live HEAD before any edits.
+
 ## 2026-12-07 JST — 音声復旧2理由の実MP4保全判定PASS・欠落目標未達
 
 | 対象 | 判定 | 観測範囲 |
