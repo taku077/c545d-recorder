@@ -137,7 +137,7 @@ static int run_server(void)
   continuous_audio=!g_strcmp0(g_getenv("C545D_CI_CONTINUOUS_AUDIO"),"1");
   if(continuous_audio){
     if(g_strcmp0(wide_format,",format=S16LE"))return 3;
-    wide_audio="udpsrc address=127.0.0.1 port=15554 reuse=false "
+    wide_audio="udpsrc name=continuous_rx address=127.0.0.1 port=15554 reuse=false "
       "caps=\"application/x-rtp,media=audio,clock-rate=8000,encoding-name=L16,channels=1,payload=96\" "
       "! rtpjitterbuffer latency=50 mode=none ! rtpL16depay ! audioconvert ";
   }

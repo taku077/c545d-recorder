@@ -93,6 +93,83 @@ static guint continuous_sequence;
 static gboolean continuous_deferred;
 static gint continuous_published;
 static struct { guint64 pts,clock; } continuous_rows[C545D_AUDIO_ID_LIMIT];
+/* Opt-in bridge census: no payload copies or logging in streaming callbacks.
+ * RTP identities at payloader output and udpsrc output are not wire captures. */
+#define BRIDGE_ROWS (C545D_AUDIO_ID_LIMIT*2u)
+typedef struct { guint32 ssrc,rtp; guint16 seq; guint len; guint64 pts; } BridgeRow;
+typedef struct { BridgeRow row[BRIDGE_ROWS]; guint n,bad,overflow; } BridgeCensus;
+static GMutex bridge_lock;
+static BridgeCensus bridge[2];
+static guint bridge_attached[2],bridge_attach_failed;
+static void bridge_packet(GstBuffer *b,guint stage){
+  GstRTPBuffer rtp=GST_RTP_BUFFER_INIT;
+  BridgeRow row={0};gboolean ok=b&&gst_rtp_buffer_map(b,GST_MAP_READ,&rtp);
+  if(ok){
+    row.ssrc=gst_rtp_buffer_get_ssrc(&rtp);
+    row.rtp=gst_rtp_buffer_get_timestamp(&rtp);
+    row.seq=gst_rtp_buffer_get_seq(&rtp);
+    row.len=gst_rtp_buffer_get_payload_len(&rtp);
+    row.pts=GST_BUFFER_PTS(b);
+    ok=gst_rtp_buffer_get_payload_type(&rtp)==96&&row.len==C545D_AUDIO_ID_BYTES;
+    gst_rtp_buffer_unmap(&rtp);
+  }
+  g_mutex_lock(&bridge_lock);
+  BridgeCensus *c=&bridge[stage];
+  if(!ok)c->bad++;
+  else if(c->n<BRIDGE_ROWS)c->row[c->n++]=row;
+  else c->overflow++;
+  g_mutex_unlock(&bridge_lock);
+}
+static GstPadProbeReturn bridge_probe(GstPad *pad,GstPadProbeInfo *info,gpointer data){
+  (void)pad;guint stage=GPOINTER_TO_UINT(data);
+  if(GST_PAD_PROBE_INFO_TYPE(info)&GST_PAD_PROBE_TYPE_BUFFER)
+    bridge_packet(GST_PAD_PROBE_INFO_BUFFER(info),stage);
+  else if(GST_PAD_PROBE_INFO_TYPE(info)&GST_PAD_PROBE_TYPE_BUFFER_LIST){
+    GstBufferList *list=GST_PAD_PROBE_INFO_BUFFER_LIST(info);
+    for(guint i=0;i<gst_buffer_list_length(list);i++)bridge_packet(gst_buffer_list_get(list,i),stage);
+  }
+  return GST_PAD_PROBE_OK;
+}
+static void bridge_attach(GstElement *bin,const gchar *name,guint stage){
+  GstElement *e=gst_bin_get_by_name_recurse_up(GST_BIN(bin),name);
+  GstPad *pad=e?gst_element_get_static_pad(e,"src"):NULL;
+  if(e)gst_object_unref(e);
+  gulong token=pad?gst_pad_add_probe(pad,GST_PAD_PROBE_TYPE_BUFFER|GST_PAD_PROBE_TYPE_BUFFER_LIST,
+    bridge_probe,GUINT_TO_POINTER(stage),NULL):0;
+  if(pad)gst_object_unref(pad);
+  g_mutex_lock(&bridge_lock);
+  if(token)bridge_attached[stage]++;else bridge_attach_failed++;
+  g_mutex_unlock(&bridge_lock);
+}
+static void bridge_dump(void){
+  BridgeCensus snapshot[2];guint attached[2],failed;
+  g_mutex_lock(&bridge_lock);
+  memcpy(snapshot,bridge,sizeof snapshot);
+  memcpy(attached,bridge_attached,sizeof attached);failed=bridge_attach_failed;
+  g_mutex_unlock(&bridge_lock);
+  BridgeCensus *tx=&snapshot[0],*rx=&snapshot[1];
+  gboolean valid=attached[0]==1&&attached[1]>0&&!failed&&tx->n==C545D_AUDIO_ID_LIMIT&&
+    !tx->bad&&!rx->bad&&!tx->overflow&&!rx->overflow;
+  guint matched[C545D_AUDIO_ID_LIMIT]={0},unknown=0;
+  if(valid)for(guint i=0;i<tx->n;i++){
+    BridgeRow *b=&tx->row[i],*first=&tx->row[0];
+    /* Fail closed unless the source-block-to-packet join is one-to-one. */
+    if(b->pts!=continuous_rows[i].pts||b->ssrc!=first->ssrc||
+       (guint32)(b->rtp-first->rtp)!=i*320u||
+       (guint16)(b->seq-first->seq)!=(guint16)i){valid=FALSE;break;}
+  }
+  if(valid)for(guint j=0;j<rx->n;j++){
+    BridgeRow *b=&rx->row[j],*first=&tx->row[0];
+    guint i=(guint16)(b->seq-first->seq);
+    if(i>=tx->n||b->ssrc!=tx->row[i].ssrc||b->rtp!=tx->row[i].rtp)unknown++;
+    else matched[i]++;
+  }
+  if(unknown)valid=FALSE;
+  g_print("C545D_CONTINUOUS_BRIDGE_SUMMARY,valid=%u,tx=%u,rx=%u,tx_attached=%u,rx_attached=%u,attach_failed=%u,bad=%u/%u,overflow=%u/%u,unknown=%u,publication=0\n",
+    (guint)valid,tx->n,rx->n,attached[0],attached[1],failed,tx->bad,rx->bad,tx->overflow,rx->overflow,unknown);
+  if(valid)for(guint i=0;i<C545D_AUDIO_ID_LIMIT;i++)
+    g_print("C545D_CONTINUOUS_BRIDGE_ROW,id=%u,tx=1,rx=%u,publication=0\n",i,matched[i]);
+}
 static gboolean continuous_dump_poll(gpointer unused){
   (void)unused;
   const gchar *path=g_getenv("C545D_CI_CONTINUOUS_DUMP");
@@ -102,6 +179,7 @@ static gboolean continuous_dump_poll(gpointer unused){
   for(guint id=0;id<C545D_AUDIO_ID_LIMIT;id++)
     g_print("C545D_CONTINUOUS_SOURCE_BLOCK,id=%u,pts_ns=%llu,clock_ns=%llu\n",id,
       (unsigned long long)continuous_rows[id].pts,(unsigned long long)continuous_rows[id].clock);
+  bridge_dump();
   if(fflush(stdout)!=0||ferror(stdout))return G_SOURCE_REMOVE;
   g_print("C545D_CONTINUOUS_DUMP_DONE,rows=%u,publication=0\n",C545D_AUDIO_ID_LIMIT);
   fflush(stdout);
@@ -146,7 +224,7 @@ static gboolean continuous_start(void){
   GstElement *p=gst_parse_launch("audiotestsrc is-live=true num-buffers=256 samplesperbuffer=320 "
     "! audio/x-raw,format=S16LE,rate=8000,channels=1 ! identity name=reference "
     "! audioconvert ! audio/x-raw,format=S16BE,rate=8000,channels=1 "
-    "! rtpL16pay pt=96 min-ptime=40000000 max-ptime=40000000 "
+    "! rtpL16pay name=continuous_tx pt=96 min-ptime=40000000 max-ptime=40000000 "
     "! udpsink host=127.0.0.1 port=15554 sync=true async=false",&error);
   if(error||!p){if(error)g_error_free(error);if(p)gst_object_unref(p);return FALSE;}
   GstElement *e=gst_bin_get_by_name(GST_BIN(p),"reference");
@@ -154,6 +232,7 @@ static gboolean continuous_start(void){
   if(e)gst_object_unref(e);
   gboolean ok=pad&&gst_pad_add_probe(pad,GST_PAD_PROBE_TYPE_BUFFER,continuous_probe,NULL,NULL)!=0;
   if(pad)gst_object_unref(pad);
+  if(ok&&continuous_deferred)bridge_attach(p,"continuous_tx",0);
   if(ok){gst_pipeline_use_clock(GST_PIPELINE(p),sync_clock);ok=gst_element_set_state(p,GST_STATE_PLAYING)!=GST_STATE_CHANGE_FAILURE;}
   if(!ok){gst_element_set_state(p,GST_STATE_NULL);gst_object_unref(p);return FALSE;}
   continuous_pipeline=p;
@@ -345,6 +424,7 @@ static void sync_media(GstRTSPMedia *media,gboolean wide){
   GstElement *bin=gst_rtsp_media_get_element(media);
   gboolean ok=bin&&sync_attach(bin,"syncv",wide?0:1);
   if(ok&&wide)ok=sync_attach(bin,"synca",2);
+  if(ok&&wide&&continuous_deferred)bridge_attach(bin,"continuous_rx",1);
 #ifdef G_OS_WIN32
   if(ok)ok=upstream_attach(bin,"pay0",wide?0:1);
   if(ok&&wide)ok=upstream_attach(bin,"pay1",2);
