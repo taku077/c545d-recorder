@@ -66,9 +66,34 @@ static RtResult start_add_checked(StartGate *g,guint k,guint64 generation,guint6
 static RtResult start_add(StartGate *g,guint k,guint64 generation,guint64 now,const GstSegment *seg,GstBuffer *b){
   return start_add_checked(g,k,generation,now,seg,b,FALSE);
 }
+/* Diagnose the exact existing RT_RANGE predicate without altering its
+ * threshold, timestamps, ownership, or transaction result. */
+typedef enum {
+  START_RANGE_NONE=0,START_RANGE_BEGIN_TRANSLATE,START_RANGE_BEGIN_CORRECTION,
+  START_RANGE_MAP_TRANSLATE,START_RANGE_MAP_CORRECTION,START_RANGE_PREFIX,START_RANGE_ADVANCE
+} StartRangeReason;
+typedef struct {StartRangeReason reason;guint track,row;guint64 origin,ref_delta,correction;} StartRange;
+static void start_range_project(StartRange *d,gboolean begin,guint k,guint row,guint64 origin,guint64 ref0,guint64 ref,guint64 old_run){
+  if(!d)return;
+  guint64 mapped=GST_CLOCK_TIME_NONE;
+  d->track=k;d->row=row;d->origin=origin;d->ref_delta=rt_distance(ref0,ref);
+  if(!rt_translate(origin,ref0,ref,&mapped)){
+    d->reason=begin?START_RANGE_BEGIN_TRANSLATE:START_RANGE_MAP_TRANSLATE;
+    d->correction=GST_CLOCK_TIME_NONE;
+  }else if(rt_distance(mapped,old_run)>RT_MAX_CORRECTION){
+    d->reason=begin?START_RANGE_BEGIN_CORRECTION:START_RANGE_MAP_CORRECTION;
+    d->correction=rt_distance(mapped,old_run);
+  }
+}
+static void start_range_log(const StartRange *d){
+  if(d&&d->reason!=START_RANGE_NONE)
+    g_printerr("C545D_START_RANGE_REASON,reason=%u,track=%u,row=%u,origin_ns=%" G_GUINT64_FORMAT ",ref_delta_ns=%" G_GUINT64_FORMAT ",correction_ns=%" G_GUINT64_FORMAT ",limit_ns=%" G_GUINT64_FORMAT ",publication=0\n",
+      (guint)d->reason,d->track,d->row,d->origin,d->ref_delta,d->correction,(guint64)RT_MAX_CORRECTION);
+}
 /* All-or-nothing output. Inferred reference values never written as metadata.
  * Caller must prove continuity/domain; duration-only inference is provisional. */
-static RtResult start_activate(StartGate *g,guint64 now,gboolean trusted_domain,gboolean continuous,RtClock *clock,StartBatch *out){
+static RtResult start_activate_detailed(StartGate *g,guint64 now,gboolean trusted_domain,gboolean continuous,RtClock *clock,StartBatch *out,StartRange *detail){
+  if(detail)*detail=(StartRange){0};
   if(!start_time_ok(g,now))return RT_GAP;
   if(!trusted_domain||!continuous)return RT_DOMAIN;
   for(guint k=0;k<RT_TRACKS;k++)if(out->n[k])return RT_BUFFER;
@@ -80,11 +105,20 @@ static RtResult start_activate(StartGate *g,guint64 now,gboolean trusted_domain,
   }
   RtClock next=*clock;
   RtResult rc=rt_begin(&next,g->generation,refs,runs,TRUE);
-  if(rc!=RT_OK)return rc;
+  if(rc!=RT_OK){
+    if(rc==RT_RANGE&&detail)for(guint k=0;k<RT_TRACKS;k++){
+      start_range_project(detail,TRUE,k,anchor[k],runs[0],refs[0],refs[k],runs[k]);
+      if(detail->reason!=START_RANGE_NONE)break;
+    }
+    return rc;
+  }
   StartBatch tmp={0};
   for(guint k=0;k<RT_TRACKS;k++){
     guint64 prefix=0;for(guint i=0;i<anchor[k];i++)prefix+=g->rows[k][i].duration;
-    if(prefix>refs[k]){rc=RT_RANGE;goto fail;}
+    if(prefix>refs[k]){
+      if(detail)*detail=(StartRange){START_RANGE_PREFIX,k,anchor[k],refs[k],prefix,GST_CLOCK_TIME_NONE};
+      rc=RT_RANGE;goto fail;
+    }
     guint64 expected=refs[k]-prefix;
     for(guint i=0;i<g->n[k];i++){
       StartRow *r=&g->rows[k][i];guint64 ref=r->ref,pts;
@@ -93,16 +127,28 @@ static RtResult start_activate(StartGate *g,guint64 now,gboolean trusted_domain,
         ref=expected;tmp.inferred++;
       }else if(rt_distance(ref,expected)>START_TOL){rc=RT_GAP;goto fail;}
       rc=rt_map(&next,k,g->generation,&r->seg,GST_BUFFER_PTS(r->buf),ref,FALSE,&pts);
-      if(rc!=RT_OK)goto fail;
+      if(rc!=RT_OK){
+        if(rc==RT_RANGE)start_range_project(detail,FALSE,k,i,next.run_anchor,next.ref_anchor,ref,r->run);
+        goto fail;
+      }
       GstBuffer *b=gst_buffer_copy(r->buf);if(!b){rc=RT_BUFFER;goto fail;}
       GST_BUFFER_PTS(b)=pts;if(GST_BUFFER_DTS_IS_VALID(b))GST_BUFFER_DTS(b)=pts;
       tmp.buf[k][tmp.n[k]++]=b;
-      if(r->duration>=GST_CLOCK_TIME_NONE-ref){rc=RT_RANGE;goto fail;}
+      if(r->duration>=GST_CLOCK_TIME_NONE-ref){
+        if(detail)*detail=(StartRange){START_RANGE_ADVANCE,k,i,ref,r->duration,GST_CLOCK_TIME_NONE};
+        rc=RT_RANGE;goto fail;
+      }
       expected=ref+r->duration;
     }
   }
   *clock=next;*out=tmp;start_clear(g);return RT_OK;
 fail:
   start_batch_clear(&tmp);return rc;
+}
+static RtResult start_activate(StartGate *g,guint64 now,gboolean trusted_domain,gboolean continuous,RtClock *clock,StartBatch *out){
+  StartRange detail={0};
+  RtResult rc=start_activate_detailed(g,now,trusted_domain,continuous,clock,out,&detail);
+  if(rc==RT_RANGE)start_range_log(&detail);
+  return rc;
 }
 #endif

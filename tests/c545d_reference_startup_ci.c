@@ -70,6 +70,35 @@ static gboolean run(void){
   }
   CHECK(start_activate(&g,0,TRUE,TRUE,&clock,&out)==RT_WAIT&&clock.generation==1&&!out.n[0]&&!out.n[1]&&!out.n[2]&&!g.closed);
   start_clear(&g);
+  /* The live startup reports RT_RANGE for multiple distinct predicates.
+   * Exercise four exact branches and retain the same atomic rollback. */
+  for(guint fault=0;fault<4;fault++){
+    start_init(&g,3,0);
+    RtClock empty_clock={0},before_clock=empty_clock;
+    StartRange detail={0};
+    guint64 left_run=fault==3?3*GST_SECOND:0;
+    b=make(left_run,40*GST_MSECOND,BASE,TRUE);
+    CHECK(start_add(&g,0,3,0,&seg,b)==RT_OK);gst_clear_buffer(&b);
+    if(fault==0||fault==1){
+      b=make(fault==1?3*GST_SECOND:0,40*GST_MSECOND,fault==0?BASE-40*GST_MSECOND:BASE,TRUE);
+      CHECK(start_add(&g,1,3,0,&seg,b)==RT_OK);gst_clear_buffer(&b);
+    }else{
+      b=make(0,40*GST_MSECOND,GST_CLOCK_TIME_NONE,TRUE);
+      CHECK(start_add(&g,1,3,0,&seg,b)==RT_OK);gst_clear_buffer(&b);
+      b=make(left_run+40*GST_MSECOND,40*GST_MSECOND,BASE+(fault==3?40*GST_MSECOND:0),FALSE);
+      CHECK(start_add_checked(&g,1,3,0,&seg,b,TRUE)==RT_OK);gst_clear_buffer(&b);
+    }
+    b=make(left_run,40*GST_MSECOND,BASE,TRUE);
+    CHECK(start_add(&g,2,3,0,&seg,b)==RT_OK);gst_clear_buffer(&b);
+    const StartRangeReason expected[]={START_RANGE_BEGIN_TRANSLATE,START_RANGE_BEGIN_CORRECTION,START_RANGE_MAP_TRANSLATE,START_RANGE_MAP_CORRECTION};
+    CHECK(start_activate_detailed(&g,0,TRUE,TRUE,&empty_clock,&out,&detail)==RT_RANGE);
+    CHECK(detail.reason==expected[fault]&&detail.track==1&&detail.row==0);
+    CHECK(detail.correction==((fault==0||fault==2)?GST_CLOCK_TIME_NONE:3*GST_SECOND));
+    CHECK(!memcmp(&empty_clock,&before_clock,sizeof(empty_clock))&&!out.n[0]&&!out.n[1]&&!out.n[2]&&!g.closed);
+    start_range_log(&detail);
+    start_clear(&g);
+  }
+  puts("C545D_START_RANGE_SELFTEST_PASS,cases=4,rollback=4,limit_unchanged=1,publication=0");
   /* Exercise the new explicit continuity-evidence branch, not just the
    * original startup API. The fixture supplies known consecutive content. */
   guint64 input_pts[3]={3*GST_SECOND,3*GST_SECOND-20*GST_MSECOND,3*GST_SECOND+200*GST_MSECOND};
