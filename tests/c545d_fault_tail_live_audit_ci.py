@@ -451,6 +451,64 @@ def inspect_fragments(root, ffprobe, ffmpeg, admitted, fragments):
     return end, out, coverage, boundary_rows
 
 
+def report_edit_list_provenance(root, ffprobe, phase, fragments, boundary_rows, admitted):
+    """Read-only diagnostic: actual MOV movie timescale and edit-list ticks.
+    No timestamp normalization, acceptance change, or file publication.
+    FFmpeg n7.1.1 mov_read_mvhd/mov_read_elst emit the trace fields below.
+    """
+    for p, f, (_, tracks) in zip(sorted(root.glob('segment-*.mp4')), fragments, boundary_rows):
+        _, ident, offset, duration, _ = f
+        report = dict(phase=phase, id=ident, offset_ns=offset, duration_ns=duration,
+                      available=0, publication=0)
+        try:
+            result = subprocess.run([ffprobe, '-v', 'trace', '-show_entries',
+                'stream=index,id,codec_type,time_base,start_pts,duration_ts', '-of', 'json', str(p)],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30, check=True)
+            require(len(result.stderr) <= 2*1024*1024 and len(result.stdout) <= 65536,
+                    'edit trace bounds')
+            trace = result.stderr.decode('utf-8', errors='replace').splitlines()
+            scales = []
+            entries = {}
+            declared = {}
+            current = None
+            for line in trace:
+                m = re.search(r'\btime scale = (\d+)\s*$', line)
+                if m:
+                    scales.append(int(m[1]))
+                m = re.search(r'\btrack\[(\d+)\]\.edit_count = (\d+)\s*$', line)
+                if m:
+                    current, count = map(int, m.groups())
+                    require(current not in declared and current < 2 and 0 <= count <= 8,
+                            'edit list census')
+                    declared[current] = count
+                    entries[current] = []
+                m = re.search(r'\bduration=(\d+) time=(-?\d+) rate=(-?\d+\.\d+)\s*$', line)
+                if m and current is not None:
+                    require(len(entries[current]) < declared[current], 'edit list excess')
+                    entries[current].append(dict(duration_ticks=int(m[1]),
+                        media_time_ticks=int(m[2]), rate=m[3]))
+                    if len(entries[current]) == declared[current]:
+                        current = None
+            streams = json.loads(result.stdout).get('streams', [])
+            require(len(scales) == 1 and scales[0] > 0 and len(streams) == 2 and
+                    {x.get('codec_type') for x in streams} == {'audio','video'} and
+                    {x.get('index') for x in streams} == {0,1} and
+                    all(len(entries[k]) == v for k,v in declared.items()) and declared,
+                    'edit list trace unqualified')
+            report.update(available=1, movie_timescale=scales[0],
+                streams=[dict(index=x['index'], kind=x['codec_type'], track_id=x.get('id'),
+                    time_base=x['time_base'], start_pts=x.get('start_pts'),
+                    duration_ts=x.get('duration_ts'), edits=entries.get(x['index'], []),
+                    edits_observed=int(x['index'] in declared)) for x in streams],
+                first_admitted_audio_ns=admitted[0][4],
+                decoded={kind:dict(first=str(rows[0][0]),end=str(rows[-1][1]))
+                         if rows else None for kind, rows in tracks.items()})
+        except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError):
+            # Diagnostic failure cannot change the pre-existing acceptance verdict.
+            report['available'] = 0
+        print('C545D_FAULT_EDIT_LIST_PROVENANCE,' + json.dumps(report), flush=True)
+
+
 def inspect(root, ffprobe, ffmpeg, phase, capture_rejected=False, track_retention=False):
     require(not track_retention or capture_rejected, 'track retention requires independent readback')
     def log(name):
@@ -479,6 +537,8 @@ def inspect(root, ffprobe, ffmpeg, phase, capture_rejected=False, track_retentio
     print('C545D_FAULT_CROSS_FRAGMENT,' + json.dumps(dict(phase=phase,
           coordinate='nominal_offset_plus_local_decoded_pts',boundaries=boundaries,
           normal_av_pass=0,publication=0)),flush=True)
+    if track_retention and phase == 9:
+        report_edit_list_provenance(root, ffprobe, phase, fragments, boundary_rows, admitted)
     candidate = False
     if len(fragments) >= 2:
         try:
