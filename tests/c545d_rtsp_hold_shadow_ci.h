@@ -150,6 +150,17 @@ static gboolean shadow_plan_mode(Input x[TRACKS],Input shadow[TRACKS],Attr *a,Sr
       if(active+1>=n||!projections[active]||!projections[active+1]||
          MIN(projections[active],projections[active+1])!=lo||
          MAX(projections[active],projections[active+1])!=hi)return FALSE;
+      /* The initial suspect mixed AU also needs the complete packet-group
+       * proof used by the normal/recovery branches. A matching marker and
+       * two SR projections alone cannot prove interior packet identity. */
+      guint mixed_hits=0,old_hits=0,new_hits=0;
+      for(guint j=0;j<np;j++)if(proof[j].pts==raw[i]&&proof[j].lo==lo&&proof[j].hi==hi&&
+        proof[j].ssrc==m->ssrc&&proof[j].tick==m->tick&&proof[j].seq==m->seq)mixed_hits++;
+      for(guint j=0;j<n;j++){
+        old_hits+=projections[j]==projections[active];
+        new_hits+=projections[j]==projections[active+1];
+      }
+      if(mixed_hits!=1||old_hits!=1||new_hits!=1)return FALSE;
       target=active+1;
     }
     if(recovery_gen!=G_MAXUINT){

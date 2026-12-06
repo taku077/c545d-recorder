@@ -1219,6 +1219,12 @@ static gboolean saved_pre_normal_case(guint fault){
   if(fault==3)a->proof[0].seq++;
   if(fault==4)a->proof[0].hi++;
   if(fault==5)a->proof_overflow=TRUE;
+  /* Independently corrupt the second proof (initial large mixed AU);
+   * leave the earlier ordinary mixed proof intact. */
+  if(fault==6)a->proof_count=1;
+  if(fault==7){a->proof[2]=a->proof[1];a->proof_count=3;}
+  if(fault==8)a->proof[1].seq++;
+  if(fault==9)a->proof[1].hi++;
   if(shadow_plan_mode(x,shadow,a,state,raw,TRUE,FALSE)!=(fault==0))goto done;
   guint fixed=0,mixed=0;
   for(guint i=prefix(1);i<count(1);i++){
@@ -1256,9 +1262,9 @@ static gboolean saved_recovery_selftest(void){
     g_printerr("SAVED_DOUBLE_SUSPECT_SELFTEST_FAIL case=%u\n",i);return FALSE;
   }
   g_print("C545D_SAVED_DOUBLE_SUSPECT_SELFTEST_PASS,cases=6,accepted=1,rejected=5,repaired=46,recovered=24,wire_live=0\n");
-  for(guint i=0;i<6;i++)if(!saved_pre_normal_case(i)){
+  for(guint i=0;i<10;i++)if(!saved_pre_normal_case(i)){
     g_printerr("SAVED_PRE_NORMAL_SELFTEST_FAIL case=%u\n",i);return FALSE;
   }
-  g_print("C545D_SAVED_PRE_NORMAL_SELFTEST_PASS,cases=6,accepted=1,rejected=5,ordinary_mixed=1,injected_mixed=1,repaired=27,wire_live=0\n");
+  g_print("C545D_SAVED_PRE_NORMAL_SELFTEST_PASS,cases=10,accepted=1,rejected=9,ordinary_mixed=1,injected_mixed=1,repaired=27,wire_live=0\n");
   return TRUE;
 }
