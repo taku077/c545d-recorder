@@ -49,8 +49,13 @@ static inline C545dMediaDisposition c545d_media_disposition(
             return C545D_RETAIN_UNQUALIFIED;
         return C545D_RETAIN_NORMAL_CANDIDATE;
     }
+    /* The qualified audio recovery reasons were added after the original
+     * fault range. They also permit RETENTION ONLY when the same independent
+     * fragment evidence is complete. Mux refusal and unknown reasons do not. */
     if (m->fault_associated && m->observed_partial_coverage &&
-        epoch->reason >= C545D_E_TRANSPORT && epoch->reason <= C545D_E_OPERATOR)
+        ((epoch->reason >= C545D_E_TRANSPORT && epoch->reason <= C545D_E_OPERATOR) ||
+         epoch->reason == C545D_E_AUDIO_SOURCE_LOSS ||
+         epoch->reason == C545D_E_AUDIO_OWNERSHIP_LOSS))
         return C545D_RETAIN_FAULT_PARTIAL_CANDIDATE;
     return C545D_RETAIN_UNQUALIFIED;
 }
