@@ -303,6 +303,17 @@ static gboolean run(const gchar *path,gboolean fault_mode){
   stage=8;ok=TRUE;
   for(guint k=0;k<3;k++)if(gst_app_src_get_current_level_buffers(src[k])||gst_app_src_get_current_level_bytes(src[k]))ok=FALSE;
 done:
+  /* Failure-only evidence from the exact rejected raw buffer. No absolute
+   * reference clock, address, caps string, media, or new live probe. */
+  if(reason==RT_DOMAIN&&track<3&&pending[track]){
+    GstBuffer *rejected=gst_sample_get_buffer(pending[track]);
+    if(rejected){
+      NtpAudit ntp;RtResult audit=audit_ntp(rejected,&ntp);
+      fprintf(stderr,"C545D_HOUR_DOMAIN_REJECT,stage=%u,track=%u,raw_audit=%u,count=%u,invalid=%u,caps_diff=%u,duration_diff=%u,span_ns=%llu,publication=0\n",
+        stage,track,(guint)audit,ntp.count,ntp.invalid,ntp.caps_diff,ntp.duration_diff,
+        (unsigned long long)ntp.span);fflush(stderr);
+    }
+  }
   fprintf(stderr,"C545D_NATIVE_HOUR_RESULT,elapsed_ns=%llu,samples=%u,opened=%u,closed=%u,first_close_ns=%llu,last_close_ns=%llu,pass=%u\n",
     (unsigned long long)elapsed,samples,split.opened,split.closed,(unsigned long long)split.first_close,(unsigned long long)split.last_close,ok?1u:0u);fflush(stderr);
   fprintf(stderr,"C545D_NATIVE_FAULT_RESULT,mode=%u,armed=%u,detected=%u,pending_discarded=%u,output_eos=%u\n",fault_mode?1u:0u,armed?1u:0u,fault,discarded,ok?1u:0u);fflush(stderr);
