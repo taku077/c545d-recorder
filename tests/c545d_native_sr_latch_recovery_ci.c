@@ -2484,7 +2484,10 @@ static gboolean audio_recovery_probe(GCancellable *cancel,gpointer data){
   /* The parent independently verifies old media, then starts the new
    * synthetic source. The old listening socket is not a recovery signal. */
   const gchar *ready=fixture->graphs==1?fixture->verified_source:fixture->verified_source_second;
-  if(audio_recovery_stopped(fixture)||!ready||!g_file_test(ready,G_FILE_TEST_IS_REGULAR))
+  if(audio_recovery_stopped(fixture))return FALSE;
+  /* The ownership arm keeps its source process alive and records the old
+   * sealed-file hash in the owner before retry. No parent-ready handshake. */
+  if(!fixture->ownership_recovery&&(!ready||!g_file_test(ready,G_FILE_TEST_IS_REGULAR)))
     return FALSE;
   gboolean connected=probe(cancel,NULL);
   return !audio_recovery_stopped(fixture)&&connected;
@@ -2508,6 +2511,17 @@ static gboolean audio_recovery_graph(C545dSession *session,uint64_t generation,g
     fprintf(stderr,"C545D_INITIAL_AUDIO_EMPTY,pid=%lu,generation=%llu,recoverable=1,publication=0\n",
       (unsigned long)GetCurrentProcessId(),(unsigned long long)generation);fflush(stderr);
   }else if(generation==1&&c545d_epoch_recoverable(&session->epoch)){
+    if(fixture->ownership_recovery){
+      if(session->epoch.reason!=C545D_E_AUDIO_OWNERSHIP_LOSS||session->epoch.closed_fragments!=1)return FALSE;
+      guint64 hash_start=GetTickCount64();
+      gchar *dir=g_path_get_dirname(fixture->paths[0]);
+      gchar *prefix=g_build_filename(dir,"segment-",NULL);
+      gchar *sum=closed_fixture_hash(prefix,0u);
+      g_free(prefix);g_free(dir);
+      if(!sum)return FALSE;
+      fprintf(stderr,"C545D_AUDIO_OWNERSHIP_OLD_HASH,sha256=%s,snapshot_ms=%llu,publication=0\n",
+        sum,(unsigned long long)(GetTickCount64()-hash_start));fflush(stderr);g_free(sum);
+    }
     fprintf(stderr,"C545D_AUDIO_RECOVERY_OLD_SEALED,pid=%lu,closed=%llu\n",
       (unsigned long)GetCurrentProcessId(),(unsigned long long)session->epoch.closed_fragments);
     fflush(stderr);
