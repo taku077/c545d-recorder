@@ -160,6 +160,84 @@ def stage_report(worker, ids):
                         missing=sorted(target-set(values)), extra=sorted(set(values)-target)))
     return out
 
+def track_continuity_candidate(fragments, boundary_rows):
+    """A/V-present boundary diagnostic, never a publication or recovery gate.
+    Exact rational decoded intervals; one nanosecond only for metadata
+    quantization, never for actual track gaps or overlaps.
+    """
+    require(2 <= len(fragments) == len(boundary_rows) <= 4, 'candidate census')
+    previous = {}
+    previous_offset = -1
+    for i, (f, (offset, tracks)) in enumerate(zip(fragments, boundary_rows)):
+        generation, ident, start, duration, _ = f
+        require(generation == fragments[0][0] and ident == i and start == offset
+                and offset > previous_offset and (i != 0 or offset == 0)
+                and duration > 0, 'candidate identity')
+        require(set(tracks) == {'audio', 'video'}, 'candidate tracks')
+        origin = Fraction(offset, 10**9)
+        ends = {}
+        for kind in ('video', 'audio'):
+            rows = tracks[kind]
+            require(bool(rows), 'candidate absent track')
+            for a, b in rows:
+                require(a < b, 'candidate invalid interval')
+            require(all(left[1] == right[0] for left, right in zip(rows, rows[1:])),
+                    'candidate internal discontinuity')
+            first, end = origin + rows[0][0], origin + rows[-1][1]
+            if kind == 'video':
+                require(first == origin, 'candidate reference start')
+            if i:
+                require(first == previous[kind], 'candidate track boundary')
+            ends[kind] = end
+        require(abs(max(ends.values()) - Fraction(offset + duration, 10**9))
+                <= Fraction(1, 10**9), 'candidate aggregate end unexplained')
+        previous = ends
+        previous_offset = offset
+    return True
+
+
+def track_continuity_selftest():
+    # Shape from job 146143750476; modeled intervals, not a media replay.
+    q = Fraction
+    lead = q(512, 48000)
+    fs = [(3, 0, 0, 4010666666, 0), (3, 1, 4000000000, 3666666667, 0)]
+    rows = [(0, dict(video=[(q(0),q(4))], audio=[(q(0),q(4)+lead)])),
+            (4000000000, dict(video=[(q(0),q(11,3))], audio=[(lead,q(3552,1000))]))]
+    assert track_continuity_candidate(fs, rows)
+    equal = [(3,0,0,4000000000,0),(3,1,4000000000,4000000000,0)]
+    both = [(0,dict(video=[(q(0),q(4))],audio=[(q(0),q(4))])),
+            (4000000000,dict(video=[(q(0),q(4))],audio=[(q(0),q(4))]))]
+    assert track_continuity_candidate(equal,both)
+    import copy
+    negative = []
+    for shift in (q(1,48000), -q(1,48000)):
+        bad = copy.deepcopy(rows)
+        bad[1][1]['audio'] = [(lead+shift,q(3552,1000))]
+        negative.append((fs,bad))
+    for shift in (q(1,15),-q(1,15)):
+        bad = copy.deepcopy(rows)
+        bad[1][1]['video'] = [(shift,q(11,3))]
+        negative.append((fs,bad))
+    bad = copy.deepcopy(rows)
+    bad[1][1]['audio'] = []
+    negative.append((fs,bad))
+    for shift in (q(1,48000), -q(1,48000)):
+        bad = copy.deepcopy(rows)
+        bad[0][1]['audio'] = [(q(0),q(2)),(q(2)+shift,q(4)+lead)]
+        negative.append((fs,bad))
+    negative.append(([(3,0,0,4010666664,0),fs[1]],rows))
+    negative.append(([fs[0],(3,2,4000000000,3666666667,0)],rows))
+    negative.append(([fs[0],(4,1,4000000000,3666666667,0)],rows))
+    negative.append((fs,[(0,rows[0][1]),(4000000001,rows[1][1])]))
+    for f, b in negative:
+        try:
+            track_continuity_candidate(f,b)
+        except ValueError:
+            continue
+        raise AssertionError('invalid track continuity candidate accepted')
+    print(f'C545D_TRACK_CONTINUITY_SELFTEST_PASS,positive=2,negative={len(negative)},publication=0')
+
+
 def fragment_timing_report(fragments, video_fragments):
     """Separate independently parsed identity from nominal span adjacency.
     A nonzero delta is diagnostic only, never a publication qualification.
@@ -400,6 +478,14 @@ def inspect(root, ffprobe, ffmpeg, phase, capture_rejected=False):
     print('C545D_FAULT_CROSS_FRAGMENT,' + json.dumps(dict(phase=phase,
           coordinate='nominal_offset_plus_local_decoded_pts',boundaries=boundaries,
           normal_av_pass=0,publication=0)),flush=True)
+    if len(fragments) >= 2:
+        try:
+            candidate = track_continuity_candidate(fragments, boundary_rows)
+            reason = None
+        except ValueError as exc:
+            candidate, reason = False, str(exc)
+        print('C545D_TRACK_CONTINUITY_CANDIDATE,' + json.dumps(dict(phase=phase,
+              candidate=int(candidate), reason=reason, normal_av_pass=0, publication=0)), flush=True)
     audit = dict(phase=phase, audio_admitted=len(admitted), last_audio_end_ns=end,
         video_admitted=expected, fragments=out, empty_tail_frames=sum(r['video_frames'] for r in out if r['audio_frames']==0),
         normal_av_pass=0, publication=0, recovery=0)
@@ -518,6 +604,7 @@ if __name__ == '__main__':
     if a.selftest:
         selftest()
         rejected_selftest()
+        track_continuity_selftest()
     else:
         if not a.root:
             p.error('synthetic fixture root required')
