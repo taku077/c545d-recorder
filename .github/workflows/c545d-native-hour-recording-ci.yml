@@ -2,11 +2,10 @@ name: C545D native worker frozen real hour recording (CI ONLY)
 on:
   push:
     branches: ['investigate/c545d-status-only-monitor-20261120']
+    # Deliberate baseline request only; short CI source/header edits
+    # must not start a 65-minute recording. Separate from SR latch request.
     paths:
-      - 'tests/c545d_native_hour_recording_ci.c'
-      - 'tests/c545d_native_hour_server_ci.c'
-      - 'tests/c545d_native_hour_source_ci.h'
-      - '.github/workflows/c545d-native-hour-recording-ci.yml'
+      - 'docs/ci-requests/FROZEN_HOUR_REQUEST.md'
   workflow_dispatch:
 permissions:
   contents: read
