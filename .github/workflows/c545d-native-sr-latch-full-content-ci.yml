@@ -12,7 +12,13 @@ permissions:
   actions: read
 jobs:
   graph:
+    strategy:
+      fail-fast: false
+      matrix:
+        receiver_mode: [auto, none]
     runs-on: windows-2022
+    env:
+      C545D_NATIVE_RECEIVER_MODE: ${{ matrix.receiver_mode }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -103,7 +109,10 @@ jobs:
               foreach($key in $settings.Keys){[Environment]::SetEnvironmentVariable($key,$saved[$key],'Process')}
             }
           }
-          & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_sr_latch_ci.c "/Fe:$exe" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib gio-2.0.lib psapi.lib
+          $modeDefines=@()
+          if($env:C545D_NATIVE_RECEIVER_MODE -ceq 'none'){$modeDefines+= '/DC545D_CI_NATIVE_RECEIVER_NONE'}
+          elseif($env:C545D_NATIVE_RECEIVER_MODE -cne 'auto'){throw 'RECEIVER_MODE'}
+          & cl.exe /nologo /W4 /MD /O2 /TC @modeDefines "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_sr_latch_ci.c "/Fe:$exe" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib gio-2.0.lib psapi.lib
           if($LASTEXITCODE -ne 0){throw 'COMPILE'}
           $serverExe=Join-Path $env:RUNNER_TEMP 'native-rtsp-server.exe'
           & cl.exe /nologo /W4 /MD /O2 /TC /DC545D_CI_RTSP_SYNC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_hour_server_ci.c "/Fe:$serverExe" /link "/LIBPATH:$sdk/lib" gstrtspserver-1.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
@@ -142,6 +151,13 @@ jobs:
             $diag|Select-Object -Skip $shown
             $rows
             if($rc -ne 0){throw 'HOUR_WORKER_FAILED'}
+            $modeRows=@($diag|Where-Object {$_.StartsWith('C545D_NATIVE_RECEIVER_MODE,')})
+            if($env:C545D_NATIVE_RECEIVER_MODE -ceq 'none'){
+              if($modeRows.Count -ne 2){throw 'RECEIVER_MODE_CENSUS'}
+              foreach($k in @(0,1)){
+                if(@($modeRows|Where-Object {$_ -ceq "C545D_NATIVE_RECEIVER_MODE,track=$k,mode=0,publication=0"}).Count -ne 1){throw 'RECEIVER_MODE_READBACK'}
+              }
+            }elseif($modeRows.Count -ne 0){throw 'RECEIVER_MODE_CONTROL'}
             if(@($rows|Where-Object {$_ -ceq 'C545D_NATIVE_SR_LATCH_WORKER_PASS,tracks=3,rtsp=1,eos=1,real_camera=0,production_integrated=0'}).Count -ne 1){throw 'HOUR_MARKER'}
             foreach($n in @(0,1)){
               if(@($diag|Where-Object {$_ -ceq "C545D_NATIVE_FROZEN_MODULES,epoch=$n,loaded_paths=2"}).Count -ne 1){throw 'HOUR_MODULE_PATH'}

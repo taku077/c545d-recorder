@@ -480,6 +480,19 @@ static gboolean run(const gchar *path,gboolean fault_mode){
   checkpoint("construct_end");if(!in||!out)goto done;
   w=gst_bin_get_by_name(GST_BIN(in),"w");t=gst_bin_get_by_name(GST_BIN(in),"t");mux=gst_bin_get_by_name(GST_BIN(out),"mux");
   if(!w||!t||!mux)goto done;
+#ifdef C545D_CI_NATIVE_RECEIVER_NONE
+  /* CI-only 90s full-content arm. Keep default graph and product unchanged.
+   * This is a receiver policy comparison, not a sender clock proof. */
+  GstElement *receiver_modes[2]={w,t};
+  for(guint k=0;k<2;k++){
+    gint mode=-1;
+    g_object_set(receiver_modes[k],"buffer-mode",0,NULL);
+    g_object_get(receiver_modes[k],"buffer-mode",&mode,NULL);
+    if(mode!=0)goto done;
+    fprintf(stderr,"C545D_NATIVE_RECEIVER_MODE,track=%u,mode=%d,publication=0\n",k,mode);
+  }
+  fflush(stderr);
+#endif
   sr[0].new_manager=g_signal_connect(w,"new-manager",G_CALLBACK(sr_manager),&sr[0]);
   sr[1].new_manager=g_signal_connect(t,"new-manager",G_CALLBACK(sr_manager),&sr[1]);
   if(!sr[0].new_manager||!sr[1].new_manager)goto done;
