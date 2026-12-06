@@ -103,7 +103,17 @@ jobs:
               foreach($key in $settings.Keys){[Environment]::SetEnvironmentVariable($key,$saved[$key],'Process')}
             }
           }
-          & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_sr_latch_hour_ci.c "/Fe:$exe" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib gio-2.0.lib psapi.lib
+          # One deliberate request selects the qualified opt-in receiver;
+          # manual dispatch remains the original auto baseline.
+          $receiverNone=$false
+          $receiverFlags=@()
+          if($env:GITHUB_EVENT_NAME -ceq 'push'){
+            $request=@(Get-Content -LiteralPath 'docs/ci-requests/SR_LATCH_HOUR_REQUEST.md')
+            if(@($request|Where-Object {$_ -ceq 'C545D_SR_LATCH_HOUR_MODE=none'}).Count -ne 1){throw 'HOUR_REQUEST_MODE'}
+            $receiverNone=$true
+            $receiverFlags=@('/DC545D_CI_NATIVE_RECEIVER_NONE')
+          }
+          & cl.exe /nologo /W4 /MD /O2 /TC @receiverFlags "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_sr_latch_hour_ci.c "/Fe:$exe" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib gio-2.0.lib psapi.lib
           if($LASTEXITCODE -ne 0){throw 'COMPILE'}
           $serverExe=Join-Path $env:RUNNER_TEMP 'native-rtsp-server.exe'
           & cl.exe /nologo /W4 /MD /O2 /TC /DC545D_CI_RTSP_SYNC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_hour_late_server_ci.c "/Fe:$serverExe" /link "/LIBPATH:$sdk/lib" gstrtspserver-1.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
@@ -168,6 +178,12 @@ jobs:
               throw 'HOUR_WORKER_FAILED'
             }
             if(@($rows|Where-Object {$_ -ceq 'C545D_NATIVE_SR_LATCH_HOUR_WORKER_PASS,tracks=3,rtsp=1,eos=1,real_camera=0,production_integrated=0'}).Count -ne 1){throw 'HOUR_MARKER'}
+            if($receiverNone){
+              if(@($rows|Where-Object {$_ -ceq 'C545D_NATIVE_COMMON_ORIGIN_SELFTEST_PASS,shift_ns=6223098,payload_shared=1,live_continuity=1,range_rejected=1,publication=0'}).Count -ne 1){throw 'HOUR_COMMON_ORIGIN_SELFTEST'}
+              foreach($k in @(0,1)){
+                if(@($diag|Where-Object {$_ -ceq "C545D_NATIVE_RECEIVER_MODE,track=$k,mode=0,publication=0"}).Count -ne 1){throw 'HOUR_RECEIVER_MODE'}
+              }
+            }elseif(@($diag|Where-Object {$_.StartsWith('C545D_NATIVE_RECEIVER_MODE,')}).Count -ne 0){throw 'HOUR_AUTO_MODE'}
             foreach($n in @(0,1)){
               if(@($diag|Where-Object {$_ -ceq "C545D_NATIVE_FROZEN_MODULES,epoch=$n,loaded_paths=2"}).Count -ne 1){throw 'HOUR_MODULE_PATH'}
             }
