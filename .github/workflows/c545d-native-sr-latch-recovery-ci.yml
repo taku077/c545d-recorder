@@ -191,7 +191,7 @@ jobs:
             $boundaryWorker.Dispose()
           }
           $serverExe=Join-Path $env:RUNNER_TEMP 'native-rtsp-server.exe'
-          & cl.exe /nologo /W4 /MD /O2 /TC /DC545D_CI_RTSP_SYNC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_hour_server_ci.c "/Fe:$serverExe" /link "/LIBPATH:$sdk/lib" gstrtspserver-1.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+          & cl.exe /nologo /W4 /MD /O2 /TC /DC545D_CI_RTSP_SYNC /DC545D_CI_PERSISTENT_UDP_CONTROL "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_hour_server_ci.c "/Fe:$serverExe" /link "/LIBPATH:$sdk/lib" gstrtspserver-1.0.lib gio-2.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
           if($LASTEXITCODE -ne 0){throw 'SERVER_COMPILE'}
           $ffmpeg=Get-Command ffmpeg.exe -ErrorAction SilentlyContinue
           $ffprobe=Get-Command ffprobe.exe -ErrorAction SilentlyContinue
@@ -513,7 +513,8 @@ jobs:
               @{id=26; mode='--audio-ownership-boundary'},
               @{id=27; mode='--audio-ownership-recovery'},
               @{id=28; mode='--audio-ownership-recovery'},
-              @{id=29; mode='--audio-ownership-stop'}
+              @{id=29; mode='--audio-ownership-stop'},
+              @{id=30; mode='--audio-ownership-recovery'}
             )){
               $phase=$case.id
               $dir=Join-Path $root "phase-$phase"
@@ -530,20 +531,24 @@ jobs:
               $savedContinuous=[Environment]::GetEnvironmentVariable('C545D_CI_CONTINUOUS_AUDIO','Process')
               $savedIsolated=[Environment]::GetEnvironmentVariable('C545D_CI_ISOLATED_OWNERSHIP','Process')
               $savedDump=[Environment]::GetEnvironmentVariable('C545D_CI_CONTINUOUS_DUMP','Process')
+              $savedSocket=[Environment]::GetEnvironmentVariable('C545D_CI_PERSISTENT_UDP','Process')
               try{
-                $continuous=if($phase -in @(28,29)){'1'}else{$null}
+                $continuous=if($phase -in @(28,29,30)){'1'}else{$null}
                 [Environment]::SetEnvironmentVariable('C545D_CI_CONTINUOUS_AUDIO',$continuous,'Process')
-                $dumpRequest=if($phase -in @(28,29)){Join-Path $dir 'continuous.dump'}else{$null}
+                $dumpRequest=if($phase -in @(28,29,30)){Join-Path $dir 'continuous.dump'}else{$null}
                 [Environment]::SetEnvironmentVariable('C545D_CI_CONTINUOUS_DUMP',$dumpRequest,'Process')
                 $startupSilence=if($phase -in @(22,23,24)){'1'}else{$null}
                 [Environment]::SetEnvironmentVariable('C545D_CI_STARTUP_SILENCE',$startupSilence,'Process')
-                $audioIdMode=if($phase -in @(2,7,8,9,11,12,13,16,17,18,20,21,23,24,25,26,27,28,29)){'1'}else{$null}
+                $audioIdMode=if($phase -in @(2,7,8,9,11,12,13,16,17,18,20,21,23,24,25,26,27,28,29,30)){'1'}else{$null}
                 [Environment]::SetEnvironmentVariable('C545D_CI_AUDIO_IDENTITY',$audioIdMode,'Process')
                 $sourceTarget=if($phase -in @(11,12,13)){[string]($phase-11)}else{$null}
                 $sourceRequest=if($phase -in @(11,12,13)){Join-Path $dir 'upstream.request'}else{$null}
                 [Environment]::SetEnvironmentVariable('C545D_CI_UPSTREAM_TRACK',$sourceTarget,'Process')
                 [Environment]::SetEnvironmentVariable('C545D_CI_UPSTREAM_REQUEST',$sourceRequest,'Process')
+                $socketControl=if($phase -eq 30){'1'}else{$null}
+                [Environment]::SetEnvironmentVariable('C545D_CI_PERSISTENT_UDP',$socketControl,'Process')
                 $phaseServer=Start-Process -FilePath $serverExe -ArgumentList 'server' -PassThru -RedirectStandardOutput $phaseSource -RedirectStandardError "$phaseSource.err"
+                [Environment]::SetEnvironmentVariable('C545D_CI_PERSISTENT_UDP',$null,'Process')
                 # Source-only options are not inherited by the receiver.
                 [Environment]::SetEnvironmentVariable('C545D_CI_CONTINUOUS_DUMP',$null,'Process')
                 [Environment]::SetEnvironmentVariable('C545D_CI_CONTINUOUS_AUDIO',$null,'Process')
@@ -559,16 +564,16 @@ jobs:
                 $request=Join-Path $dir 'stop.request'
                 $phaseArgument=if($phase -eq 4){$request}else{$dir}
                 $readyMarker=if($phase -eq 4){'retry_stop_ready'}else{'operator_stop_ready'}
-                if($phase -in @(23,24,27,28)){
+                if($phase -in @(23,24,27,28,30)){
                   $initialDir=Join-Path $dir 'old';$freshDir=Join-Path $dir 'restored'
                   $stillAbsentDir=Join-Path $dir 'still-absent'
                   New-Item -ItemType Directory -Path $initialDir,$freshDir|Out-Null
                   if($phase -eq 24){New-Item -ItemType Directory -Path $stillAbsentDir|Out-Null}
                 }
-                $isolated=if($phase -in @(28,29)){'1'}else{$null}
+                $isolated=if($phase -in @(28,29,30)){'1'}else{$null}
                 [Environment]::SetEnvironmentVariable('C545D_CI_ISOLATED_OWNERSHIP',$isolated,'Process')
                 $phaseWorker=Start-FrozenWorker ('"'+$phaseArgument+'" '+$case.mode) $phaseOut $phaseErr
-                if($phase -in @(27,28)){
+                if($phase -in @(27,28,30)){
                   $workerId=$phaseWorker.Id
                   $seal="C545D_AUDIO_RECOVERY_OLD_SEALED,pid=$workerId,closed=1"
                   $deadline=[DateTime]::UtcNow.AddSeconds(45)
@@ -578,7 +583,7 @@ jobs:
                   }
                   if($phaseWorker.HasExited -or $phaseServer.HasExited){throw 'OWNERSHIP_RECOVERY_OLD_EXIT'}
                   $oldDiag=@(Get-Content -LiteralPath $phaseErr)
-                  if($phase -eq 28 -and @($oldDiag|Where-Object {$_ -cmatch '^C545D_AUDIO_ISOLATED_WINDOW,generation=1,video_pending=0,audio_previous_pending=0,full_since=0,local_id=[0-9]+,duration_ns=40000000,publication=0$'}).Count -ne 1){throw 'OWNERSHIP_ISOLATED_WINDOW'}
+                  if($phase -in @(28,30) -and @($oldDiag|Where-Object {$_ -cmatch '^C545D_AUDIO_ISOLATED_WINDOW,generation=1,video_pending=0,audio_previous_pending=0,full_since=0,local_id=[0-9]+,duration_ns=40000000,publication=0$'}).Count -ne 1){throw 'OWNERSHIP_ISOLATED_WINDOW'}
                   if(@($oldDiag|Where-Object {$_ -cmatch '^C545D_AUDIO_OWNERSHIP_RECOVERY_SEAL,qualified=1,graphs_null=1,closed=1,pass=1,publication=0$'}).Count -ne 1 -or
                      @($oldDiag|Where-Object {$_ -cmatch '^C545D_AUDIO_OWNERSHIP_RECOVERY_CLASSIFIED,qualified=1,tick_ms=[0-9]+,publication=0$'}).Count -ne 1){throw 'OWNERSHIP_RECOVERY_OLD_GATE'}
                   $oldFiles=@(Get-ChildItem -LiteralPath $initialDir -Filter '*.mp4' -File)
@@ -605,7 +610,7 @@ jobs:
                   $newFiles=@(Get-ChildItem -LiteralPath $freshDir -Filter '*.mp4' -File)
                   if($newFiles.Count -ne 1 -or (Get-StallInventoryStatus $newFiles[0]) -cne 'av'){throw 'OWNERSHIP_RECOVERY_NEW_INVENTORY'}
                   Get-Content -LiteralPath $phaseErr|Select-Object -Skip ($second[0].LineNumber-1)|Set-Content -LiteralPath (Join-Path $freshDir 'worker.stderr') -Encoding utf8
-                  if($phase -eq 28){
+                  if($phase -in @(28,30)){
                     # Audit-only request after worker exit; never delay actual reconnect.
                     New-Item -ItemType File -Path $dumpRequest|Out-Null
                     $dumpDeadline=[DateTime]::UtcNow.AddSeconds(15)
@@ -672,7 +677,7 @@ jobs:
                   $lastGeneratedEnd=[long]($lastGenerated[0] -creplace '^.*offset_ns=','')+40000000
                   $firstGeneratedStart=[long]($firstGenerated[0] -creplace '^.*offset_ns=','')
                   if($lastGeneratedEnd -lt $oldEnd -or $newStart -lt $firstGeneratedStart){throw 'OWNERSHIP_RECOVERY_SOURCE_EDGE_ORDER'}
-                  if($phase -eq 28){
+                  if($phase -in @(28,30)){
                     # The producer is independent of RTSP graph lifetime.
                     # Require real observed blocks and exact ID association;
                     # absence of evidence is a failed diagnostic, not zero loss.
@@ -738,7 +743,7 @@ jobs:
                     # span it and the recovered recording reaches its end.
                     $end=$left+$comparisonBlocks
                     $ownershipCut=@($oldDiag|Where-Object {$_ -cmatch '^C545D_AUDIO_OWNERSHIP_CUTOFF,valid=1,pulled=[1-9][0-9]*,pushed=[1-9][0-9]*,admitted=[1-9][0-9]*,pending=0,healthy_checks=[1-9][0-9]*,one_unaccounted=1,publication=0$'})
-                    if($ownershipCut.Count -eq 1 -and $end -lt 256 -and $maps[1].last -ge $end){
+                    if($phase -eq 28 -and $ownershipCut.Count -eq 1 -and $end -lt 256 -and $maps[1].last -ge $end){
                       $horizonValid=$true
                       for($k=$left+1;$k -le $end;$k++){
                         if(!$refRows.ContainsKey($k) -or !$refRows.ContainsKey($k-1) -or
@@ -746,6 +751,19 @@ jobs:
                            $refRows[$k].clock -le $refRows[$k-1].clock){$horizonValid=$false;break}
                       }
                       if($horizonValid){$recoveryComparison=@{missing=[Math]::Min($comparisonBlocks,$skipped)}}
+                    }
+                    if($phase -eq 30){
+                      foreach($g in @(1,2)){
+                        if(@($srcAll|Where-Object {$_ -ceq "C545D_CONTINUOUS_SOCKET_ATTACH,generation=$g,previous_inactive=1,retained=1,publication=0"}).Count -ne 1){throw 'SOCKET_CONTROL_ATTACHMENT'}
+                      }
+                      if(@($srcAll|Where-Object {$_ -cmatch '^C545D_CONTINUOUS_BRIDGE_SUMMARY,valid=1,tx=256,rx=[0-9]+,tx_attached=1,rx_attached=2,attach_failed=0,bad=0/0,overflow=0/0,unknown=0,publication=0$'}).Count -ne 1){throw 'SOCKET_CONTROL_BRIDGE'}
+                      $bridgeMissing=0
+                      for($k=$left+1;$k -lt $right;$k++){
+                        $row=@($srcAll|Where-Object {$_ -cmatch "^C545D_CONTINUOUS_BRIDGE_ROW,id=$k,tx=1,rx=[0-9]+,publication=0$"})
+                        if($row.Count -ne 1){throw 'SOCKET_CONTROL_ROW'}
+                        if($row[0] -ceq "C545D_CONTINUOUS_BRIDGE_ROW,id=$k,tx=1,rx=0,publication=0"){$bridgeMissing++}
+                      }
+                      Write-Output "C545D_SOCKET_CONTROL_RESULT,missing_ns=$([long]$skipped*40000000),additional_ns=$([long]($skipped-1)*40000000),bridge_missing_ns=$([long]$bridgeMissing*40000000),exact_cutoff_match=0,normal_av_pass=0,publication=0"
                     }
                     Write-Output "C545D_CONTINUOUS_RECOVERY_RESULT,last_saved_reference=$left,first_saved_reference=$right,missing_generated_blocks=$skipped,missing_generated_ns=$([long]$skipped*40000000),observed_source_span_ns=$observed,max_observed_step_ns=$maxObservedStep,generated_census=1,recorder_only_gap_proof=0,normal_av_pass=0,publication=0"
                   }
@@ -1250,12 +1268,13 @@ jobs:
                 [Environment]::SetEnvironmentVariable('C545D_CI_CONTINUOUS_AUDIO',$savedContinuous,'Process')
                 [Environment]::SetEnvironmentVariable('C545D_CI_ISOLATED_OWNERSHIP',$savedIsolated,'Process')
                 [Environment]::SetEnvironmentVariable('C545D_CI_CONTINUOUS_DUMP',$savedDump,'Process')
+                [Environment]::SetEnvironmentVariable('C545D_CI_PERSISTENT_UDP',$savedSocket,'Process')
                 if($phaseWorker){if(!$phaseWorker.HasExited){$phaseWorker.Kill();$null=$phaseWorker.WaitForExit(5000)};$phaseWorker.Dispose()}
                 if($phaseServer){if(!$phaseServer.HasExited){$phaseServer.Kill();if(!$phaseServer.WaitForExit(5000)){throw 'STOP_PHASE_SERVER_CLEANUP'}};$phaseServer.Dispose()}
                 if(Test-Path -LiteralPath $phaseErr){Get-Content -LiteralPath $phaseErr}
                 if($phase -in @(11,12,13) -and (Test-Path -LiteralPath $phaseSource)){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_UPSTREAM_' -or $_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'}}
                 if($phase -in @(22,23,24) -and (Test-Path -LiteralPath $phaseSource)){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_STARTUP_SOURCE_' -or $_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'}}
-                if($phase -in @(28,29) -and (Test-Path -LiteralPath $phaseSource)){
+                if($phase -in @(28,29,30) -and (Test-Path -LiteralPath $phaseSource)){
                   # Bounded synthetic numeric evidence only; no stderr paths,
                   # arbitrary text, media or credentials.
                   Get-Content -LiteralPath $phaseSource|Where-Object {
@@ -1264,6 +1283,7 @@ jobs:
                     $_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'
                   }|Select-Object -First 1024
                   Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_CONTINUOUS_BRIDGE_(SUMMARY|ROW),'}|Select-Object -First 257
+                  if($phase -eq 30){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_CONTINUOUS_SOCKET_ATTACH,'}|Select-Object -First 2}
                 }
                 if($phase -eq 24 -and (Test-Path -LiteralPath (Join-Path $dir 'still-absent/server.stdout'))){Get-Content -LiteralPath (Join-Path $dir 'still-absent/server.stdout')|Where-Object {$_ -cmatch '^C545D_STARTUP_SOURCE_' -or $_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'}}
                 if($phase -in @(7,8,9,16,17,18) -and (Test-Path -LiteralPath $phaseSource)){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_AUDIO_ID_SOURCE,' -or $_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'}}

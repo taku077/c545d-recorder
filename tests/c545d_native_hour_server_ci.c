@@ -103,6 +103,60 @@ static void startup_silence_client(GstRTSPServer *server,GstRTSPClient *client,g
 }
 #endif
 
+#if defined(C545D_CI_RTSP_SYNC) && defined(C545D_CI_PERSISTENT_UDP_CONTROL)
+#include <gio/gio.h>
+/* Phase30 only: retain a single fixture-owned loopback socket across
+ * RTSP media instances. Never allow two active udpsrc readers. */
+static GSocket *control_socket;
+static GstElement *control_previous;
+static GMutex control_lock;
+static guint control_attached;
+static gboolean control_enabled(void){
+  return !g_strcmp0(g_getenv("C545D_CI_PERSISTENT_UDP"),"1");
+}
+static gboolean control_socket_attach(GstRTSPMedia *media){
+  GstElement *bin=gst_rtsp_media_get_element(media);
+  GstElement *src=bin?gst_bin_get_by_name_recurse_up(GST_BIN(bin),"continuous_rx"):NULL;
+  if(bin)gst_object_unref(bin);
+  gboolean ok=FALSE;GError *error=NULL;
+  g_mutex_lock(&control_lock);
+  if(!src||control_attached>=2)goto done;
+  if(control_previous){
+    GstState state=GST_STATE_VOID_PENDING,pending=GST_STATE_VOID_PENDING;
+    if(gst_element_get_state(control_previous,&state,&pending,0)!=GST_STATE_CHANGE_SUCCESS||
+       state>GST_STATE_READY||pending!=GST_STATE_VOID_PENDING)goto done;
+  }
+  if(!control_socket){
+    GInetAddress *ip=g_inet_address_new_loopback(G_SOCKET_FAMILY_IPV4);
+    GSocketAddress *addr=g_inet_socket_address_new(ip,15554);
+    g_object_unref(ip);
+    control_socket=g_socket_new(G_SOCKET_FAMILY_IPV4,G_SOCKET_TYPE_DATAGRAM,G_SOCKET_PROTOCOL_UDP,&error);
+    gboolean bound=control_socket&&g_socket_bind(control_socket,addr,FALSE,&error);
+    g_object_unref(addr);
+    if(!bound)goto done;
+  }
+  if(g_socket_is_closed(control_socket))goto done;
+  g_object_set(src,"socket",control_socket,"close-socket",FALSE,NULL);
+  GSocket *readback=NULL;gboolean close=TRUE;
+  g_object_get(src,"socket",&readback,"close-socket",&close,NULL);
+  ok=readback==control_socket&&!close;
+  if(readback)g_object_unref(readback);
+  if(ok){
+    if(control_previous)gst_object_unref(control_previous);
+    control_previous=gst_object_ref(src);
+    control_attached++;
+    g_print("C545D_CONTINUOUS_SOCKET_ATTACH,generation=%u,previous_inactive=1,retained=1,publication=0\n",control_attached);
+  }
+done:
+  if(error)g_error_free(error);
+  if(!ok)g_print("C545D_CONTINUOUS_SOURCE_ERROR,reason=socket_control\n");
+  fflush(stdout);
+  g_mutex_unlock(&control_lock);
+  if(src)gst_object_unref(src);
+  return ok;
+}
+#endif
+
 static void
 on_media_configure(GstRTSPMediaFactory *factory, GstRTSPMedia *media, gpointer user_data)
 {
@@ -113,6 +167,10 @@ on_media_configure(GstRTSPMediaFactory *factory, GstRTSPMedia *media, gpointer u
 #ifdef G_OS_WIN32
   if(startup_silence&&!strcmp(mount,"stream1"))
     g_object_set_data(G_OBJECT(media),"c545d-ci-wide",GINT_TO_POINTER(1));
+#endif
+#ifdef C545D_CI_PERSISTENT_UDP_CONTROL
+  if(control_enabled()&&!strcmp(mount,"stream1")&&
+     (!continuous_audio||!control_socket_attach(media)))return;
 #endif
   if(continuous_audio&&!strcmp(mount,"stream1")&&!continuous_start()){
     g_print("C545D_CONTINUOUS_SOURCE_ERROR,reason=start\n");fflush(stdout);
@@ -209,6 +267,10 @@ static int run_server(void)
 #endif
   g_source_remove(id);
   g_object_unref(server);
+#if defined(C545D_CI_RTSP_SYNC) && defined(C545D_CI_PERSISTENT_UDP_CONTROL)
+  if(control_previous)gst_object_unref(control_previous);
+  if(control_socket){g_socket_close(control_socket,NULL);g_object_unref(control_socket);}
+#endif
   return 0;
 }
 
