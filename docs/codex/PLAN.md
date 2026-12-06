@@ -1,5 +1,10 @@
 # 実行計画 / milestone plan v1.0
 
+## 2026-12-07 JST — 音声復旧2理由の実MP4保全判定PASS・欠落目標未達
+
+- 音声復旧2理由と実MP4の保全判定の短時間統合は `9f146e56fe008d0e08171da6b6e15fb79a343663` でPASS。受入済み音声の保全と世代切替後の内容復旧は両方で確認。100 ms目標は未達で、ソケット維持方式の追加欠落は今回440 ms（従来200 ms、以前のソケット維持80 msは別実行）。Phase 7の通常A/V FAILとP2 OPENを維持。 [Windows 47665281834/job146131734444](https://github.com/taku077/c545d-recorder/actions/runs/47665281834/job/146131734444) [従来・ソケット対照・Phase 7の基準ログ](https://github.com/taku077/c545d-recorder/actions/runs/47662551565/job/146123139692)
+- GPT側は、既存の旧jitterbuffer入出力のID 65–72と切替時刻から、teardown時の保留と遅着廃棄を区別するために必要な証拠を絞る。実製品TCPでの損失低減には、上流実装のEOSと時刻・世代境界を維持した変更と、同じ遮断点での短時間比較が必要。過去の80 msだけで製品適用を決めない。Phase 7とP3、現行版・実機適用は別扱い。 [GStreamer 1.28.8 jitterbuffer](https://github.com/GStreamer/gstreamer/blob/1.28.8/subprojects/gst-plugins-good/gst/rtpmanager/gstrtpjitterbuffer.c)
+
 ## 2026-12-06 JST — qualified audio recovery retention classification
 
 - Actual focused [Windows job146127495533](https://github.com/taku077/c545d-recorder/actions/runs/47663922687/job/146127495533) and [Linux job146127495816](https://github.com/taku077/c545d-recorder/actions/runs/47663922687/job/146127495816) SUCCESS; both logs independently contain C545D_DISPOSITION_GATE_PASS,checks=92,publication=0,recovery_change=0,media_io=0. Artifacts0. Deterministic component only, not actual MP4 readback of the two new reasons or product integration. No Phase7 waiver.

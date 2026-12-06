@@ -1,5 +1,17 @@
 # 検証ケース・要求トレーサビリティ v1.1
 
+## 2026-12-07 JST — 音声復旧2理由の実MP4保全判定PASS・欠落目標未達
+
+| 対象 | 判定 | 観測範囲 |
+|---|---|---|
+| P2／T06・T07 音声受信途絶 | PASS（合成） | 全EOS、旧MP4保全判定2本、旧音声91/91、新64/64、同じ録画PID。 |
+| P2／T06・T07 音声受入内欠落 | PASS（合成） | 全EOS、旧MP4保全判定1本、旧音声61/61、新64/64、同じ録画PID。 |
+| 追加音声欠落≤100 ms | FAIL（今回の合成ソケット維持対照） | 480 ms総欠落−40 ms注入＝440 ms。旧jitterbuffer出力前に未出力320 ms。 |
+| Phase 7 通常A/V | FAIL（既存） | `audio_empty`、受入音声66/66、音声なし末尾約4.47秒。今回再実施なし。 |
+| P3・実製品TCP切替・実機連続録画 | 未合格／未実施 | 製品統合、実機、物理同期、PCM完全一致は未検証。 |
+
+対象SHA `9f146e56fe008d0e08171da6b6e15fb79a343663`。 [Windows 47665281834/job146131734444](https://github.com/taku077/c545d-recorder/actions/runs/47665281834/job/146131734444) [従来・ソケット対照・Phase 7の基準ログ](https://github.com/taku077/c545d-recorder/actions/runs/47662551565/job/146123139692)
+
 ## 2026-12-05 JST — actual mux comparison PASS / startup manager correction pending
 
 - [47533377292](https://github.com/taku077/c545d-recorder/actions/runs/47533377292) SUCCESS including actual nonzero first edit and strict audio/video boundary, ordinary stock/private and refusal. Native [47533047943](https://github.com/taku077/c545d-recorder/actions/runs/47533047943) FAIL phases3/7/13, healthy startup observer invalid. Pinned upstream shows select-stream caps are application/x-unknown before SETUP; header correction `ec1113eb4d5799b287a3365b2d3ca9eb81b3e8ab` pending [47534143862](https://github.com/taku077/c545d-recorder/actions/runs/47534143862). Actual startup no-audio retry still unimplemented; no gate relaxation. See current HANDOFF for detailed evidence and artifact metadata. P2 OPEN, phase7 FAIL, no release approval.
