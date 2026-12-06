@@ -40,7 +40,7 @@ on:
         type: boolean
         default: false
       audio_gap_pair:
-        description: Compare serial and overlapping EOS at the same audio cutoff, plus terminal Phase 7
+        description: Compare bounded audio service at the same cutoff, plus separate post-split control
         type: boolean
         default: false
       audio_retention_only:
@@ -276,6 +276,7 @@ jobs:
           $stdout=Join-Path $root 'worker.stdout'
           $stderr=Join-Path $root 'worker.stderr'
           $worker=$null
+          $armRoots=@()
           try{
             $priorHashes=@{}
             if(!$retentionOnly -and !$gapPair){
@@ -550,15 +551,19 @@ jobs:
               $pairResults=@{}
               $phaseCases=@(
                 @{id=30; mode='--audio-ownership-recovery'; arm='serial'},
-                @{id=30; mode='--audio-ownership-recovery'; arm='overlap'},
-                @{id=7; mode='--stall-audio'; arm='terminal'}
+                @{id=30; mode='--audio-ownership-recovery'; arm='priority'},
+                @{id=7; mode='--stall-audio'; arm='terminal-after-split'}
               )
             }
             foreach($case in $phaseCases){
               $phase=$case.id
               $dir=Join-Path $root "phase-$phase"
               if($gapPair){
-                $dir="$dir-$($case.arm)"
+                # Each arm owns the same canonical path layout beneath a distinct temp root.
+                $armRoot=Join-Path $env:RUNNER_TEMP ('native-same-process-'+[guid]::NewGuid().ToString('N'))
+                New-Item -ItemType Directory -Path $armRoot|Out-Null
+                $armRoots+=$armRoot
+                $dir=Join-Path $armRoot "phase-$phase"
                 $env:C545D_CI_AUDIO_GAP_ARM=$case.arm
                 Write-Output "C545D_AUDIO_GAP_ARM,arm=$($case.arm),phase=$phase"
               }
@@ -819,8 +824,10 @@ jobs:
                     $stats=@($srcAll|Where-Object {$_ -cmatch '^C545D_JITTER_UNPREPARED,valid=1,'})
                     $join=@($srcAll|Where-Object {$_ -cmatch '^C545D_CONTINUOUS_JITTER_SUMMARY,valid=1,'})
                     if($stats.Count -ne 1 -or $join.Count -ne 1){throw 'OLD_JITTER_ATTRIBUTION'}
-                    $early=@($phaseDiag|Where-Object {$_ -ceq 'C545D_NATIVE_LIVE_CHECKPOINT,ownership_output_eos_submitted_before_input_null'})
-                    if($early.Count -ne [int]($case.arm -ceq 'overlap')){throw 'EOS_ORDER'}
+                    $service=@($phaseDiag|Where-Object {$_ -cmatch '^C545D_AUDIO_SERVICE,'})
+                    if($service.Count -ne 1 -or $service[0] -cnotmatch '^C545D_AUDIO_SERVICE,extra_enabled=([01]),extra_admitted=([0-9]+)$'){throw 'AUDIO_SERVICE_CENSUS'}
+                    if([int]$Matches[1] -ne [int]($case.arm -ceq 'priority') -or
+                       ([long]$Matches[2] -gt 0) -ne ($case.arm -ceq 'priority')){throw 'AUDIO_SERVICE_ARM'}
                     $pairResults[$case.arm]=@{ref=$injectedRef;last=$left;gap=($skipped-1)*40}
                     Write-Output "C545D_AUDIO_GAP_MEASURE,arm=$($case.arm),cut=$injectedRef,last=$left,first=$right,additional_ms=$(($skipped-1)*40),transfer_ms=$($transferTick-$cutTick)"
                   }
@@ -1251,6 +1258,11 @@ jobs:
                       continue
                     }
                   }
+                  if($gapPair -and $phase -eq 7){
+                    if($closed -lt 2 -or @($phaseDiag|Where-Object {$_ -cmatch '^C545D_AUDIO_OWNER_DEFICIT,missing=[1-9][0-9]*,admitted=[1-9][0-9]*,retry=0$'}).Count -ne 1){throw 'AFTER_SPLIT_DEFICIT'}
+                    Write-Output "C545D_AFTER_SPLIT_TERMINAL_PASS,files=$closed,original_phase7_pass=0"
+                    continue
+                  }
                   Write-Output "C545D_NATIVE_STALL_READBACK_PASS,phase=$phase,track=$track,mask=$mask,files=$closed"
                   continue
                 }
@@ -1353,7 +1365,7 @@ jobs:
             }
             if($gapPair){
               if($pairResults.Count -ne 2){throw "AUDIO_GAP_PAIR_INCOMPLETE:$($phaseFailures -join ',')"}
-              $before=$pairResults.serial;$after=$pairResults.overlap
+              $before=$pairResults.serial;$after=$pairResults.priority
               $matched=$before.ref -eq $after.ref -and $before.last -eq $after.last
               Write-Output "C545D_AUDIO_GAP_PAIR,matched=$([int]$matched),cut=$($before.ref)/$($after.ref),additional_ms=$($before.gap)/$($after.gap),phase_failures=$($phaseFailures -join ',')"
               if(!$matched -or $after.gap -gt 100 -or $phaseFailures.Count){throw 'AUDIO_GAP_ACCEPTANCE'}
@@ -1405,5 +1417,6 @@ jobs:
             if($worker){if(!$worker.HasExited){$worker.Kill();$null=$worker.WaitForExit(5000)};$worker.Dispose()}
             if(Test-Path -LiteralPath $stdout){Get-Content -LiteralPath $stdout}
             if(Test-Path -LiteralPath $stderr){Get-Content -LiteralPath $stderr}
+            foreach($armRoot in $armRoots){Remove-Item -LiteralPath $armRoot -Recurse -Force}
             if(Test-Path -LiteralPath $root){Remove-Item -LiteralPath $root -Recurse -Force}
           }

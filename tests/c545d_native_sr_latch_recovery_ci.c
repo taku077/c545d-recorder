@@ -1140,10 +1140,12 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     !g_strcmp0(g_getenv("C545D_CI_ISOLATED_OWNERSHIP"),"1");
   const gchar *gap_arm=g_getenv("C545D_CI_AUDIO_GAP_ARM");
   gboolean matched_cut=ownership_recovery&&isolated_ownership&&gap_arm!=NULL;
-  gboolean overlap_eos=matched_cut&&!g_strcmp0(gap_arm,"overlap");
+  gboolean audio_priority=!g_strcmp0(gap_arm,"priority");
+  guint64 extra_audio_sent=0;
+  gboolean after_split=!g_strcmp0(gap_arm,"terminal-after-split");
   /* Terminal-only candidate: a valid growing owner deficit is observable
    * before the admission watchdog. No injection flag or source marker input. */
-  gboolean monitor_deficit=!g_strcmp0(gap_arm,"terminal");
+  gboolean monitor_deficit=after_split||!g_strcmp0(gap_arm,"terminal");
   gboolean ownership_fault=FALSE,ownership_proven=FALSE,ownership_drained=FALSE;
   guint64 ownership_out=0,ownership_in=0,ownership_sent=0,ownership_checks=0;
   guint64 stall_baseline[3]={0};
@@ -1583,6 +1585,8 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
            !(exclusive_audio&&c545d_epoch_request_audio_loss(life,generation,watchdog_mask,TRUE))&&
            !c545d_epoch_request(life,C545D_E_STALL))goto done;
         if(ownership_recovery){
+          if(matched_cut)fprintf(stderr,"C545D_AUDIO_SERVICE,extra_enabled=%u,extra_admitted=%llu\n",
+            (guint)audio_priority,(unsigned long long)extra_audio_sent);
           fprintf(stderr,"C545D_AUDIO_OWNERSHIP_RECOVERY_CLASSIFIED,qualified=%u,tick_ms=%llu,publication=0\n",
             (guint)(life->reason==C545D_E_AUDIO_OWNERSHIP_LOSS),(unsigned long long)GetTickCount64());fflush(stderr);
         }
@@ -1599,13 +1603,6 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
           (unsigned long long)generation,watchdog_mask,full);fflush(stderr);
         for(guint k=0;k<3;k++)if(pending[k]){
           gst_sample_unref(pending[k]);pending[k]=NULL;discarded++;
-        }
-        /* The owner has frozen live admission. Output can finish previously
-         * admitted media while the independent TCP input graph shuts down.
-         * Reconnect still requires both NULL graphs and the same seal. */
-        if(overlap_eos&&ownership_retry){
-          if(c545d_drain_finish_eos(&drain,&batch,src,pending,eos)!=C545D_DRAIN_DONE)goto done;
-          checkpoint("ownership_output_eos_submitted_before_input_null");
         }
         if(gst_element_set_state(in,GST_STATE_NULL)==GST_STATE_CHANGE_FAILURE)goto done;
         if(ownership_retry){
@@ -1665,6 +1662,11 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
           split.opened<=1&&!split.closed;
       }
     }
+    /* Independent post-split control. The ordinary Phase 7 injection window
+     * and its original two-fragment acceptance remain available unchanged. */
+    if(after_split&&!stall_injected)
+      split_window_ready=split.closed==1&&split.opened==2&&
+        GST_CLOCK_TIME_IS_VALID(last_pts[2])&&last_pts[2]>split.last_close;
     if(!isolated_ownership&&stall_track<3&&!stall_injected&&active&&!drain.bytes&&split_window_ready&&
        (!ownership_trial||(ownership_started&&ownership_checks&&sent[2]>ownership_sent))&&
        sent[0]>startup[0]+10&&sent[1]>startup[1]+10&&sent[2]>startup[2]+10){
@@ -1701,7 +1703,16 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
       }
       fprintf(stderr,"C545D_NATIVE_STALL_INJECTED,track=%u\n",stall_track);fflush(stderr);
     }
-    for(guint k=0;!domain_stop&&k<3;k++){
+    /* A 25-block/s audio source can backlog behind two 15-fps video
+     * owners. Give it at most one extra nonblocking admission per round,
+     * only after the first actually advanced. All caps, reference-time,
+     * queue limits, session and ownership checks still apply. */
+    guint64 audio_before_round=sent[2];
+    guint turns=(audio_priority&&active&&!drain.bytes)?4u:3u;
+    for(guint turn=0;!domain_stop&&turn<turns;turn++){
+      gboolean extra_audio=turn==3;
+      guint k=extra_audio?2u:turn;
+      if(extra_audio&&(sent[2]==audio_before_round||pending[2]||eos[2]))break;
       track=k;
       if(active){
         if(drain.cursor[k]!=startup[k]||eos[k])continue;
@@ -1741,7 +1752,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         }
       }
       if(!pending[k]){
-        sample=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),5*GST_MSECOND);
+        sample=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),extra_audio?0:5*GST_MSECOND);
         if(!sample)continue;
         if(upstream)c545d_rx_count_add(&upstream_pulled[k],1);
         if(startup_manager_required&&!active)c545d_rx_count_add(&startup_absence.pulled[k],1);
@@ -1783,7 +1794,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
             fprintf(stderr,"C545D_AUDIO_OWNERSHIP_INJECTED,generation=%llu,local_id=%d,duration_ns=40000000,publication=0\n",
               (unsigned long long)generation,id);fflush(stderr);
             gst_sample_unref(pending[k]);pending[k]=NULL;
-            continue;
+            break;
           }
         }
       }
@@ -1972,6 +1983,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
           audio_identity_admitted(b,generation,sent[k],1,last_pts[k],last_dur[k]);
         }else video_identity_admitted(b,caps[k],k,generation,sent[k],1,last_pts[k]);
         full_since[k]=0;sent[k]++;
+        if(extra_audio)extra_audio_sent++;
       }
       gst_sample_unref(pending[k]);pending[k]=NULL;progress=TRUE;
     }
