@@ -528,6 +528,7 @@ jobs:
               $savedUpstreamRequest=[Environment]::GetEnvironmentVariable('C545D_CI_UPSTREAM_REQUEST','Process')
               $savedStartupSilence=[Environment]::GetEnvironmentVariable('C545D_CI_STARTUP_SILENCE','Process')
               $savedContinuous=[Environment]::GetEnvironmentVariable('C545D_CI_CONTINUOUS_AUDIO','Process')
+              $savedIsolated=[Environment]::GetEnvironmentVariable('C545D_CI_ISOLATED_OWNERSHIP','Process')
               try{
                 $continuous=if($phase -in @(28,29)){'1'}else{$null}
                 [Environment]::SetEnvironmentVariable('C545D_CI_CONTINUOUS_AUDIO',$continuous,'Process')
@@ -560,6 +561,8 @@ jobs:
                   New-Item -ItemType Directory -Path $initialDir,$freshDir|Out-Null
                   if($phase -eq 24){New-Item -ItemType Directory -Path $stillAbsentDir|Out-Null}
                 }
+                $isolated=if($phase -in @(28,29)){'1'}else{$null}
+                [Environment]::SetEnvironmentVariable('C545D_CI_ISOLATED_OWNERSHIP',$isolated,'Process')
                 $phaseWorker=Start-FrozenWorker ('"'+$phaseArgument+'" '+$case.mode) $phaseOut $phaseErr
                 if($phase -in @(27,28)){
                   $workerId=$phaseWorker.Id
@@ -571,6 +574,7 @@ jobs:
                   }
                   if($phaseWorker.HasExited -or $phaseServer.HasExited){throw 'OWNERSHIP_RECOVERY_OLD_EXIT'}
                   $oldDiag=@(Get-Content -LiteralPath $phaseErr)
+                  if($phase -eq 28 -and @($oldDiag|Where-Object {$_ -cmatch '^C545D_AUDIO_ISOLATED_WINDOW,generation=1,video_pending=0,audio_previous_pending=0,full_since=0,local_id=[0-9]+,duration_ns=40000000,publication=0$'}).Count -ne 1){throw 'OWNERSHIP_ISOLATED_WINDOW'}
                   if(@($oldDiag|Where-Object {$_ -cmatch '^C545D_AUDIO_OWNERSHIP_RECOVERY_SEAL,qualified=1,graphs_null=1,closed=1,pass=1,publication=0$'}).Count -ne 1 -or
                      @($oldDiag|Where-Object {$_ -cmatch '^C545D_AUDIO_OWNERSHIP_RECOVERY_CLASSIFIED,qualified=1,tick_ms=[0-9]+,publication=0$'}).Count -ne 1){throw 'OWNERSHIP_RECOVERY_OLD_GATE'}
                   $oldFiles=@(Get-ChildItem -LiteralPath $initialDir -Filter '*.mp4' -File)
@@ -1032,6 +1036,7 @@ jobs:
                   if($LASTEXITCODE -ne 0){throw 'AUDIO_OWNERSHIP_VIDEO_READBACK'}
                   foreach($old in $priorHashes.Keys){if((Get-FileHash -LiteralPath $old).Hash -cne $priorHashes[$old]){throw 'AUDIO_OWNERSHIP_OLD_FILE_CHANGED'}}
                   if($phase -eq 29){
+                    if(@($phaseDiag|Where-Object {$_ -cmatch '^C545D_AUDIO_ISOLATED_WINDOW,generation=3,video_pending=0,audio_previous_pending=0,full_since=0,local_id=[0-9]+,duration_ns=40000000,publication=0$'}).Count -ne 1){throw 'OWNERSHIP_ISOLATED_WINDOW'}
                     # Terminal control: same single withheld ownership block,
                     # same independent producer, no user stop/restart.
                     if($closed -ne 1 -or $phaseServer.HasExited -or
@@ -1221,6 +1226,7 @@ jobs:
                 [Environment]::SetEnvironmentVariable('C545D_CI_UPSTREAM_REQUEST',$savedUpstreamRequest,'Process')
                 [Environment]::SetEnvironmentVariable('C545D_CI_STARTUP_SILENCE',$savedStartupSilence,'Process')
                 [Environment]::SetEnvironmentVariable('C545D_CI_CONTINUOUS_AUDIO',$savedContinuous,'Process')
+                [Environment]::SetEnvironmentVariable('C545D_CI_ISOLATED_OWNERSHIP',$savedIsolated,'Process')
                 if($phaseWorker){if(!$phaseWorker.HasExited){$phaseWorker.Kill();$null=$phaseWorker.WaitForExit(5000)};$phaseWorker.Dispose()}
                 if($phaseServer){if(!$phaseServer.HasExited){$phaseServer.Kill();if(!$phaseServer.WaitForExit(5000)){throw 'STOP_PHASE_SERVER_CLEANUP'}};$phaseServer.Dispose()}
                 if(Test-Path -LiteralPath $phaseErr){Get-Content -LiteralPath $phaseErr}
