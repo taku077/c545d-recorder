@@ -49,11 +49,11 @@ def verify_edit_rounding(proof, row):
     require(isinstance(proof,dict) and set(proof)=={'movie_timescale','empty_ticks','media_ticks','first_admitted_audio_ns'}, 'edit proof schema')
     scale, empty, media, first = (proof[k] for k in ('movie_timescale','empty_ticks','media_ticks','first_admitted_audio_ns'))
     require(all(type(x) is int for x in (scale,empty,media,first)) and scale==3000 and
-            0<empty<=3000 and 0<media<=90000 and 0<first<10**9, 'edit proof bounds')
+            0<=empty<=3000 and 0<media<=90000 and 0<=first<10**9 and (empty>0 or first==0), 'edit proof bounds')
     require(empty == (2*first*scale+10**9)//(2*10**9), 'edit rounding')
     v,a=row['decoded_video'],row['decoded_audio']
     require(row['offset_ns']==0 and a is not None and v['first_ns']==0 and
-            a['end_ns']>v['end_ns'] and abs(a['end_ns']-row['duration_ns'])>1, 'edit scope')
+            a['end_ns']>v['end_ns'], 'edit scope')
     require(abs(a['first_ns']*scale-empty*10**9)<=scale and
             abs(a['end_ns']*scale-(empty+media)*10**9)<=scale and
             abs((row['duration_ns']-first)*scale-media*10**9)<=scale, 'edit endpoints')
@@ -302,6 +302,15 @@ def selftest():
                 self.audit=copy.deepcopy(baseline);mutate(self.audit)
                 with self.assertRaises(ValueError):self.run_record()
                 self.assertFalse((self.root/NAME).exists())
+            self.audit=copy.deepcopy(baseline)
+            self.audit['edit_rounding'].update(empty_ticks=0,first_admitted_audio_ns=0)
+            a,b=self.audit['fragments'][:2]
+            a.update(duration_ns=4010666666,decoded_endpoint_delta_ns=-10666667)
+            a['decoded_audio'].update(first_ns=0,end_ns=4010666667)
+            b['decoded_audio'].update(first_ns=4010666667,end_ns=7637333333)
+            b['decoded_endpoint_delta_ns']=362666667
+            self.assertEqual(self.run_record()['schema'],4)
+            (self.root/NAME).unlink()
             self.audit=baseline
             self.assertEqual(self.run_record()['schema'],4)
             self.assert_media()

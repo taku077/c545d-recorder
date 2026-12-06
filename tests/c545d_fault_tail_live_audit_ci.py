@@ -520,10 +520,16 @@ def edit_retention_candidate(reports, fragments, boundary_rows, out, admitted):
     streams=[x for x in first['streams'] if x['kind']=='audio']
     require(len(streams)==1 and streams[0]['time_base']=='1/48000' and streams[0]['edits_observed']==1, 'audio edit stream')
     edits=streams[0]['edits']
-    require(len(edits)==2 and [e['media_time_ticks'] for e in edits]==[-1,0] and
-            all(e['rate']=='1.000000' for e in edits), 'audio edit shape')
-    proof=dict(movie_timescale=first['movie_timescale'],empty_ticks=edits[0]['duration_ticks'],
-        media_ticks=edits[1]['duration_ticks'],first_admitted_audio_ns=admitted[0][4])
+    require(all(e['rate']=='1.000000' for e in edits), 'audio edit rate')
+    if len(edits)==2 and [e['media_time_ticks'] for e in edits]==[-1,0]:
+        empty=edits[0]['duration_ticks']
+        require(empty>0, 'empty edit ticks')
+    elif len(edits)==1 and edits[0]['media_time_ticks']==0 and admitted[0][4]==0:
+        empty=0
+    else:
+        raise ValueError('audio edit shape')
+    proof=dict(movie_timescale=first['movie_timescale'],empty_ticks=empty,
+        media_ticks=edits[-1]['duration_ticks'],first_admitted_audio_ns=admitted[0][4])
     verify_edit_rounding(proof,out[0])
     scale=proof['movie_timescale']
     require(Fraction(streams[0]['start_pts'],48000)==Fraction(proof['empty_ticks'],scale), 'edit start ticks')
