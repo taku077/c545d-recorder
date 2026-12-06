@@ -671,7 +671,7 @@ jobs:
                       for($k=$a;$k -le $b;$k++){
                         if(!$map.ContainsKey($k) -or ($k -gt $a -and $map[$k] -ne $map[$k-1]+1)){throw 'CONTINUOUS_MAP_ADMITTED_SEQUENCE'}
                       }
-                      $maps+=@{first=[int]$map[$a];last=[int]$map[$b]}
+                      $maps+=@{first=[int]$map[$a];last=[int]$map[$b];local=$map}
                     }
                     $left=$maps[0].last;$right=$maps[1].first
                     if($right -le $left){throw 'CONTINUOUS_SOURCE_ORDER'}
@@ -684,6 +684,25 @@ jobs:
                     }
                     $skipped=$right-$left-1
                     $observed=$refRows[$right].clock-$refRows[$left].clock
+                    # Attribute the intentionally discarded sample using its
+                    # decoded ID, not just the aggregate counter difference.
+                    $injected=@($oldDiag|Where-Object {$_ -cmatch '^C545D_AUDIO_OWNERSHIP_INJECTED,'})
+                    $pendingInjected=@($oldDiag|Where-Object {$_ -cmatch '^C545D_AUDIO_OWNERSHIP_INJECTED_PENDING,'})
+                    if($injected.Count -ne 1 -or $pendingInjected.Count -ne 0 -or
+                       $injected[0] -cnotmatch '^C545D_AUDIO_OWNERSHIP_INJECTED,generation=1,local_id=([0-9]+),duration_ns=40000000,publication=0$'){throw 'CONTINUOUS_INJECTION_IDENTITY'}
+                    $injectedLocal=[int]$Matches[1]
+                    if(!$maps[0].local.ContainsKey($injectedLocal)){throw 'CONTINUOUS_INJECTION_MAPPING'}
+                    $injectedRef=[int]$maps[0].local[$injectedLocal]
+                    if($injectedRef -le $left -or $injectedRef -ge $right){throw 'CONTINUOUS_INJECTION_NOT_IN_GAP'}
+                    $oldMapped=0;$newMapped=0;$unmapped=0
+                    $oldRefs=@($maps[0].local.Values);$newRefs=@($maps[1].local.Values)
+                    for($k=$left+1;$k -lt $right;$k++){
+                      $inOld=$oldRefs -contains $k;$inNew=$newRefs -contains $k
+                      if($inOld -and $inNew){throw 'CONTINUOUS_GAP_MAP_OVERLAP'}
+                      if($inOld){$oldMapped++}elseif($inNew){$newMapped++}else{$unmapped++}
+                    }
+                    if($oldMapped -lt 1 -or $oldMapped+$newMapped+$unmapped -ne $skipped){throw 'CONTINUOUS_GAP_PARTITION'}
+                    Write-Output "C545D_CONTINUOUS_GAP_PARTITION,injected_reference=$injectedRef,injected_ns=40000000,other_old_mapped_ns=$([long]($oldMapped-1)*40000000),new_mapped_ns=$([long]$newMapped*40000000),unmapped_ns=$([long]$unmapped*40000000),total_missing_ns=$([long]$skipped*40000000),recorder_only_gap_proof=0,publication=0"
                     # Only count a comparison horizon if real generated blocks
                     # span it and the recovered recording reaches its end.
                     $end=$left+$comparisonBlocks

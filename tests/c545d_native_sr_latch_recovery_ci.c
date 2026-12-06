@@ -1665,11 +1665,29 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         if(stall_injected&&k==stall_track){
           /* Drain the fixture input to keep independent branches runnable.
            * Withheld samples have not entered output admission. */
-          if(pending[k]){gst_sample_unref(pending[k]);pending[k]=NULL;}
+          if(pending[k]){
+            if(ownership_recovery&&k==2&&!g_strcmp0(g_getenv("C545D_CI_AUDIO_IDENTITY"),"1")){
+              fprintf(stderr,"C545D_AUDIO_OWNERSHIP_INJECTED_PENDING,generation=%llu,publication=0\n",(unsigned long long)generation);
+              fflush(stderr);
+            }
+            gst_sample_unref(pending[k]);pending[k]=NULL;
+          }
           GstSample *withheld=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),0);
           if(withheld){
             input_progress[k].pulled_at=now;
             input_progress[k].pulls_after_offer++;
+            /* CI only: identify the deliberately withheld pull before unref.
+             * Do not retain, replay, change or admit the discarded sample. */
+            if(ownership_recovery&&k==2&&!g_strcmp0(g_getenv("C545D_CI_AUDIO_IDENTITY"),"1")){
+              GstBuffer *b=gst_sample_get_buffer(withheld);GstMapInfo map;
+              gint id=-1;
+              if(b&&gst_buffer_map(b,&map,GST_MAP_READ)){
+                id=c545d_audio_id_read(map.data,map.size);gst_buffer_unmap(b,&map);
+              }
+              fprintf(stderr,"C545D_AUDIO_OWNERSHIP_INJECTED,generation=%llu,local_id=%d,duration_ns=%llu,publication=0\n",
+                (unsigned long long)generation,id,(unsigned long long)(b?GST_BUFFER_DURATION(b):GST_CLOCK_TIME_NONE));
+              fflush(stderr);
+            }
             gst_sample_unref(withheld);
           }
           continue;
