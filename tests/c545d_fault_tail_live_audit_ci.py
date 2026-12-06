@@ -306,22 +306,7 @@ def rejected_selftest():
         unchanged()
         print(f'C545D_FAULT_REJECTED_SELFTEST_PASS,positive=1,negative={negative},exclusive=1,publication=0')
 
-def inspect(root, ffprobe, ffmpeg, phase, capture_rejected=False):
-    def log(name):
-        p = root / name
-        require(p.stat().st_size <= 8*1024*1024, 'log bounds')
-        return p.read_text(encoding='utf-8-sig').splitlines()
-    worker = log('worker.stderr')
-    source = log('server.stdout')
-    require(worker.count('C545D_NATIVE_TRACK_STALL_DRAIN,mask=4,eos_and_queues_ok=1,recoverable=0,publication=0') == 1, 'safe drain')
-    _, admitted, fragments = evidence(source, worker, generation=3)
-    expected, video_fragments, ids = video_evidence(worker, exact=True, generation=3)
-    stages = stage_report(worker, ids)
-    print('C545D_FAULT_STAGE_REPORT,' + json.dumps(dict(phase=phase,stages=stages,publication=0)),flush=True)
-    require(len(fragments) == len(video_fragments), 'fragment census')
-    require(worker.count(f'C545D_NATIVE_STALL_FIXTURE,track=2,mask=4,closed={len(fragments)},pass=1') == 1, 'fault classification')
-    split_covered = len(fragments) == 1 if phase == 8 else 2 <= len(fragments) <= 4
-    require(1 <= len(fragments) <= 4, 'fragment count bounds')
+def inspect_fragments(root, ffprobe, ffmpeg, admitted, fragments):
     end = admitted[-1][4] + admitted[-1][5]
     files = sorted(root.glob('segment-*.mp4'))
     require([p.name for p in files] == [f'segment-{i:010d}.mp4' for i in range(len(fragments))], 'file census')
@@ -329,10 +314,6 @@ def inspect(root, ffprobe, ffmpeg, phase, capture_rejected=False):
     coverage = []
     boundary_rows = []
     earlier_audio = False
-    timing = fragment_timing_report(fragments, video_fragments)
-    adjacent = all(r['adjacency_delta_ns'] == 0 for r in timing)
-    print('C545D_FAULT_FRAGMENT_TIMING,' + json.dumps(dict(phase=phase, adjacent=int(adjacent),
-          fragments=timing,normal_av_pass=0,publication=0)),flush=True)
     for p, (_, i, offset, duration, _) in zip(files, fragments):
         require(0 < p.stat().st_size <= LIMIT, 'file bounds')
         digest = hashlib.sha256(p.read_bytes()).hexdigest()
@@ -389,6 +370,30 @@ def inspect(root, ffprobe, ffmpeg, phase, capture_rejected=False):
                              **media_coverage(intervals['video'],intervals['audio'])))
         boundary_rows.append((offset, intervals))
         earlier_audio |= af > 0
+    return end, out, coverage, boundary_rows
+
+
+def inspect(root, ffprobe, ffmpeg, phase, capture_rejected=False):
+    def log(name):
+        p = root / name
+        require(p.stat().st_size <= 8*1024*1024, 'log bounds')
+        return p.read_text(encoding='utf-8-sig').splitlines()
+    worker = log('worker.stderr')
+    source = log('server.stdout')
+    require(worker.count('C545D_NATIVE_TRACK_STALL_DRAIN,mask=4,eos_and_queues_ok=1,recoverable=0,publication=0') == 1, 'safe drain')
+    _, admitted, fragments = evidence(source, worker, generation=3)
+    expected, video_fragments, ids = video_evidence(worker, exact=True, generation=3)
+    stages = stage_report(worker, ids)
+    print('C545D_FAULT_STAGE_REPORT,' + json.dumps(dict(phase=phase,stages=stages,publication=0)),flush=True)
+    require(len(fragments) == len(video_fragments), 'fragment census')
+    require(worker.count(f'C545D_NATIVE_STALL_FIXTURE,track=2,mask=4,closed={len(fragments)},pass=1') == 1, 'fault classification')
+    split_covered = len(fragments) == 1 if phase == 8 else 2 <= len(fragments) <= 4
+    require(1 <= len(fragments) <= 4, 'fragment count bounds')
+    timing = fragment_timing_report(fragments, video_fragments)
+    adjacent = all(r['adjacency_delta_ns'] == 0 for r in timing)
+    print('C545D_FAULT_FRAGMENT_TIMING,' + json.dumps(dict(phase=phase, adjacent=int(adjacent),
+          fragments=timing,normal_av_pass=0,publication=0)),flush=True)
+    end, out, coverage, boundary_rows = inspect_fragments(root, ffprobe, ffmpeg, admitted, fragments)
     print('C545D_FAULT_SPLIT_COVERAGE,' + json.dumps(dict(phase=phase,split_covered=int(split_covered),
           fragments=coverage,normal_av_pass=0,publication=0)),flush=True)
     boundaries = cross_fragment_report(boundary_rows)

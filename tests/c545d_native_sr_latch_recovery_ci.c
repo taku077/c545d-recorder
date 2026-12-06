@@ -607,11 +607,18 @@ static gchar *output_error_hash(const gchar *prefix){return closed_fixture_hash(
 static gboolean fault_disposition_closure(const C545dEpochGate *life,
     const C545dFragmentGate *f,gboolean empty,gboolean quiesced){
   C545dEpochGate snapshot=*life;
-  if(snapshot.reason!=C545D_E_STALL||snapshot.stop_latched||
-     snapshot.closed_fragments>4||!c545d_fragment_complete(f,&snapshot)||
-     !c545d_epoch_seal(&snapshot,snapshot.generation,empty,quiesced)||
-     c545d_epoch_recoverable(&snapshot))return FALSE;
-  for(guint i=0;i<(guint)snapshot.closed_fragments;i++){
+  gboolean ownership=snapshot.reason==C545D_E_AUDIO_OWNERSHIP_LOSS;
+  if(!empty||!quiesced||snapshot.stop_latched||snapshot.closed_fragments>4||
+     !c545d_fragment_complete(f,&snapshot))return FALSE;
+  if(snapshot.reason==C545D_E_STALL){
+    if(!c545d_epoch_seal(&snapshot,snapshot.generation,TRUE,TRUE)||
+       c545d_epoch_recoverable(&snapshot))return FALSE;
+  }else if((!ownership&&snapshot.reason!=C545D_E_AUDIO_SOURCE_LOSS)||
+           !c545d_epoch_recoverable(&snapshot)||snapshot.phase!=C545D_E_SEALED||
+           (ownership&&snapshot.closed_fragments!=1))return FALSE;
+  /* Ownership recovery already hashes its sole old file at the graph
+   * boundary. Reuse that snapshot, with no additional I/O before retry. */
+  for(guint i=0;!ownership&&i<(guint)snapshot.closed_fragments;i++){
     gchar *sum=closed_fixture_hash(f->prefix,i);
     C545dMediaEvidence m={0};
     m.generation=snapshot.generation;m.fragment_id=i;
@@ -2229,8 +2236,9 @@ done:
     }
     fflush(stderr);
   }
-  if(stall_track==2 && !g_strcmp0(g_getenv("C545D_CI_DISPOSITION_BIND"),"1")){
-    gboolean proof=watchdog_stop&&stall_drained&&input_stopped&&tail_quiesced&&
+  if((stall_track==2||audio_recovery||ownership_recovery)&&
+     !g_strcmp0(g_getenv("C545D_CI_DISPOSITION_BIND"),"1")){
+    gboolean proof=watchdog_stop&&(stall_drained||((audio_recovery||ownership_recovery)&&ok))&&
       fault_disposition_closure(life,&busgate.fragments,!drain.bytes,input_stopped&&tail_quiesced);
     fprintf(stderr,"C545D_DISPOSITION_CLOSURE_RESULT,proof=%u,session_changed=0,publication=0\n",proof?1u:0u);
     fflush(stderr);

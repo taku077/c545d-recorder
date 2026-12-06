@@ -3,7 +3,8 @@
 param(
     [Parameter(Mandatory)][string]$ServerExe,
     [Parameter(Mandatory)][string]$FFmpegPath,
-    [Parameter(Mandatory)][string]$FFprobePath
+    [Parameter(Mandatory)][string]$FFprobePath,
+    [string]$ClassifierPath
 )
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Windows' -or
@@ -128,10 +129,14 @@ try {
         if ($hash -cne $hashes[$file.FullName]) { throw 'AUDIO_RECOVERY_OLD_FILE_CHANGED' }
         Write-Host "C545D_AUDIO_RECOVERY_OLD_SHA256,file=$($file.Name),sha256=$hash,unchanged=1"
     }
+    if ($ClassifierPath) {
+        python tests/c545d_disposition_binding_ci.py $old --classifier $ClassifierPath --ffprobe $FFprobePath --ffmpeg $FFmpegPath --phase 13
+        if ($LASTEXITCODE -ne 0) { throw 'AUDIO_RETENTION_SOURCE_READBACK' }
+    }
     Write-Host "C545D_AUDIO_AUTO_RECOVERY_PASS,pid=$workerId,old_files=$($hashes.Count),old_av=$oldAv,new_files=1,classification_ms=$($classifiedTick - $cutTick),first_qualified_audio_ms=$($audioTick - $cutTick),same_process=1,real_camera=0,publication=0"
 } finally {
     if (Test-Path -LiteralPath $workerErr) {
-        Select-String -LiteralPath $workerErr -Pattern '^C545D_(AUDIO_RECOVERY_|UPSTREAM_AUDIO_ONSET|UPSTREAM_SAFE_STOP|UPSTREAM_RX_CANDIDATE|NATIVE_(GATE_SEAL|TRACK_STALL|RECONNECT_|STOP_BOUNDARY|AUDIO_ADMISSION|LIVE_EXIT|LIVE_CHECKPOINT))' |
+        Select-String -LiteralPath $workerErr -Pattern '^C545D_(AUDIO_RECOVERY_|DISPOSITION_|UPSTREAM_AUDIO_ONSET|UPSTREAM_SAFE_STOP|UPSTREAM_RX_CANDIDATE|NATIVE_(GATE_SEAL|TRACK_STALL|RECONNECT_|STOP_BOUNDARY|AUDIO_ADMISSION|LIVE_EXIT|LIVE_CHECKPOINT))' |
             ForEach-Object { Write-Host $_.Line }
     }
     foreach ($log in @($workerOut, "$oldSource.err", "$newSource.err")) {

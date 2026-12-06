@@ -29,11 +29,18 @@ on:
       - 'native/recorder/c545d_audio_input_gst.h'
       - 'tests/c545d_rx_candidate_ci.c'
       - 'tests/c545d_audio_auto_recovery_ci.ps1'
+      - 'tests/c545d_disposition_binding_ci.py'
+      - 'tests/c545d_disposition_readback_ci.c'
+      - 'native/recorder/c545d_disposition_gate.h'
       - '.github/workflows/c545d-native-sr-latch-recovery-ci.yml'
   workflow_dispatch:
     inputs:
       audio_recovery_only:
         description: Run only the same-process synthetic audio recovery case
+        type: boolean
+        default: false
+      audio_retention_only:
+        description: Verify retention classification for source-loss and ownership-loss recovery
         type: boolean
         default: false
 permissions:
@@ -90,6 +97,7 @@ jobs:
         shell: pwsh
         env:
           C545D_AUDIO_RECOVERY_ONLY: ${{ inputs.audio_recovery_only }}
+          C545D_AUDIO_RETENTION_ONLY: ${{ inputs.audio_retention_only }}
         run: |
           $ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'
           $sdk=Join-Path $env:RUNNER_TEMP 'gst-1.28.8'
@@ -238,6 +246,15 @@ jobs:
             }
             return 'av'
           }
+          $retentionOnly=$env:C545D_AUDIO_RETENTION_ONLY -ceq 'true'
+          if($retentionOnly){
+            if($env:C545D_AUDIO_RECOVERY_ONLY -ceq 'true'){throw 'CHOOSE_ONE_AUDIO_MODE'}
+            $retentionClassifier=Join-Path $env:RUNNER_TEMP 'c545d-disposition-readback.exe'
+            & cl.exe /nologo /W4 /MD /O2 /TC tests/c545d_disposition_readback_ci.c "/Fe:$retentionClassifier"
+            if($LASTEXITCODE -ne 0){throw 'AUDIO_RETENTION_CLASSIFIER_COMPILE'}
+            $env:C545D_CI_DISPOSITION_BIND='1'
+            & ./tests/c545d_audio_auto_recovery_ci.ps1 -ServerExe $serverExe -FFmpegPath $ffmpeg.Source -FFprobePath $ffprobe.Source -ClassifierPath $retentionClassifier
+          }
           if($env:C545D_AUDIO_RECOVERY_ONLY -ceq 'true'){
             & ./tests/c545d_audio_auto_recovery_ci.ps1 -ServerExe $serverExe -FFmpegPath $ffmpeg.Source -FFprobePath $ffprobe.Source
             return
@@ -248,7 +265,9 @@ jobs:
           $stderr=Join-Path $root 'worker.stderr'
           $worker=$null
           try{
-            $priorHashes=@{};$firstRows=0;$firstDiag=0;$epoch=0;$fileTotal=0
+            $priorHashes=@{}
+            if(!$retentionOnly){
+            $firstRows=0;$firstDiag=0;$epoch=0;$fileTotal=0
             foreach($mode in @('fault','fault2','normal')){
               $epoch++;$faultMode=$epoch -lt 3
               $server=$null;$dir=$null
@@ -481,11 +500,12 @@ jobs:
             # Run the remaining media boundaries with fresh worker and server
             # processes. Keep the previous session's files for isolation checks.
             if(!$worker.HasExited){throw 'PREVIOUS_SESSION_RUNNING'}
+            }
             $phaseFailures=@()
             $recoveryComparison=$null
             # Fixed 1s content horizon after last independently saved pre-fault block.
             $comparisonBlocks=25
-            foreach($case in @(
+            $phaseCases=@(
               @{id=1; mode='--stop-before-clock'},
               @{id=2; mode='--stop-startup-drain'},
               @{id=3; mode='--stop-before-split'},
@@ -515,7 +535,9 @@ jobs:
               @{id=28; mode='--audio-ownership-recovery'},
               @{id=29; mode='--audio-ownership-stop'},
               @{id=30; mode='--audio-ownership-recovery'}
-            )){
+            )
+            if($retentionOnly){$phaseCases=@($phaseCases|Where-Object {$_.id -eq 30})}
+            foreach($case in $phaseCases){
               $phase=$case.id
               $dir=Join-Path $root "phase-$phase"
               New-Item -ItemType Directory -Path $dir|Out-Null
@@ -766,6 +788,10 @@ jobs:
                       Write-Output "C545D_SOCKET_CONTROL_RESULT,missing_ns=$([long]$skipped*40000000),additional_ns=$([long]($skipped-1)*40000000),bridge_missing_ns=$([long]$bridgeMissing*40000000),exact_cutoff_match=0,normal_av_pass=0,publication=0"
                     }
                     Write-Output "C545D_CONTINUOUS_RECOVERY_RESULT,last_saved_reference=$left,first_saved_reference=$right,missing_generated_blocks=$skipped,missing_generated_ns=$([long]$skipped*40000000),observed_source_span_ns=$observed,max_observed_step_ns=$maxObservedStep,generated_census=1,recorder_only_gap_proof=0,normal_av_pass=0,publication=0"
+                  }
+                  if($retentionOnly){
+                    python tests/c545d_disposition_binding_ci.py $initialDir --classifier $retentionClassifier --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source --phase $phase
+                    if($LASTEXITCODE -ne 0){throw 'AUDIO_RETENTION_OWNERSHIP_READBACK'}
                   }
                   Write-Output "C545D_AUDIO_OWNERSHIP_RECOVERY_SOURCE_EDGES,old_generated_tail_blocks=$($lastOldId-$oldRead.last_id),new_generated_prefix_blocks=$($newRead.first_id),old_tail_ns=$($lastGeneratedEnd-$oldEnd),source_unobserved_signed_ns=$($firstGeneratedStart-$lastGeneratedEnd),new_prefix_ns=$($newStart-$firstGeneratedStart),source_continuity_proof=0,publication=0"
                   Write-Output "C545D_AUDIO_OWNERSHIP_RECOVERY_LATENCY,owner_snapshot_ms=$ownerSnapshotMs,parent_ready_wait=0,classification_to_first_transfer_ms=$($transferTick-$cutTick),publication=0"
@@ -1291,6 +1317,11 @@ jobs:
                 if($phase -eq 24 -and (Test-Path -LiteralPath (Join-Path $dir 'still-absent/server.stdout'))){Get-Content -LiteralPath (Join-Path $dir 'still-absent/server.stdout')|Where-Object {$_ -cmatch '^C545D_STARTUP_SOURCE_' -or $_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'}}
                 if($phase -in @(7,8,9,16,17,18) -and (Test-Path -LiteralPath $phaseSource)){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_AUDIO_ID_SOURCE,' -or $_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'}}
               }
+            }
+            if($retentionOnly){
+              if($phaseFailures.Count){throw "AUDIO_RETENTION_PHASE_FAILURES:$($phaseFailures -join ',')"}
+              Write-Output 'C545D_AUDIO_RETENTION_INTEGRATION_PASS,source_loss=1,ownership_loss=1,phase7_waiver=0,publication=0'
+              return
             }
             # All owned fixture servers have exited. Separate stop trial uses
             # the same retry loop and an actual failed loopback connection.

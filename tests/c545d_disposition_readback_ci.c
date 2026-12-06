@@ -15,10 +15,12 @@ int main(int argc,char **argv) {
     uint64_t a[20]={0};
     if(argc!=21)return 2;
     for(int i=0;i<20;++i)if(!number(argv[i+1],&a[i]))return 2;
-    /* These facts come from the sealed copy of the actual worker state.
-       Do not manufacture close events or promote failed lifecycle states. */
-    if(a[0]!=3||a[1]<1||a[1]>4||a[1]!=a[2]||
-       a[3]!=C545D_EPOCH_ALL||a[4]!=C545D_E_STALL||a[5]!=0||
+    /* Only the explicitly supported fixture generation/reason pairs. */
+    bool stalled=a[0]==3&&a[4]==C545D_E_STALL;
+    bool recovery=a[0]==1&&(a[4]==C545D_E_AUDIO_SOURCE_LOSS||
+        (a[4]==C545D_E_AUDIO_OWNERSHIP_LOSS&&a[1]==1));
+    if((!stalled&&!recovery)||a[1]<1||a[1]>4||a[1]!=a[2]||
+       a[3]!=C545D_EPOCH_ALL||a[5]!=0||
        a[6]!=a[0]||a[7]!=a[2]||a[8]!=1||a[9]!=C545D_E_SEALED||
        a[10]!=0||a[11]!=1||a[12]>=a[2]||a[13]>1||a[14]>1||
        a[15]>1||a[16]>2048||a[17]>1||a[18]>1||a[19]>1)return 2;
