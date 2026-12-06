@@ -632,6 +632,19 @@ jobs:
                   $cutTick=[long]($cut[0] -creplace '^.*tick_ms=([0-9]+),publication=0$','$1')
                   $transferTick=[long]($transfer[0] -creplace '^.*tick_ms=','')
                   if($transferTick -lt $cutTick){throw 'OWNERSHIP_RECOVERY_LATENCY_ORDER'}
+                  # Same-process monotonic stage timing, not source content loss.
+                  $ticks=@($cutTick)
+                  $stageKeys=@('1,input_null_return','1,output_eos','2,input_play_request','2,first_validated_audio_pull','2,startup_activated')
+                  foreach($key in $stageKeys){
+                    $gen,$stage=$key.Split(',')
+                    $hit=@($phaseDiag|Where-Object {$_ -cmatch "^C545D_OWNERSHIP_TIMING,generation=$gen,stage=$stage,tick_ms=[0-9]+,publication=0$"})
+                    if($hit.Count -ne 1){throw 'OWNERSHIP_TIMING_CENSUS'}
+                    $ticks+=[long]($hit[0] -creplace '^.*tick_ms=([0-9]+),publication=0$','$1')
+                  }
+                  $ticks+=$transferTick
+                  for($i=1;$i -lt $ticks.Count;$i++){if($ticks[$i] -lt $ticks[$i-1]){throw 'OWNERSHIP_TIMING_ORDER'}}
+                  Write-Output "C545D_OWNERSHIP_TIMING_BREAKDOWN,phase=$phase,cutoff_to_null_return_ms=$($ticks[1]-$ticks[0]),null_return_to_eos_ms=$($ticks[2]-$ticks[1]),eos_to_new_play_ms=$($ticks[3]-$ticks[2]),play_to_audio_pull_ms=$($ticks[4]-$ticks[3]),audio_pull_to_activation_ms=$($ticks[5]-$ticks[4]),activation_to_transfer_ms=$($ticks[6]-$ticks[5]),total_ms=$($ticks[6]-$ticks[0]),content_gap_proof=0,publication=0"
+
                   # Separate generated-but-not-admitted tail/prefix from the
                   # interval unobserved by the source marker log. No claim that
                   # an unobserved interval proves source silence or availability.

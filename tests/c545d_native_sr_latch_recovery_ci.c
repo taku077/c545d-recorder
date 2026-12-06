@@ -1271,6 +1271,10 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
    * This avoids charging the first frame's capture duration before starting
    * the receiver timeout. Only fresh qualified absence may exit early. */
   input_play_at=gst_util_get_timestamp();
+  if(audio_restored){
+        fprintf(stderr,"C545D_OWNERSHIP_TIMING,generation=%llu,stage=input_play_request,tick_ms=%llu,publication=0\n",
+          (unsigned long long)generation,(unsigned long long)GetTickCount64());fflush(stderr);
+  }
   if(!ib||!ob||gst_element_set_state(in,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;
   checkpoint("input_play_end");
   if(!hour_census(0,sent,src))goto done;
@@ -1569,6 +1573,10 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
           gst_sample_unref(pending[k]);pending[k]=NULL;discarded++;
         }
         if(gst_element_set_state(in,GST_STATE_NULL)==GST_STATE_CHANGE_FAILURE)goto done;
+        if(ownership_retry){
+        fprintf(stderr,"C545D_OWNERSHIP_TIMING,generation=%llu,stage=input_null_return,tick_ms=%llu,publication=0\n",
+          (unsigned long long)generation,(unsigned long long)GetTickCount64());fflush(stderr);
+        }
       }
     }
     if(watchdog_stop){
@@ -1707,6 +1715,10 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         if(!b||!seg||!check_caps(cap,k)||(caps[k]&&!gst_caps_is_equal(caps[k],cap))||
            (have[k]&&!same_segment(&segs[k],seg))){stage=3;reason=RT_SEGMENT;goto done;}
         if(!caps[k])caps[k]=gst_caps_ref(cap);
+        if(audio_restored&&k==2&&!have[k]){
+        fprintf(stderr,"C545D_OWNERSHIP_TIMING,generation=%llu,stage=first_validated_audio_pull,tick_ms=%llu,publication=0\n",
+          (unsigned long long)generation,(unsigned long long)GetTickCount64());fflush(stderr);
+        }
         if(!have[k]){segs[k]=*seg;have[k]=TRUE;}
         if(!gate_started){first=gst_util_get_timestamp();start_init(&gate,1,first);gate_started=TRUE;}
         last_sample[k]=gst_util_get_timestamp();
@@ -1966,6 +1978,10 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         }
         checkpoint("startup_probes_removed");
         active=TRUE;started_output=TRUE;progress_at=gst_util_get_timestamp();
+        if(audio_restored){
+        fprintf(stderr,"C545D_OWNERSHIP_TIMING,generation=%llu,stage=startup_activated,tick_ms=%llu,publication=0\n",
+          (unsigned long long)generation,(unsigned long long)GetTickCount64());fflush(stderr);
+        }
         fprintf(stderr,"C545D_NATIVE_LIVE_STARTUP,rows=%u/%u/%u,bytes=%llu\n",startup[0],startup[1],startup[2],(unsigned long long)drain.bytes);fflush(stderr);
       }else if(reason!=RT_WAIT)goto done;
     }
@@ -2002,6 +2018,10 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     if(msg){gboolean good=output_trial_message(msg,&split,life,&busgate,&output_trial);gst_message_unref(msg);msg=NULL;if(!good)goto done;}
   }
   checkpoint("output_eos_wait_end");
+  if(ownership_recovery&&split.eos){
+        fprintf(stderr,"C545D_OWNERSHIP_TIMING,generation=%llu,stage=output_eos,tick_ms=%llu,publication=0\n",
+          (unsigned long long)generation,(unsigned long long)GetTickCount64());fflush(stderr);
+  }
   if(!split.eos){
     fprintf(stderr,"C545D_NATIVE_OUTPUT_EOS_MISSING,generation=%llu,phase=%u,eos_mask=%u,opened=%u,closed=%u,publication=0\n",
       (unsigned long long)generation,(guint)life->phase,life->eos_mask,split.opened,split.closed);fflush(stderr);
