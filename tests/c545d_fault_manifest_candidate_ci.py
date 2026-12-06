@@ -43,6 +43,23 @@ def coverage(row):
     return dict(decoded_video=video, decoded_audio=audio, admitted_audio_intersections=intersections,
                 decoded_endpoint_delta_ns=delta, video_after_audio_end_ns=tail)
 
+def verify_edit_rounding(proof, row):
+    # Only the initial empty edit followed by unshifted AAC media.
+    # All comparisons are integer cross-products; <=1 ns is conversion only.
+    require(isinstance(proof,dict) and set(proof)=={'movie_timescale','empty_ticks','media_ticks','first_admitted_audio_ns'}, 'edit proof schema')
+    scale, empty, media, first = (proof[k] for k in ('movie_timescale','empty_ticks','media_ticks','first_admitted_audio_ns'))
+    require(all(type(x) is int for x in (scale,empty,media,first)) and scale==3000 and
+            0<empty<=3000 and 0<media<=90000 and 0<first<10**9, 'edit proof bounds')
+    require(empty == (2*first*scale+10**9)//(2*10**9), 'edit rounding')
+    v,a=row['decoded_video'],row['decoded_audio']
+    require(row['offset_ns']==0 and a is not None and v['first_ns']==0 and
+            a['end_ns']>v['end_ns'] and abs(a['end_ns']-row['duration_ns'])>1, 'edit scope')
+    require(abs(a['first_ns']*scale-empty*10**9)<=scale and
+            abs(a['end_ns']*scale-(empty+media)*10**9)<=scale and
+            abs((row['duration_ns']-first)*scale-media*10**9)<=scale, 'edit endpoints')
+    return dict(proof)
+
+
 def record(root, audit, *, audio_rc, video_rc, audit_rc):
     """Trusted, quiescent synthetic fixture directory; no concurrent writers.
 
@@ -63,12 +80,15 @@ def record(root, audit, *, audio_rc, video_rc, audit_rc):
     names = [f'segment-{i:010d}.mp4' for i in range(len(rows))]
     require(sorted(p.name for p in root.glob('*.mp4')) == names, 'file census')
     mode = audit.get('track_continuity_retention', 0)
-    require(type(mode) is int and mode in (0,1) and (not mode or phase in (7,9)), 'track retention scope')
+    require(type(mode) is int and mode in (0,1,2) and (not mode or phase in (7,9)), 'track retention scope')
     offset = 0
     earlier_audio = False
     previous = None
     nonadjacent = False
     records = []
+    last_audio = None
+    suffix = False
+    require((mode == 2) == ('edit_rounding' in audit), 'edit retention scope')
     for i, (row, name) in enumerate(zip(rows, names)):
         start = row.get('offset_ns')
         require(row.get('id') == i and type(start) is int and 0 <= start < 30_000_000_000
@@ -93,23 +113,41 @@ def record(root, audit, *, audio_rc, video_rc, audit_rc):
         if mode:
             current = records[-1]
             v, a = current['decoded_video'], current['decoded_audio']
-            require(a is not None and v['first_ns'] == offset and
-                    all(t['internal_gap_ns'] == t['internal_overlap_ns'] == 0 for t in (v,a)),
+            require(v['first_ns'] == offset and
+                    all(t['internal_gap_ns'] == t['internal_overlap_ns'] == 0 for t in (v,a) if t is not None),
                     'track continuity inventory')
-            require(abs(max(v['end_ns'],a['end_ns'])-(offset+duration)) <= 1, 'aggregate end unexplained')
-            if previous is not None:
-                require(all(previous[k]['end_ns'] == current[k]['first_ns']
-                            for k in ('decoded_video','decoded_audio')), 'track boundary')
+            if mode == 2:
+                if i == 0:
+                    verify_edit_rounding(audit['edit_rounding'], current)
+                else:
+                    require(abs(max(v['end_ns'],a['end_ns'] if a else 0)-(offset+duration))<=1, 'aggregate end unexplained')
+                if previous is not None:
+                    require(previous['decoded_video']['end_ns']==v['first_ns'], 'video boundary')
+                if a is None:
+                    require(last_audio is not None and end<=offset and end<=last_audio['end_ns'] and
+                            last_audio['end_ns']<=offset and current['admitted_audio_intersections']==0, 'empty terminal suffix')
+                    suffix = True
+                else:
+                    require(not suffix and (last_audio is None or last_audio['end_ns']==a['first_ns']), 'audio boundary')
+                    last_audio = a
+            else:
+                require(a is not None, 'track continuity inventory')
+                require(abs(max(v['end_ns'],a['end_ns'])-(offset+duration)) <= 1, 'aggregate end unexplained')
+                if previous is not None:
+                    require(all(previous[k]['end_ns'] == current[k]['first_ns']
+                                for k in ('decoded_video','decoded_audio')), 'track boundary')
             previous = current
         offset += duration
         earlier_audio |= af > 0
     if mode:
-        require(nonadjacent and end <= previous['decoded_audio']['end_ns'], 'track retention evidence')
-    manifest = dict(schema=3 if mode else 2, scope='hosted_fixture_only', phase=phase, generation=3,
+        require(nonadjacent and end <= (last_audio if mode==2 else previous['decoded_audio'])['end_ns'], 'track retention evidence')
+    manifest = dict(schema=4 if mode==2 else (3 if mode else 2), scope='hosted_fixture_only', phase=phase, generation=3,
                     status='private_fault_candidate', normal_av_pass=0, publication=0, recovery=0,
                     last_audio_end_ns=end, fragments=records)
     if mode:
-        manifest['track_continuity_retention'] = 1
+        manifest['track_continuity_retention'] = mode
+    if mode==2:
+        manifest['edit_rounding'] = dict(audit['edit_rounding'])
     data = (json.dumps(manifest, sort_keys=True, separators=(',', ':'))+'\n').encode('utf-8')
     temp = None
     try:
@@ -237,6 +275,36 @@ def selftest():
                 mutate(self.audit)
                 with self.assertRaises(ValueError): self.run_record()
                 self.assertFalse((self.root / NAME).exists()); self.assert_media()
+        def test_observed_edit_rounding(self):
+            self.track_fixture()
+            self.audit.update(track_continuity_retention=2,last_audio_end_ns=7606183543,
+                edit_rounding=dict(movie_timescale=3000,empty_ticks=19,media_ticks=12032,first_admitted_audio_ns=6183543))
+            a,b=self.audit['fragments']
+            a.update(duration_ns=4016850209,decoded_endpoint_delta_ns=-17000000)
+            a['decoded_audio'].update(first_ns=6333333,end_ns=4017000000)
+            b['decoded_audio'].update(first_ns=4017000000,end_ns=7643666667)
+            b['decoded_endpoint_delta_ns']=356333333
+            data=b'synthetic-c'
+            self.media.append(data)
+            (self.root/'segment-0000000002.mp4').write_bytes(data)
+            self.audit['fragments'].append(dict(id=2,offset_ns=8000000000,duration_ns=200000000,
+                video_frames=3,audio_frames=0,status='empty_audio_after_last_admitted_end',
+                sha256=hashlib.sha256(data).hexdigest(),admitted_audio_intersections=0,
+                decoded_video=dict(first_ns=8000000000,end_ns=8200000000,internal_gap_ns=0,internal_overlap_ns=0),
+                decoded_audio=None,decoded_endpoint_delta_ns=None))
+            baseline=copy.deepcopy(self.audit)
+            for mutate in (
+                lambda x:x['edit_rounding'].__setitem__('empty_ticks',20),
+                lambda x:x['edit_rounding'].__setitem__('first_admitted_audio_ns',6183546),
+                lambda x:x['fragments'][1]['decoded_audio'].__setitem__('first_ns',4017020833),
+                lambda x:x['fragments'][2].__setitem__('admitted_audio_intersections',1),
+                lambda x:x.__setitem__('last_audio_end_ns',8000000001)):
+                self.audit=copy.deepcopy(baseline);mutate(self.audit)
+                with self.assertRaises(ValueError):self.run_record()
+                self.assertFalse((self.root/NAME).exists())
+            self.audit=baseline
+            self.assertEqual(self.run_record()['schema'],4)
+            self.assert_media()
         def test_link_error(self):
             from unittest.mock import patch
             with patch('os.link', side_effect=OSError('injected link failure')):

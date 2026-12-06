@@ -456,6 +456,7 @@ def report_edit_list_provenance(root, ffprobe, phase, fragments, boundary_rows, 
     No timestamp normalization, acceptance change, or file publication.
     FFmpeg n7.1.1 mov_read_mvhd/mov_read_elst emit the trace fields below.
     """
+    reports=[]
     for p, f, (_, tracks) in zip(sorted(root.glob('segment-*.mp4')), fragments, boundary_rows):
         _, ident, offset, duration, _ = f
         report = dict(phase=phase, id=ident, offset_ns=offset, duration_ns=duration,
@@ -507,6 +508,56 @@ def report_edit_list_provenance(root, ffprobe, phase, fragments, boundary_rows, 
             # Diagnostic failure cannot change the pre-existing acceptance verdict.
             report['available'] = 0
         print('C545D_FAULT_EDIT_LIST_PROVENANCE,' + json.dumps(report), flush=True)
+        reports.append(report)
+    return reports
+
+
+def edit_retention_candidate(reports, fragments, boundary_rows, out, admitted):
+    from c545d_fault_manifest_candidate_ci import verify_edit_rounding
+    require(len(reports)==len(fragments)==len(boundary_rows)==len(out)>=2, 'edit census')
+    first=reports[0]
+    require(first['available']==1 and first['id']==0, 'edit provenance unavailable')
+    streams=[x for x in first['streams'] if x['kind']=='audio']
+    require(len(streams)==1 and streams[0]['time_base']=='1/48000' and streams[0]['edits_observed']==1, 'audio edit stream')
+    edits=streams[0]['edits']
+    require(len(edits)==2 and [e['media_time_ticks'] for e in edits]==[-1,0] and
+            all(e['rate']=='1.000000' for e in edits), 'audio edit shape')
+    proof=dict(movie_timescale=first['movie_timescale'],empty_ticks=edits[0]['duration_ticks'],
+        media_ticks=edits[1]['duration_ticks'],first_admitted_audio_ns=admitted[0][4])
+    verify_edit_rounding(proof,out[0])
+    scale=proof['movie_timescale']
+    require(Fraction(streams[0]['start_pts'],48000)==Fraction(proof['empty_ticks'],scale), 'edit start ticks')
+    initial=boundary_rows[0][1]['audio']
+    require(initial and initial[0][0]==Fraction(proof['empty_ticks'],scale) and
+            initial[-1][1]==Fraction(proof['empty_ticks']+proof['media_ticks'],scale), 'exact edit decoded endpoints')
+    previous_video=None
+    previous_audio=None
+    suffix=False
+    end=Fraction(admitted[-1][4]+admitted[-1][5],10**9)
+    for i, (f,(offset,tracks),row) in enumerate(zip(fragments,boundary_rows,out)):
+        generation,ident,start,duration,_=f
+        require(generation==fragments[0][0] and ident==i and start==offset and duration>0, 'edit fragment identity')
+        origin=Fraction(offset,10**9)
+        v,a=tracks['video'],tracks['audio']
+        require(bool(v) and v[0][0]==0, 'edit video inventory')
+        for t in (v,a):
+            require(all(x<y for x,y in t) and all(l[1]==r[0] for l,r in zip(t,t[1:])), 'edit internal discontinuity')
+        ve=origin+v[-1][1]
+        require(previous_video is None or previous_video==origin, 'edit video boundary')
+        previous_video=ve
+        if a:
+            af,ae=origin+a[0][0],origin+a[-1][1]
+            require(not suffix and (previous_audio is None or previous_audio==af), 'edit audio boundary')
+            previous_audio=ae
+        else:
+            require(previous_audio is not None and end<=previous_audio<=origin and row['admitted_audio_intersections']==0 and
+                    row['status']=='empty_audio_after_last_admitted_end', 'edit empty suffix')
+            suffix=True
+            ae=Fraction(0)
+        if i:
+            require(abs(max(ve,ae)-Fraction(offset+duration,10**9))<=Fraction(1,10**9), 'edit later aggregate end')
+    require(previous_audio is not None and end<=previous_audio, 'edit admission end')
+    return proof
 
 
 def inspect(root, ffprobe, ffmpeg, phase, capture_rejected=False, track_retention=False):
@@ -537,8 +588,7 @@ def inspect(root, ffprobe, ffmpeg, phase, capture_rejected=False, track_retentio
     print('C545D_FAULT_CROSS_FRAGMENT,' + json.dumps(dict(phase=phase,
           coordinate='nominal_offset_plus_local_decoded_pts',boundaries=boundaries,
           normal_av_pass=0,publication=0)),flush=True)
-    if track_retention and phase == 9:
-        report_edit_list_provenance(root, ffprobe, phase, fragments, boundary_rows, admitted)
+    reports=report_edit_list_provenance(root,ffprobe,phase,fragments,boundary_rows,admitted) if track_retention and phase in (7,9) else []
     candidate = False
     if len(fragments) >= 2:
         try:
@@ -556,8 +606,18 @@ def inspect(root, ffprobe, ffmpeg, phase, capture_rejected=False, track_retentio
     # the sole aggregate metadata rejection. No ordinary A/V qualification.
     alternate = (track_retention and phase in (7,9) and candidate
                  and reasons == ['fragment span adjacency'])
+    if not alternate and track_retention and phase in (7,9) and reasons==['fragment span adjacency']:
+        try:
+            proof=edit_retention_candidate(reports,fragments,boundary_rows,out,admitted)
+        except (ValueError,KeyError,TypeError,IndexError) as exc:
+            print('C545D_FAULT_EDIT_RETENTION_REJECT,'+str(exc),flush=True)
+        else:
+            alternate=True
+            audit['track_continuity_retention']=2
+            audit['edit_rounding']=proof
+            print('C545D_FAULT_EDIT_RETENTION_PROOF,'+json.dumps(proof),flush=True)
     if alternate:
-        audit['track_continuity_retention'] = 1
+        audit.setdefault('track_continuity_retention',1)
         print('C545D_FAULT_TRACK_RETENTION_ALTERNATE,strict_aggregate_pass=0,normal_av_pass=0,publication=0',flush=True)
     if capture_rejected and reasons and not alternate:
         rejected = record_rejected(root,audit,timing,boundaries,stages,reasons)
