@@ -1,0 +1,149 @@
+name: C545D native audio recovery with delivered core-only GIO (CI ONLY)
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths: ['.github/workflows/c545d-native-core-gio-audio-recovery-ci.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  recovery:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Retrieve the unchanged qualified package and official SDK
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'
+          if($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:GITHUB_ACTIONS -cne 'true'){throw 'CI_ONLY'}
+          $repo='taku077/c545d-recorder'
+          $artifact=gh api "repos/$repo/actions/artifacts/15754983297"|ConvertFrom-Json
+          if($LASTEXITCODE -ne 0 -or $artifact.expired -or $artifact.workflow_run.id -ne 47163015642 -or $artifact.workflow_run.head_sha -cne '478d72a51beb53abe0892cc965649ca07e235f92' -or $artifact.digest -cne 'sha256:c851ae89e408d68303846eec3226b7cec1eaaa9bf5ad445edf166ffb2141d105'){throw 'ARTIFACT_IDENTITY'}
+          $zip=Join-Path $env:RUNNER_TEMP 'exact-package-outer.zip'
+          & cmd.exe /d /c ('gh api repos/'+$repo+'/actions/artifacts/15754983297/zip > "'+$zip+'"')
+          if($LASTEXITCODE -ne 0 -or (Get-FileHash $zip).Hash -cne 'C851AE89E408D68303846EEC3226B7CEC1EAAA9BF5AD445EDF166FFB2141D105'){throw 'OUTER_HASH'}
+          $outer=Join-Path $env:RUNNER_TEMP 'exact-package-outer'
+          Expand-Archive -LiteralPath $zip -DestinationPath $outer
+          $inner=Join-Path $outer 'C545D_Recorder_1289_CoreGIO.zip'
+          if((Get-FileHash -LiteralPath $inner).Hash -cne '4C349A8C5BD96AD7553C35B08E6CFBE375C308781176674AD986725BA08D03CC'){throw 'INNER_HASH'}
+          $out=Join-Path $env:RUNNER_TEMP 'exact-package'
+          Expand-Archive -LiteralPath $inner -DestinationPath $out
+          if((Get-FileHash (Join-Path $out 'gio-fix/gio-2.0-0.dll')).Hash -cne '662FFD54C128D5BA226DD9048AF1C390BA27141C69754936A9D6DCF598CC5455'){throw 'PACKAGE_GIO_HASH'}
+          $sdk=Join-Path $env:LOCALAPPDATA 'Programs/gstreamer/1.0/msvc_x86_64'
+          if(Test-Path $sdk){throw 'SDK_PREEXISTS'}
+          $installer=Join-Path $env:RUNNER_TEMP 'sdk.exe'
+          Invoke-WebRequest 'https://gstreamer.freedesktop.org/data/pkg/windows/1.28.9/msvc/gstreamer-1.0-msvc-x86_64-1.28.9.exe' -OutFile $installer -TimeoutSec 180
+          if((Get-FileHash -LiteralPath $installer).Hash -cne 'CE4008705E8C6FE92803535B82FB3D6551E183F438E6EF26682AC4D0ACA61076'){throw 'SDK_HASH'}
+          $p=Start-Process $installer -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/TYPE=devel',"/DIR=$sdk") -PassThru -Wait
+          if($p.ExitCode -ne 0){throw 'SDK_INSTALL'}
+          $bin=Join-Path $sdk 'bin'
+          $pins='{"gmodule-2.0-0.dll":"2178864CFE8DE39E9A49DB14CFFDD2C7F776BD6B7F2E5F1C2BC2DC3E560D623B","gobject-2.0-0.dll":"B43379235EF702D08C80108A6171434C3792F1ECDF843226127BE26E3BED0A65","z-1.dll":"D8658DA4C813CC6B616AD7BBE315C246929179AE5BAA07AC8B76DF89040B0FCA","glib-2.0-0.dll":"D0AC72AE4C3B204742C56B5D9C1B74428B04EC9445BC67A5DB54C8800010EC10","intl-8.dll":"1AFF8185477A49B715E86E92B9D355F8B07B2050769F7093A2089AF19CC0274C","gio-2.0-0.dll":"37C13FBE3516E5D8E7D9816550A2E313F86A4E161B06C6561312D060C9C6FAF8"}'|ConvertFrom-Json
+          foreach($e in $pins.PSObject.Properties){if((Get-FileHash (Join-Path $bin $e.Name)).Hash -cne $e.Value){throw 'SDK_CORE_HASH'}}
+          $serverExe=Join-Path $env:RUNNER_TEMP 'audio-loss-rtsp.exe'
+          & cl.exe /nologo /W4 /MD /O2 /TC /DC545D_CI_RTSP_SYNC /DC545D_CI_RTSP_STEADY "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_hour_server_ci.c "/Fe:$serverExe" /link "/LIBPATH:$sdk/lib" gstrtspserver-1.0.lib gio-2.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+          if($LASTEXITCODE -ne 0){throw 'SOURCE_COMPILE'}
+          "C545D_RECOVERY_PACKAGE=$out" >> $env:GITHUB_ENV
+          "C545D_RECOVERY_SDK=$sdk" >> $env:GITHUB_ENV
+          "C545D_RECOVERY_SERVER=$serverExe" >> $env:GITHUB_ENV
+          Write-Host 'C545D_PACKAGE_BASELINE_INPUTS,outer_hash=1,inner_hash=1,sdk_core_hashes=6,package_rebuilt=0,publication=0'
+      - name: Stage pinned independent decoder before recording
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $archive=Join-Path $env:RUNNER_TEMP 'c545d-ffmpeg-7.1.1.zip'
+          $toolsDir=Join-Path $env:RUNNER_TEMP 'c545d-ffmpeg-7.1.1'
+          $url='https://github.com/GyanD/codexffmpeg/releases/download/7.1.1/ffmpeg-7.1.1-full_build.zip'
+          & curl.exe --fail --location --retry 2 --retry-delay 2 --max-time 180 --output $archive $url
+          if($LASTEXITCODE -ne 0){throw 'PINNED_FFMPEG_DOWNLOAD_FAILED'}
+          if((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -cne 'D760E1B3574402ED18B4865851F87D87E73965A982E6453212DF8621FED1C508'){throw 'PINNED_FFMPEG_HASH_MISMATCH'}
+          Expand-Archive -LiteralPath $archive -DestinationPath $toolsDir
+          $bin=Join-Path $toolsDir 'ffmpeg-7.1.1-full_build\bin'
+          foreach($name in @('ffmpeg','ffprobe')){
+            $exe=Join-Path $bin ($name+'.exe')
+            if(!(Test-Path -LiteralPath $exe -PathType Leaf)){throw 'DECODER_MISSING'}
+            & $exe -version | Select-Object -First 1 | Write-Host
+            if($LASTEXITCODE -ne 0){throw 'DECODER_START'}
+          }
+          "C545D_BASELINE_FFMPEG=$(Join-Path $bin 'ffmpeg.exe')" >> $env:GITHUB_ENV
+          "C545D_BASELINE_FFPROBE=$(Join-Path $bin 'ffprobe.exe')" >> $env:GITHUB_ENV
+          Write-Host 'C545D_BASELINE_DECODER_READY,pinned_archive=1,executables=2'
+      - name: Verify existing native recovery on current product runtime without experimental DLLs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows'){throw 'CI_ONLY'}
+          $sdk=$env:C545D_RECOVERY_SDK
+          $serverExe=$env:C545D_RECOVERY_SERVER
+          $bin=Join-Path $sdk 'bin'
+          $env:PATH="$bin;$env:PATH"
+          foreach($key in @('GST_TRACERS','GST_DEBUG','GST_PLUGIN_PATH','GST_PLUGIN_PATH_1_0','GST_PLUGIN_SYSTEM_PATH','C545D_CI_EXPECT_VIDEORATE','C545D_CI_DEFER_APPINFO','C545D_DIAG_UWP_CACHE_DISPLAYNAME','C545D_DIAG_UWP_CACHE_EVENT_BRIDGE','C545D_DIAG_UWP_NATIVE_PATH','C545D_DIAG_UWP_C_BRIDGE_DLL')){[Environment]::SetEnvironmentVariable($key,$null,'Process')}
+          $env:GST_REGISTRY=Join-Path $env:RUNNER_TEMP 'native-core-only-registry.bin'
+          $env:GST_PLUGIN_SCANNER=Join-Path $sdk 'libexec/gstreamer-1.0/gst-plugin-scanner.exe'
+          $env:GST_PLUGIN_SYSTEM_PATH_1_0=Join-Path $sdk 'lib/gstreamer-1.0'
+          $workerDir=Join-Path $env:RUNNER_TEMP ('native-core-only-'+[guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $workerDir|Out-Null
+          # The existing native path gate requires both modules beside the executable.
+          # GLib is a byte-identical copy of the official SDK, NOT the experimental patch.
+          $gioHash='662FFD54C128D5BA226DD9048AF1C390BA27141C69754936A9D6DCF598CC5455'
+          $glibHash='D0AC72AE4C3B204742C56B5D9C1B74428B04EC9445BC67A5DB54C8800010EC10'
+          $stockGioHash='37C13FBE3516E5D8E7D9816550A2E313F86A4E161B06C6561312D060C9C6FAF8'
+          Copy-Item -LiteralPath (Join-Path $env:C545D_RECOVERY_PACKAGE 'gio-fix/gio-2.0-0.dll') -Destination $workerDir
+          Copy-Item -LiteralPath (Join-Path $bin 'glib-2.0-0.dll') -Destination $workerDir
+          function Assert-CoreIdentity {
+            if((Get-FileHash (Join-Path $workerDir 'gio-2.0-0.dll')).Hash -cne $gioHash -or (Get-FileHash (Join-Path $workerDir 'glib-2.0-0.dll')).Hash -cne $glibHash -or (Get-FileHash (Join-Path $bin 'gio-2.0-0.dll')).Hash -cne $stockGioHash -or (Get-FileHash (Join-Path $bin 'glib-2.0-0.dll')).Hash -cne $glibHash){throw 'CORE_RUNTIME_IDENTITY'}
+            $dlls=@(Get-ChildItem -LiteralPath $workerDir -Filter '*.dll' -File)
+            if($dlls.Count -ne 2 -or @($dlls|Where-Object {$_.Name -cnotin @('gio-2.0-0.dll','glib-2.0-0.dll')}).Count){throw 'EXPERIMENTAL_DLL_PRESENT'}
+            if((Get-FileHash (Join-Path $sdk 'lib/gstreamer-1.0/gstvideorate.dll')).Hash -cne '68AFD75465BAFA88BD36545D9D846F2F0DD33B43F8E3F98D5A141147C1E9A412'){throw 'STOCK_VIDEORATE_IDENTITY'}
+          }
+          Assert-CoreIdentity
+          $exe=Join-Path $workerDir 'native-core-recovery.exe'
+          & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_sr_latch_recovery_ci.c "/Fe:$exe" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib gio-2.0.lib psapi.lib
+          if($LASTEXITCODE -ne 0){throw 'NATIVE_WORKER_COMPILE'}
+          function Start-FrozenWorker([string]$arg,[string]$outLog,[string]$errLog){
+            $saved=[Environment]::GetEnvironmentVariable('C545D_NATIVE_FROZEN_WORKER_DIR','Process')
+            try{
+              $env:C545D_NATIVE_FROZEN_WORKER_DIR=$workerDir
+              Start-Process -FilePath $exe -ArgumentList $arg -PassThru -RedirectStandardOutput $outLog -RedirectStandardError $errLog
+            }finally{[Environment]::SetEnvironmentVariable('C545D_NATIVE_FROZEN_WORKER_DIR',$saved,'Process')}
+          }
+          $ffmpeg=Get-Command $env:C545D_BASELINE_FFMPEG -ErrorAction Stop
+          $ffprobe=Get-Command $env:C545D_BASELINE_FFPROBE -ErrorAction Stop
+          python tests/c545d_video_fault_readback_ci.py --selftest --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source
+          if($LASTEXITCODE -ne 0){throw 'VIDEO_FAULT_SELFTEST_FAILED'}
+          function Get-StallInventoryStatus($file){
+            $inventory=& $ffprobe.Source -v error -count_packets -count_frames -show_entries 'format=format_name,duration:stream=index,codec_type,codec_name,nb_read_packets,nb_read_frames' -of json $file.FullName
+            $probeExit=$LASTEXITCODE
+            Write-Host "C545D_STALL_CONTAINER,file=$($file.Name),probe_rc=$probeExit,json=$($inventory -join '')"
+            if($probeExit -ne 0){return 'container_error'}
+            $streams=($inventory -join "`n"|ConvertFrom-Json).streams
+            foreach($kind in @('video','audio')){
+              $stream=@($streams|Where-Object {$_.codec_type -ceq $kind})
+              if($stream.Count -ne 1){
+                Write-Host "C545D_STALL_TRACK,file=$($file.Name),type=$kind,streams=$($stream.Count)"
+                return "${kind}_stream_count"
+              }
+              $frames=0L;$packets=0L
+              $null=[long]::TryParse([string]$stream[0].nb_read_frames,[ref]$frames)
+              $null=[long]::TryParse([string]$stream[0].nb_read_packets,[ref]$packets)
+              if(!$packets -and !$frames){
+                Write-Host "C545D_STALL_TRACK,file=$($file.Name),type=$kind,present=1,packets=0,frames=0"
+                return "${kind}_empty"
+              }
+              & $ffmpeg.Source -nostdin -v error -xerror -i $file.FullName -map "0:$($stream[0].index)" -f null -
+              $decodeExit=$LASTEXITCODE
+              Write-Host "C545D_STALL_TRACK,file=$($file.Name),type=$kind,present=1,packets=$packets,frames=$frames,decode_rc=$decodeExit"
+              if($decodeExit -ne 0 -or !$frames){return "${kind}_decode_error"}
+            }
+            return 'av'
+          }
+          & ./tests/c545d_audio_auto_recovery_ci.ps1 -ServerExe $serverExe -FFmpegPath $ffmpeg.Source -FFprobePath $ffprobe.Source -SameServer
+          Assert-CoreIdentity
+          Write-Host 'C545D_NATIVE_CORE_ONLY_RECOVERY_PASS,delivered_gio=1,official_glib=1,official_videorate=1,experimental_watch=0,worker_fixture_only=1,gui_integrated=0,real_camera=0,publication=0'
