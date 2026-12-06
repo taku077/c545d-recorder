@@ -51,6 +51,7 @@ jobs:
           $rows
           $diag
           if($rc -ne 0){throw 'SR_REJECT_FIXTURE'}
+          if(@($rows|Where-Object {$_ -ceq 'C545D_NATIVE_COMMON_ORIGIN_SELFTEST_PASS,shift_ns=6223098,payload_shared=1,live_continuity=1,range_rejected=1,publication=0'}).Count -ne 1){throw 'HOUR_COMMON_ORIGIN_SELFTEST'}
           foreach($shift in @(225890,500000,-500000,500001,-500001,948223,-948223,1389890,-1389890)){
             $accept=if([Math]::Abs($shift) -le 500000){1}else{0}
             if(@($rows|Where-Object {$_ -ceq "C545D_SR_REJECT_FIXTURE_PASS,shift_ns=$shift,accepted=$accept,attempted=17,original_unchanged=1,sr_count=2,fixture_only=1"}).Count -ne 1){throw 'SR_FIXTURE_MARKER'}

@@ -1,6 +1,7 @@
 /* CI only: invoke the actual live worker's SR capture, packet attribution,
  * parser-header latch and rejection diagnostics with controlled RTCP bytes.
  * No network, no encoded picture or claim of source-clock truth. */
+#define C545D_CI_NATIVE_RECEIVER_NONE 1
 #define main c545d_hour_reject_worker_main
 #include "c545d_native_sr_latch_hour_ci.c"
 #undef main
@@ -95,7 +96,7 @@ done:
 int main(void){
   if(g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||g_strcmp0(g_getenv("RUNNER_OS"),"Windows"))return 2;
   gst_init(NULL,NULL);
-  gboolean ok=trial(225890,TRUE)&&trial(500000,TRUE)&&trial(-500000,TRUE)&&
+  gboolean ok=none_origin_selftest()&&trial(225890,TRUE)&&trial(500000,TRUE)&&trial(-500000,TRUE)&&
     trial(500001,FALSE)&&trial(-500001,FALSE)&&trial(948223,FALSE)&&trial(-948223,FALSE)&&
     trial(1389890,FALSE)&&trial(-1389890,FALSE);
   gst_deinit();return ok?0:3;

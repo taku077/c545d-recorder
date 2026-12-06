@@ -354,6 +354,112 @@ static gboolean check_caps(GstCaps *caps,guint k){
     gst_structure_get_int(s,"rate",&x)&&gst_structure_get_int(s,"channels",&y)&&x==8000&&y==1;
 }
 static void checkpoint(const gchar *phase){fprintf(stderr,"C545D_NATIVE_LIVE_CHECKPOINT,%s\n",phase);fflush(stderr);}
+#ifdef C545D_CI_NATIVE_RECEIVER_NONE
+/* A single coordinate translation, never a per-track correction. Reuse the
+ * existing transaction with both input running times and its anchor shifted.
+ * Only a demonstrated negative prefix mapping can request this fallback. */
+static RtResult none_start_activate(StartGate *g,guint64 now,RtClock *clock,StartBatch *out,guint64 *bias){
+  StartRange detail={0};
+  RtResult rc=start_activate_detailed(g,now,TRUE,TRUE,clock,out,&detail);
+  if(rc!=RT_RANGE||detail.reason!=START_RANGE_MAP_TRANSLATE||detail.ref_delta<=detail.origin){
+    if(rc==RT_RANGE)start_range_log(&detail);
+    return rc;
+  }
+  guint64 refs[RT_TRACKS],runs[RT_TRACKS],first[RT_TRACKS],shift=0;
+  for(guint k=0;k<RT_TRACKS;k++){
+    guint64 prefix=0;guint i=0;
+    while(i<g->n[k]&&!GST_CLOCK_TIME_IS_VALID(g->rows[k][i].ref)){
+      if(g->rows[k][i].duration>=GST_CLOCK_TIME_NONE-prefix)goto reject;
+      prefix+=g->rows[k][i++].duration;
+    }
+    if(i==g->n[k]||prefix>g->rows[k][i].ref)goto reject;
+    refs[k]=g->rows[k][i].ref;runs[k]=g->rows[k][i].run;first[k]=refs[k]-prefix;
+  }
+  for(guint k=0;k<RT_TRACKS;k++)if(first[k]<refs[0]&&refs[0]-first[k]>runs[0])
+    shift=MAX(shift,refs[0]-first[k]-runs[0]);
+  if(!shift||shift>RT_MAX_CORRECTION||!bias||*bias)goto reject;
+  /* Retain the original transaction on failure. Headers only; payload
+   * references shared. The original gate is never edited. */
+  StartGate *copy=g_new0(StartGate,1);
+  start_init(copy,g->generation,g->started);
+  copy->bytes=g->bytes;
+  for(guint k=0;k<RT_TRACKS;k++){
+    copy->duration[k]=g->duration[k];
+    for(guint i=0;i<g->n[k];i++){
+      StartRow *r=&g->rows[k][i];
+      if(r->seg.format!=GST_FORMAT_TIME||r->seg.start||r->seg.base||r->seg.offset||r->seg.rate!=1.0||r->seg.applied_rate!=1.0||
+         r->run!=GST_BUFFER_PTS(r->buf)||shift>=GST_CLOCK_TIME_NONE-r->run)goto copy_fail;
+      GstBuffer *buf=gst_buffer_copy(r->buf);
+      if(!buf)goto copy_fail;
+      GST_BUFFER_PTS(buf)=r->run+shift;
+      if(GST_BUFFER_DTS_IS_VALID(buf))GST_BUFFER_DTS(buf)=GST_BUFFER_PTS(buf);
+      StartRow *d=&copy->rows[k][copy->n[k]++];
+      *d=*r;d->buf=buf;d->run+=shift;
+    }
+  }
+  rc=start_activate_detailed(copy,now,TRUE,TRUE,clock,out,&detail);
+  if(rc==RT_OK){
+    start_clear(g);*bias=shift;
+    fprintf(stderr,"C545D_NATIVE_COMMON_ORIGIN_SHIFT,shift_ns=%llu,tracks=3,publication=0\n",(unsigned long long)shift);fflush(stderr);
+  }else if(rc==RT_RANGE)start_range_log(&detail);
+  start_clear(copy);g_free(copy);return rc;
+copy_fail:
+  start_clear(copy);g_free(copy);
+reject:
+  start_range_log(&detail);return RT_RANGE;
+}
+/* Carry the same coordinate shift through live normalization. Check the
+ * standard segment conversion before allowing the original admission call. */
+static gboolean none_live_segment(const GstSegment *in,GstBuffer *b,guint64 bias,GstSegment *out){
+  *out=*in;
+  if(!bias)return TRUE;
+  guint64 run=gst_segment_to_running_time(in,GST_FORMAT_TIME,GST_BUFFER_PTS(b));
+  if(!GST_CLOCK_TIME_IS_VALID(run)||bias>=GST_CLOCK_TIME_NONE-run||bias>=GST_CLOCK_TIME_NONE-in->base)return FALSE;
+  out->base+=bias;
+  return gst_segment_to_running_time(out,GST_FORMAT_TIME,GST_BUFFER_PTS(b))==run+bias;
+}
+static gboolean none_origin_selftest(void){
+  gboolean ok=FALSE;const guint64 ref=G_GUINT64_CONSTANT(3900000000)*GST_SECOND;
+  const guint64 origin=1074644444,delta=1080867542,duration=40*GST_MSECOND,shift=delta-origin;
+  StartGate g={0};StartBatch out={0};RtClock clock={0};guint64 bias=0;
+  GstSegment seg;gst_segment_init(&seg,GST_FORMAT_TIME);
+  GstCaps *domain=gst_caps_new_empty_simple("timestamp/x-ntp");
+  GstBuffer *b=NULL,*first=NULL,*normalized=NULL,*mapped=NULL;
+  start_init(&g,1,0);
+  for(guint k=0;k<RT_TRACKS;k++)for(guint i=0;i<2;i++){
+    guint64 run=(k==1?0:origin)+i*duration;
+    b=gst_buffer_new_allocate(NULL,16,NULL);if(!b)goto done;
+    GST_BUFFER_PTS(b)=run;GST_BUFFER_DURATION(b)=duration;
+    if(!(k==1&&i==0)&&!gst_buffer_add_reference_timestamp_meta(b,domain,ref-(k==1?delta:0)+i*duration,duration))goto done;
+    if(k==1&&i==0)first=gst_buffer_ref(b);
+    if(start_add(&g,k,1,0,&seg,b)!=RT_OK)goto done;
+    gst_clear_buffer(&b);
+  }
+  if(none_start_activate(&g,0,&clock,&out,&bias)!=RT_OK||bias!=shift||!g.closed||out.inferred!=1||
+     out.n[0]!=2||out.n[1]!=2||out.n[2]!=2||GST_BUFFER_PTS(first)!=0||
+     GST_BUFFER_PTS(out.buf[1][0])!=0||GST_BUFFER_PTS(out.buf[1][1])!=duration||
+     GST_BUFFER_PTS(out.buf[0][0])!=delta||GST_BUFFER_PTS(out.buf[2][0])!=delta||
+     gst_buffer_peek_memory(first,0)!=gst_buffer_peek_memory(out.buf[1][0],0))goto done;
+  C545dDrain drain={0};if(!c545d_drain_init(&drain,&out)||drain.origin!=0)goto done;
+  b=gst_buffer_new_allocate(NULL,16,NULL);if(!b)goto done;
+  GST_BUFFER_PTS(b)=2*duration;GST_BUFFER_DURATION(b)=duration;
+  if(!gst_buffer_add_reference_timestamp_meta(b,domain,ref-delta+2*duration,duration))goto done;
+  GstSegment shifted;
+  if(!none_live_segment(&seg,b,bias,&shifted)||normalize_raw(&shifted,b,&normalized)!=RT_OK||
+     rt_buffer(&clock,1,1,&seg,normalized,&mapped)!=RT_OK||GST_BUFFER_PTS(mapped)!=2*duration||
+     GST_BUFFER_PTS(b)!=2*duration||gst_buffer_peek_memory(b,0)!=gst_buffer_peek_memory(mapped,0))goto done;
+  /* A true >2s correction remains rejected after translating both axes. */
+  guint64 rejected_pts=0;RtClock saved=clock;
+  if(rt_map(&clock,1,1,&seg,3*GST_SECOND+bias,ref-delta+3*duration,FALSE,&rejected_pts)!=RT_RANGE||
+     memcmp(&clock,&saved,sizeof(clock)))goto done;
+  ok=TRUE;
+done:
+  gst_clear_buffer(&b);gst_clear_buffer(&first);gst_clear_buffer(&normalized);gst_clear_buffer(&mapped);
+  start_batch_clear(&out);start_clear(&g);gst_caps_unref(domain);
+  if(ok)puts("C545D_NATIVE_COMMON_ORIGIN_SELFTEST_PASS,shift_ns=6223098,payload_shared=1,live_continuity=1,range_rejected=1,publication=0");
+  return ok;
+}
+#endif
 static gboolean run(const gchar *path,gboolean fault_mode){
   checkpoint("construct_begin");
   GstElement *in=build_input(),*out=build_output(),*w=NULL,*t=NULL,*mux=NULL,*sink[3]={0},*elem[3]={0};
@@ -361,6 +467,9 @@ static gboolean run(const gchar *path,gboolean fault_mode){
   GstSample *sample=NULL;GstBuffer *normalized=NULL;
   GstCaps *caps[3]={0};GstSegment segs[3],zero;gboolean have[3]={0};
   StartGate gate={0};StartBatch batch={0};RtClock clock={0};C545dDrain drain={0};Audit a[3]={{0}};
+#ifdef C545D_CI_NATIVE_RECEIVER_NONE
+  guint64 origin_bias=0;
+#endif
   const gchar *names[3]={"v0","v1","a"},*outputs[3]={"o0","o1","o2"};
   const guint64 limits[3]={8,8,8},bytes[3]={16*1024*1024,16*1024*1024,256*1024};
   guint stage=1,track=3,reason=RT_OK,sent[3]={0},startup[3]={0},inferred=0;
@@ -380,6 +489,19 @@ static gboolean run(const gchar *path,gboolean fault_mode){
   checkpoint("construct_end");if(!in||!out)goto done;
   w=gst_bin_get_by_name(GST_BIN(in),"w");t=gst_bin_get_by_name(GST_BIN(in),"t");mux=gst_bin_get_by_name(GST_BIN(out),"mux");
   if(!w||!t||!mux)goto done;
+#ifdef C545D_CI_NATIVE_RECEIVER_NONE
+  /* CI-only opt-in hour arm. Keep default graph and product unchanged.
+   * This is a receiver policy comparison, not a sender clock proof. */
+  GstElement *receiver_modes[2]={w,t};
+  for(guint k=0;k<2;k++){
+    gint mode=-1;
+    g_object_set(receiver_modes[k],"buffer-mode",0,NULL);
+    g_object_get(receiver_modes[k],"buffer-mode",&mode,NULL);
+    if(mode!=0)goto done;
+    fprintf(stderr,"C545D_NATIVE_RECEIVER_MODE,track=%u,mode=%d,publication=0\n",k,mode);
+  }
+  fflush(stderr);
+#endif
   sr[0].new_manager=g_signal_connect(w,"new-manager",G_CALLBACK(sr_manager),&sr[0]);
   sr[1].new_manager=g_signal_connect(t,"new-manager",G_CALLBACK(sr_manager),&sr[1]);
   if(!sr[0].new_manager||!sr[1].new_manager)goto done;
@@ -495,7 +617,13 @@ static gboolean run(const gchar *path,gboolean fault_mode){
         if(reason!=RT_OK)goto done;
       }else{
         stage=6;RtResult why;GstFlowReturn flow;
+#ifdef C545D_CI_NATIVE_RECEIVER_NONE
+        GstSegment shifted;
+        if(!none_live_segment(&segs[k],b,origin_bias,&shifted)){reason=RT_RANGE;goto done;}
+        C545dRtAdmission ar=c545d_retime_admit(&clock,k,1,&shifted,b,drain.origin,src[k],limits[k],bytes[k],&why,&flow);
+#else
         C545dRtAdmission ar=c545d_retime_admit(&clock,k,1,&segs[k],b,drain.origin,src[k],limits[k],bytes[k],&why,&flow);
+#endif
         reason=why;
         if(ar==C545D_RT_FULL){
           if(!full_since[k])full_since[k]=now;
@@ -522,7 +650,11 @@ static gboolean run(const gchar *path,gboolean fault_mode){
     }
     if(!active&&gate_started){
       stage=4;track=3;
+#ifdef C545D_CI_NATIVE_RECEIVER_NONE
+      reason=none_start_activate(&gate,gst_util_get_timestamp(),&clock,&batch,&origin_bias);
+#else
       reason=start_activate(&gate,gst_util_get_timestamp(),TRUE,TRUE,&clock,&batch);
+#endif
       if(reason==RT_OK){
         inferred=batch.inferred;
         for(guint k=0;k<3;k++)startup[k]=batch.n[k];
@@ -629,6 +761,9 @@ int main(int argc,char **argv){
   if(argc!=2||g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||g_strcmp0(g_getenv("RUNNER_OS"),"Windows")||
      g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted"))return 2;
   setvbuf(stdout,NULL,_IONBF,0);checkpoint("gst_init_begin");gst_init(NULL,NULL);checkpoint("gst_init_end");if(!proof_selftest()||!au_proof_selftest()){gst_deinit();return 4;}
+#ifdef C545D_CI_NATIVE_RECEIVER_NONE
+  if(!none_origin_selftest()){gst_deinit();return 4;}
+#endif
   fprintf(stderr,"C545D_NATIVE_AU_SELFTEST_PASS,negative=11,wrap=1\n");fflush(stderr);
   puts("C545D_NATIVE_START_PROOF_SELFTEST_PASS,negative=9,wrap=1");gboolean ok=run(argv[1],FALSE);checkpoint("gst_deinit_begin");gst_deinit();checkpoint("gst_deinit_end");if(!ok)return 3;
   puts("C545D_NATIVE_SR_LATCH_HOUR_WORKER_PASS,tracks=3,rtsp=1,eos=1,real_camera=0,production_integrated=0");
