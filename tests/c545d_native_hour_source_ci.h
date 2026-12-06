@@ -88,6 +88,25 @@ static const guint offsets_ms[4]={2000,8000,14000,20000};
 static gboolean continuous_audio;
 static GstElement *continuous_pipeline;
 static guint continuous_sequence;
+/* Single producer publishes immutable numeric rows; the main context
+ * writes them only after the paired fixture requests its final audit. */
+static gboolean continuous_deferred;
+static gint continuous_published;
+static struct { guint64 pts,clock; } continuous_rows[C545D_AUDIO_ID_LIMIT];
+static gboolean continuous_dump_poll(gpointer unused){
+  (void)unused;
+  const gchar *path=g_getenv("C545D_CI_CONTINUOUS_DUMP");
+  if(!path||!g_file_test(path,G_FILE_TEST_IS_REGULAR)||
+     g_atomic_int_get(&continuous_published)!=C545D_AUDIO_ID_LIMIT)
+    return G_SOURCE_CONTINUE;
+  for(guint id=0;id<C545D_AUDIO_ID_LIMIT;id++)
+    g_print("C545D_CONTINUOUS_SOURCE_BLOCK,id=%u,pts_ns=%llu,clock_ns=%llu\n",id,
+      (unsigned long long)continuous_rows[id].pts,(unsigned long long)continuous_rows[id].clock);
+  if(fflush(stdout)!=0||ferror(stdout))return G_SOURCE_REMOVE;
+  g_print("C545D_CONTINUOUS_DUMP_DONE,rows=%u,publication=0\n",C545D_AUDIO_ID_LIMIT);
+  fflush(stdout);
+  return G_SOURCE_REMOVE;
+}
 typedef struct { guint track, emitted, sequence; gboolean failed, audio_ids; } SyncTrack;
 /* Actual generated blocks are identified BEFORE RTSP session construction.
  * The finite unique-ID budget is deliberately not wrapped or extrapolated. */
@@ -107,14 +126,22 @@ static GstPadProbeReturn continuous_probe(GstPad *pad,GstPadProbeInfo *info,gpoi
   gboolean ok=c545d_audio_id_fill(map.data,map.size,id)!=0;
   gst_buffer_unmap(b,&map);
   if(!ok){g_print("C545D_CONTINUOUS_SOURCE_ERROR,reason=marker\n");fflush(stdout);return GST_PAD_PROBE_DROP;}
+  guint64 observed=gst_clock_get_time(sync_clock);
   continuous_sequence++;
-  g_print("C545D_CONTINUOUS_SOURCE_BLOCK,id=%u,pts_ns=%llu,clock_ns=%llu\n",id,
-    (unsigned long long)GST_BUFFER_PTS(b),(unsigned long long)gst_clock_get_time(sync_clock));
-  fflush(stdout);
+  if(continuous_deferred){
+    continuous_rows[id].pts=GST_BUFFER_PTS(b);
+    continuous_rows[id].clock=observed;
+    g_atomic_int_set(&continuous_published,(gint)continuous_sequence);
+  }else{
+    g_print("C545D_CONTINUOUS_SOURCE_BLOCK,id=%u,pts_ns=%llu,clock_ns=%llu\n",id,
+      (unsigned long long)GST_BUFFER_PTS(b),(unsigned long long)observed);
+    fflush(stdout);
+  }
   return GST_PAD_PROBE_OK;
 }
 static gboolean continuous_start(void){
   if(continuous_pipeline)return TRUE;
+  continuous_deferred=g_getenv("C545D_CI_CONTINUOUS_DUMP")!=NULL;
   GError *error=NULL;
   GstElement *p=gst_parse_launch("audiotestsrc is-live=true num-buffers=256 samplesperbuffer=320 "
     "! audio/x-raw,format=S16LE,rate=8000,channels=1 ! identity name=reference "
@@ -130,6 +157,7 @@ static gboolean continuous_start(void){
   if(ok){gst_pipeline_use_clock(GST_PIPELINE(p),sync_clock);ok=gst_element_set_state(p,GST_STATE_PLAYING)!=GST_STATE_CHANGE_FAILURE;}
   if(!ok){gst_element_set_state(p,GST_STATE_NULL);gst_object_unref(p);return FALSE;}
   continuous_pipeline=p;
+  if(continuous_deferred)g_timeout_add(100,continuous_dump_poll,NULL);
   g_print("C545D_CONTINUOUS_SOURCE_STARTED,limit=256,block_ns=40000000,publication=0\n");fflush(stdout);
   return TRUE;
 }

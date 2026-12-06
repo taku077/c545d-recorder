@@ -529,9 +529,12 @@ jobs:
               $savedStartupSilence=[Environment]::GetEnvironmentVariable('C545D_CI_STARTUP_SILENCE','Process')
               $savedContinuous=[Environment]::GetEnvironmentVariable('C545D_CI_CONTINUOUS_AUDIO','Process')
               $savedIsolated=[Environment]::GetEnvironmentVariable('C545D_CI_ISOLATED_OWNERSHIP','Process')
+              $savedDump=[Environment]::GetEnvironmentVariable('C545D_CI_CONTINUOUS_DUMP','Process')
               try{
                 $continuous=if($phase -in @(28,29)){'1'}else{$null}
                 [Environment]::SetEnvironmentVariable('C545D_CI_CONTINUOUS_AUDIO',$continuous,'Process')
+                $dumpRequest=if($phase -in @(28,29)){Join-Path $dir 'continuous.dump'}else{$null}
+                [Environment]::SetEnvironmentVariable('C545D_CI_CONTINUOUS_DUMP',$dumpRequest,'Process')
                 $startupSilence=if($phase -in @(22,23,24)){'1'}else{$null}
                 [Environment]::SetEnvironmentVariable('C545D_CI_STARTUP_SILENCE',$startupSilence,'Process')
                 $audioIdMode=if($phase -in @(2,7,8,9,11,12,13,16,17,18,20,21,23,24,25,26,27,28,29)){'1'}else{$null}
@@ -542,6 +545,7 @@ jobs:
                 [Environment]::SetEnvironmentVariable('C545D_CI_UPSTREAM_REQUEST',$sourceRequest,'Process')
                 $phaseServer=Start-Process -FilePath $serverExe -ArgumentList 'server' -PassThru -RedirectStandardOutput $phaseSource -RedirectStandardError "$phaseSource.err"
                 # Source-only options are not inherited by the receiver.
+                [Environment]::SetEnvironmentVariable('C545D_CI_CONTINUOUS_DUMP',$null,'Process')
                 [Environment]::SetEnvironmentVariable('C545D_CI_CONTINUOUS_AUDIO',$null,'Process')
                 [Environment]::SetEnvironmentVariable('C545D_CI_STARTUP_SILENCE',$null,'Process')
                 [Environment]::SetEnvironmentVariable('C545D_CI_UPSTREAM_TRACK',$null,'Process')
@@ -601,6 +605,15 @@ jobs:
                   $newFiles=@(Get-ChildItem -LiteralPath $freshDir -Filter '*.mp4' -File)
                   if($newFiles.Count -ne 1 -or (Get-StallInventoryStatus $newFiles[0]) -cne 'av'){throw 'OWNERSHIP_RECOVERY_NEW_INVENTORY'}
                   Get-Content -LiteralPath $phaseErr|Select-Object -Skip ($second[0].LineNumber-1)|Set-Content -LiteralPath (Join-Path $freshDir 'worker.stderr') -Encoding utf8
+                  if($phase -eq 28){
+                    # Audit-only request after worker exit; never delay actual reconnect.
+                    New-Item -ItemType File -Path $dumpRequest|Out-Null
+                    $dumpDeadline=[DateTime]::UtcNow.AddSeconds(15)
+                    while(!(Select-String -LiteralPath $phaseSource -SimpleMatch 'C545D_CONTINUOUS_DUMP_DONE,rows=256,publication=0' -Quiet)){
+                      if($phaseServer.HasExited -or [DateTime]::UtcNow -ge $dumpDeadline){throw 'CONTINUOUS_DUMP_DEADLINE'}
+                      Start-Sleep -Milliseconds 50
+                    }
+                  }
                   $srcAll=@(Get-Content -LiteralPath $phaseSource)
                   $starts=@(Select-String -LiteralPath $phaseSource -Pattern '^C545D_AUDIO_ID_SOURCE,id=0,' -CaseSensitive)
                   if($starts.Count -ne 2 -or @($srcAll|Where-Object {$_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'}).Count){throw 'OWNERSHIP_RECOVERY_SOURCE_GENERATIONS'}
@@ -673,6 +686,7 @@ jobs:
                         $refRows[$rid]=@{pts=$rp;clock=$rc}
                       }
                     }
+                    if($refRows.Count -ne 256 -or @($srcAll|Where-Object {$_ -ceq 'C545D_CONTINUOUS_DUMP_DONE,rows=256,publication=0'}).Count -ne 1){throw 'CONTINUOUS_DUMP_CENSUS'}
                     $maps=@()
                     foreach($sourcePart in @(@{rows=$sourceBefore;read=$oldRead},@{rows=$sourceAfter;read=$newRead})){
                       $map=@{}
@@ -1043,6 +1057,13 @@ jobs:
                        $ownershipAudio.Count -ne 1 -or $ownershipAudio[0] -cnotmatch '^C545D_AUDIO_ADMITTED_READBACK,(\{.*\})$'){throw 'CONTINUOUS_TERMINAL_CONTROL'}
                     $terminalRead=$Matches[1]|ConvertFrom-Json
                     $terminalHash=(Get-FileHash -LiteralPath $files[0].FullName).Hash
+                    # Audit-only request after worker exit; never delay actual reconnect.
+                    New-Item -ItemType File -Path $dumpRequest|Out-Null
+                    $dumpDeadline=[DateTime]::UtcNow.AddSeconds(15)
+                    while(!(Select-String -LiteralPath $phaseSource -SimpleMatch 'C545D_CONTINUOUS_DUMP_DONE,rows=256,publication=0' -Quiet)){
+                      if($phaseServer.HasExited -or [DateTime]::UtcNow -ge $dumpDeadline){throw 'CONTINUOUS_DUMP_DEADLINE'}
+                      Start-Sleep -Milliseconds 50
+                    }
                     $srcTerminal=@(Get-Content -LiteralPath $phaseSource)
                     $terminalMap=@{}
                     foreach($line in $srcTerminal){
@@ -1082,6 +1103,7 @@ jobs:
                     }
                     if(@(Get-ChildItem -LiteralPath $dir -Filter '*.mp4' -File).Count -ne 1 -or
                        (Get-FileHash -LiteralPath $files[0].FullName).Hash -cne $terminalHash){throw 'CONTINUOUS_TERMINAL_FILE_CHANGED'}
+                    if($refRows.Count -ne 256 -or @($srcTerminal|Where-Object {$_ -ceq 'C545D_CONTINUOUS_DUMP_DONE,rows=256,publication=0'}).Count -ne 1){throw 'CONTINUOUS_DUMP_CENSUS'}
                     Write-Output "C545D_CONTINUOUS_TERMINAL_RESULT,last_saved_reference=$left,horizon_blocks=$comparisonBlocks,missing_blocks=$comparisonBlocks,missing_ns=$([long]$comparisonBlocks*40000000),generated_census=1,old_immutable=1,publication=0"
                     if(!$recoveryComparison){throw 'CONTINUOUS_COMPARISON_RECOVERY_UNAVAILABLE'}
                     Write-Output "C545D_CONTINUOUS_POLICY_COMPARISON,horizon_blocks=$comparisonBlocks,terminal_missing_blocks=$comparisonBlocks,recovery_missing_blocks=$($recoveryComparison.missing),recovered_blocks=$($comparisonBlocks-$recoveryComparison.missing),terminal_missing_ns=$([long]$comparisonBlocks*40000000),recovery_missing_ns=$([long]$recoveryComparison.missing*40000000),one_unaccounted_each=1,independent_source_each=1,exact_cutoff_match=0,recorder_only_gap_proof=0,normal_av_pass=0,phase7_waiver=0,publication=0"
@@ -1227,6 +1249,7 @@ jobs:
                 [Environment]::SetEnvironmentVariable('C545D_CI_STARTUP_SILENCE',$savedStartupSilence,'Process')
                 [Environment]::SetEnvironmentVariable('C545D_CI_CONTINUOUS_AUDIO',$savedContinuous,'Process')
                 [Environment]::SetEnvironmentVariable('C545D_CI_ISOLATED_OWNERSHIP',$savedIsolated,'Process')
+                [Environment]::SetEnvironmentVariable('C545D_CI_CONTINUOUS_DUMP',$savedDump,'Process')
                 if($phaseWorker){if(!$phaseWorker.HasExited){$phaseWorker.Kill();$null=$phaseWorker.WaitForExit(5000)};$phaseWorker.Dispose()}
                 if($phaseServer){if(!$phaseServer.HasExited){$phaseServer.Kill();if(!$phaseServer.WaitForExit(5000)){throw 'STOP_PHASE_SERVER_CLEANUP'}};$phaseServer.Dispose()}
                 if(Test-Path -LiteralPath $phaseErr){Get-Content -LiteralPath $phaseErr}
