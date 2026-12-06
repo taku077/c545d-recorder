@@ -54,6 +54,27 @@ jobs:
           "C545D_RECOVERY_SDK=$sdk" >> $env:GITHUB_ENV
           "C545D_RECOVERY_SERVER=$serverExe" >> $env:GITHUB_ENV
           Write-Host 'C545D_PACKAGE_BASELINE_INPUTS,outer_hash=1,inner_hash=1,sdk_core_hashes=6,package_rebuilt=0,publication=0'
+      - name: Stage pinned independent decoder before recording
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $archive=Join-Path $env:RUNNER_TEMP 'c545d-ffmpeg-7.1.1.zip'
+          $toolsDir=Join-Path $env:RUNNER_TEMP 'c545d-ffmpeg-7.1.1'
+          $url='https://github.com/GyanD/codexffmpeg/releases/download/7.1.1/ffmpeg-7.1.1-full_build.zip'
+          & curl.exe --fail --location --retry 2 --retry-delay 2 --max-time 180 --output $archive $url
+          if($LASTEXITCODE -ne 0){throw 'PINNED_FFMPEG_DOWNLOAD_FAILED'}
+          if((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -cne 'D760E1B3574402ED18B4865851F87D87E73965A982E6453212DF8621FED1C508'){throw 'PINNED_FFMPEG_HASH_MISMATCH'}
+          Expand-Archive -LiteralPath $archive -DestinationPath $toolsDir
+          $bin=Join-Path $toolsDir 'ffmpeg-7.1.1-full_build\bin'
+          foreach($name in @('ffmpeg','ffprobe')){
+            $exe=Join-Path $bin ($name+'.exe')
+            if(!(Test-Path -LiteralPath $exe -PathType Leaf)){throw 'DECODER_MISSING'}
+            & $exe -version | Select-Object -First 1 | Write-Host
+            if($LASTEXITCODE -ne 0){throw 'DECODER_START'}
+          }
+          "C545D_BASELINE_FFMPEG=$(Join-Path $bin 'ffmpeg.exe')" >> $env:GITHUB_ENV
+          "C545D_BASELINE_FFPROBE=$(Join-Path $bin 'ffprobe.exe')" >> $env:GITHUB_ENV
+          Write-Host 'C545D_BASELINE_DECODER_READY,pinned_archive=1,executables=2'
       - name: Observe exact packaged recorder under isolated audio RTP suppression
         shell: powershell
         run: |
@@ -174,8 +195,8 @@ jobs:
               $env:PATH="$bin;$ordinaryPath"
               $env:GST_PLUGIN_SYSTEM_PATH_1_0=Join-Path $sdk 'lib\gstreamer-1.0'
               if(!$files.Count){throw 'MP4_MISSING'}
-              $ffmpeg=Get-Command ffmpeg.exe -ErrorAction Stop
-              $ffprobe=Get-Command ffprobe.exe -ErrorAction Stop
+              $ffmpeg=Get-Command $env:C545D_BASELINE_FFMPEG -ErrorAction Stop
+              $ffprobe=Get-Command $env:C545D_BASELINE_FFPROBE -ErrorAction Stop
               foreach($file in $files){
                 $info=(& (Join-Path $bin 'gst-discoverer-1.0.exe') -v ([Uri]$file.FullName).AbsoluteUri 2>&1|Out-String)
                 if($LASTEXITCODE -ne 0 -or $info -notmatch '(?i)width:\s*2560' -or $info -notmatch '(?i)height:\s*720' -or $info -notmatch '(?i)aac|audio/mpeg'){throw 'MP4_CAPS_INVALID'}
