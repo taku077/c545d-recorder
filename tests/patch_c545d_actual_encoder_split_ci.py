@@ -98,6 +98,23 @@ c545d_prefix_timestamp (GstBuffer *b, guint64 *pts)
         """        duration = (guint32) (((qtpad->c545d_count-2)*1024 +
             qtpad->c545d_last_samples)*qtmux->timescale/48000);""")
     q.write_bytes(c.encode("utf-8"))
+    # Preserve the original failure and predicates. Record only booleans and
+    # the fragment index before clear_carry destroys the relevant evidence.
+    # Scope to this actual-encoder candidate, not earlier patch consumers.
+    split=multifile/"gstsplitmuxsink.c"
+    c=split.read_text(encoding="utf-8")
+    c=once(c,"""    if (!supported || (!first && !sealed)) {
+      c545d_split_clear_carry (muxer);""","""    if (!supported || (!first && !sealed)) {
+      g_printerr ("C545D_MUX_HANDOFF_REJECT,fragment=%u,first=%u,supported=%u,sealed=%u,async=%u,reset=%u,start_zero=%u,max_zero=%u,close_token=%u,mux_seal=%u,last_au=%u,publication=0\\n",
+          (guint) splitmux->next_fragment_id, (guint) first, (guint) supported,
+          (guint) sealed, (guint) !!splitmux->async_finalize,
+          (guint) !!splitmux->reset_muxer, (guint) (splitmux->start_index == 0),
+          (guint) (splitmux->max_files == 0),
+          (guint) !!g_object_get_qdata (G_OBJECT (sink), SENT_FRAGMENT_CLOSED),
+          (guint) !!g_object_get_data (G_OBJECT (muxer), "c545d-ci-rollover-sealed"),
+          (guint) !!g_object_get_data (G_OBJECT (muxer), "c545d-ci-rollover-last"));
+      c545d_split_clear_carry (muxer);""")
+    split.write_bytes(c.encode("utf-8"))
     print("C545D_ACTUAL_ENCODER_PATCH_READY,publication=0")
 if __name__=="__main__":
     apply(Path(sys.argv[1]),Path(sys.argv[2]))
