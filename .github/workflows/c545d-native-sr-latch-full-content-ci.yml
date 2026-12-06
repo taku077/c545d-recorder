@@ -164,6 +164,10 @@ jobs:
               }
               throw 'HOUR_WORKER_FAILED'
             }
+            $originTests=@($rows|Where-Object {$_ -ceq 'C545D_NATIVE_COMMON_ORIGIN_SELFTEST_PASS,shift_ns=6223098,payload_shared=1,live_continuity=1,range_rejected=1,publication=0'})
+            if($env:C545D_NATIVE_RECEIVER_MODE -ceq 'none'){
+              if($originTests.Count -ne 1){throw 'COMMON_ORIGIN_SELFTEST'}
+            }elseif($originTests.Count -ne 0){throw 'COMMON_ORIGIN_CONTROL'}
             $modeRows=@($diag|Where-Object {$_.StartsWith('C545D_NATIVE_RECEIVER_MODE,')})
             if($env:C545D_NATIVE_RECEIVER_MODE -ceq 'none'){
               if($modeRows.Count -ne 2){throw 'RECEIVER_MODE_CENSUS'}
