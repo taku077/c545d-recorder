@@ -120,7 +120,8 @@ jobs:
         env:
           C545D_AUDIO_RECOVERY_ONLY: ${{ inputs.audio_recovery_only }}
           # Explicit opt-in for a focused push when manual dispatch is unavailable.
-          C545D_AUDIO_GAP_PAIR: ${{ inputs.audio_gap_pair || (github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-audio-gap-pair]')) }}
+          C545D_AUDIO_GAP_PAIR: ${{ inputs.audio_gap_pair || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[c545d-audio-gap-pair]') || contains(github.event.head_commit.message, '[c545d-conventional-audio-pair]'))) }}
+          C545D_CONVENTIONAL_AUDIO_PAIR: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-conventional-audio-pair]') }}
           C545D_AUDIO_RETENTION_ONLY: ${{ inputs.audio_retention_only }}
         run: |
           $ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'
@@ -272,6 +273,8 @@ jobs:
           }
           $retentionOnly=$env:C545D_AUDIO_RETENTION_ONLY -ceq 'true'
           $gapPair=$env:C545D_AUDIO_GAP_PAIR -ceq 'true'
+          $conventionalPair=$env:C545D_CONVENTIONAL_AUDIO_PAIR -ceq 'true'
+          if($conventionalPair -and !$gapPair){throw 'CONVENTIONAL_PAIR_MODE'}
           if($retentionOnly -or $gapPair){
             if($gapPair -and $retentionOnly){throw 'CHOOSE_ONE_AUDIO_MODE'}
             if($env:C545D_AUDIO_RECOVERY_ONLY -ceq 'true'){throw 'CHOOSE_ONE_AUDIO_MODE'}
@@ -573,6 +576,12 @@ jobs:
                 @{id=30; mode='--audio-ownership-recovery'; arm='priority'},
                 @{id=7; mode='--stall-audio'; arm='terminal-after-split'}
               )
+              if($conventionalPair){
+                # Existing continuous source, ordinary socket lifecycle; same
+                # phase30 owned reason7 readback layout, no persistent bridge.
+                $phaseCases=@($phaseCases|Where-Object {$_.id -eq 30})
+                Write-Output 'C545D_CONVENTIONAL_AUDIO_PAIR,source=continuous,receiver=tcp,persistent_udp=0,fixture_only=1,publication=0'
+              }
             }
             foreach($case in $phaseCases){
               $phase=$case.id
@@ -613,7 +622,7 @@ jobs:
                 $sourceRequest=if($phase -in @(11,12,13)){Join-Path $dir 'upstream.request'}else{$null}
                 [Environment]::SetEnvironmentVariable('C545D_CI_UPSTREAM_TRACK',$sourceTarget,'Process')
                 [Environment]::SetEnvironmentVariable('C545D_CI_UPSTREAM_REQUEST',$sourceRequest,'Process')
-                $socketControl=if($phase -eq 30){'1'}else{$null}
+                $socketControl=if($phase -eq 30 -and !$conventionalPair){'1'}else{$null}
                 [Environment]::SetEnvironmentVariable('C545D_CI_PERSISTENT_UDP',$socketControl,'Process')
                 $phaseServer=Start-Process -FilePath $serverExe -ArgumentList 'server' -PassThru -RedirectStandardOutput $phaseSource -RedirectStandardError "$phaseSource.err"
                 [Environment]::SetEnvironmentVariable('C545D_CI_PERSISTENT_UDP',$null,'Process')
@@ -820,7 +829,7 @@ jobs:
                       }
                       if($horizonValid){$recoveryComparison=@{missing=[Math]::Min($comparisonBlocks,$skipped)}}
                     }
-                    if($phase -eq 30){
+                    if($phase -eq 30 -and !$conventionalPair){
                       foreach($g in @(1,2)){
                         if(@($srcAll|Where-Object {$_ -ceq "C545D_CONTINUOUS_SOCKET_ATTACH,generation=$g,previous_inactive=1,retained=1,publication=0"}).Count -ne 1){throw 'SOCKET_CONTROL_ATTACHMENT'}
                       }
@@ -840,9 +849,14 @@ jobs:
                     if($LASTEXITCODE -ne 0){throw 'AUDIO_RETENTION_OWNERSHIP_READBACK'}
                   }
                   if($gapPair){
-                    $stats=@($srcAll|Where-Object {$_ -cmatch '^C545D_JITTER_UNPREPARED,valid=1,'})
-                    $join=@($srcAll|Where-Object {$_ -cmatch '^C545D_CONTINUOUS_JITTER_SUMMARY,valid=1,'})
-                    if($stats.Count -ne 1 -or $join.Count -ne 1){throw 'OLD_JITTER_ATTRIBUTION'}
+                    if($conventionalPair){
+                      if(@($srcAll|Where-Object {$_ -cmatch '^C545D_CONTINUOUS_SOCKET_ATTACH,'}).Count){throw 'UNEXPECTED_PERSISTENT_SOCKET'}
+                      Write-Output "C545D_CONVENTIONAL_AUDIO_GAP,arm=$($case.arm),persistent_udp=0,additional_ms=$(($skipped-1)*40),recorder_only_gap_proof=0,publication=0"
+                    }else{
+                      $stats=@($srcAll|Where-Object {$_ -cmatch '^C545D_JITTER_UNPREPARED,valid=1,'})
+                      $join=@($srcAll|Where-Object {$_ -cmatch '^C545D_CONTINUOUS_JITTER_SUMMARY,valid=1,'})
+                      if($stats.Count -ne 1 -or $join.Count -ne 1){throw 'OLD_JITTER_ATTRIBUTION'}
+                    }
                     $service=@($phaseDiag|Where-Object {$_ -cmatch '^C545D_AUDIO_SERVICE,'})
                     if($service.Count -ne 1 -or $service[0] -cnotmatch '^C545D_AUDIO_SERVICE,extra_enabled=([01]),extra_admitted=([0-9]+)$'){throw 'AUDIO_SERVICE_CENSUS'}
                     if([int]$Matches[1] -ne [int]($case.arm -ceq 'priority') -or
@@ -1387,6 +1401,7 @@ jobs:
               $before=$pairResults.serial;$after=$pairResults.priority
               $matched=$before.ref -eq $after.ref -and $before.last -eq $after.last
               Write-Output "C545D_AUDIO_GAP_PAIR,matched=$([int]$matched),cut=$($before.ref)/$($after.ref),additional_ms=$($before.gap)/$($after.gap),phase_failures=$($phaseFailures -join ',')"
+              if($conventionalPair){Write-Output "C545D_CONVENTIONAL_PAIR_RESULT,matched=$([int]$matched),additional_ms=$($before.gap)/$($after.gap),persistent_udp=0,publication=0"}
               if(!$matched -or $after.gap -gt 100 -or $phaseFailures.Count){throw 'AUDIO_GAP_ACCEPTANCE'}
               return
             }
