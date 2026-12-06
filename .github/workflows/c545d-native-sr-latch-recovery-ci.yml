@@ -119,6 +119,7 @@ jobs:
         shell: pwsh
         env:
           C545D_AUDIO_RECOVERY_ONLY: ${{ inputs.audio_recovery_only }}
+          C545D_AUDIO_SAME_SERVER: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-audio-same-server]') }}
           # Explicit opt-in for a focused push when manual dispatch is unavailable.
           C545D_AUDIO_GAP_PAIR: ${{ inputs.audio_gap_pair || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[c545d-audio-gap-pair]') || contains(github.event.head_commit.message, '[c545d-conventional-audio-pair]'))) }}
           C545D_CONVENTIONAL_AUDIO_PAIR: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-conventional-audio-pair]') }}
@@ -275,6 +276,11 @@ jobs:
           $gapPair=$env:C545D_AUDIO_GAP_PAIR -ceq 'true'
           $conventionalPair=$env:C545D_CONVENTIONAL_AUDIO_PAIR -ceq 'true'
           if($conventionalPair -and !$gapPair){throw 'CONVENTIONAL_PAIR_MODE'}
+          if($env:C545D_AUDIO_SAME_SERVER -ceq 'true'){
+            if($retentionOnly -or $gapPair -or $env:C545D_AUDIO_RECOVERY_ONLY -ceq 'true'){throw 'CHOOSE_ONE_AUDIO_MODE'}
+            & ./tests/c545d_audio_auto_recovery_ci.ps1 -ServerExe $serverExe -FFmpegPath $ffmpeg.Source -FFprobePath $ffprobe.Source -SameServer
+            return
+          }
           if($retentionOnly -or $gapPair){
             if($gapPair -and $retentionOnly){throw 'CHOOSE_ONE_AUDIO_MODE'}
             if($env:C545D_AUDIO_RECOVERY_ONLY -ceq 'true'){throw 'CHOOSE_ONE_AUDIO_MODE'}

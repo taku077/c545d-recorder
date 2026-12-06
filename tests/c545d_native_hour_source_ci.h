@@ -11,13 +11,29 @@ static guint upstream_target=3,upstream_attached;
 static gint upstream_active;
 static GMutex upstream_lock;
 static guint64 upstream_sent[3],upstream_dropped[3];
-static const gchar *upstream_request;
+static const gchar *upstream_request,*upstream_restore;
+static guint upstream_attach_count[3];
+static gboolean upstream_restore_bad;
+static void upstream_old_unprepared(GstRTSPMedia *media,gpointer data){
+  (void)media;
+  guint mask=GPOINTER_TO_UINT(data);
+  g_mutex_lock(&upstream_lock);
+  if(g_atomic_int_get(&upstream_active)!=1||(upstream_attached&mask)!=mask)
+    upstream_restore_bad=TRUE;
+  else upstream_attached&=~mask;
+  g_print("C545D_UPSTREAM_UNPREPARED,mask=%u,remaining=%u,valid=%u,publication=0\n",
+    mask,upstream_attached,(guint)!upstream_restore_bad);
+  fflush(stdout);g_mutex_unlock(&upstream_lock);
+}
 static gboolean upstream_configure(void){
   const gchar *track=g_getenv("C545D_CI_UPSTREAM_TRACK");
   upstream_request=g_getenv("C545D_CI_UPSTREAM_REQUEST");
-  if(!track&&!upstream_request)return TRUE;
+  upstream_restore=g_getenv("C545D_CI_UPSTREAM_RESTORE");
+  if(!track&&!upstream_request&&!upstream_restore)return TRUE;
   if(!track||strlen(track)!=1||track[0]<'0'||track[0]>'2'||!upstream_request||
      !g_path_is_absolute(upstream_request)||g_file_test(upstream_request,G_FILE_TEST_EXISTS))return FALSE;
+  if(upstream_restore&&(g_strcmp0(track,"2")||!g_path_is_absolute(upstream_restore)||
+      !g_strcmp0(upstream_request,upstream_restore)||g_file_test(upstream_restore,G_FILE_TEST_EXISTS)))return FALSE;
   upstream_target=(guint)(track[0]-'0');return TRUE;
 }
 static GstPadProbeReturn upstream_source_probe(GstPad *pad,GstPadProbeInfo *info,gpointer data){
@@ -28,7 +44,7 @@ static GstPadProbeReturn upstream_source_probe(GstPad *pad,GstPadProbeInfo *info
   else if(GST_PAD_PROBE_INFO_TYPE(info)&GST_PAD_PROBE_TYPE_BUFFER_LIST)
     n=gst_buffer_list_length(GST_PAD_PROBE_INFO_BUFFER_LIST(info));
   g_mutex_lock(&upstream_lock);
-  gboolean drop=g_atomic_int_get(&upstream_active)&&k==upstream_target;
+  gboolean drop=g_atomic_int_get(&upstream_active)==1&&k==upstream_target;
   if(drop)upstream_dropped[k]+=n;else upstream_sent[k]+=n;
   g_mutex_unlock(&upstream_lock);
   return drop?GST_PAD_PROBE_DROP:GST_PAD_PROBE_OK;
@@ -41,11 +57,25 @@ static gboolean upstream_attach(GstElement *bin,const gchar *name,guint k){
   if(!pad)return FALSE;
   g_mutex_lock(&upstream_lock);
   gboolean unique=!(upstream_attached&(1u<<k));
+  if(upstream_restore){
+    gint state=g_atomic_int_get(&upstream_active);
+    unique=unique&&!upstream_restore_bad&&
+      ((state==0&&upstream_attach_count[k]==0)||(state==2&&upstream_attach_count[k]==1));
+    if(!unique)upstream_restore_bad=TRUE;
+  }
   if(unique)upstream_attached|=1u<<k;
   g_mutex_unlock(&upstream_lock);
   gulong token=unique?gst_pad_add_probe(pad,GST_PAD_PROBE_TYPE_BUFFER|GST_PAD_PROBE_TYPE_BUFFER_LIST,
     upstream_source_probe,GUINT_TO_POINTER(k),NULL):0;
-  gst_object_unref(pad);return token!=0;
+  gst_object_unref(pad);
+  if(upstream_restore){
+    g_mutex_lock(&upstream_lock);
+    if(token)upstream_attach_count[k]++;else upstream_restore_bad=TRUE;
+    g_print("C545D_UPSTREAM_ATTACH,track=%u,generation=%u,valid=%u,publication=0\n",
+      k,upstream_attach_count[k],(guint)!upstream_restore_bad);
+    fflush(stdout);g_mutex_unlock(&upstream_lock);
+  }
+  return token!=0;
 }
 static gboolean upstream_poll(gpointer unused){
   (void)unused;
@@ -54,6 +84,14 @@ static gboolean upstream_poll(gpointer unused){
   if(!g_atomic_int_get(&upstream_active)&&upstream_attached==7&&g_file_test(upstream_request,G_FILE_TEST_IS_REGULAR)){
     g_atomic_int_set(&upstream_active,1);
     g_print("C545D_UPSTREAM_SOURCE_CUT,tick_ms=%llu,track=%u\n",(unsigned long long)tick,upstream_target);
+  }
+  if(upstream_restore&&g_atomic_int_get(&upstream_active)==1&&
+     g_file_test(upstream_restore,G_FILE_TEST_IS_REGULAR)&&!upstream_restore_bad&&
+     upstream_attached==0&&upstream_dropped[2]>0&&
+     upstream_attach_count[0]==1&&upstream_attach_count[1]==1&&upstream_attach_count[2]==1){
+    g_atomic_int_set(&upstream_active,2);
+    g_print("C545D_UPSTREAM_RESTORED,tick_ms=%llu,old_inactive=1,sent_audio=%llu,dropped_audio=%llu,publication=0\n",
+      (unsigned long long)tick,(unsigned long long)upstream_sent[2],(unsigned long long)upstream_dropped[2]);
   }
   g_print("C545D_UPSTREAM_SOURCE,tick_ms=%llu,attached=%u,sent=%llu/%llu/%llu,dropped=%llu/%llu/%llu\n",
     (unsigned long long)tick,upstream_attached,
@@ -462,6 +500,8 @@ static void sync_media(GstRTSPMedia *media,gboolean wide){
 #ifdef G_OS_WIN32
   if(ok)ok=upstream_attach(bin,"pay0",wide?0:1);
   if(ok&&wide)ok=upstream_attach(bin,"pay1",2);
+  if(ok&&upstream_restore&&g_atomic_int_get(&upstream_active)==0)
+    g_signal_connect(media,"unprepared",G_CALLBACK(upstream_old_unprepared),GUINT_TO_POINTER(wide?5u:2u));
 #endif
   /* No per-packet log during the long fixture. Receiver startup probes remain. */
   if(bin)gst_object_unref(bin);
