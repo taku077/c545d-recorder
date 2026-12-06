@@ -2,6 +2,7 @@
 
 ## 2026-12-06 JST — qualified audio recovery retention classification
 
+- Actual focused [Windows job146127495533](https://github.com/taku077/c545d-recorder/actions/runs/47663922687/job/146127495533) and [Linux job146127495816](https://github.com/taku077/c545d-recorder/actions/runs/47663922687/job/146127495816) SUCCESS; both logs independently contain C545D_DISPOSITION_GATE_PASS,checks=92,publication=0,recovery_change=0,media_io=0. Artifacts0. Deterministic component only, not actual MP4 readback of the two new reasons or product integration. No Phase7 waiver.
 - Candidate fix [00971c769c692224e03e88b7a13d184c1c82464b](https://github.com/taku077/c545d-recorder/commit/00971c769c692224e03e88b7a13d184c1c82464b): original disposition gate excluded newer qualified audio reasons. Added both to verified partial retention candidate only; strict normal AV and recovery/publication policy unchanged. Focused Windows/Linux [47663922687](https://github.com/taku077/c545d-recorder/actions/runs/47663922687), [{"id":146127495533,"name":"windows","status":"completed","conclusion":"success"},{"id":146127495816,"name":"linux","status":"completed","conclusion":"success"}] at lookup; actual run not yet qualified unless logs independently checked. No new hour/media run. See HANDOFF for details. Conventional audio additional200ms; separate socket control80ms (synthetic, unmatched cutoff); Phase7 FAIL, P2 OPEN, P3 NOT QUALIFIED, release HOLD. Stable branch and product unchanged.
 
 
