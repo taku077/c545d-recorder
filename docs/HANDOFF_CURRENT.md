@@ -2,6 +2,12 @@
 
 <!-- CURRENT_HANDOFF_START: update this block, not only append to the archive -->
 
+### P2 再開 — 送信元の同一IDでの音声復旧と従来Phase 7（CI判定待ち）
+
+- 再開時PR HEAD `ad50c07f1692dc26563847ed35b6b60f04f3906e`。前回ローカルHEAD `2bf25b4c` から30コミットのfast-forward。独自コミット・未コミット変更なし。
+- 試験対象 `294802208b8cfcb71b2a68208f6ffee200521380`。短時間Windows [47787234203](https://github.com/taku077/c545d-recorder/actions/runs/47787234203) を1回起動。従来のUDPソケット、録画TCPで送信元ID 94を事前指定し、受入済み末尾93と既存の所有権条件を要求。優先方式は復旧時の入力受信と出力構築を重ねる。従来Phase 7には既存の音声取得・受入差分による終端停止を接続。実ログ判定待ち。P2未完了。
+- [Guarded 7・9](https://github.com/taku077/c545d-recorder/actions/runs/47693983918/job/146222696975) は限定保全PASS。従来Phase 7は[直近CI](https://github.com/taku077/c545d-recorder/actions/runs/47693983895/job/146222638543)でaudio_empty。継続時は上記runの実ログを先に読む。
+
 ### 2026-12-07 JST — P2 latest CI pending; actual earlier short-content error quantified
 - Latest ec5e0e20ec704336e9d448a505a5213fdf1184c7 guarded 47693983918 coverage job146222638345 SUCCESS, graph146222696975 in_progress; compatibility 47693983917/job146222638216 and recovery 47693983895/job146222638543 in_progress on repeated job queries. No new actual media verdict; no additional dispatch or code change.
 - Earlier actual recovery [47692975551/job146219454451](https://github.com/taku077/c545d-recorder/actions/runs/47692975551/job/146219454451) CONTENT_PAIR_ERROR quantified: first short marker LR16.455100ms, LA37.779198ms, RA21.324098ms PASS; second LR-30.677600ms, LA38.974665ms, RA69.652265ms >66.666667ms gate by2.985598ms. Output left/right markers both ordinal31 and PTS2066666667ns, audio PTS2101166666ns; source offsets L4583289866/R4613967466/A4578815200ns, audio marker ordinal52. The RA residual is the difference between source right/audio marker offsets and decoded offsets, not a measured audio gap or MP4 edit rounding; cannot infer cause from one marker or blame source, network, or manifest changes. Source probe logs synthetic content markers, workflow measures pair differences independently. GStreamer official rtspsrc/rtpjitterbuffer docs distinguish NTP/reference timestamps, playout and buffering; no settings change justified. Keep exact 66.666667ms gate. Inspect currently running recovery before any further action, not repeat unchanged merely for favorable result. P2 original7/guarded9 and ordinary matched additional<=100ms unresolved; P3 and product integration deferred per owner. No stable/host/release/Codex/65min changes.
