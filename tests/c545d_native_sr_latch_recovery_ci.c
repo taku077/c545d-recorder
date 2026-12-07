@@ -1767,8 +1767,17 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
       /* Re-evaluate after the ordinary audio turn. An extra turn must
        * never cross a target that was just reached in this round. */
       if(extra_audio&&!stall_injected&&sent[2]==target_local)break;
-      if(fence&&((k<2&&!pending[k])||(k==2&&(pending[0]||pending[1]||
-         full_since[0]||full_since[1]||full_since[2]))))continue;
+      /* A fixed source fence must not prevent the existing independent
+       * peer-progress predicate from ever becoming true. Only service a
+       * fresh video sample if that peer still lacks the required progress;
+       * otherwise finish existing owners only. Do not pull the selected
+       * audio until both original peer minima and no-pressure checks hold.
+       * The original 40 ms fence deadline and injection guard still apply. */
+      if(fence){
+        if(k<2&&!pending[k]&&sent[k]>startup[k]+10)continue;
+        if(k==2&&(sent[0]<=startup[0]+10||sent[1]<=startup[1]+10||
+           pending[0]||pending[1]||full_since[0]||full_since[1]||full_since[2]))continue;
+      }
       if(extra_audio&&(sent[2]==audio_before_round||pending[2]||eos[2]))break;
       track=k;
       if(active){
