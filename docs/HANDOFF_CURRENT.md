@@ -2,6 +2,11 @@
 
 <!-- CURRENT_HANDOFF_START: update this block, not only append to the archive -->
 
+### P2 短時間再検証中 — 固定送信元ID 94・分割境界と音声所有権
+
+- 最新試験対象 `1a7b2a458df913a186a8d3116f18e6351f83c59c`。[Windows 47788254795](https://github.com/taku077/c545d-recorder/actions/runs/47788254795) の実結果を確認する。再検証はこの1回。旧MP4が分割された場合は個々のID・SHA256を照合し、音声なし断片は引き続き厳格ゲートで失敗。ローカルの音声取得・受入差を音声限定原因にするには、差分出現後の両映像の受入進行を要求する。
+- 1回目 [47787234203/job146520392632](https://github.com/taku077/c545d-recorder/actions/runs/47787234203/job/146520392632) はFAIL。従来はID 94で途絶・全EOS後、旧MP4が2本（4.0秒と0.2秒）となり、試験ワーカーの単一断片前提で新世代を起動できなかった。優先はID 94注入、最後93→次103、総360 ms・追加320 ms。旧raw対応80 ms・未対応240 ms。PID 6160、旧93/93・新75/75、全EOS・旧SHA不変・保全判定PASS。次世代の資格済み転送3,219 ms、入力PLAY要求から出力構築完了3,896 µs。Phase 7は取得・受入差2時点で右映像が進まず、進行マスク1/必要3でFAIL。P2 OPEN。
+
 ### P2 再開 — 送信元の同一IDでの音声復旧と従来Phase 7（CI判定待ち）
 
 - 再開時PR HEAD `ad50c07f1692dc26563847ed35b6b60f04f3906e`。前回ローカルHEAD `2bf25b4c` から30コミットのfast-forward。独自コミット・未コミット変更なし。
