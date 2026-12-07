@@ -21,7 +21,7 @@ KEYS = ("generation","opened","closed","eos_mask","reason","stop_latched",
 SEAL = re.compile("C545D_DISPOSITION_CLOSURE," +
     ",".join(k+r"=(\d+)" for k in KEYS)+",publication=0")
 FILE = re.compile(r"C545D_DISPOSITION_CLOSED_FILE,generation=(\d+),id=(\d+),sha256=([0-9a-f]{64}),disposition=0,publication=0")
-OWNER_HASH = re.compile(r"C545D_AUDIO_OWNERSHIP_OLD_HASH,sha256=([0-9a-f]{64}),snapshot_ms=\d+,publication=0")
+OWNER_HASH = re.compile(r"C545D_AUDIO_OWNERSHIP_OLD_HASH,(?:id=(\d+),)?sha256=([0-9a-f]{64}),snapshot_ms=\d+,publication=0")
 RESULT = "C545D_DISPOSITION_CLOSURE_RESULT,proof=1,session_changed=0,publication=0"
 # Phase -> generation and serialized C545dEpochReason from c545d_epoch_gate.h.
 CASES = {7: (3, 3), 8: (3, 3), 13: (1, 6), 30: (1, 7)}
@@ -39,9 +39,11 @@ def closure(lines, phase):
     rows=[FILE.fullmatch(x) for x in lines if x.startswith("C545D_DISPOSITION_CLOSED_FILE,")]
     if phase==30:
         hashes=[OWNER_HASH.fullmatch(x) for x in lines if x.startswith("C545D_AUDIO_OWNERSHIP_OLD_HASH,")]
-        require(n==1 and not rows and len(hashes)==1 and hashes[0] is not None,"owner snapshot identity")
-        require(lines.index(seals[0])<lines.index(RESULT)<lines.index(hashes[0].group(0)),"owner snapshot order")
-        return a,[hashes[0][1]]
+        require(not rows and len(hashes)==n and all(hashes),"owner snapshot census")
+        ids=[m[1] for m in hashes]
+        require(ids==([None] if n==1 else list(map(str,range(n)))),"owner snapshot identity")
+        require(lines.index(seals[0])<lines.index(RESULT)<lines.index(hashes[0][0]),"owner snapshot order")
+        return a,[m[2] for m in hashes]
     require(len(rows)==n and all(rows) and [(int(x[1]),int(x[2])) for x in rows]==
             [(generation,i) for i in range(n)],
             "closure file identity")

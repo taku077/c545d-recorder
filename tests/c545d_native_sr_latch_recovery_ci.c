@@ -604,6 +604,11 @@ static gchar *output_error_hash(const gchar *prefix){return closed_fixture_hash(
 /* CI-only closure evidence from the ACTUAL graph, never a reconstructed
  * lifecycle or a changed session verdict. Readback is performed separately
  * after the worker has exited, with the same file hashes. */
+static gboolean ownership_fragment_count_ok(guint64 n){
+  /* The ordinary single-file fixture retains its coverage requirement. The
+   * fixed-reference pair can straddle a split; bind every closed file. */
+  return n==1||(g_getenv("C545D_CI_REFERENCE_TARGET_FILE")&&n>=2&&n<=4);
+}
 static gboolean fault_disposition_closure(const C545dEpochGate *life,
     const C545dFragmentGate *f,gboolean empty,gboolean quiesced){
   C545dEpochGate snapshot=*life;
@@ -615,8 +620,8 @@ static gboolean fault_disposition_closure(const C545dEpochGate *life,
        c545d_epoch_recoverable(&snapshot))return FALSE;
   }else if((!ownership&&snapshot.reason!=C545D_E_AUDIO_SOURCE_LOSS)||
            !c545d_epoch_recoverable(&snapshot)||snapshot.phase!=C545D_E_SEALED||
-           (ownership&&snapshot.closed_fragments!=1))return FALSE;
-  /* Ownership recovery already hashes its sole old file at the graph
+           (ownership&&!ownership_fragment_count_ok(snapshot.closed_fragments)))return FALSE;
+  /* Ownership recovery already hashes every old file at the graph
    * boundary. Reuse that snapshot, with no additional I/O before retry. */
   for(guint i=0;!ownership&&i<(guint)snapshot.closed_fragments;i++){
     gchar *sum=closed_fixture_hash(f->prefix,i);
@@ -1164,6 +1169,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   gboolean monitor_deficit=after_split||!g_strcmp0(gap_arm,"terminal")||
     (stop_phase==STALL_AUDIO&&g_strcmp0(g_getenv("C545D_CI_GUARDED_STALL"),"1"));
   gboolean ownership_fault=FALSE,ownership_proven=FALSE,ownership_drained=FALSE;
+  gboolean deficit_pending=FALSE;guint64 deficit_peers[2]={0};
   guint64 ownership_out=0,ownership_in=0,ownership_sent=0,ownership_checks=0;
   guint64 stall_baseline[3]={0};
   /* Opt-in CI experiment, active ONLY after deliberate fixture withholding. */
@@ -1545,7 +1551,14 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
             /* A nonleaky, single-owner sink has relinquished these samples.
              * Require multiple missing pulls and actual prior admissions.
              * Leave ambiguous observations to the existing watchdog. */
-            if(valid&&sent_delta&&!full&&!lead_expired&&pulled_delta>expected&&pulled_delta-expected>=2){
+            if(!valid||!sent_delta||full||lead_expired||pulled_delta<=expected){
+              deficit_pending=FALSE;
+            }else if(!deficit_pending){
+              deficit_pending=TRUE;
+              deficit_peers[0]=sent[0];deficit_peers[1]=sent[1];
+            }else if(pulled_delta-expected>=2&&sent[0]>deficit_peers[0]&&sent[1]>deficit_peers[1]){
+              /* An audio-only cutoff needs live peers. Keep the independent
+               * watchdog active throughout an ambiguous multi-track stall. */
               ownership_fault=TRUE;
               fprintf(stderr,"C545D_AUDIO_OWNER_DEFICIT,missing=%llu,admitted=%llu,retry=0\n",
                 (unsigned long long)(pulled_delta-expected),(unsigned long long)sent_delta);
@@ -2688,15 +2701,20 @@ static gboolean audio_recovery_graph(C545dSession *session,uint64_t generation,g
       (unsigned long)GetCurrentProcessId(),(unsigned long long)generation);fflush(stderr);
   }else if(generation==1&&c545d_epoch_recoverable(&session->epoch)){
     if(fixture->ownership_recovery){
-      if(session->epoch.reason!=C545D_E_AUDIO_OWNERSHIP_LOSS||session->epoch.closed_fragments!=1)return FALSE;
-      guint64 hash_start=GetTickCount64();
+      if(session->epoch.reason!=C545D_E_AUDIO_OWNERSHIP_LOSS||!ownership_fragment_count_ok(session->epoch.closed_fragments))return FALSE;
       gchar *dir=g_path_get_dirname(fixture->paths[0]);
       gchar *prefix=g_build_filename(dir,"segment-",NULL);
-      gchar *sum=closed_fixture_hash(prefix,0u);
-      g_free(prefix);g_free(dir);
-      if(!sum)return FALSE;
-      fprintf(stderr,"C545D_AUDIO_OWNERSHIP_OLD_HASH,sha256=%s,snapshot_ms=%llu,publication=0\n",
-        sum,(unsigned long long)(GetTickCount64()-hash_start));fflush(stderr);g_free(sum);
+      for(guint id=0;id<session->epoch.closed_fragments;id++){
+        guint64 hash_start=GetTickCount64();
+        gchar *sum=closed_fixture_hash(prefix,id);
+        if(!sum){g_free(prefix);g_free(dir);return FALSE;}
+        fprintf(stderr,"C545D_AUDIO_OWNERSHIP_OLD_HASH,");
+        if(session->epoch.closed_fragments>1)fprintf(stderr,"id=%u,",id);
+        fprintf(stderr,"sha256=%s,snapshot_ms=%llu,publication=0\n",
+          sum,(unsigned long long)(GetTickCount64()-hash_start));
+        g_free(sum);
+      }
+      g_free(prefix);g_free(dir);fflush(stderr);
     }
     fprintf(stderr,"C545D_AUDIO_RECOVERY_OLD_SEALED,pid=%lu,closed=%llu\n",
       (unsigned long)GetCurrentProcessId(),(unsigned long long)session->epoch.closed_fragments);
