@@ -134,14 +134,19 @@ static struct { guint64 pts,clock; } continuous_rows[C545D_AUDIO_ID_LIMIT];
 /* Opt-in bridge census: no payload copies or logging in streaming callbacks.
  * RTP identities at payloader output and udpsrc output are not wire captures. */
 #define BRIDGE_ROWS (C545D_AUDIO_ID_LIMIT*2u)
-typedef struct { guint32 ssrc,rtp; guint16 seq; guint len,generation; guint64 pts; } BridgeRow;
+typedef struct { guint32 ssrc,rtp; guint16 seq; guint len,generation; guint64 pts,tick_ms; } BridgeRow;
+static gboolean bridge_timing; /* conventional paired Windows fixture only */
 typedef struct { BridgeRow row[BRIDGE_ROWS]; guint n,bad,overflow; } BridgeCensus;
 static GMutex bridge_lock;
 static BridgeCensus bridge[3];
 static guint bridge_attached[3],bridge_attach_failed,bridge_jitter_attach_failed;
 static void bridge_packet(GstBuffer *b,guint stage,guint generation){
   GstRTPBuffer rtp=GST_RTP_BUFFER_INIT;
-  BridgeRow row={0};gboolean ok=b&&gst_rtp_buffer_map(b,GST_MAP_READ,&rtp);
+  BridgeRow row={0};
+#ifdef G_OS_WIN32
+  if(bridge_timing)row.tick_ms=GetTickCount64();
+#endif
+  gboolean ok=b&&gst_rtp_buffer_map(b,GST_MAP_READ,&rtp);
   if(ok){
     row.ssrc=gst_rtp_buffer_get_ssrc(&rtp);
     row.rtp=gst_rtp_buffer_get_timestamp(&rtp);
@@ -213,6 +218,18 @@ static void bridge_dump(void){
     (guint)valid,tx->n,rx->n,attached[0],attached[1],failed,tx->bad,rx->bad,tx->overflow,rx->overflow,unknown);
   if(valid)for(guint i=0;i<C545D_AUDIO_ID_LIMIT;i++)
     g_print("C545D_CONTINUOUS_BRIDGE_ROW,id=%u,tx=1,rx=%u,publication=0\n",i,matched[i]);
+  /* Common Windows uptime clock; TX is payloader observation, RX is
+   * udpsrc delivery, neither is a wire capture. Dump only after census. */
+  if(bridge_timing&&valid&&attached[1]==2){
+    for(guint i=0;i<tx->n;i++)
+      g_print("C545D_SOURCE_TIMING,stage=0,id=%u,generation=%u,tick_ms=%llu,publication=0\n",
+        i,tx->row[i].generation,(unsigned long long)tx->row[i].tick_ms);
+    for(guint j=0;j<rx->n;j++){
+      BridgeRow *b=&rx->row[j];guint i=(guint16)(b->seq-tx->row[0].seq);
+      g_print("C545D_SOURCE_TIMING,stage=1,id=%u,generation=%u,tick_ms=%llu,publication=0\n",
+        i,b->generation,(unsigned long long)b->tick_ms);
+    }
+  }
   if(g_strcmp0(g_getenv("C545D_CI_PERSISTENT_UDP"),"1"))return;
   /* Separate diagnostic validity: do not alter the existing bridge gate.
    * Match exact RTP identity and media attachment ordinal. */
@@ -288,6 +305,10 @@ static GstPadProbeReturn continuous_probe(GstPad *pad,GstPadProbeInfo *info,gpoi
 static gboolean continuous_start(void){
   if(continuous_pipeline)return TRUE;
   continuous_deferred=g_getenv("C545D_CI_CONTINUOUS_DUMP")!=NULL;
+#ifdef G_OS_WIN32
+  bridge_timing=continuous_deferred&&g_getenv("C545D_CI_AUDIO_GAP_ARM")&&
+    g_strcmp0(g_getenv("C545D_CI_PERSISTENT_UDP"),"1");
+#endif
   GError *error=NULL;
   GstElement *p=gst_parse_launch("audiotestsrc is-live=true num-buffers=256 samplesperbuffer=320 "
     "! audio/x-raw,format=S16LE,rate=8000,channels=1 ! identity name=reference "
