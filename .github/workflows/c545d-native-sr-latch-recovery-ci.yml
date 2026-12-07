@@ -39,6 +39,10 @@ on:
         description: Run only the same-process synthetic audio recovery case
         type: boolean
         default: false
+      conventional_audio_pair:
+        description: Match ordinary socket source references and verify original Phase 7
+        type: boolean
+        default: false
       audio_gap_pair:
         description: Compare bounded audio service at the same cutoff, plus separate post-split control
         type: boolean
@@ -121,8 +125,8 @@ jobs:
           C545D_AUDIO_RECOVERY_ONLY: ${{ inputs.audio_recovery_only }}
           C545D_AUDIO_SAME_SERVER: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-audio-same-server]') }}
           # Explicit opt-in for a focused push when manual dispatch is unavailable.
-          C545D_AUDIO_GAP_PAIR: ${{ inputs.audio_gap_pair || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[c545d-audio-gap-pair]') || contains(github.event.head_commit.message, '[c545d-conventional-audio-pair]'))) }}
-          C545D_CONVENTIONAL_AUDIO_PAIR: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-conventional-audio-pair]') }}
+          C545D_AUDIO_GAP_PAIR: ${{ inputs.audio_gap_pair || inputs.conventional_audio_pair || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[c545d-audio-gap-pair]') || contains(github.event.head_commit.message, '[c545d-conventional-audio-pair]'))) }}
+          C545D_CONVENTIONAL_AUDIO_PAIR: ${{ inputs.conventional_audio_pair || (github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-conventional-audio-pair]')) }}
           C545D_AUDIO_RETENTION_ONLY: ${{ inputs.audio_retention_only }}
         run: |
           $ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'
@@ -586,6 +590,7 @@ jobs:
                 # Existing continuous source, ordinary socket lifecycle; same
                 # phase30 owned reason7 readback layout, no persistent bridge.
                 $phaseCases=@($phaseCases|Where-Object {$_.id -eq 30})
+                $phaseCases+=@{id=7; mode='--stall-audio'; arm='original'}
                 Write-Output 'C545D_CONVENTIONAL_AUDIO_PAIR,source=continuous,receiver=tcp,persistent_udp=0,fixture_only=1,publication=0'
               }
             }
@@ -655,8 +660,27 @@ jobs:
                 }
                 $isolated=if($phase -in @(28,29,30)){'1'}else{$null}
                 [Environment]::SetEnvironmentVariable('C545D_CI_ISOLATED_OWNERSHIP',$isolated,'Process')
+                if($conventionalPair -and $phase -eq 30){
+                  $targetPath=Join-Path $dir 'target.local'
+                  $env:C545D_CI_REFERENCE_TARGET_FILE=$targetPath
+                }
                 $phaseWorker=Start-FrozenWorker ('"'+$phaseArgument+'" '+$case.mode) $phaseOut $phaseErr
                 if($phase -in @(27,28,30)){
+                  if($conventionalPair){
+                    # Derive only the fixture injection marker from the existing
+                    # server census. All ownership decisions remain receiver-local.
+                    $deadline=[DateTime]::UtcNow.AddSeconds(20)
+                    do{
+                      $anchor=Select-String -LiteralPath $phaseSource -Pattern '^C545D_CONTINUOUS_SOURCE_MAP,local_id=0,reference_id=([0-9]+)$'|Select-Object -First 1
+                      if($anchor){break}
+                      if($phaseWorker.HasExited -or $phaseServer.HasExited -or [DateTime]::UtcNow -ge $deadline){throw 'REFERENCE_ANCHOR_MISSING'}
+                      Start-Sleep -Milliseconds 20
+                    }while($true)
+                    $local=94-[int]$anchor.Matches[0].Groups[1].Value
+                    if($local -lt 1){throw 'REFERENCE_ALREADY_PASSED'}
+                    [IO.File]::WriteAllText("$targetPath.tmp",[string]$local)
+                    [IO.File]::Move("$targetPath.tmp",$targetPath)
+                  }
                   $workerId=$phaseWorker.Id
                   $seal="C545D_AUDIO_RECOVERY_OLD_SEALED,pid=$workerId,closed=1"
                   $deadline=[DateTime]::UtcNow.AddSeconds(45)
@@ -867,6 +891,12 @@ jobs:
                     if($service.Count -ne 1 -or $service[0] -cnotmatch '^C545D_AUDIO_SERVICE,extra_enabled=([01]),extra_admitted=([0-9]+)$'){throw 'AUDIO_SERVICE_CENSUS'}
                     if([int]$Matches[1] -ne [int]($case.arm -ceq 'priority') -or
                        ([long]$Matches[2] -gt 0) -ne ($case.arm -ceq 'priority')){throw 'AUDIO_SERVICE_ARM'}
+                    if($conventionalPair){
+                      $fence=@($oldDiag|Where-Object {$_ -cmatch '^C545D_AUDIO_SOURCE_FENCE,local=[0-9]+,owner_wait_us=[0-9]+$'})
+                      if($injectedRef -ne 94 -or $left -ne 93 -or $fence.Count -ne 1){throw 'REFERENCE_CUTOFF_MISMATCH'}
+                      $early=@($phaseDiag|Where-Object {$_ -cmatch '^C545D_RECOVERY_OUTPUT_BUILT_AFTER_INPUT,generation=2,elapsed_us=[0-9]+$'})
+                      if($early.Count -ne [int]($case.arm -ceq 'priority')){throw 'RECOVERY_INPUT_ORDER'}
+                    }
                     $pairResults[$case.arm]=@{ref=$injectedRef;last=$left;gap=($skipped-1)*40}
                     Write-Output "C545D_AUDIO_GAP_MEASURE,arm=$($case.arm),cut=$injectedRef,last=$left,first=$right,additional_ms=$(($skipped-1)*40),transfer_ms=$($transferTick-$cutTick)"
                   }
@@ -1297,7 +1327,7 @@ jobs:
                       continue
                     }
                   }
-                  if($gapPair -and $phase -eq 7){
+                  if($gapPair -and !$conventionalPair -and $phase -eq 7){
                     if($closed -lt 2 -or @($phaseDiag|Where-Object {$_ -cmatch '^C545D_AUDIO_OWNER_DEFICIT,missing=[1-9][0-9]*,admitted=[1-9][0-9]*,retry=0$'}).Count -ne 1){throw 'AFTER_SPLIT_DEFICIT'}
                     Write-Output "C545D_AFTER_SPLIT_TERMINAL_PASS,files=$closed,original_phase7_pass=0"
                     continue
@@ -1369,6 +1399,7 @@ jobs:
                 $phaseFailures+= $phase
                 Write-Output "C545D_NATIVE_STOP_PHASE_FAIL,phase=$phase,error=$($_.Exception.Message)"
               }finally{
+                if($conventionalPair){Remove-Item Env:C545D_CI_REFERENCE_TARGET_FILE -ErrorAction SilentlyContinue}
                 if($gapPair){Remove-Item Env:C545D_CI_AUDIO_GAP_ARM -ErrorAction SilentlyContinue}
                 [Environment]::SetEnvironmentVariable('C545D_CI_AUDIO_IDENTITY',$savedAudioId,'Process')
                 [Environment]::SetEnvironmentVariable('C545D_CI_UPSTREAM_TRACK',$savedUpstreamTrack,'Process')
