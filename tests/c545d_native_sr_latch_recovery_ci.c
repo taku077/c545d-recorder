@@ -1755,9 +1755,20 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
       target_local=(guint)parsed;
     }
     gboolean fence=target_local!=G_MAXUINT&&!stall_injected&&sent[2]==target_local;
+    /* Give both video owners time to satisfy the existing peer-progress
+     * condition before the fixed audio cutoff. Three fixture audio blocks
+     * span more than one 15-fps frame. Do not extend the cutoff deadline. */
+    gboolean approaching_fence=target_local!=G_MAXUINT&&!stall_injected&&
+      sent[2]<target_local&&target_local-sent[2]<=3;
     if(fence){
       if(!fence_start)fence_start=now;
-      if(now-fence_start>40*GST_MSECOND){checkpoint("source_cut_not_safe");goto done;}
+      if(now-fence_start>40*GST_MSECOND){
+        fprintf(stderr,"C545D_AUDIO_SOURCE_FENCE_TIMEOUT,peer_ready=%u/%u,pending=%u/%u,full=%u/%u/%u\n",
+          (guint)(sent[0]>startup[0]+10),(guint)(sent[1]>startup[1]+10),
+          (guint)(pending[0]!=NULL),(guint)(pending[1]!=NULL),
+          (guint)(full_since[0]!=0),(guint)(full_since[1]!=0),(guint)(full_since[2]!=0));
+        checkpoint("source_cut_not_safe");goto done;
+      }
     }
     guint64 audio_before_round=sent[2];
     guint turns=(audio_priority&&active&&!drain.bytes)?4u:3u;
@@ -1778,6 +1789,8 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         if(k==2&&(sent[0]<=startup[0]+10||sent[1]<=startup[1]+10||
            pending[0]||pending[1]||full_since[0]||full_since[1]||full_since[2]))continue;
       }
+      if(approaching_fence&&k==2&&
+         (sent[0]<=startup[0]+10||sent[1]<=startup[1]+10))continue;
       if(extra_audio&&(sent[2]==audio_before_round||pending[2]||eos[2]))break;
       track=k;
       if(active){
@@ -1818,7 +1831,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         }
       }
       if(!pending[k]){
-        gboolean audio_waiting=audio_priority&&active&&!drain.bytes&&k<2&&!pending[2]&&!full_since[2]&&
+        gboolean audio_waiting=audio_priority&&!approaching_fence&&active&&!drain.bytes&&k<2&&!pending[2]&&!full_since[2]&&
           gst_app_sink_get_current_level_buffers(GST_APP_SINK(sink[2]))>0;
         sample=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),(extra_audio||audio_waiting)?0:5*GST_MSECOND);
         if(!sample)continue;
