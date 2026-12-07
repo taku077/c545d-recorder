@@ -130,8 +130,8 @@ jobs:
           C545D_AUDIO_SAME_SERVER: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-audio-same-server]') }}
           # Explicit opt-in for a focused push when manual dispatch is unavailable.
           # Conventional paired timing diagnostic: retain exact bridge IDs and Windows uptime without changing acceptance.
-          C545D_AUDIO_GAP_PAIR: ${{ inputs.audio_gap_pair || inputs.conventional_audio_pair || inputs.socket_audio_pair || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[c545d-audio-gap-pair]') || contains(github.event.head_commit.message, '[c545d-conventional-audio-pair]'))) }}
-          C545D_SOCKET_AUDIO_PAIR: ${{ inputs.socket_audio_pair }}
+          C545D_AUDIO_GAP_PAIR: ${{ inputs.audio_gap_pair || inputs.conventional_audio_pair || inputs.socket_audio_pair || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[c545d-audio-gap-pair]') || contains(github.event.head_commit.message, '[c545d-conventional-audio-pair]') || contains(github.event.head_commit.message, '[c545d-socket-audio-pair]'))) }}
+          C545D_SOCKET_AUDIO_PAIR: ${{ inputs.socket_audio_pair || (github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-socket-audio-pair]')) }}
           C545D_CONVENTIONAL_AUDIO_PAIR: ${{ inputs.conventional_audio_pair || (github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-conventional-audio-pair]')) }}
           C545D_AUDIO_RETENTION_ONLY: ${{ inputs.audio_retention_only }}
         run: |
