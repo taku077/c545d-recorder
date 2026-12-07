@@ -1441,6 +1441,7 @@ jobs:
                   }|Select-Object -First 1024
                   Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_CONTINUOUS_BRIDGE_(SUMMARY|ROW),'}|Select-Object -First 257
                   if($phase -eq 30){
+                    if($conventionalPair){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_SOURCE_TIMING,stage=[01],id=[0-9]+,generation=[0-9]+,tick_ms=[0-9]+,publication=0{Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_JITTER_(DROP|INSERT|NULL_REQUEST|UNPREPARED),'}|Select-Object -First 520}}|Select-Object -First 768}
                     if($gapPair){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_JITTER_(DROP|INSERT|NULL_REQUEST|UNPREPARED),'}|Select-Object -First 520}
                     Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_CONTINUOUS_SOCKET_ATTACH,'}|Select-Object -First 2
                     Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_CONTINUOUS_JITTER_(SUMMARY|ROW),'}|Select-Object -First 257
