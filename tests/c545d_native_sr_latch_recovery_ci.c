@@ -223,6 +223,73 @@ static gboolean frozen_modules(guint epoch){
 }
 
 
+/* Finite synthetic receiver observation, before admission. A pad probe
+ * proves delivery to the appsink sink pad, not successful enqueue. The
+ * separate owner-pull trace proves actual application receipt. No payload
+ * or buffer reference is retained, no clock or admission state is changed. */
+typedef struct {
+  gint id; guint flags; gboolean ref_valid;
+  guint64 pts,duration,ref,tick_ms;
+} AudioIngressRow;
+typedef struct {
+  GMutex lock; guint n[2],overflow[2],lists;
+  AudioIngressRow rows[2][C545D_AUDIO_ID_LIMIT];
+} AudioIngressTrace;
+static void audio_ingress_free(gpointer data){
+  AudioIngressTrace *t=data;g_mutex_clear(&t->lock);g_free(t);
+}
+static void audio_ingress_row(AudioIngressTrace *t,guint stage,GstBuffer *b){
+  if(!t||!b)return;
+  AudioIngressRow row={0};GstMapInfo map;
+  row.id=-1;row.tick_ms=GetTickCount64();
+  row.pts=GST_BUFFER_PTS(b);row.duration=GST_BUFFER_DURATION(b);
+  row.flags=(guint)(GST_BUFFER_FLAGS(b)&(GST_BUFFER_FLAG_GAP|GST_BUFFER_FLAG_DISCONT|GST_BUFFER_FLAG_CORRUPTED));
+  if(gst_buffer_map(b,&map,GST_MAP_READ)){
+    row.id=c545d_audio_id_read(map.data,map.size);gst_buffer_unmap(b,&map);
+  }
+  row.ref_valid=start_ref(b,&row.ref)==RT_OK&&GST_CLOCK_TIME_IS_VALID(row.ref);
+  g_mutex_lock(&t->lock);
+  if(t->n[stage]<C545D_AUDIO_ID_LIMIT)t->rows[stage][t->n[stage]++]=row;
+  else if(t->overflow[stage]<G_MAXUINT)t->overflow[stage]++;
+  g_mutex_unlock(&t->lock);
+}
+static GstPadProbeReturn audio_ingress_probe(GstPad *pad,GstPadProbeInfo *info,gpointer data){
+  (void)pad;AudioIngressTrace *t=data;
+  if(GST_PAD_PROBE_INFO_TYPE(info)&GST_PAD_PROBE_TYPE_BUFFER)
+    audio_ingress_row(t,0,GST_PAD_PROBE_INFO_BUFFER(info));
+  else if(GST_PAD_PROBE_INFO_TYPE(info)&GST_PAD_PROBE_TYPE_BUFFER_LIST){
+    g_mutex_lock(&t->lock);if(t->lists<G_MAXUINT)t->lists++;g_mutex_unlock(&t->lock);
+  }
+  return GST_PAD_PROBE_OK;
+}
+static AudioIngressTrace *audio_ingress_attach(GstElement *in,GstPad **pad,gulong *token){
+  GstElement *a=gst_bin_get_by_name(GST_BIN(in),"a");
+  if(a){*pad=gst_element_get_static_pad(a,"sink");gst_object_unref(a);}
+  if(!*pad)return NULL;
+  AudioIngressTrace *t=g_new0(AudioIngressTrace,1);g_mutex_init(&t->lock);
+  /* Pad-owned lifetime also covers a failed input-quiescence path. */
+  g_object_set_data_full(G_OBJECT(*pad),"c545d-ci-audio-ingress-trace",t,audio_ingress_free);
+  *token=gst_pad_add_probe(*pad,GST_PAD_PROBE_TYPE_BUFFER|GST_PAD_PROBE_TYPE_BUFFER_LIST,audio_ingress_probe,t,NULL);
+  return *token?t:NULL;
+}
+static void audio_ingress_finish(AudioIngressTrace *t,GstPad *pad,gulong token,guint64 generation,gboolean stopped){
+  if(pad&&token)gst_pad_remove_probe(pad,token);
+  if(t){
+    g_mutex_lock(&t->lock);
+    fprintf(stderr,"C545D_AUDIO_INGRESS_SUMMARY,generation=%llu,quiesced=%u,pad_rows=%u,pull_rows=%u,overflow=%u/%u,lists=%u,publication=0\n",
+      (unsigned long long)generation,(guint)stopped,t->n[0],t->n[1],t->overflow[0],t->overflow[1],t->lists);
+    if(stopped&&!t->overflow[0]&&!t->overflow[1]&&!t->lists)
+      for(guint k=0;k<2;k++)for(guint j=0;j<t->n[k];j++){
+        AudioIngressRow *r=&t->rows[k][j];
+        fprintf(stderr,"C545D_AUDIO_INGRESS_ROW,generation=%llu,stage=%u,row=%u,id=%d,flags=%u,pts_ns=%llu,duration_ns=%llu,ref_valid=%u,ref_ns=%llu,tick_ms=%llu,publication=0\n",
+          (unsigned long long)generation,k,j,r->id,r->flags,(unsigned long long)r->pts,
+          (unsigned long long)r->duration,(guint)r->ref_valid,(unsigned long long)r->ref,(unsigned long long)r->tick_ms);
+      }
+    g_mutex_unlock(&t->lock);fflush(stderr);
+  }
+  if(pad)gst_object_unref(pad);
+}
+
 /* Optional synthetic-only observation; no mutation of admitted buffers or clock. */
 static void audio_identity_admitted(GstBuffer *b,guint64 generation,guint64 row,
     guint phase,guint64 pts,guint64 duration){
@@ -1163,6 +1230,10 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   gboolean matched_cut=ownership_recovery&&isolated_ownership&&gap_arm!=NULL;
   gboolean audio_priority=!g_strcmp0(gap_arm,"priority");
   guint64 extra_audio_sent=0;
+  GstPad *audio_ingress_pad=NULL;gulong audio_ingress_token=0;
+  AudioIngressTrace *audio_ingress=NULL;
+  gboolean trace_audio_ingress=(matched_cut||(audio_restored&&gap_arm&&target_path))&&
+    !g_strcmp0(g_getenv("C545D_CI_AUDIO_IDENTITY"),"1");
   gboolean after_split=!g_strcmp0(gap_arm,"terminal-after-split");
   /* Terminal-only candidate: a valid growing owner deficit is observable
    * before the admission watchdog. No injection flag or source marker input. */
@@ -1262,6 +1333,10 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     const gchar *dep=k?"vd1":"vd0",*parser=k?"vp1":"vp0",*decoder=k?"vc1":"vc0";
     if(!meta_attach(&probes[k][0],in,dep,"sink",k,0)||!meta_attach(&probes[k][1],in,dep,"src",k,1)||
        !meta_attach(&probes[k][2],in,parser,"src",k,2)||!meta_attach(&probes[k][3],in,decoder,"src",k,3))goto done;
+  }
+  if(trace_audio_ingress){
+    audio_ingress=audio_ingress_attach(in,&audio_ingress_pad,&audio_ingress_token);
+    if(!audio_ingress)fprintf(stderr,"C545D_AUDIO_INGRESS_UNAVAILABLE,generation=%llu,publication=0\n",(unsigned long long)generation);
   }
   ib=gst_element_get_bus(in);
   if(!ib)goto done;
@@ -1807,6 +1882,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
           }
           GstSample *withheld=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),0);
           if(withheld){
+            if(k==2)audio_ingress_row(audio_ingress,1,gst_sample_get_buffer(withheld));
             input_progress[k].pulled_at=now;
             input_progress[k].pulls_after_offer++;
             /* CI only: identify the deliberately withheld pull before unref.
@@ -1835,6 +1911,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
           gst_app_sink_get_current_level_buffers(GST_APP_SINK(sink[2]))>0;
         sample=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),(extra_audio||audio_waiting)?0:5*GST_MSECOND);
         if(!sample)continue;
+        if(k==2)audio_ingress_row(audio_ingress,1,gst_sample_get_buffer(sample));
         if(upstream)c545d_rx_count_add(&upstream_pulled[k],1);
         if(startup_manager_required&&!active)c545d_rx_count_add(&startup_absence.pulled[k],1);
         GstBuffer *b=gst_sample_get_buffer(sample);GstCaps *cap=gst_sample_get_caps(sample);
@@ -2333,6 +2410,7 @@ done:
   gboolean input_stopped=in&&gst_element_set_state(in,GST_STATE_NULL)!=GST_STATE_CHANGE_FAILURE&&
     gst_element_get_state(in,NULL,NULL,10*GST_SECOND)==GST_STATE_CHANGE_SUCCESS;
   checkpoint("cleanup_input_end");
+  audio_ingress_finish(audio_ingress,audio_ingress_pad,audio_ingress_token,generation,input_stopped);
   c545d_manager_close(startup_manager,w);
   for(guint k=0;k<3;k++)c545d_rtp_tap_detach(&upstream_taps[k]);
   checkpoint("cleanup_output_begin");
