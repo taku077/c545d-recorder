@@ -2,9 +2,10 @@
 
 <!-- CURRENT_HANDOFF_START: update this block, not only append to the archive -->
 
-### 2026-12-08 JST — P2 ソケット寿命を比較する短時間CI
+### 2026-12-08 JST — P2 ソケット寿命の比較・安全な遮断条件を再検証中
 
-- 開始時のライブPR HEAD `2ee8a903669c9a5119dffe1580169e9e334ac590`。試験対象 `e2429a22732c681025e5e49078a2284400a1fd92` を [Windows 47867532342](https://github.com/taku077/c545d-recorder/actions/runs/47867532342) で検証中。録画ワーカーは両方とも音声優先・TCP、送信元の遮断ID 94、保存末尾93、既存の所有権・全EOS・SHA256・独立読戻しを要求。合成サーバー側では既存ソケット維持方式を片方だけ有効化する。従来Phase 7も実行対象。P2は未完了。
+- 開始時のライブPR HEAD `2ee8a903669c9a5119dffe1580169e9e334ac590`。初回 `e2429a22732c681025e5e49078a2284400a1fd92` [Windows 47867532342/job146797817295](https://github.com/taku077/c545d-recorder/actions/runs/47867532342/job/146797817295) はFAIL。両方式とも固定IDの安全条件が40 ms以内にそろわず `source_cut_not_safe`。追加欠落は測定不能。従来Phase 7は音声82/82、映像のみの末尾160 ms、1断片で分割境界FAIL。
+- 再検証対象 `c0109f393ded5245384a7b9d8dabe803e9691cc5` [Windows 47868186567](https://github.com/taku077/c545d-recorder/actions/runs/47868186567)。固定遮断の3音声ブロック手前から必要な映像の受入を優先。実音声・EOS・時刻・所有権の合格条件と遮断の40 ms期限を維持。両方とも同じ録画TCPワーカーを使用し、合成ソケットの寿命のみを比較する。Linux構文・セッション・保全92件・独立読戻し自己試験がPASS。P2は未完了。
 
 ### 2026-12-07 JST — P2 actual matched conventional pair, common-clock attribution succeeds; acceptance FAIL
 - Actual [47825731822/job146651480113](https://github.com/taku077/c545d-recorder/actions/runs/47825731822/job/146651480113) tested71151250c388d09e29507fac1c11f0b8cd506ed7, graph FAILURE AUDIO_GAP_ACCEPTANCE, track-selftest skipped, artifacts0. Both fixed cutoff94/last93/first101, matched1; additional240/240ms, total280ms including deliberately unaccounted40ms. Both owner proof1, fence wait31052/31283us within40ms; cutoff audio input0, output34/33, full attempts0/0, extra admissions0/3. Old independent audio93/93 both, new71/71 serial and64/64 priority, no internal holes/overlap, sealed hashes retained. Transfer2734/1844ms, -32.55%, not content loss improvement. Original7 FAIL FAULT_TAIL_INDEPENDENT_EVIDENCE, admitted70/70, audio/video RC0, audit1, strict_audio_empty0, one fragment2933.333333ms video/2837.333333ms audio, video-only96ms, split_covered0; phase6 PASS. Do not waive two-fragment gate or delay safe cutoff.
