@@ -19,7 +19,7 @@ def main():
     terminal=re.findall(r'^C545D_HANDOFF_RESULT,stage=7,pass=1,old_audio=([0-9]+),new_audio=50,input_restarts=0,physical_sync_proof=0,publication=0$',worker,re.M)
     require(len(terminal)==1,'worker result')
     old_count=int(terminal[0])
-    require(old_count==50 if not a.ntp else 50<=old_count<=126,'bounded old audio count')
+    require(old_count==50 if not a.ntp else 50<=old_count<=160,'bounded old audio count')
     if a.ntp:
         anchors=re.findall(r'^C545D_HANDOFF_ANCHOR,ref=(\d+),run=(\d+),publication=0$',worker,re.M)
         starts=[tuple(map(int,x)) for x in re.findall(r'^C545D_HANDOFF_MAPPED_START,generation=(\d+),ref0=(\d+),ref1=(\d+),ref2=(\d+),mapped0=(\d+),mapped1=(\d+),mapped2=(\d+),publication=0$',worker,re.M)]
@@ -29,7 +29,11 @@ def main():
         require(len(startup)==1,'bounded startup census')
         n0,n1,n2,p0,p1,p2,inferred,au0,au1=map(int,startup[0])
         require(all(0<n<=128 and 0<=p<n for n,p in zip((n0,n1,n2),(p0,p1,p2))) and n2<=125,'startup rows and anchors')
-        require(old_count==max(50,n2+1) and int(counts[0][2])==old_count+51,'exact retained startup and mapped audio census')
+        require(old_count>=max(50,n2+1) and int(counts[0][2])==old_count+51,'exact retained startup and mapped audio census')
+        ready=re.findall(r'^C545D_HANDOFF_READY,old_audio=([0-9]+),min_audio=([0-9]+),levels=([01])/([01])/([01]),low_us=([0-9]+),publication=0$',worker,re.M)
+        require(len(ready)==1,'sustained pre-cut headroom')
+        actual,minimum,l0,l1,l2,low_us=map(int,ready[0])
+        require(actual==old_count and minimum==max(50,n2+1) and low_us>=240000,'bounded catchup census')
         require(inferred==p0+p1+p2 and au0<n0 and au1<n1,'inferred prefix and AU proof census')
         ref,run=map(int,anchors[0])
         require(all(int(n)>=40 for n in counts[0]),'video mapping census')
