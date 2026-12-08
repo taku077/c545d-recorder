@@ -13,13 +13,18 @@ def main():
     p.add_argument('--ffmpeg',required=True)
     p.add_argument('--ntp',action='store_true')
     p.add_argument('--stop-before-take',action='store_true')
+    p.add_argument('--stop-after-reserve',action='store_true')
     a=p.parse_args()
     root=a.root
     worker=(root/'worker.stdout').read_text(encoding='utf-8-sig')
     source=(root/'server.stdout').read_text(encoding='utf-8-sig')
-    if a.stop_before_take:
-        require(a.ntp,'stop case requires NTP')
-        require(worker.count('C545D_HANDOFF_STOP_REJECT,delivered=1,cancelled=1,otherwise_eligible=1,consumed=1,new_owner=0,publication=0')==1,'stop rejection')
+    if a.stop_before_take or a.stop_after_reserve:
+        require(a.ntp and not (a.stop_before_take and a.stop_after_reserve),'stop case requires NTP')
+        if a.stop_after_reserve:
+            require(worker.count('C545D_HANDOFF_RESERVED,generation=2,old_preserved=1,publication=0')==1,'actual reservation')
+            require(worker.count('C545D_HANDOFF_RESERVED_STOP,delivered=1,cancelled=1,claim_blocked=1,new_owner=0,publication=0')==1,'reserved stop rejection')
+        else:
+            require(worker.count('C545D_HANDOFF_STOP_REJECT,delivered=1,cancelled=1,otherwise_eligible=1,consumed=1,new_owner=0,publication=0')==1,'stop rejection')
         term=re.findall(r'^C545D_HANDOFF_RESULT,stage=6,pass=1,old_audio=([0-9]+),new_audio=0,input_restarts=0,physical_sync_proof=0,publication=0$',worker,re.M)
         require(len(term)==1,'stop terminal')
         old_count=int(term[0])
@@ -69,6 +74,7 @@ def main():
         require(actual==old_count and minimum==max(50,n2+1) and low_us>=240000,'bounded catchup census')
         require(inferred==p0+p1+p2 and au0<n0 and au1<n1,'inferred prefix and AU proof census')
         take=re.findall(r'^C545D_HANDOFF_OWNER_TAKE,old=1,new=2,old_admitted=([0-9]+)/([0-9]+)/([0-9]+),one_use=1,publication=0$',worker,re.M)
+        require(worker.count('C545D_HANDOFF_RESERVED,generation=2,old_preserved=1,publication=0')==1,'actual reservation')
         require(len(take)==1 and int(take[0][2])==old_count and all(int(n)>=20 for n in take[0][:2]),'actual old owner census')
         require(worker.count(f'C545D_HANDOFF_OWNER_RESULT,old_audio={old_count},new_audio=50,old_draining=1,new_output_eos=1,legacy_seal_unused=1,publication=0')==1,'actual owner result')
         ref,run=map(int,anchors[0])
