@@ -9,6 +9,8 @@ on:
       - 'tests/c545d_same_input_live_ci.c'
       - 'tests/c545d_native_sr_latch_shared_ci.h'
       - 'tests/c545d_same_input_live_readback_ci.py'
+      - 'tests/c545d_worker_retained_output_ci.h'
+      - 'tests/c545d_worker_retained_readback_ci.py'
       - 'native/recorder/c545d_session.h'
       - 'native/recorder/c545d_track_progress.h'
       - 'tests/c545d_native_tail_observer_ci.h'
@@ -159,6 +161,7 @@ jobs:
           C545D_SAME_INPUT_CLAIM_PAIR: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-handoff-claim-pair]') }}
           C545D_WORKER_HOLD: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-hold]') }}
           C545D_WORKER_TRANSFER: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer]') }}
+          C545D_ORIGINAL_PHASE7: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-original-phase7]') }}
           C545D_AUDIO_SAME_SERVER: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-audio-same-server]') }}
           # Explicit opt-in for a focused push when manual dispatch is unavailable.
           # Conventional paired timing diagnostic: retain exact bridge IDs and Windows uptime without changing acceptance.
@@ -376,6 +379,7 @@ jobs:
             }
             return
           }
+          $originalPhase7=$env:C545D_ORIGINAL_PHASE7 -ceq 'true'
           $workerTransfer=$env:C545D_WORKER_TRANSFER -ceq 'true'
           $workerHold=($env:C545D_WORKER_HOLD -ceq 'true') -or $workerTransfer
           if($workerTransfer){$env:C545D_CI_WORKER_TRANSFER='1'}
@@ -418,7 +422,7 @@ jobs:
           $armRoots=@()
           try{
             $priorHashes=@{}
-            if(!$retentionOnly -and !$gapPair -and !$workerHold){
+            if(!$retentionOnly -and !$gapPair -and !$workerHold -and !$originalPhase7){
             $firstRows=0;$firstDiag=0;$epoch=0;$fileTotal=0
             foreach($mode in @('fault','fault2','normal')){
               $epoch++;$faultMode=$epoch -lt 3
@@ -711,6 +715,11 @@ jobs:
                 $phaseCases+=@{id=7; mode='--stall-audio'; arm='original'}
                 Write-Output 'C545D_CONVENTIONAL_AUDIO_PAIR,source=continuous,receiver=tcp,persistent_udp=0,fixture_only=1,publication=0'
               }
+            }
+            if($originalPhase7){
+              if($workerHold -or $gapPair -or $retentionOnly){throw 'CHOOSE_ONE_PHASE7_MODE'}
+              $phaseCases=@($phaseCases|Where-Object {$_.id -eq 7})
+              if($phaseCases.Count -ne 1){throw 'ORIGINAL_PHASE7_SELECTION'}
             }
             foreach($case in $phaseCases){
               $phase=$case.id
@@ -1609,6 +1618,11 @@ jobs:
               if($conventionalPair){Write-Output "C545D_CONVENTIONAL_PAIR_RESULT,matched=$([int]$matched),additional_ms=$($before.gap)/$($after.gap),persistent_udp=0,publication=0"}
               if($socketPair){Write-Output "C545D_SOCKET_PAIR_RESULT,matched=$([int]$matched),per_media_ms=$($before.gap),retained_ms=$($after.gap),receiver_tcp=1,fixture_only=1"}
               if(!$matched -or $after.gap -gt 100 -or $phaseFailures.Count){throw 'AUDIO_GAP_ACCEPTANCE'}
+              return
+            }
+            if($originalPhase7){
+              if($phaseFailures.Count){throw "ORIGINAL_PHASE7_FAILURES:$($phaseFailures -join ',')"}
+              Write-Output 'C545D_ORIGINAL_PHASE7_REGRESSION_PASS,strict=1,publication=0'
               return
             }
             if($workerHold){
