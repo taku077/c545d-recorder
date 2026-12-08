@@ -16,7 +16,7 @@
 #define BLOCK (40*GST_MSECOND)
 typedef struct {
   GstElement *p; GstBus *bus; GstAppSrc *src[3];
-  guint count[3],opened,closed; gboolean eos;
+  guint count[3],audio_target,opened,closed; gboolean eos;
   guint64 origin;
 } Output;
 typedef struct {
@@ -185,6 +185,7 @@ static void release_output(Output *o){
   if(o->p)gst_object_unref(o->p);
 }
 static gboolean prepare(Output *o,const gchar *path){
+  o->audio_target=50;
   o->p=build_output();if(!o->p)return FALSE;
   o->bus=gst_element_get_bus(o->p);if(!o->bus)return FALSE;
   GstElement *m=gst_bin_get_by_name(GST_BIN(o->p),"mux");if(!m)return FALSE;
@@ -214,7 +215,7 @@ static gboolean push(Output *o,GstSample *s,guint k,guint64 run,gint id,guint ge
 static gboolean record_more(Input *in,Output *o,guint gen){
   GstSample *s=NULL;guint64 run;gint id;
   guint64 deadline=gst_util_get_timestamp()+8*GST_SECOND;
-  while(o->count[2]<50){
+  while(o->count[2]<o->audio_target){
     if(gst_util_get_timestamp()>=deadline||!live(in,FALSE)||!messages(o)||o->eos)goto fail;
     for(guint k=0;k<3;k++){
       if(gst_app_src_get_current_level_buffers(o->src[k])>=(k==2?64u:8u))continue;
@@ -286,8 +287,8 @@ static void remove_start_proof(Input *in,gboolean release){
 static gboolean startup_record(Input *in,Output *o){
   StartGate gate;StartBatch batch={0};C545dDrain drain={0};
   GstSegment zero;GstSample *s=NULL;GstBuffer *normalized=NULL;
-  guint64 raw_pts[3]={0},first_mapped[3],first_ref[3],audio_pts[50];
-  guint prefix[3]={0},proofs[2]={0};gint audio_ids[50];
+  guint64 raw_pts[3]={0},first_mapped[3],first_ref[3],audio_pts[START_ROWS];
+  guint prefix[3]={0},proofs[2]={0};gint audio_ids[START_ROWS];
   RtResult rc=RT_WAIT;guint track=3;gboolean ok=FALSE;
   gst_segment_init(&zero,GST_FORMAT_TIME);
   start_init(&gate,1,gst_util_get_timestamp());
@@ -305,9 +306,9 @@ static gboolean startup_record(Input *in,Output *o){
       }
       if(k==2){
         rc=RT_GAP;
-        /* This probe's exact 50-row old-file contract is not a production
-         * startup limit. Fail rather than trim a qualified startup batch. */
-        if(gate.n[k]>=50||id<0||GST_BUFFER_DURATION(b)!=BLOCK||
+        /* Use the existing bounded startup capacity, not the probe's
+         * minimum old-file count. Keep every qualified startup row. */
+        if(gate.n[k]>=START_ROWS||id<0||GST_BUFFER_DURATION(b)!=BLOCK||
            (in->known[k]&&id!=in->audio_id+1))goto done;
       }
       rc=normalize_raw(seg,b,&normalized);if(rc!=RT_OK)goto done;
@@ -344,7 +345,7 @@ static gboolean startup_record(Input *in,Output *o){
     if(rc!=RT_WAIT)goto done;
     g_usleep(1000);
   }
-  if(rc!=RT_OK||!in->clock.ready||batch.n[2]>50||
+  if(rc!=RT_OK||!in->clock.ready||batch.n[2]>START_ROWS||
      !c545d_drain_init(&drain,&batch))goto done;
   for(guint k=0;k<3;k++){
     first_mapped[k]=GST_BUFFER_PTS(batch.buf[k][0]);
@@ -354,6 +355,8 @@ static gboolean startup_record(Input *in,Output *o){
     in->refs[k]=in->clock.last_ref[k];in->mapped[k]=in->clock.last_run[k];
   }
   in->audio_ref=in->refs[2];o->origin=drain.origin;
+  /* At least one live audio row after the entire retained startup batch. */
+  o->audio_target=MAX(50u,batch.n[2]+1u);
   for(guint i=0;i<batch.n[2];i++)audio_pts[i]=GST_BUFFER_PTS(batch.buf[2][i])-o->origin;
   g_print("C545D_HANDOFF_STARTUP,rows=%u/%u/%u,prefix=%u/%u/%u,inferred=%u,au_proofs=%u/%u,publication=0\n",
     batch.n[0],batch.n[1],batch.n[2],prefix[0],prefix[1],prefix[2],batch.inferred,proofs[0],proofs[1]);
@@ -463,7 +466,8 @@ int main(int argc,char **argv){
   after=hash_file(old);ok=after&&!strcmp(hash,after);
   if(in.ntp)ok=ok&&in.clock.ready&&in.clock.generation==1&&in.clock.seen==7&&
     in.map_count[0]==out[0].count[0]+out[1].count[0]&&
-    in.map_count[1]==out[0].count[1]+out[1].count[1]&&in.map_count[2]==101;
+    in.map_count[1]==out[0].count[1]+out[1].count[1]&&out[0].count[2]==out[0].audio_target&&out[1].count[2]==50&&
+    in.map_count[2]==out[0].count[2]+out[1].count[2]+1;
 done:
   if(in.p){
     gboolean stopped=gst_element_set_state(in.p,GST_STATE_NULL)!=GST_STATE_CHANGE_FAILURE&&
