@@ -156,6 +156,7 @@ jobs:
           C545D_SAME_INPUT_NTP: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-same-input-ntp]') }}
           C545D_SAME_INPUT_STOP: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-handoff-stop]') }}
           C545D_SAME_INPUT_STOP_RESERVED: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-handoff-stop-reserved]') }}
+          C545D_SAME_INPUT_CLAIM_PAIR: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-handoff-claim-pair]') }}
           C545D_AUDIO_SAME_SERVER: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-audio-same-server]') }}
           # Explicit opt-in for a focused push when manual dispatch is unavailable.
           # Conventional paired timing diagnostic: retain exact bridge IDs and Windows uptime without changing acceptance.
@@ -315,6 +316,10 @@ jobs:
             $exe=Join-Path $workerDir 'same-input-live-ci.exe'
             & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_same_input_live_ci.c "/Fe:$exe" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib gio-2.0.lib
             if($LASTEXITCODE -ne 0){throw 'SAME_INPUT_COMPILE'}
+            $cases=@('ordinary')
+            if($env:C545D_SAME_INPUT_CLAIM_PAIR -ceq 'true'){$cases=@('positive','stop-claimed')}
+            foreach($case in $cases){
+            Write-Host "C545D_HANDOFF_CASE,case=$case"
             $dir=Join-Path $env:RUNNER_TEMP ('same-input-'+[guid]::NewGuid().ToString('N'))
             New-Item -ItemType Directory -Path $dir|Out-Null
             $source=Join-Path $dir 'server.stdout'
@@ -334,7 +339,9 @@ jobs:
               if($env:C545D_SAME_INPUT_NTP -ceq 'true'){$env:C545D_CI_HANDOFF_NTP='1'}
               if($env:C545D_SAME_INPUT_STOP -ceq 'true'){$env:C545D_CI_HANDOFF_STOP='1'}
               if($env:C545D_SAME_INPUT_STOP_RESERVED -ceq 'true'){$env:C545D_CI_HANDOFF_STOP_RESERVED='1'}
+              if($case -ceq 'stop-claimed'){$env:C545D_CI_HANDOFF_STOP_CLAIMED='1'}
               $worker=Start-FrozenWorker ('"'+$dir+'"') $stdout $stderr
+              Remove-Item Env:C545D_CI_HANDOFF_STOP_CLAIMED -ErrorAction SilentlyContinue
               Remove-Item Env:C545D_CI_HANDOFF_STOP -ErrorAction SilentlyContinue
               Remove-Item Env:C545D_CI_HANDOFF_STOP_RESERVED -ErrorAction SilentlyContinue
               Remove-Item Env:C545D_CI_HANDOFF_NTP -ErrorAction SilentlyContinue
@@ -348,6 +355,7 @@ jobs:
               if($env:C545D_SAME_INPUT_NTP -ceq 'true'){$readbackArgs+='--ntp'}
               if($env:C545D_SAME_INPUT_STOP -ceq 'true'){$readbackArgs+='--stop-before-take'}
               if($env:C545D_SAME_INPUT_STOP_RESERVED -ceq 'true'){$readbackArgs+='--stop-after-reserve'}
+              if($case -ceq 'stop-claimed'){$readbackArgs+='--stop-after-claim'}
               python tests/c545d_same_input_live_readback_ci.py @readbackArgs
               if($LASTEXITCODE -ne 0){throw 'SAME_INPUT_CONTENT'}
             }finally{
@@ -355,12 +363,14 @@ jobs:
               Remove-Item Env:C545D_CI_HANDOFF_NTP -ErrorAction SilentlyContinue
               Remove-Item Env:C545D_CI_HANDOFF_STOP -ErrorAction SilentlyContinue
               Remove-Item Env:C545D_CI_HANDOFF_STOP_RESERVED -ErrorAction SilentlyContinue
+              Remove-Item Env:C545D_CI_HANDOFF_STOP_CLAIMED -ErrorAction SilentlyContinue
               foreach($proc in @($worker,$server)){
                 if($proc){if(!$proc.HasExited){$proc.Kill();$null=$proc.WaitForExit(5000)};$proc.Dispose()}
               }
               foreach($log in @($stdout,$stderr,$source,"$source.err")){
                 if(Test-Path -LiteralPath $log){Get-Content -LiteralPath $log|Select-Object -First 500}
               }
+            }
             }
             return
           }
