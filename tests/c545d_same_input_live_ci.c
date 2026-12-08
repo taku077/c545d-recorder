@@ -68,12 +68,15 @@ static gboolean near(guint64 a,guint64 b,guint64 tol){
 }
 static gboolean live(Input *in,gboolean hold){
   GstMessage *m=gst_bus_pop_filtered(in->bus,GST_MESSAGE_ERROR|GST_MESSAGE_EOS);
-  if(m){gst_message_unref(m);return FALSE;}
+  if(m){g_printerr("C545D_HANDOFF_INPUT_BUS_REJECT,type=%u,hold=%u,publication=0\n",(guint)GST_MESSAGE_TYPE(m),(guint)hold);gst_message_unref(m);return FALSE;}
   for(guint k=0;k<3;k++){
     guint64 dropped=0;
     g_object_get(in->sink[k],"dropped",&dropped,NULL);
-    if(dropped||gst_app_sink_is_eos(in->sink[k])||
-       (hold&&gst_app_sink_get_current_level_buffers(in->sink[k])>=8))return FALSE;
+    gboolean eos=gst_app_sink_is_eos(in->sink[k]);
+    guint64 level=hold?gst_app_sink_get_current_level_buffers(in->sink[k]):0;
+    if(dropped||eos||(hold&&level>=8)){
+      g_printerr("C545D_HANDOFF_INPUT_HOLD_REJECT,track=%u,hold=%u,dropped=%" G_GUINT64_FORMAT ",eos=%u,level=%" G_GUINT64_FORMAT ",publication=0\n",k,(guint)hold,dropped,(guint)eos,level);return FALSE;
+    }
   }
   return TRUE;
 }
@@ -171,7 +174,7 @@ static gboolean messages(Output *o){
       if(s&&gst_structure_has_name(s,"splitmuxsink-fragment-opened"))o->opened++;
       if(s&&gst_structure_has_name(s,"splitmuxsink-fragment-closed"))o->closed++;
     }
-    gst_message_unref(m);if(!ok)return FALSE;
+    gst_message_unref(m);if(!ok){g_printerr("C545D_HANDOFF_OUTPUT_BUS_REJECT,publication=0\n");return FALSE;}
   }
   return TRUE;
 }
@@ -382,16 +385,23 @@ done:
   start_batch_clear(&batch);start_clear(&gate);return ok;
 }
 static gboolean close_output(Input *in,Output *o,guint64 deadline,gboolean hold){
-  for(guint k=0;k<3;k++)if(gst_app_src_end_of_stream(o->src[k])!=GST_FLOW_OK)return FALSE;
+  if(hold)g_print("C545D_HANDOFF_HOLD_ENTRY,levels=%" G_GUINT64_FORMAT "/%" G_GUINT64_FORMAT "/%" G_GUINT64_FORMAT ",publication=0\n",gst_app_sink_get_current_level_buffers(in->sink[0]),gst_app_sink_get_current_level_buffers(in->sink[1]),gst_app_sink_get_current_level_buffers(in->sink[2]));
+  guint reason=0;
+  for(guint k=0;k<3;k++)if(gst_app_src_end_of_stream(o->src[k])!=GST_FLOW_OK){reason=1;goto fail;}
   while(!o->eos){
-    if(gst_util_get_timestamp()>=deadline||!live(in,hold)||!messages(o))return FALSE;
+    if(gst_util_get_timestamp()>=deadline){reason=2;goto fail;}
+    if(!live(in,hold)){reason=3;goto fail;}
+    if(!messages(o)){reason=4;goto fail;}
     if(!o->eos)g_usleep(1000);
   }
-  if(o->opened!=1||o->closed!=1)return FALSE;
+  if(o->opened!=1||o->closed!=1){reason=5;goto fail;}
   for(guint k=0;k<3;k++)if(gst_app_src_get_current_level_buffers(o->src[k])||
-      gst_app_src_get_current_level_bytes(o->src[k]))return FALSE;
-  return gst_element_set_state(o->p,GST_STATE_NULL)!=GST_STATE_CHANGE_FAILURE&&
-    gst_element_get_state(o->p,NULL,NULL,100*GST_MSECOND)==GST_STATE_CHANGE_SUCCESS;
+      gst_app_src_get_current_level_bytes(o->src[k])){reason=6;goto fail;}
+  if(gst_element_set_state(o->p,GST_STATE_NULL)==GST_STATE_CHANGE_FAILURE){reason=7;goto fail;}
+  if(gst_element_get_state(o->p,NULL,NULL,100*GST_MSECOND)!=GST_STATE_CHANGE_SUCCESS){reason=8;goto fail;}
+  return TRUE;
+fail:
+  g_printerr("C545D_HANDOFF_CLOSE_REJECT,reason=%u,hold=%u,eos=%u,opened=%u,closed=%u,publication=0\n",reason,(guint)hold,(guint)o->eos,o->opened,o->closed);return FALSE;
 }
 static gchar *hash_file(const gchar *path){
   GStatBuf st;gchar *data=NULL;gsize n=0;
@@ -443,7 +453,10 @@ int main(int argc,char **argv){
   cutoff=gst_util_get_timestamp();
   g_print("C545D_HANDOFF_INJECT,id=%d,expected_loss_ms=40\n",cut);
   stage=5;if(!close_output(&in,&out[0],cutoff+HOLD,TRUE))goto done;
-  hash=hash_file(old);if(!hash||!live(&in,TRUE)||gst_util_get_timestamp()>=cutoff+HOLD)goto done;
+  hash=hash_file(old);
+  if(!hash){g_printerr("C545D_HANDOFF_SEAL_REJECT,reason=1,publication=0\n");goto done;}
+  if(!live(&in,TRUE)){g_printerr("C545D_HANDOFF_SEAL_REJECT,reason=2,publication=0\n");goto done;}
+  if(gst_util_get_timestamp()>=cutoff+HOLD){g_printerr("C545D_HANDOFF_SEAL_REJECT,reason=3,publication=0\n");goto done;}
   g_print("C545D_HANDOFF_OLD_CLOSED,elapsed_us=%" G_GUINT64_FORMAT ",sha256=%s\n",(gst_util_get_timestamp()-cutoff)/GST_USECOND,hash);
   stage=6;if(!record(&in,&out[1],2,NULL,cutoff+HOLD))goto done;
   stage=7;if(!close_output(&in,&out[1],gst_util_get_timestamp()+5*GST_SECOND,FALSE))goto done;
