@@ -5,6 +5,7 @@ on:
     paths:
       - 'tests/c545d_native_sr_latch_recovery_ci.c'
       - 'tests/c545d_session_ci.c'
+      - 'tests/c545d_same_input_handoff_ci.c'
       - 'native/recorder/c545d_session.h'
       - 'native/recorder/c545d_track_progress.h'
       - 'tests/c545d_native_tail_observer_ci.h'
@@ -76,8 +77,29 @@ jobs:
           if($LASTEXITCODE -ne 0){throw 'TRACK_MANIFEST_SELFTEST'}
           node tests/c545d_fault_manifest_reopen_ci.mjs --selftest
           if($LASTEXITCODE -ne 0){throw 'TRACK_REOPEN_SELFTEST'}
+  handoff-selftest:
+    if: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-handoff-selftest]') }}
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Verify candidate output handoff contract only
+        shell: pwsh
+        run: |
+          $exe=Join-Path $env:RUNNER_TEMP 'same-input-handoff-ci.exe'
+          & cl.exe /nologo /W4 /WX /MD /O2 /TC tests/c545d_same_input_handoff_ci.c "/Fe:$exe"
+          if($LASTEXITCODE -ne 0){throw 'HANDOFF_CONTRACT_COMPILE'}
+          $rows=@(& $exe)
+          $rc=$LASTEXITCODE
+          $rows
+          if($rc -ne 0 -or @($rows|Where-Object {$_ -ceq 'C545D_SAME_INPUT_CONTRACT_PASS,positive=1,negative=22,one_use=1,legacy_seal_unchanged=1,actual_rtsp=0,actual_mp4=0,publication=0'}).Count -ne 1){throw 'HANDOFF_CONTRACT_FAILED'}
   graph:
-    if: ${{ github.event_name != 'push' || !contains(github.event.head_commit.message, '[c545d-track-selftest]') }}
+    if: ${{ github.event_name != 'push' || (!contains(github.event.head_commit.message, '[c545d-track-selftest]') && !contains(github.event.head_commit.message, '[c545d-handoff-selftest]')) }}
     runs-on: windows-2022
     timeout-minutes: 25
     steps:
