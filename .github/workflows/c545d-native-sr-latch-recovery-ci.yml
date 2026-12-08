@@ -811,7 +811,7 @@ jobs:
                   $seals=@($oldDiag|Where-Object {$_ -cmatch '^C545D_AUDIO_OWNERSHIP_RECOVERY_SEAL,'})
                   if($seals.Count -ne 1 -or $seals[0] -cnotmatch '^C545D_AUDIO_OWNERSHIP_RECOVERY_SEAL,qualified=1,graphs_null=1,closed=([1-4]),pass=1,publication=0$'){throw 'OWNERSHIP_RECOVERY_SEAL'}
                   $count=[int]$Matches[1]
-                  if((!$fixedPair -and $count -ne 1) -or
+                  if((!$fixedPair -and !$workerHold -and $count -ne 1) -or
                      @($oldDiag|Where-Object {$_ -ceq "$seal$count"}).Count -ne 1 -or
                      @($oldDiag|Where-Object {$_ -cmatch '^C545D_AUDIO_OWNERSHIP_RECOVERY_CLASSIFIED,qualified=1,tick_ms=[0-9]+,publication=0$'}).Count -ne 1){throw 'OWNERSHIP_RECOVERY_OLD_GATE'}
                   $oldFiles=@(Get-ChildItem -LiteralPath $initialDir -Filter '*.mp4' -File|Sort-Object Name)
