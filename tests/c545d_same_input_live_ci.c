@@ -287,7 +287,7 @@ static gpointer stop_reserved_output(gpointer data){
 }
 static gboolean record(Input *in,Output *o,guint gen,GstSample *initial_audio,guint64 deadline,
     Handoff *handoff,Output *old,gboolean hash_verified,gboolean stop_case,gboolean *stop_rejected,
-    C545dSession *session,gboolean stop_after_reserve){
+    C545dSession *session,gboolean stop_after_reserve,gboolean stop_after_claim){
   GstSample *s[3]={NULL,NULL,initial_audio};guint64 run[3];gint id[3];
   gboolean ok=FALSE;
   for(guint k=0;k<3;k++){
@@ -357,7 +357,25 @@ static gboolean record(Input *in,Output *o,guint gen,GstSample *initial_audio,gu
       }
       goto done;
     }
-    if(!c545d_session_claim_graph(session,gen)||!c545d_epoch_begin(&o->epoch,gen))goto done;
+    if(!c545d_session_claim_graph(session,gen))goto done;
+    if(stop_after_claim){
+      GThread *thread=g_thread_new("stop-claimed-output",stop_reserved_output,session);
+      gboolean delivered=GPOINTER_TO_INT(g_thread_join(thread));
+      if(!delivered||!g_cancellable_is_cancelled(session->cancel))goto done;
+    }
+    /* A claim is not permission to ignore a later Stop. The owner checks
+     * before starting the graph; no media calls under the session lock. */
+    if(c545d_session_stopped(session)){
+      if(stop_after_claim&&session->state==C545D_SESSION_GRAPH_OWNED&&
+         session->epoch.generation==gen&&!o->epoch.generation&&
+         !o->count[0]&&!o->count[1]&&!o->count[2]&&
+         c545d_epoch_request(&session->epoch,C545D_E_OPERATOR)){
+        *stop_rejected=TRUE;
+        g_print("C545D_HANDOFF_CLAIMED_STOP,delivered=1,cancelled=1,claimed=1,start_blocked=1,publication=0\n");
+      }
+      goto done;
+    }
+    if(!c545d_epoch_begin(&o->epoch,gen))goto done;
     g_print("C545D_HANDOFF_OWNER_TAKE,old=%llu,new=%llu,old_admitted=%llu/%llu/%llu,one_use=%u,publication=0\n",
       (unsigned long long)old->epoch.generation,(unsigned long long)o->epoch.generation,
       (unsigned long long)old->epoch.accepted[0],(unsigned long long)old->epoch.accepted[1],
@@ -365,8 +383,9 @@ static gboolean record(Input *in,Output *o,guint gen,GstSample *initial_audio,gu
   }
   o->origin=MIN(run[0],MIN(run[1],run[2]));
   gst_app_src_set_caps(o->src[2],in->caps[2]);
-  if(gst_util_get_timestamp()>=deadline||
+  if((handoff&&c545d_session_stopped(session))||gst_util_get_timestamp()>=deadline||
      gst_element_set_state(o->p,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;
+  if(handoff&&c545d_session_stopped(session))goto done;
   for(guint k=0;k<3;k++)if(!push(o,s[k],k,run[k],id[k],gen))goto done;
   for(guint k=0;k<3;k++){gst_sample_unref(s[k]);s[k]=NULL;}
   ok=record_more(in,o,gen);
@@ -538,9 +557,10 @@ int main(int argc,char **argv){
   Handoff handoff={0};gboolean stop_rejected=FALSE;
   gboolean stop_case=!g_strcmp0(g_getenv("C545D_CI_HANDOFF_STOP"),"1");
   gboolean stop_after_reserve=!g_strcmp0(g_getenv("C545D_CI_HANDOFF_STOP_RESERVED"),"1");
+  gboolean stop_after_claim=!g_strcmp0(g_getenv("C545D_CI_HANDOFF_STOP_CLAIMED"),"1");
   C545dSession session={0};c545d_session_init(&session);
   in.ntp=!g_strcmp0(g_getenv("C545D_CI_HANDOFF_NTP"),"1");
-  if(((stop_case||stop_after_reserve)&&!in.ntp)||(stop_case&&stop_after_reserve))goto done;
+  if((stop_case+stop_after_reserve+stop_after_claim)>1||((stop_case||stop_after_reserve||stop_after_claim)&&!in.ntp))goto done;
   if(in.ntp&&(!c545d_epoch_begin(&session.epoch,1)||!c545d_session_claim_graph(&session,1)))goto done;
   in.p=build_input();if(!in.p||!prepare(&out[0],paths[0])||!prepare(&out[1],paths[1]))goto done;
   in.bus=gst_element_get_bus(in.p);if(!in.bus)goto done;
@@ -570,7 +590,7 @@ int main(int argc,char **argv){
   }
   if(!audio)goto done;
   stage=3;GstSample *first=audio;audio=NULL;
-  if(!record(&in,&out[0],1,first,gst_util_get_timestamp()+GST_SECOND,NULL,NULL,FALSE,FALSE,NULL,&session,FALSE))goto done;
+  if(!record(&in,&out[0],1,first,gst_util_get_timestamp()+GST_SECOND,NULL,NULL,FALSE,FALSE,NULL,&session,FALSE,FALSE))goto done;
   }
   stage=4;
   if(in.ntp)for(guint k=0;k<3;k++){
@@ -595,8 +615,8 @@ int main(int argc,char **argv){
   if(gst_util_get_timestamp()>=cutoff+HOLD){g_printerr("C545D_HANDOFF_SEAL_REJECT,reason=3,publication=0\n");goto done;}
   g_print("C545D_HANDOFF_OLD_CLOSED,elapsed_us=%" G_GUINT64_FORMAT ",sha256=%s\n",(gst_util_get_timestamp()-cutoff)/GST_USECOND,hash);
   stage=6;
-  gboolean recorded=record(&in,&out[1],2,NULL,cutoff+HOLD,in.ntp?&handoff:NULL,&out[0],hash!=NULL,stop_case,&stop_rejected,&session,stop_after_reserve);
-  if(stop_case||stop_after_reserve){
+  gboolean recorded=record(&in,&out[1],2,NULL,cutoff+HOLD,in.ntp?&handoff:NULL,&out[0],hash!=NULL,stop_case,&stop_rejected,&session,stop_after_reserve,stop_after_claim);
+  if(stop_case||stop_after_reserve||stop_after_claim){
     after=hash_file(old);
     ok=!recorded&&stop_rejected&&after&&!strcmp(hash,after)&&out[0].epoch.output_eos&&
       out[0].null_verified&&out[0].epoch.phase==C545D_E_DRAINING&&!out[1].epoch.generation;
@@ -618,11 +638,20 @@ done:
       gst_element_get_state(in.p,NULL,NULL,10*GST_SECOND)==GST_STATE_CHANGE_SUCCESS;
     if(!stopped){fprintf(stderr,"C545D_HANDOFF_INPUT_NULL_FAIL\n");fflush(stderr);return 3;}
   }
+  if(ok&&stop_after_claim){
+    /* No new output ever entered PLAYING; verify NULL before finishing
+     * the empty stopped claim, after actual input shutdown above. */
+    ok=gst_element_get_state(out[1].p,NULL,NULL,0)==GST_STATE_CHANGE_SUCCESS;
+    GstState state=GST_STATE_VOID_PENDING;
+    if(ok)ok=gst_element_get_state(out[1].p,&state,NULL,0)==GST_STATE_CHANGE_SUCCESS&&state==GST_STATE_NULL;
+    if(ok)ok=c545d_session_finish_graph(&session,TRUE)&&session.state==C545D_SESSION_STOPPED;
+    if(ok)g_print("C545D_HANDOFF_CLAIMED_CLEANUP,empty=1,input_null=1,output_null=1,session_stopped=1,publication=0\n");
+  }
   if(ok&&in.ntp){
     for(guint g=0;g<2;g++)for(guint k=0;k<3;k++)
       if(out[g].epoch.accepted[k]!=out[g].count[k])ok=FALSE;
-    if(ok&&(stop_case||stop_after_reserve))g_print("C545D_HANDOFF_STOP_RESULT,old_audio=%u,new_audio=0,input_null=1,old_hash_unchanged=1,publication=0\n",out[0].count[2]);
-    if(ok&&!stop_case&&!stop_after_reserve)g_print("C545D_HANDOFF_OWNER_RESULT,old_audio=%u,new_audio=%u,old_draining=1,new_output_eos=1,legacy_seal_unused=1,publication=0\n",out[0].count[2],out[1].count[2]);
+    if(ok&&(stop_case||stop_after_reserve||stop_after_claim))g_print("C545D_HANDOFF_STOP_RESULT,old_audio=%u,new_audio=0,input_null=1,old_hash_unchanged=1,publication=0\n",out[0].count[2]);
+    if(ok&&!stop_case&&!stop_after_reserve&&!stop_after_claim)g_print("C545D_HANDOFF_OWNER_RESULT,old_audio=%u,new_audio=%u,old_draining=1,new_output_eos=1,legacy_seal_unused=1,publication=0\n",out[0].count[2],out[1].count[2]);
   }
   remove_start_proof(&in,TRUE);
   if(!detach_latch(&in))ok=FALSE;
