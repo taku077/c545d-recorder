@@ -7,6 +7,7 @@ on:
       - 'tests/c545d_session_ci.c'
       - 'tests/c545d_same_input_handoff_ci.c'
       - 'tests/c545d_same_input_live_ci.c'
+      - 'tests/c545d_native_sr_latch_shared_ci.h'
       - 'tests/c545d_same_input_live_readback_ci.py'
       - 'native/recorder/c545d_session.h'
       - 'native/recorder/c545d_track_progress.h'
@@ -310,7 +311,7 @@ jobs:
           }
           if($env:C545D_SAME_INPUT_LIVE -ceq 'true'){
             $exe=Join-Path $workerDir 'same-input-live-ci.exe'
-            & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_same_input_live_ci.c "/Fe:$exe" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+            & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_same_input_live_ci.c "/Fe:$exe" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstrtp-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
             if($LASTEXITCODE -ne 0){throw 'SAME_INPUT_COMPILE'}
             $dir=Join-Path $env:RUNNER_TEMP ('same-input-'+[guid]::NewGuid().ToString('N'))
             New-Item -ItemType Directory -Path $dir|Out-Null
