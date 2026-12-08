@@ -11,11 +11,22 @@ def main():
     p.add_argument('root',type=pathlib.Path)
     p.add_argument('--ffprobe',required=True)
     p.add_argument('--ffmpeg',required=True)
+    p.add_argument('--ntp',action='store_true')
     a=p.parse_args()
     root=a.root
     worker=(root/'worker.stdout').read_text(encoding='utf-8-sig')
     source=(root/'server.stdout').read_text(encoding='utf-8-sig')
     require(worker.count('C545D_HANDOFF_RESULT,stage=7,pass=1,old_audio=50,new_audio=50,input_restarts=0,physical_sync_proof=0,publication=0')==1,'worker result')
+    if a.ntp:
+        anchors=re.findall(r'^C545D_HANDOFF_ANCHOR,ref=(\d+),run=(\d+),publication=0$',worker,re.M)
+        starts=[tuple(map(int,x)) for x in re.findall(r'^C545D_HANDOFF_MAPPED_START,generation=(\d+),ref0=(\d+),ref1=(\d+),ref2=(\d+),mapped0=(\d+),mapped1=(\d+),mapped2=(\d+),publication=0$',worker,re.M)]
+        counts=re.findall(r'^C545D_HANDOFF_NTP_RESULT,pass=1,clock_generation=1,mapped=(\d+)/(\d+)/101,physical_sync_proof=0,publication=0$',worker,re.M)
+        require(len(anchors)==1 and len(starts)==2 and [x[0] for x in starts]==[1,2] and len(counts)==1,'single common clock census')
+        ref,run=map(int,anchors[0])
+        require(all(int(n)>=40 for n in counts[0]),'video mapping census')
+        require(all(x[4+k]==run+x[1+k]-ref for x in starts for k in range(3)),'common reference mapping')
+        require(all(starts[1][1+k]>starts[0][1+k] for k in range(3)),'cross-file reference order')
+        print('C545D_HANDOFF_NTP_MAPPING_PASS,one_anchor=1,tracks=3,physical_sync_proof=0,publication=0',flush=True)
     for stream in ('stream1','stream6'):
         require(source.count(f'C545D_FINITE_RTSP_MEDIA_CONFIGURED,stream={stream},real_camera=0')==1,'single RTSP media')
     require(not any(x in source for x in ('C545D_SYNC_SOURCE_ERROR,','C545D_SYNC_SOURCE_ATTACH_FAIL')),'source error')
