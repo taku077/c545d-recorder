@@ -931,6 +931,12 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   C545dEpochGate *life=&session->epoch;
   gboolean audio_recovery=stop_phase==AUDIO_LOSS_RECOVER&&generation==1;
   gboolean ownership_recovery=stop_phase==AUDIO_OWNERSHIP_RECOVER&&generation==1;
+  /* CI-only first integration step: qualify the existing worker's real
+   * output close while input remains live, then use legacy full reconnect.
+   * No retained-sample transfer or new output ownership in this arm. */
+  gboolean hold_trial=ownership_recovery&&!g_strcmp0(g_getenv("C545D_CI_WORKER_HOLD"),"1");
+  gboolean holding=FALSE,hold_closed=FALSE;guint64 hold_at=0;
+  guint hold_reject=0;
   gboolean audio_restored=stop_phase==AUDIO_LOSS_RESTORED&&(generation==2||generation==3);
   gboolean startup_retry=stop_phase==AUDIO_STARTUP_RETRY&&(generation==1||session->audio_episode),startup_retry_deadline=FALSE;
   if((audio_recovery||ownership_recovery||audio_restored||startup_retry)&&stop_path&&g_file_test(stop_path,G_FILE_TEST_EXISTS))
@@ -1472,8 +1478,20 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         for(guint k=0;k<3;k++)if(pending[k]){
           gst_sample_unref(pending[k]);pending[k]=NULL;discarded++;
         }
-        if(gst_element_set_state(in,GST_STATE_NULL)==GST_STATE_CHANGE_FAILURE)goto done;
-        if(ownership_retry){
+        if(hold_trial&&ownership_retry&&life->reason==C545D_E_AUDIO_OWNERSHIP_LOSS){
+          guint64 levels[3];holding=clock.ready&&clock.seen==7&&!drain.bytes;
+          for(guint k=0;k<3;k++){
+            levels[k]=gst_app_sink_get_current_level_buffers(GST_APP_SINK(sink[k]));
+            if(levels[k]>1||!GST_CLOCK_TIME_IS_VALID(clock.last_ref[k])||
+               !GST_CLOCK_TIME_IS_VALID(last_dur[k])||!last_dur[k]||
+               last_dur[k]>=GST_CLOCK_TIME_NONE-clock.last_ref[k])holding=FALSE;
+          }
+          hold_at=gst_util_get_timestamp();
+          fprintf(stderr,"C545D_WORKER_HOLD_ENTRY,eligible=%u,levels=%llu/%llu/%llu,publication=0\n",
+            (guint)holding,(unsigned long long)levels[0],(unsigned long long)levels[1],(unsigned long long)levels[2]);fflush(stderr);
+        }
+        if(!holding&&gst_element_set_state(in,GST_STATE_NULL)==GST_STATE_CHANGE_FAILURE)goto done;
+        if(ownership_retry&&!holding){
         fprintf(stderr,"C545D_OWNERSHIP_TIMING,generation=%llu,stage=input_null_return,tick_ms=%llu,publication=0\n",
           (unsigned long long)generation,(unsigned long long)GetTickCount64());fflush(stderr);
         }
@@ -2001,13 +2019,55 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     if(pending[k]||drain.cursor[k]!=startup[k]||life->accepted[k]!=sent[k]||
        !c545d_epoch_track_eos(life,generation,k))goto done;
   }
-  checkpoint("input_stop_begin");if(gst_element_set_state(in,GST_STATE_NULL)==GST_STATE_CHANGE_FAILURE)goto done;checkpoint("input_stop_end");
+  if(!holding){checkpoint("input_stop_begin");if(gst_element_set_state(in,GST_STATE_NULL)==GST_STATE_CHANGE_FAILURE)goto done;checkpoint("input_stop_end");}
   checkpoint("output_eos_wait_begin");
   guint64 eos_deadline=gst_util_get_timestamp()+60*GST_SECOND;
   while(!split.eos&&gst_util_get_timestamp()<eos_deadline){
-    msg=gst_bus_timed_pop(ob,GST_SECOND);
+    if(holding){
+      GstMessage *late=gst_bus_pop_filtered(ib,GST_MESSAGE_ERROR|GST_MESSAGE_EOS);
+      if(late){hold_reject=1;gst_message_unref(late);}
+      if(gst_util_get_timestamp()-hold_at>=240*GST_MSECOND)hold_reject=2;
+      if((stop_path&&g_file_test(stop_path,G_FILE_TEST_EXISTS))||c545d_session_stopped(session))hold_reject=3;
+      for(guint k=0;k<3;k++){
+        guint64 dropped=0;g_object_get(sink[k],"dropped",&dropped,NULL);
+        if(dropped||gst_app_sink_is_eos(GST_APP_SINK(sink[k]))||
+           gst_app_sink_get_current_level_buffers(GST_APP_SINK(sink[k]))>=8)hold_reject=4;
+      }
+      if(hold_reject){
+        holding=FALSE;
+        if(gst_element_set_state(in,GST_STATE_NULL)==GST_STATE_CHANGE_FAILURE)goto done;
+      }
+    }
+    msg=gst_bus_timed_pop(ob,holding?GST_MSECOND:GST_SECOND);
     if(msg){gboolean good=output_trial_message(msg,&split,life,&busgate,&output_trial);gst_message_unref(msg);msg=NULL;if(!good)goto done;}
   }
+  if(holding){
+    /* The legacy bus/fragment gate, not a synthetic count, proves EOS.
+     * Keep the 240ms input hold separate from the ordinary 60s EOS wait. */
+    hold_closed=split.eos&&life->output_eos&&split.opened&&split.opened==split.closed&&
+      c545d_fragment_complete(&busgate.fragments,life)&&!drain.bytes;
+    for(guint k=0;k<3;k++)if(pending[k]||gst_app_src_get_current_level_buffers(src[k])||
+       gst_app_src_get_current_level_bytes(src[k]))hold_closed=FALSE;
+    if(hold_closed)hold_closed=gst_element_set_state(out,GST_STATE_NULL)!=GST_STATE_CHANGE_FAILURE&&
+      gst_element_get_state(out,NULL,NULL,0)==GST_STATE_CHANGE_SUCCESS;
+    guint64 took=gst_util_get_timestamp()-hold_at;
+    GstMessage *late=gst_bus_pop_filtered(ib,GST_MESSAGE_ERROR|GST_MESSAGE_EOS);
+    if(late){gst_message_unref(late);hold_closed=FALSE;}
+    if(took>=240*GST_MSECOND||(stop_path&&g_file_test(stop_path,G_FILE_TEST_EXISTS))||
+       c545d_session_stopped(session))hold_closed=FALSE;
+    for(guint k=0;k<3;k++){
+      guint64 dropped=0;g_object_get(sink[k],"dropped",&dropped,NULL);
+      if(dropped||gst_app_sink_is_eos(GST_APP_SINK(sink[k]))||
+         gst_app_sink_get_current_level_buffers(GST_APP_SINK(sink[k]))>=8)hold_closed=FALSE;
+    }
+    fprintf(stderr,"C545D_WORKER_HOLD_CLOSE,pass=%u,elapsed_us=%llu,fragments=%u,output_only=1,publication=0\n",
+      (guint)hold_closed,(unsigned long long)(took/GST_USECOND),split.closed);fflush(stderr);
+    /* Always use legacy input teardown and reconnect in this first step. */
+    holding=FALSE;
+    if(gst_element_set_state(in,GST_STATE_NULL)==GST_STATE_CHANGE_FAILURE)goto done;
+  }
+  if(hold_trial)fprintf(stderr,"C545D_WORKER_HOLD_RESULT,closed=%u,reject=%u,legacy_reconnect=1,publication=0\n",
+    (guint)hold_closed,hold_reject);
   checkpoint("output_eos_wait_end");
   if(ownership_recovery&&split.eos){
         fprintf(stderr,"C545D_OWNERSHIP_TIMING,generation=%llu,stage=output_eos,tick_ms=%llu,publication=0\n",
