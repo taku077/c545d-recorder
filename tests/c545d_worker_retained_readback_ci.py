@@ -1,0 +1,98 @@
+"""Hosted retained-input transfer: independent audio, video and source census."""
+import argparse
+import hashlib
+import re
+from pathlib import Path
+import c545d_audio_admitted_readback_ci as audio
+import c545d_video_fault_readback_ci as video
+
+
+def need(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def one(lines, pattern):
+    m = [re.fullmatch(pattern, line) for line in lines]
+    m = [x for x in m if x is not None]
+    need(len(m) == 1, 'expected exactly one ' + pattern)
+    return m[0]
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument('root', type=Path)
+    p.add_argument('--ffprobe', required=True)
+    p.add_argument('--ffmpeg', required=True)
+    a = p.parse_args()
+    worker = (a.root / 'worker.stderr').read_text(encoding='utf-8-sig').splitlines()
+    source = (a.root / 'server.stdout').read_text(encoding='utf-8-sig').splitlines()
+    ready = one(worker, r'C545D_WORKER_HOLD_READY,old_audio=(\d+),levels=[01]/[01]/[01],low_us=(\d+),publication=0')
+    old_count, low = map(int, ready.groups())
+    need(low >= 240000, 'precut readiness')
+    close = one(worker, r'C545D_WORKER_HOLD_CLOSE,pass=1,elapsed_us=(\d+),fragments=([1-4]),output_only=1,publication=0')
+    close_us, count = map(int, close.groups())
+    take = int(one(worker, r'C545D_WORKER_TRANSFER_TAKE,old=1,new=2,elapsed_us=(\d+),clock_generation=1,publication=0')[1])
+    first = int(one(worker, r'C545D_WORKER_TRANSFER_FIRST_TRIPLET,elapsed_us=(\d+),clock_generation=1,publication=0')[1])
+    need(0 < close_us <= take <= first < 240000, 'hold/ownership/actual admission deadline')
+    one(worker, r'C545D_WORKER_TRANSFER_RESULT,stage=6,result=1,retained=3,new_audio=50,legacy_fallback=0,publication=0')
+    one(worker, r'C545D_WORKER_TRANSFER_TERMINAL,pass=1,input_null=1,old_output_null=1,input_restarts=0,publication=0')
+    one(worker, r'C545D_AUDIO_RECOVERY_TERMINAL,pid=\d+,graphs=2,pass=1')
+    injected = int(one(worker, r'C545D_AUDIO_OWNERSHIP_INJECTED,generation=1,local_id=(\d+),duration_ns=40000000,publication=0')[1])
+    need(not any(x.startswith(('C545D_AUDIO_ID_ADMITTED_OVERFLOW,','C545D_VIDEO_ID_ADMITTED_OVERFLOW,')) for x in worker), 'admission overflow')
+    for stream in ('stream1','stream6'):
+        one(source, rf'C545D_FINITE_RTSP_MEDIA_CONFIGURED,stream={stream},real_camera=0')
+    one(source, r'C545D_CONTINUOUS_SOURCE_STARTED,limit=256,block_ns=40000000,publication=0')
+    one(source, r'C545D_CONTINUOUS_DUMP_DONE,rows=256,publication=0')
+    mapping = audio.rows(source, re.compile(r'C545D_CONTINUOUS_SOURCE_MAP,local_id=(\d+),reference_id=(\d+)'), 'C545D_CONTINUOUS_SOURCE_MAP,')
+    generated = audio.rows(source, re.compile(r'C545D_CONTINUOUS_SOURCE_BLOCK,id=(\d+),pts_ns=(\d+),clock_ns=(\d+)'), 'C545D_CONTINUOUS_SOURCE_BLOCK,')
+    need(len(generated) == 256 and [x[0] for x in generated] == list(range(256)), 'generated census')
+    need(all(y[1]-x[1] == 40000000 and y[2]>x[2] for x,y in zip(generated,generated[1:])), 'generated timing')
+    need(0 < len(mapping) <= 256 and [x[0] for x in mapping] == list(range(len(mapping))), 'one continuous source mapping')
+    need(all(0 <= x[1] < 256 for x in mapping) and all(y[1]>x[1] for x,y in zip(mapping,mapping[1:])), 'mapping order')
+    hashes = []
+    for line in worker:
+        if line.startswith('C545D_WORKER_TRANSFER_OLD_HASH,'):
+            m = re.fullmatch(r'C545D_WORKER_TRANSFER_OLD_HASH,id=(\d+),sha256=([0-9a-f]{64}),publication=0',line)
+            need(m is not None,'old hash format')
+            hashes.append((int(m[1]),m[2]))
+    need([x[0] for x in hashes] == list(range(count)), 'old hash census')
+    ids, videos = [], []
+    for g, folder in ((1,'old'),(2,'restored')):
+        selected = [x for x in worker if x.startswith(tuple(f'{k},generation={g},' for k in (
+            'C545D_AUDIO_ID_ADMITTED','C545D_VIDEO_ID_ADMITTED','C545D_NATIVE_FRAGMENT_TIMING')))]
+        q = 'C545D_NATIVE_LIVE_QUEUE,' if g == 1 else 'C545D_WORKER_NEXT_QUEUE,'
+        selected += [x.replace(q,'C545D_NATIVE_LIVE_QUEUE,',1) for x in worker if x.startswith(q)]
+        src, admitted, fragments = audio.evidence(source, selected, generation=g)
+        need(all(x[2] == 1 for x in src), 'source truth')
+        need(len(fragments) == (count if g == 1 else 1), 'fragment count')
+        root = a.root / folder
+        files = sorted(root.glob('segment-*.mp4'))
+        need(len(files) == len(fragments), 'file count')
+        if g == 1:
+            for path, (_, digest) in zip(files, hashes):
+                need(hashlib.sha256(path.read_bytes()).hexdigest() == digest, 'old MP4 changed')
+        samples, frames, overlaps = audio.read_parts(root, fragments, a.ffprobe, a.ffmpeg)
+        need(samples and overlaps == 0 and max(samples)-min(samples)+1 == len(samples),'audio sample overlap/hole')
+        result = audio.inspect_windows(admitted,samples)
+        need(result['matched'] == len(admitted) and not any(result[k] for k in ('missing_windows','unknown_windows','mismatches')), 'decoded audio identity')
+        expected, _, actual = video.evidence(selected, exact=True, generation=g)
+        decoded = [video.read_video(path,a.ffprobe,a.ffmpeg) for path in files]
+        v = video.census(decoded,expected,actual_ids=actual)
+        need(v['admitted_id_coverage_pass'] == 1, 'decoded video coverage')
+        ids.append([r[3] for r in admitted])
+        videos.append(actual)
+        print(f'C545D_WORKER_TRANSFER_READBACK,generation={g},audio={len(admitted)},video0={len(actual[0])},video1={len(actual[1])},fragments={len(fragments)},publication=0')
+    need(len(ids[0]) == old_count and len(ids[1]) == 50, 'admission scope')
+    need(ids[0][-1]+1 == injected and ids[1][0] == injected+1,'one injected block only')
+    span = list(range(ids[0][0],ids[1][-1]+1))
+    need(span[-1] < len(mapping), 'mapping coverage')
+    refs = [mapping[i][1] for i in span]
+    need(refs == list(range(refs[0],refs[0]+len(refs))), 'no unaccounted generated source block')
+    for k in range(2):
+        need(videos[1][k][0] == videos[0][k][-1]+1,'video boundary identity')
+    print(f'C545D_WORKER_TRANSFER_CONTENT_PASS,old_audio={old_count},new_audio=50,injected_ms=40,additional_ms=0,old_fragments={count},first_triplet_us={first},input_restarts=0,physical_sync_proof=0,publication=0')
+
+
+if __name__ == '__main__':
+    main()
