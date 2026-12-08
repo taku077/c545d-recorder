@@ -12,10 +12,43 @@ def main():
     p.add_argument('--ffprobe',required=True)
     p.add_argument('--ffmpeg',required=True)
     p.add_argument('--ntp',action='store_true')
+    p.add_argument('--stop-before-take',action='store_true')
     a=p.parse_args()
     root=a.root
     worker=(root/'worker.stdout').read_text(encoding='utf-8-sig')
     source=(root/'server.stdout').read_text(encoding='utf-8-sig')
+    if a.stop_before_take:
+        require(a.ntp,'stop case requires NTP')
+        require(worker.count('C545D_HANDOFF_STOP_REJECT,delivered=1,cancelled=1,otherwise_eligible=1,consumed=1,new_owner=0,publication=0')==1,'stop rejection')
+        term=re.findall(r'^C545D_HANDOFF_RESULT,stage=6,pass=1,old_audio=([0-9]+),new_audio=0,input_restarts=0,physical_sync_proof=0,publication=0$',worker,re.M)
+        require(len(term)==1,'stop terminal')
+        old_count=int(term[0])
+        require(50<=old_count<=160,'stop old count')
+        require(worker.count(f'C545D_HANDOFF_STOP_RESULT,old_audio={old_count},new_audio=0,input_null=1,old_hash_unchanged=1,publication=0')==1,'stop cleanup')
+        require('C545D_HANDOFF_OWNER_TAKE,' not in worker and 'C545D_HANDOFF_AUDIO,generation=2,' not in worker,'no second owner')
+        require(sorted(x.name for x in root.glob('*.mp4'))==['old-0000000000.mp4'],'stop inventory')
+        old_hash=re.findall(r'^C545D_HANDOFF_OLD_CLOSED,elapsed_us=[0-9]+,sha256=([0-9a-f]{64})$',worker,re.M)
+        require(len(old_hash)==1 and hashlib.sha256((root/'old-0000000000.mp4').read_bytes()).hexdigest()==old_hash[0],'stop old hash')
+        for stream in ('stream1','stream6'):
+            require(source.count(f'C545D_FINITE_RTSP_MEDIA_CONFIGURED,stream={stream},real_camera=0')==1,'single RTSP media')
+        require(not any(x in source for x in ('C545D_SYNC_SOURCE_ERROR,','C545D_SYNC_SOURCE_ATTACH_FAIL')),'source error')
+        ids=[int(x) for x in re.findall(r'^C545D_AUDIO_ID_SOURCE,id=([0-9]+),',source,re.M)]
+        require(ids==list(range(len(ids))) and len(ids)<=256,'source identity census')
+        inject=re.findall(r'^C545D_HANDOFF_INJECT,id=([0-9]+),expected_loss_ms=40$',worker,re.M)
+        require(len(inject)==1,'stop injection')
+        cut=int(inject[0])
+        rows=[tuple(map(int,x)) for x in re.findall(r'^C545D_HANDOFF_AUDIO,generation=1,row=([0-9]+),id=([0-9]+),pts_ns=([0-9]+)$',worker,re.M)]
+        require([x[0] for x in rows]==list(range(old_count)),'stop admission census')
+        require([x[1] for x in rows]==list(range(cut-old_count,cut)) and all(x[1] in ids for x in rows),'stop identities')
+        dest=root/'readback-1'
+        dest.mkdir()
+        shutil.copyfile(root/'old-0000000000.mp4',dest/'segment-0000000000.mp4')
+        samples,counts,overlaps=read_parts(dest,[(1,0,0,1)],a.ffprobe,a.ffmpeg)
+        result=inspect_windows([(1,row,1,identity,pts,40000000) for row,identity,pts in rows],samples)
+        holes=max(samples)-min(samples)+1-len(samples) if samples else -1
+        require(result['matched']==old_count and overlaps==0 and holes==0,'stop independent audio readback')
+        print(f'C545D_HANDOFF_STOP_CONTENT_PASS,old={old_count},new=0,overlaps=0,holes=0,publication=0',flush=True)
+        return
     terminal=re.findall(r'^C545D_HANDOFF_RESULT,stage=7,pass=1,old_audio=([0-9]+),new_audio=50,input_restarts=0,physical_sync_proof=0,publication=0$',worker,re.M)
     require(len(terminal)==1,'worker result')
     old_count=int(terminal[0])
