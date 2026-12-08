@@ -151,7 +151,8 @@ jobs:
         shell: pwsh
         env:
           C545D_AUDIO_RECOVERY_ONLY: ${{ inputs.audio_recovery_only }}
-          C545D_SAME_INPUT_LIVE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-same-input-live]') }}
+          C545D_SAME_INPUT_LIVE: ${{ github.event_name == 'push' && (contains(github.event.head_commit.message, '[c545d-same-input-live]') || contains(github.event.head_commit.message, '[c545d-same-input-ntp]')) }}
+          C545D_SAME_INPUT_NTP: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-same-input-ntp]') }}
           C545D_AUDIO_SAME_SERVER: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-audio-same-server]') }}
           # Explicit opt-in for a focused push when manual dispatch is unavailable.
           # Conventional paired timing diagnostic: retain exact bridge IDs and Windows uptime without changing acceptance.
@@ -327,17 +328,22 @@ jobs:
                 Start-Sleep -Milliseconds 50
               }
               if($server.HasExited){throw 'SAME_INPUT_SERVER_EXIT'}
+              if($env:C545D_SAME_INPUT_NTP -ceq 'true'){$env:C545D_CI_HANDOFF_NTP='1'}
               $worker=Start-FrozenWorker ('"'+$dir+'"') $stdout $stderr
+              Remove-Item Env:C545D_CI_HANDOFF_NTP -ErrorAction SilentlyContinue
               if(!$worker.WaitForExit(45000)){throw 'SAME_INPUT_WORKER_TIMEOUT'}
               if($worker.ExitCode -ne 0){throw "SAME_INPUT_WORKER:$($worker.ExitCode)"}
               if($server.HasExited){throw 'SAME_INPUT_SOURCE_EXIT'}
               foreach($file in @(Get-ChildItem -LiteralPath $dir -Filter '*.mp4')){
                 if((Get-StallInventoryStatus $file) -cne 'av'){throw 'SAME_INPUT_AV_DECODE'}
               }
-              python tests/c545d_same_input_live_readback_ci.py $dir --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source
+              $readbackArgs=@($dir,'--ffprobe',$ffprobe.Source,'--ffmpeg',$ffmpeg.Source)
+              if($env:C545D_SAME_INPUT_NTP -ceq 'true'){$readbackArgs+='--ntp'}
+              python tests/c545d_same_input_live_readback_ci.py @readbackArgs
               if($LASTEXITCODE -ne 0){throw 'SAME_INPUT_CONTENT'}
             }finally{
               Remove-Item Env:C545D_CI_AUDIO_IDENTITY -ErrorAction SilentlyContinue
+              Remove-Item Env:C545D_CI_HANDOFF_NTP -ErrorAction SilentlyContinue
               foreach($proc in @($worker,$server)){
                 if($proc){if(!$proc.HasExited){$proc.Kill();$null=$proc.WaitForExit(5000)};$proc.Dispose()}
               }
