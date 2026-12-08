@@ -942,6 +942,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   gboolean holding=FALSE,hold_closed=FALSE;guint64 hold_at=0,hold_low_since=0;
   guint hold_reject=0;
   gboolean transfer_trial=hold_trial&&!g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER"),"1");
+  gboolean transfer_split=transfer_trial&&!g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_SPLIT"),"1");
   Handoff retained_handoff={0};C545dEpochGate retained_old={0};gint transfer_result=0,transfer_injected=-1;
   gboolean audio_restored=stop_phase==AUDIO_LOSS_RESTORED&&(generation==2||generation==3);
   gboolean startup_retry=stop_phase==AUDIO_STARTUP_RETRY&&(generation==1||session->audio_episode),startup_retry_deadline=FALSE;
@@ -1561,7 +1562,12 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     }
     /* Independent post-split control. The ordinary Phase 7 injection window
      * and its original two-fragment acceptance remain available unchanged. */
-    if(after_split&&!stall_injected)
+    /* Separate hosted transfer control, not a change to original Phase7.
+     * Observe an actual ordinary split before injecting the single loss. */
+    if(transfer_split&&!stall_injected&&(split.closed>1||split.opened>2)){
+      checkpoint("transfer_split_window_missed");goto done;
+    }
+    if((after_split||transfer_split)&&!stall_injected)
       split_window_ready=split.closed==1&&split.opened==2&&
         GST_CLOCK_TIME_IS_VALID(last_pts[2])&&last_pts[2]>split.last_close;
     if(!isolated_ownership&&stall_track<3&&!stall_injected&&active&&!drain.bytes&&split_window_ready&&
@@ -1767,6 +1773,13 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
             }
             if(fence)fprintf(stderr,"C545D_AUDIO_SOURCE_FENCE,local=%d,owner_wait_us=%llu\n",id,
               (unsigned long long)((gst_util_get_timestamp()-fence_start)/GST_USECOND));
+            if(transfer_split){
+              if(split.opened!=2||split.closed!=1||!GST_CLOCK_TIME_IS_VALID(last_pts[2])||
+                 last_pts[2]<=split.last_close)goto done;
+              fprintf(stderr,"C545D_WORKER_TRANSFER_SPLIT_WINDOW,opened=2,closed=1,old_audio=%llu,close_ns=%llu,last_audio_pts_ns=%llu,publication=0\n",
+                (unsigned long long)sent[2],(unsigned long long)split.last_close,
+                (unsigned long long)last_pts[2]);fflush(stderr);
+            }
             transfer_injected=id;
             memcpy(stall_baseline,sent,sizeof sent);stall_injected=TRUE;
             fprintf(stderr,"C545D_NATIVE_STALL_INJECTED,track=2\n");
