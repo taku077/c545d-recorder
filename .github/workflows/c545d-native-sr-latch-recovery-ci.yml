@@ -6,6 +6,8 @@ on:
       - 'tests/c545d_native_sr_latch_recovery_ci.c'
       - 'tests/c545d_session_ci.c'
       - 'tests/c545d_same_input_handoff_ci.c'
+      - 'tests/c545d_same_input_live_ci.c'
+      - 'tests/c545d_same_input_live_readback_ci.py'
       - 'native/recorder/c545d_session.h'
       - 'native/recorder/c545d_track_progress.h'
       - 'tests/c545d_native_tail_observer_ci.h'
@@ -149,6 +151,7 @@ jobs:
         shell: pwsh
         env:
           C545D_AUDIO_RECOVERY_ONLY: ${{ inputs.audio_recovery_only }}
+          C545D_SAME_INPUT_LIVE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-same-input-live]') }}
           C545D_AUDIO_SAME_SERVER: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-audio-same-server]') }}
           # Explicit opt-in for a focused push when manual dispatch is unavailable.
           # Conventional paired timing diagnostic: retain exact bridge IDs and Windows uptime without changing acceptance.
@@ -303,6 +306,46 @@ jobs:
               if($decodeExit -ne 0 -or !$frames){return "${kind}_decode_error"}
             }
             return 'av'
+          }
+          if($env:C545D_SAME_INPUT_LIVE -ceq 'true'){
+            $exe=Join-Path $workerDir 'same-input-live-ci.exe'
+            & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_same_input_live_ci.c "/Fe:$exe" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+            if($LASTEXITCODE -ne 0){throw 'SAME_INPUT_COMPILE'}
+            $dir=Join-Path $env:RUNNER_TEMP ('same-input-'+[guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $dir|Out-Null
+            $source=Join-Path $dir 'server.stdout'
+            $stdout=Join-Path $dir 'worker.stdout'
+            $stderr=Join-Path $dir 'worker.stderr'
+            $server=$null;$worker=$null
+            try{
+              $env:C545D_CI_AUDIO_IDENTITY='1'
+              $server=Start-Process -FilePath $serverExe -ArgumentList 'server' -PassThru -RedirectStandardOutput $source -RedirectStandardError "$source.err"
+              Remove-Item Env:C545D_CI_AUDIO_IDENTITY -ErrorAction SilentlyContinue
+              $deadline=[DateTime]::UtcNow.AddSeconds(30)
+              while(!$server.HasExited -and !(Select-String -LiteralPath $source -SimpleMatch 'C545D_FINITE_RTSP_SERVER,ready=1,loopback_only=1' -Quiet)){
+                if([DateTime]::UtcNow -ge $deadline){throw 'SAME_INPUT_SERVER_READY'}
+                Start-Sleep -Milliseconds 50
+              }
+              if($server.HasExited){throw 'SAME_INPUT_SERVER_EXIT'}
+              $worker=Start-FrozenWorker ('"'+$dir+'"') $stdout $stderr
+              if(!$worker.WaitForExit(45000)){throw 'SAME_INPUT_WORKER_TIMEOUT'}
+              if($worker.ExitCode -ne 0){throw "SAME_INPUT_WORKER:$($worker.ExitCode)"}
+              if($server.HasExited){throw 'SAME_INPUT_SOURCE_EXIT'}
+              foreach($file in @(Get-ChildItem -LiteralPath $dir -Filter '*.mp4')){
+                if((Get-StallInventoryStatus $file) -cne 'av'){throw 'SAME_INPUT_AV_DECODE'}
+              }
+              python tests/c545d_same_input_live_readback_ci.py $dir --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source
+              if($LASTEXITCODE -ne 0){throw 'SAME_INPUT_CONTENT'}
+            }finally{
+              Remove-Item Env:C545D_CI_AUDIO_IDENTITY -ErrorAction SilentlyContinue
+              foreach($proc in @($worker,$server)){
+                if($proc){if(!$proc.HasExited){$proc.Kill();$null=$proc.WaitForExit(5000)};$proc.Dispose()}
+              }
+              foreach($log in @($stdout,$stderr,$source,"$source.err")){
+                if(Test-Path -LiteralPath $log){Get-Content -LiteralPath $log|Select-Object -First 500}
+              }
+            }
+            return
           }
           $retentionOnly=$env:C545D_AUDIO_RETENTION_ONLY -ceq 'true'
           $gapPair=$env:C545D_AUDIO_GAP_PAIR -ceq 'true'
