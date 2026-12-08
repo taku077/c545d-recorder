@@ -161,6 +161,7 @@ jobs:
           C545D_SAME_INPUT_CLAIM_PAIR: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-handoff-claim-pair]') }}
           C545D_WORKER_HOLD: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-hold]') }}
           C545D_WORKER_TRANSFER: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer]') }}
+          C545D_WORKER_TRANSFER_SPLIT: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer-split]') }}
           C545D_ORIGINAL_PHASE7: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-original-phase7]') }}
           C545D_AUDIO_SAME_SERVER: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-audio-same-server]') }}
           # Explicit opt-in for a focused push when manual dispatch is unavailable.
@@ -380,7 +381,9 @@ jobs:
             return
           }
           $originalPhase7=$env:C545D_ORIGINAL_PHASE7 -ceq 'true'
-          $workerTransfer=$env:C545D_WORKER_TRANSFER -ceq 'true'
+          $workerTransferSplit=$env:C545D_WORKER_TRANSFER_SPLIT -ceq 'true'
+          $workerTransfer=($env:C545D_WORKER_TRANSFER -ceq 'true') -or $workerTransferSplit
+          if($workerTransferSplit){$env:C545D_CI_WORKER_TRANSFER_SPLIT='1'}
           $workerHold=($env:C545D_WORKER_HOLD -ceq 'true') -or $workerTransfer
           if($workerTransfer){$env:C545D_CI_WORKER_TRANSFER='1'}
           if($workerHold){$env:C545D_CI_WORKER_HOLD='1'}
@@ -805,7 +808,9 @@ jobs:
                   foreach($file in @(Get-ChildItem -LiteralPath $initialDir,$freshDir -Filter '*.mp4' -File)){
                     if((Get-StallInventoryStatus $file) -cne 'av'){throw 'WORKER_TRANSFER_AV_DECODE'}
                   }
-                  python tests/c545d_worker_retained_readback_ci.py $dir --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source
+                  $transferArgs=@($dir,'--ffprobe',$ffprobe.Source,'--ffmpeg',$ffmpeg.Source)
+                  if($workerTransferSplit){$transferArgs+='--after-split'}
+                  python tests/c545d_worker_retained_readback_ci.py @transferArgs
                   if($LASTEXITCODE -ne 0){throw 'WORKER_TRANSFER_CONTENT'}
                   continue
                 }
