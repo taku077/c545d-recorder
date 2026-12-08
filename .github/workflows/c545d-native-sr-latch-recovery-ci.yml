@@ -157,6 +157,7 @@ jobs:
           C545D_SAME_INPUT_STOP: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-handoff-stop]') }}
           C545D_SAME_INPUT_STOP_RESERVED: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-handoff-stop-reserved]') }}
           C545D_SAME_INPUT_CLAIM_PAIR: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-handoff-claim-pair]') }}
+          C545D_WORKER_HOLD: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-hold]') }}
           C545D_AUDIO_SAME_SERVER: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-audio-same-server]') }}
           # Explicit opt-in for a focused push when manual dispatch is unavailable.
           # Conventional paired timing diagnostic: retain exact bridge IDs and Windows uptime without changing acceptance.
@@ -374,6 +375,8 @@ jobs:
             }
             return
           }
+          $workerHold=$env:C545D_WORKER_HOLD -ceq 'true'
+          if($workerHold){$env:C545D_CI_WORKER_HOLD='1'}
           $retentionOnly=$env:C545D_AUDIO_RETENTION_ONLY -ceq 'true'
           $gapPair=$env:C545D_AUDIO_GAP_PAIR -ceq 'true'
           $conventionalPair=$env:C545D_CONVENTIONAL_AUDIO_PAIR -ceq 'true'
@@ -412,7 +415,7 @@ jobs:
           $armRoots=@()
           try{
             $priorHashes=@{}
-            if(!$retentionOnly -and !$gapPair){
+            if(!$retentionOnly -and !$gapPair -and !$workerHold){
             $firstRows=0;$firstDiag=0;$epoch=0;$fileTotal=0
             foreach($mode in @('fault','fault2','normal')){
               $epoch++;$faultMode=$epoch -lt 3
@@ -680,6 +683,7 @@ jobs:
               @{id=30; mode='--audio-ownership-recovery'}
             )
             if($retentionOnly){$phaseCases=@($phaseCases|Where-Object {$_.id -eq 30})}
+            if($workerHold){$phaseCases=@($phaseCases|Where-Object {$_.id -eq 28})}
             if($gapPair){
               $pairResults=@{}
               $phaseCases=@(
@@ -1028,6 +1032,11 @@ jobs:
                     }
                     $pairResults[$label]=@{ref=$injectedRef;last=$left;gap=($skipped-1)*40}
                     Write-Output "C545D_AUDIO_GAP_MEASURE,arm=$label,cut=$injectedRef,last=$left,first=$right,additional_ms=$(($skipped-1)*40),transfer_ms=$($transferTick-$cutTick)"
+                  }
+                  if($workerHold){
+                    $hold=@($oldDiag|Where-Object {$_ -cmatch '^C545D_WORKER_HOLD_CLOSE,pass=1,elapsed_us=([0-9]+),fragments=[1-9][0-9]*,output_only=1,publication=0$'})
+                    if($hold.Count -ne 1 -or $hold[0] -cnotmatch 'elapsed_us=([0-9]+),' -or [long]$Matches[1] -ge 240000){throw 'WORKER_HOLD_CLOSE'}
+                    if(@($oldDiag|Where-Object {$_ -ceq 'C545D_WORKER_HOLD_RESULT,closed=1,reject=0,legacy_reconnect=1,publication=0'}).Count -ne 1){throw 'WORKER_HOLD_RESULT'}
                   }
                   if($emptyOld){throw "OWNERSHIP_RECOVERY_OLD_INVENTORY:audio_empty:$emptyOld"}
                   Write-Output "C545D_AUDIO_OWNERSHIP_RECOVERY_SOURCE_EDGES,old_generated_tail_blocks=$($lastOldId-$oldRead.last_id),new_generated_prefix_blocks=$($newRead.first_id),old_tail_ns=$($lastGeneratedEnd-$oldEnd),source_unobserved_signed_ns=$($firstGeneratedStart-$lastGeneratedEnd),new_prefix_ns=$($newStart-$firstGeneratedStart),source_continuity_proof=0,publication=0"
@@ -1573,6 +1582,11 @@ jobs:
               if($conventionalPair){Write-Output "C545D_CONVENTIONAL_PAIR_RESULT,matched=$([int]$matched),additional_ms=$($before.gap)/$($after.gap),persistent_udp=0,publication=0"}
               if($socketPair){Write-Output "C545D_SOCKET_PAIR_RESULT,matched=$([int]$matched),per_media_ms=$($before.gap),retained_ms=$($after.gap),receiver_tcp=1,fixture_only=1"}
               if(!$matched -or $after.gap -gt 100 -or $phaseFailures.Count){throw 'AUDIO_GAP_ACCEPTANCE'}
+              return
+            }
+            if($workerHold){
+              if($phaseFailures.Count){throw "WORKER_HOLD_PHASE_FAILURES:$($phaseFailures -join ',')"}
+              Write-Output 'C545D_WORKER_HOLD_INTEGRATION_PASS,output_only=1,legacy_reconnect=1,publication=0'
               return
             }
             if($retentionOnly){
