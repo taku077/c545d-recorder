@@ -2069,10 +2069,16 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
       if(hold_reject){
         holding=FALSE;
         if(gst_element_set_state(in,GST_STATE_NULL)==GST_STATE_CHANGE_FAILURE)goto done;
+        fprintf(stderr,"C545D_OWNERSHIP_TIMING,generation=%llu,stage=input_null_return,tick_ms=%llu,publication=0\n",
+          (unsigned long long)generation,(unsigned long long)GetTickCount64());fflush(stderr);
       }
     }
     msg=gst_bus_timed_pop(ob,holding?GST_MSECOND:GST_SECOND);
     if(msg){gboolean good=output_trial_message(msg,&split,life,&busgate,&output_trial);gst_message_unref(msg);msg=NULL;if(!good)goto done;}
+  }
+  if(ownership_recovery&&split.eos){
+        fprintf(stderr,"C545D_OWNERSHIP_TIMING,generation=%llu,stage=output_eos,tick_ms=%llu,publication=0\n",
+          (unsigned long long)generation,(unsigned long long)GetTickCount64());fflush(stderr);
   }
   if(holding){
     /* The legacy bus/fragment gate, not a synthetic count, proves EOS.
@@ -2098,14 +2104,12 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     /* Always use legacy input teardown and reconnect in this first step. */
     holding=FALSE;
     if(gst_element_set_state(in,GST_STATE_NULL)==GST_STATE_CHANGE_FAILURE)goto done;
+        fprintf(stderr,"C545D_OWNERSHIP_TIMING,generation=%llu,stage=input_null_return,tick_ms=%llu,publication=0\n",
+          (unsigned long long)generation,(unsigned long long)GetTickCount64());fflush(stderr);
   }
   if(hold_trial)fprintf(stderr,"C545D_WORKER_HOLD_RESULT,closed=%u,reject=%u,legacy_reconnect=1,publication=0\n",
     (guint)hold_closed,hold_reject);
   checkpoint("output_eos_wait_end");
-  if(ownership_recovery&&split.eos){
-        fprintf(stderr,"C545D_OWNERSHIP_TIMING,generation=%llu,stage=output_eos,tick_ms=%llu,publication=0\n",
-          (unsigned long long)generation,(unsigned long long)GetTickCount64());fflush(stderr);
-  }
   if(!split.eos){
     fprintf(stderr,"C545D_NATIVE_OUTPUT_EOS_MISSING,generation=%llu,phase=%u,eos_mask=%u,opened=%u,closed=%u,publication=0\n",
       (unsigned long long)generation,(guint)life->phase,life->eos_mask,split.opened,split.closed);fflush(stderr);
