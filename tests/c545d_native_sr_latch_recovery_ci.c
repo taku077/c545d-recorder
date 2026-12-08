@@ -734,6 +734,7 @@ static gboolean check_caps(GstCaps *caps,guint k){
     !g_strcmp0(gst_structure_get_string(s,"layout"),"interleaved")&&
     gst_structure_get_int(s,"rate",&x)&&gst_structure_get_int(s,"channels",&y)&&x==8000&&y==1;
 }
+#include "c545d_worker_retained_output_ci.h"
 static void checkpoint(const gchar *phase){fprintf(stderr,"C545D_NATIVE_LIVE_CHECKPOINT,%s\n",phase);fflush(stderr);}
 /* Numeric-only snapshot of currently queued input. These reads are not
  * atomic across streaming threads, and do not prove the buffers qualified. */
@@ -940,6 +941,8 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   gboolean hold_trial=ownership_recovery&&!g_strcmp0(g_getenv("C545D_CI_WORKER_HOLD"),"1");
   gboolean holding=FALSE,hold_closed=FALSE;guint64 hold_at=0,hold_low_since=0;
   guint hold_reject=0;
+  gboolean transfer_trial=hold_trial&&!g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER"),"1");
+  Handoff retained_handoff={0};C545dEpochGate retained_old={0};gint transfer_result=0,transfer_injected=-1;
   gboolean audio_restored=stop_phase==AUDIO_LOSS_RESTORED&&(generation==2||generation==3);
   gboolean startup_retry=stop_phase==AUDIO_STARTUP_RETRY&&(generation==1||session->audio_episode),startup_retry_deadline=FALSE;
   if((audio_recovery||ownership_recovery||audio_restored||startup_retry)&&stop_path&&g_file_test(stop_path,G_FILE_TEST_EXISTS))
@@ -1490,6 +1493,11 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
                last_dur[k]>=GST_CLOCK_TIME_NONE-clock.last_ref[k])holding=FALSE;
           }
           hold_at=gst_util_get_timestamp();
+          if(holding&&transfer_trial){
+            guint64 ends[3];
+            for(guint k=0;k<3;k++)ends[k]=clock.last_ref[k]+last_dur[k];
+            holding=handoff_begin(&retained_handoff,life,1,clock.generation,hold_at,240*GST_MSECOND,ends);
+          }
           fprintf(stderr,"C545D_WORKER_HOLD_ENTRY,eligible=%u,levels=%llu/%llu/%llu,publication=0\n",
             (guint)holding,(unsigned long long)levels[0],(unsigned long long)levels[1],(unsigned long long)levels[2]);fflush(stderr);
         }
@@ -1759,6 +1767,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
             }
             if(fence)fprintf(stderr,"C545D_AUDIO_SOURCE_FENCE,local=%d,owner_wait_us=%llu\n",id,
               (unsigned long long)((gst_util_get_timestamp()-fence_start)/GST_USECOND));
+            transfer_injected=id;
             memcpy(stall_baseline,sent,sizeof sent);stall_injected=TRUE;
             fprintf(stderr,"C545D_NATIVE_STALL_INJECTED,track=2\n");
             fprintf(stderr,"C545D_AUDIO_ISOLATED_WINDOW,generation=%llu,video_pending=0,audio_previous_pending=0,full_since=0,local_id=%d,duration_ns=40000000,publication=0\n",
@@ -2104,7 +2113,15 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     }
     fprintf(stderr,"C545D_WORKER_HOLD_CLOSE,pass=%u,elapsed_us=%llu,fragments=%u,output_only=1,publication=0\n",
       (guint)hold_closed,(unsigned long long)(took/GST_USECOND),split.closed);fflush(stderr);
-    /* Always use legacy input teardown and reconnect in this first step. */
+    if(hold_closed&&transfer_trial){
+      transfer_result=worker_retained_output(path,stop_path,session,&retained_handoff,ib,sink,caps,segs,&clock,last_dur,transfer_injected,&retained_old);
+      if(transfer_result){
+        /* Keep old ledger intact for original cleanup/readback. New owner
+         * is finalized only after actual input and both outputs are NULL. */
+        life=&retained_old;ok=transfer_result==1;goto done;
+      }
+    }
+    /* Declined before reservation: retain the existing reconnect path. */
     holding=FALSE;
     if(gst_element_set_state(in,GST_STATE_NULL)==GST_STATE_CHANGE_FAILURE)goto done;
         fprintf(stderr,"C545D_OWNERSHIP_TIMING,generation=%llu,stage=input_null_return,tick_ms=%llu,publication=0\n",
@@ -2361,6 +2378,13 @@ done:
   }
   if(ownership_recovery&&stop_path&&g_file_test(stop_path,G_FILE_TEST_EXISTS))
     c545d_session_request_stop(session,session->id);
+  if(transfer_result){
+    ok=ok&&input_stopped&&tail_quiesced&&c545d_epoch_seal(&session->epoch,2,TRUE,TRUE);
+    gboolean transferred=c545d_session_finish_graph(session,ok)&&session->state==C545D_SESSION_STOPPED;
+    fprintf(stderr,"C545D_WORKER_TRANSFER_TERMINAL,pass=%u,input_null=%u,old_output_null=%u,input_restarts=0,publication=0\n",
+      (guint)transferred,(guint)input_stopped,(guint)tail_quiesced);fflush(stderr);
+    return transferred;
+  }
   gboolean clean=retry_clean||c545d_session_finish_graph(session,ok);
   if(startup_manager_required&&startup_absence.candidate&&!startup_retry){
     gboolean empty=!active&&!started_output&&!split.opened&&!split.closed&&!split.eos&&
@@ -2656,6 +2680,11 @@ static gboolean audio_recovery_graph(C545dSession *session,uint64_t generation,g
     (unsigned long long)generation,(unsigned long)GetCurrentProcessId());fflush(stderr);
   if(!run(fixture->paths[generation-1],FALSE,generation,session,TRUE,fixture->stop_path,phase)||
      !census((guint)generation))return FALSE;
+  if(generation==1&&fixture->ownership_recovery&&
+     !g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER"),"1")&&session->epoch.generation==2&&
+     session->state==C545D_SESSION_STOPPED){
+    fixture->graphs=2;return census(2);
+  }
   if(generation<fixture->expected_graphs&&fixture->initial_startup){
     if(session->epoch.phase!=C545D_E_EMPTY_AUDIO_ABORT||!session->audio_episode||
        !c545d_epoch_recoverable(&session->epoch))return FALSE;
