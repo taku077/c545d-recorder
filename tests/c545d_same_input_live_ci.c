@@ -325,6 +325,17 @@ static gboolean startup_record(Input *in,Output *o){
       prefix[k]=0;
       while(prefix[k]<gate.n[k]&&!GST_CLOCK_TIME_IS_VALID(gate.rows[k][prefix[k]].ref))prefix[k]++;
     }
+    /* Independent pre-map reference census: use the original anchor and
+     * duration prefix, not the output PTS or inverse of the mapper. */
+    for(guint k=0;k<3;k++){
+      first_ref[k]=GST_CLOCK_TIME_NONE;
+      if(prefix[k]<gate.n[k]){
+        guint64 duration=0;
+        for(guint i=0;i<prefix[k];i++)duration+=gate.rows[k][i].duration;
+        if(duration>gate.rows[k][prefix[k]].ref){rc=RT_RANGE;goto done;}
+        first_ref[k]=gate.rows[k][prefix[k]].ref-duration;
+      }
+    }
     rc=start_activate(&gate,gst_util_get_timestamp(),TRUE,TRUE,&in->clock,&batch);
     if(rc==RT_OK)break;
     if(rc!=RT_WAIT)goto done;
@@ -334,7 +345,9 @@ static gboolean startup_record(Input *in,Output *o){
      !c545d_drain_init(&drain,&batch))goto done;
   for(guint k=0;k<3;k++){
     first_mapped[k]=GST_BUFFER_PTS(batch.buf[k][0]);
-    if(!rt_translate(in->clock.ref_anchor,in->clock.run_anchor,first_mapped[k],&first_ref[k]))goto done;
+    guint64 expected;
+    if(!rt_translate(in->clock.run_anchor,in->clock.ref_anchor,first_ref[k],&expected)||
+       expected!=first_mapped[k])goto done;
     in->refs[k]=in->clock.last_ref[k];in->mapped[k]=in->clock.last_run[k];
   }
   in->audio_ref=in->refs[2];o->origin=drain.origin;
