@@ -10,6 +10,7 @@
 #include "c545d_native_au_proof_ci.h"
 #include "c545d_native_start_drain_ci.h"
 #include "c545d_same_input_handoff_ci.h"
+#include "../native/recorder/c545d_session.h"
 #include <gst/app/gstappsink.h>
 #include <glib/gstdio.h>
 #include <stdio.h>
@@ -260,8 +261,14 @@ fail:
   if(s)gst_sample_unref(s);
   return FALSE;
 }
+typedef struct { C545dSession session; gboolean delivered; } StopProbe;
+static gpointer request_probe_stop(gpointer data){
+  StopProbe *p=data;
+  p->delivered=c545d_session_request_stop(&p->session,p->session.id);
+  return NULL;
+}
 static gboolean record(Input *in,Output *o,guint gen,GstSample *initial_audio,guint64 deadline,
-    Handoff *handoff,Output *old,gboolean hash_verified){
+    Handoff *handoff,Output *old,gboolean hash_verified,gboolean stop_case,gboolean *stop_rejected){
   GstSample *s[3]={NULL,NULL,initial_audio};guint64 run[3];gint id[3];
   gboolean ok=FALSE;
   for(guint k=0;k<3;k++){
@@ -293,6 +300,30 @@ static gboolean record(Input *in,Output *o,guint gen,GstSample *initial_audio,gu
     for(guint k=0;k<3;k++)if(gst_app_src_get_current_level_buffers(old->src[k])||
         gst_app_src_get_current_level_bytes(old->src[k]))v.output_empty=FALSE;
     v.output_null=old->null_verified;v.hash_verified=hash_verified;
+    if(stop_case){
+      /* Deterministic stop-before-take ordering using the real session stop
+       * API on another thread. No claim of testing every concurrent race. */
+      StopProbe p={0};c545d_session_init(&p.session);
+      p.session.epoch=old->epoch;p.session.state=C545D_SESSION_GRAPH_OWNED;
+      GThread *thread=g_thread_new("handoff-stop",request_probe_stop,&p);
+      g_thread_join(thread);
+      v.stop=c545d_session_stopped(&p.session);
+      gboolean cancelled=g_cancellable_is_cancelled(p.session.cancel);
+      c545d_session_clear(&p.session);
+      v.now=gst_util_get_timestamp();
+      v.input_healthy=live(in,TRUE);
+      /* A counterfactual copy must accept with identical evidence except
+       * stop, otherwise a timeout/pressure failure could fake success. */
+      Handoff control=*handoff;Evidence no_stop=v;no_stop.stop=FALSE;
+      gboolean eligible=handoff_take(&control,&old->epoch,&no_stop);
+      gboolean taken=handoff_take(handoff,&old->epoch,&v);
+      if(p.delivered&&v.stop&&cancelled&&eligible&&!taken&&handoff->consumed&&
+         !o->epoch.generation&&!o->count[0]&&!o->count[1]&&!o->count[2]){
+        *stop_rejected=TRUE;
+        g_print("C545D_HANDOFF_STOP_REJECT,delivered=1,cancelled=1,otherwise_eligible=1,consumed=1,new_owner=0,publication=0\n");
+      }
+      goto done;
+    }
     if(!handoff_take(handoff,&old->epoch,&v)||!c545d_epoch_begin(&o->epoch,gen))goto done;
     g_print("C545D_HANDOFF_OWNER_TAKE,old=%llu,new=%llu,old_admitted=%llu/%llu/%llu,one_use=%u,publication=0\n",
       (unsigned long long)old->epoch.generation,(unsigned long long)o->epoch.generation,
@@ -471,8 +502,10 @@ int main(int argc,char **argv){
   gchar *paths[2]={g_build_filename(argv[1],"old-%010d.mp4",NULL),g_build_filename(argv[1],"new-%010d.mp4",NULL)};
   gchar *old=g_build_filename(argv[1],"old-0000000000.mp4",NULL),*hash=NULL,*after=NULL;
   gboolean ok=FALSE;guint stage=1;gint cut=-1;guint64 cutoff=0,run=0,end_ref[3]={0};
-  Handoff handoff={0};
+  Handoff handoff={0};gboolean stop_rejected=FALSE;
+  gboolean stop_case=!g_strcmp0(g_getenv("C545D_CI_HANDOFF_STOP"),"1");
   in.ntp=!g_strcmp0(g_getenv("C545D_CI_HANDOFF_NTP"),"1");
+  if(stop_case&&!in.ntp)goto done;
   in.p=build_input();if(!in.p||!prepare(&out[0],paths[0])||!prepare(&out[1],paths[1]))goto done;
   in.bus=gst_element_get_bus(in.p);if(!in.bus)goto done;
   const gchar *names[]={"v0","v1","a"};
@@ -501,7 +534,7 @@ int main(int argc,char **argv){
   }
   if(!audio)goto done;
   stage=3;GstSample *first=audio;audio=NULL;
-  if(!record(&in,&out[0],1,first,gst_util_get_timestamp()+GST_SECOND,NULL,NULL,FALSE))goto done;
+  if(!record(&in,&out[0],1,first,gst_util_get_timestamp()+GST_SECOND,NULL,NULL,FALSE,FALSE,NULL))goto done;
   }
   stage=4;
   if(in.ntp)for(guint k=0;k<3;k++){
@@ -525,7 +558,15 @@ int main(int argc,char **argv){
   if(!live(&in,TRUE)){g_printerr("C545D_HANDOFF_SEAL_REJECT,reason=2,publication=0\n");goto done;}
   if(gst_util_get_timestamp()>=cutoff+HOLD){g_printerr("C545D_HANDOFF_SEAL_REJECT,reason=3,publication=0\n");goto done;}
   g_print("C545D_HANDOFF_OLD_CLOSED,elapsed_us=%" G_GUINT64_FORMAT ",sha256=%s\n",(gst_util_get_timestamp()-cutoff)/GST_USECOND,hash);
-  stage=6;if(!record(&in,&out[1],2,NULL,cutoff+HOLD,in.ntp?&handoff:NULL,&out[0],hash!=NULL))goto done;
+  stage=6;
+  gboolean recorded=record(&in,&out[1],2,NULL,cutoff+HOLD,in.ntp?&handoff:NULL,&out[0],hash!=NULL,stop_case,&stop_rejected);
+  if(stop_case){
+    after=hash_file(old);
+    ok=!recorded&&stop_rejected&&after&&!strcmp(hash,after)&&out[0].epoch.output_eos&&
+      out[0].null_verified&&out[0].epoch.phase==C545D_E_DRAINING&&!out[1].epoch.generation;
+    goto done;
+  }
+  if(!recorded)goto done;
   stage=7;if(in.ntp&&!c545d_epoch_request(&out[1].epoch,C545D_E_OPERATOR))goto done;
   if(!close_output(&in,&out[1],gst_util_get_timestamp()+5*GST_SECOND,FALSE))goto done;
   after=hash_file(old);ok=after&&!strcmp(hash,after);
@@ -544,7 +585,8 @@ done:
   if(ok&&in.ntp){
     for(guint g=0;g<2;g++)for(guint k=0;k<3;k++)
       if(out[g].epoch.accepted[k]!=out[g].count[k])ok=FALSE;
-    if(ok)g_print("C545D_HANDOFF_OWNER_RESULT,old_audio=%u,new_audio=%u,old_draining=1,new_output_eos=1,legacy_seal_unused=1,publication=0\n",out[0].count[2],out[1].count[2]);
+    if(ok&&stop_case)g_print("C545D_HANDOFF_STOP_RESULT,old_audio=%u,new_audio=0,input_null=1,old_hash_unchanged=1,publication=0\n",out[0].count[2]);
+    if(ok&&!stop_case)g_print("C545D_HANDOFF_OWNER_RESULT,old_audio=%u,new_audio=%u,old_draining=1,new_output_eos=1,legacy_seal_unused=1,publication=0\n",out[0].count[2],out[1].count[2]);
   }
   remove_start_proof(&in,TRUE);
   if(!detach_latch(&in))ok=FALSE;
