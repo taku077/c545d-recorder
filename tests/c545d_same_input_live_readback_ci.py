@@ -16,16 +16,20 @@ def main():
     root=a.root
     worker=(root/'worker.stdout').read_text(encoding='utf-8-sig')
     source=(root/'server.stdout').read_text(encoding='utf-8-sig')
-    require(worker.count('C545D_HANDOFF_RESULT,stage=7,pass=1,old_audio=50,new_audio=50,input_restarts=0,physical_sync_proof=0,publication=0')==1,'worker result')
+    terminal=re.findall(r'^C545D_HANDOFF_RESULT,stage=7,pass=1,old_audio=([0-9]+),new_audio=50,input_restarts=0,physical_sync_proof=0,publication=0$',worker,re.M)
+    require(len(terminal)==1,'worker result')
+    old_count=int(terminal[0])
+    require(old_count==50 if not a.ntp else 50<=old_count<=126,'bounded old audio count')
     if a.ntp:
         anchors=re.findall(r'^C545D_HANDOFF_ANCHOR,ref=(\d+),run=(\d+),publication=0$',worker,re.M)
         starts=[tuple(map(int,x)) for x in re.findall(r'^C545D_HANDOFF_MAPPED_START,generation=(\d+),ref0=(\d+),ref1=(\d+),ref2=(\d+),mapped0=(\d+),mapped1=(\d+),mapped2=(\d+),publication=0$',worker,re.M)]
-        counts=re.findall(r'^C545D_HANDOFF_NTP_RESULT,pass=1,clock_generation=1,mapped=(\d+)/(\d+)/101,physical_sync_proof=0,publication=0$',worker,re.M)
+        counts=re.findall(r'^C545D_HANDOFF_NTP_RESULT,pass=1,clock_generation=1,mapped=(\d+)/(\d+)/([0-9]+),physical_sync_proof=0,publication=0$',worker,re.M)
         require(len(anchors)==1 and len(starts)==2 and [x[0] for x in starts]==[1,2] and len(counts)==1,'single common clock census')
         startup=re.findall(r'^C545D_HANDOFF_STARTUP,rows=(\d+)/(\d+)/(\d+),prefix=(\d+)/(\d+)/(\d+),inferred=(\d+),au_proofs=(\d+)/(\d+),publication=0$',worker,re.M)
         require(len(startup)==1,'bounded startup census')
         n0,n1,n2,p0,p1,p2,inferred,au0,au1=map(int,startup[0])
-        require(all(0<n<=128 and 0<=p<n for n,p in zip((n0,n1,n2),(p0,p1,p2))) and n2<=50,'startup rows and anchors')
+        require(all(0<n<=128 and 0<=p<n for n,p in zip((n0,n1,n2),(p0,p1,p2))) and n2<=125,'startup rows and anchors')
+        require(old_count==max(50,n2+1) and int(counts[0][2])==old_count+51,'exact retained startup and mapped audio census')
         require(inferred==p0+p1+p2 and au0<n0 and au1<n1,'inferred prefix and AU proof census')
         ref,run=map(int,anchors[0])
         require(all(int(n)>=40 for n in counts[0]),'video mapping census')
@@ -46,8 +50,9 @@ def main():
     require(hashlib.sha256((root/'old-0000000000.mp4').read_bytes()).hexdigest()==old_hash[0],'old hash changed')
     for gen,label in [(1,'old'),(2,'new')]:
         rows=[tuple(map(int,x)) for x in re.findall(r'^C545D_HANDOFF_AUDIO,generation=(\d+),row=(\d+),id=(\d+),pts_ns=(\d+)$',worker,re.M) if int(x[0])==gen]
-        require([x[1] for x in rows]==list(range(50)),'admission census')
-        expected=list(range(cut-50,cut)) if gen==1 else list(range(cut+1,cut+51))
+        count=old_count if gen==1 else 50
+        require([x[1] for x in rows]==list(range(count)),'admission census')
+        expected=list(range(cut-count,cut)) if gen==1 else list(range(cut+1,cut+51))
         require([x[2] for x in rows]==expected and all(i in ids for i in expected),'source/owner identity')
         admitted=[(g,row,1,identity,pts,40000000) for g,row,identity,pts in rows]
         dest=root/f'readback-{gen}'
@@ -57,8 +62,8 @@ def main():
         result=inspect_windows(admitted,samples)
         holes=max(samples)-min(samples)+1-len(samples) if samples else -1
         print(f'C545D_HANDOFF_DECODE,generation={gen},matched={result["matched"]},overlaps={overlaps},holes={holes},samples={sum(counts)},publication=0',flush=True)
-        require(result['matched']==50 and overlaps==0 and holes==0,'independent audio readback')
-    print('C545D_HANDOFF_CONTENT_PASS,old=50,new=50,additional_ms=0,injected_ms=40,physical_sync_proof=0,publication=0')
+        require(result['matched']==count and overlaps==0 and holes==0,'independent audio readback')
+    print(f'C545D_HANDOFF_CONTENT_PASS,old={old_count},new=50,additional_ms=0,injected_ms=40,physical_sync_proof=0,publication=0')
 
 if __name__=='__main__':
     main()
