@@ -935,7 +935,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
    * output close while input remains live, then use legacy full reconnect.
    * No retained-sample transfer or new output ownership in this arm. */
   gboolean hold_trial=ownership_recovery&&!g_strcmp0(g_getenv("C545D_CI_WORKER_HOLD"),"1");
-  gboolean holding=FALSE,hold_closed=FALSE;guint64 hold_at=0;
+  gboolean holding=FALSE,hold_closed=FALSE;guint64 hold_at=0,hold_low_since=0;
   guint hold_reject=0;
   gboolean audio_restored=stop_phase==AUDIO_LOSS_RESTORED&&(generation==2||generation==3);
   gboolean startup_retry=stop_phase==AUDIO_STARTUP_RETRY&&(generation==1||session->audio_episode),startup_retry_deadline=FALSE;
@@ -1621,6 +1621,18 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         checkpoint("source_cut_not_safe");goto done;
       }
     }
+    /* Only this hosted handoff fixture waits for the same headroom
+     * established by the isolated media probe. Keep recording every
+     * qualified sample while catching up; no queue/clock/watchdog changes.
+     * Readiness is sampled, not an atomic claim or a product fault rule. */
+    if(hold_trial&&!stall_injected){
+      gboolean low=active&&!drain.bytes&&ownership_started&&ownership_checks&&
+        sent[0]>startup[0]+10&&sent[1]>startup[1]+10&&sent[2]>startup[2]+10;
+      for(guint k=0;k<3;k++)if(pending[k]||full_since[k]||eos[k]||
+         gst_app_sink_get_current_level_buffers(GST_APP_SINK(sink[k]))>1)low=FALSE;
+      if(low){if(!hold_low_since)hold_low_since=now;}
+      else hold_low_since=0;
+    }
     guint64 audio_before_round=sent[2];
     guint turns=(audio_priority&&active&&!drain.bytes)?4u:3u;
     for(guint turn=0;!domain_stop&&turn<turns;turn++){
@@ -1685,7 +1697,11 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
       if(!pending[k]){
         gboolean audio_waiting=audio_priority&&!approaching_fence&&active&&!drain.bytes&&k<2&&!pending[2]&&!full_since[2]&&
           gst_app_sink_get_current_level_buffers(GST_APP_SINK(sink[2]))>0;
-        sample=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),(extra_audio||audio_waiting)?0:5*GST_MSECOND);
+        /* During hosted live catchup do not spend 5ms per empty track
+         * blocking the single owner. Keep pending/admission accounting,
+         * existing per-track backpressure and no-progress watchdog. */
+        sample=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),
+          (extra_audio||audio_waiting||(hold_trial&&active&&!drain.bytes&&!stall_injected))?0:5*GST_MSECOND);
         if(!sample)continue;
         if(k==2)audio_ingress_row(audio_ingress,1,gst_sample_get_buffer(sample));
         if(upstream)c545d_rx_count_add(&upstream_pulled[k],1);
@@ -1720,7 +1736,24 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
             id=c545d_audio_id_read(map.data,map.size);gst_buffer_unmap(b,&map);
           }
           if(id<0||GST_BUFFER_DURATION(b)!=40*GST_MSECOND)goto done;
-          if(!matched_cut||(target_path?(fence&&id==(gint)target_local):id>=90)){
+          gboolean hold_ready=!hold_trial;
+          guint64 low_us=0,levels[3]={0};
+          if(hold_trial){
+            guint64 observed=gst_util_get_timestamp();
+            if(hold_low_since&&observed>=hold_low_since)
+              low_us=(observed-hold_low_since)/GST_USECOND;
+            hold_ready=low_us>=240000;
+            for(guint z=0;z<3;z++){
+              levels[z]=gst_app_sink_get_current_level_buffers(GST_APP_SINK(sink[z]));
+              if(levels[z]>1)hold_ready=FALSE;
+            }
+          }
+          if(hold_ready&&(!matched_cut||(target_path?(fence&&id==(gint)target_local):id>=90))){
+            if(hold_trial){
+              fprintf(stderr,"C545D_WORKER_HOLD_READY,old_audio=%llu,levels=%llu/%llu/%llu,low_us=%llu,publication=0\n",
+                (unsigned long long)sent[2],(unsigned long long)levels[0],(unsigned long long)levels[1],
+                (unsigned long long)levels[2],(unsigned long long)low_us);fflush(stderr);
+            }
             if(fence)fprintf(stderr,"C545D_AUDIO_SOURCE_FENCE,local=%d,owner_wait_us=%llu\n",id,
               (unsigned long long)((gst_util_get_timestamp()-fence_start)/GST_USECOND));
             memcpy(stall_baseline,sent,sizeof sent);stall_injected=TRUE;
@@ -2167,6 +2200,10 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     (unsigned long long)generation,(guint)life->phase,(unsigned long long)life->accepted[0],(unsigned long long)life->accepted[1],(unsigned long long)life->accepted[2],
     (unsigned long long)life->closed_fragments,c545d_epoch_recoverable(life)?1u:0u,ok?1u:0u);fflush(stderr);
 done:
+  if(hold_trial&&!stall_injected){
+    fprintf(stderr,"C545D_WORKER_HOLD_NOT_READY,active=%u,old_audio=%llu,publication=0\n",
+      (guint)active,(unsigned long long)sent[2]);fflush(stderr);
+  }
   if(startup_absence_exit){
     guint64 end=gst_util_get_timestamp();
     fprintf(stderr,"C545D_STARTUP_ABSENCE_DEADLINE,generation=%llu,receiver_age_ns=%llu,media_gate_age_ns=%llu,rows=%u/%u/%u,media_ns=%llu/%llu/%llu,bytes=%llu,publication=0\n",
