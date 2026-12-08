@@ -1,0 +1,227 @@
+/* CI-only real TCP/MP4 mechanics probe, not the production sync gate.
+ * Reuse both graph builders, one input lifetime, one serialized writer.
+ * Input running-time is preserved relative to each file's common origin;
+ * audio NTP continuity and exact identities are checked independently.
+ * No physical or cross-camera sync qualification, no legacy epoch change. */
+#include "c545d_native_graph_v2_ci.h"
+#include "c545d_native_admission_ci.h"
+#include "c545d_audio_identity_ci.h"
+#include <gst/app/gstappsink.h>
+#include <glib/gstdio.h>
+#include <stdio.h>
+#define HOLD (240*GST_MSECOND)
+#define BLOCK (40*GST_MSECOND)
+typedef struct {
+  GstElement *p; GstBus *bus; GstAppSrc *src[3];
+  guint count[3],opened,closed; gboolean eos;
+  guint64 origin;
+} Output;
+typedef struct {
+  GstElement *p; GstBus *bus; GstAppSink *sink[3];
+  GstCaps *caps[3]; GstSegment seg[3]; gboolean known[3];
+  guint64 last[3], audio_ref; gint audio_id;
+} Input;
+static gboolean near(guint64 a,guint64 b,guint64 tol){
+  return a>=b?a-b<=tol:b-a<=tol;
+}
+static gboolean live(Input *in,gboolean hold){
+  GstMessage *m=gst_bus_pop_filtered(in->bus,GST_MESSAGE_ERROR|GST_MESSAGE_EOS);
+  if(m){gst_message_unref(m);return FALSE;}
+  for(guint k=0;k<3;k++){
+    guint64 dropped=0;
+    g_object_get(in->sink[k],"dropped",&dropped,NULL);
+    if(dropped||gst_app_sink_is_eos(in->sink[k])||
+       (hold&&gst_app_sink_get_current_level_buffers(in->sink[k])>=8))return FALSE;
+  }
+  return TRUE;
+}
+static gboolean sample_info(GstSample *s,guint64 *run,guint64 *ref,gint *id){
+  GstBuffer *b=gst_sample_get_buffer(s);const GstSegment *seg=gst_sample_get_segment(s);
+  if(!b||!seg||seg->format!=GST_FORMAT_TIME||seg->rate!=1||seg->applied_rate!=1||
+     !GST_BUFFER_PTS_IS_VALID(b)||!GST_BUFFER_DURATION_IS_VALID(b)||!GST_BUFFER_DURATION(b))return FALSE;
+  *run=gst_segment_to_running_time(seg,GST_FORMAT_TIME,GST_BUFFER_PTS(b));
+  *ref=GST_CLOCK_TIME_NONE;*id=-1;
+  if(!GST_CLOCK_TIME_IS_VALID(*run))return FALSE;
+  if(gst_buffer_get_size(b)==C545D_AUDIO_ID_BYTES){
+    GstMapInfo map;gpointer it=NULL;GstMeta *m;guint n=0;
+    if(gst_buffer_map(b,&map,GST_MAP_READ)){
+      *id=c545d_audio_id_read(map.data,map.size);gst_buffer_unmap(b,&map);
+    }
+    while((m=gst_buffer_iterate_meta_filtered(b,&it,GST_REFERENCE_TIMESTAMP_META_API_TYPE))){
+      GstReferenceTimestampMeta *v=(GstReferenceTimestampMeta*)m;
+      if(v->reference&&gst_caps_get_size(v->reference)==1&&
+         gst_structure_has_name(gst_caps_get_structure(v->reference,0),"timestamp/x-ntp")){
+        *ref=v->timestamp;n++;
+      }
+    }
+    if(n!=1)*ref=GST_CLOCK_TIME_NONE;
+  }
+  return TRUE;
+}
+static gboolean check(Input *in,GstSample *s,guint k,guint64 *run,gint *id){
+  guint64 ref;GstBuffer *b=gst_sample_get_buffer(s);
+  GstCaps *caps=gst_sample_get_caps(s);const GstSegment *seg=gst_sample_get_segment(s);
+  if(!sample_info(s,run,&ref,id)||!caps||
+     GST_BUFFER_FLAG_IS_SET(b,GST_BUFFER_FLAG_GAP)||GST_BUFFER_FLAG_IS_SET(b,GST_BUFFER_FLAG_CORRUPTED)||
+     GST_BUFFER_FLAG_IS_SET(b,GST_BUFFER_FLAG_DISCONT))return FALSE;
+  if(in->known[k]){
+    GstSegment *p=&in->seg[k];
+    if(!gst_caps_is_equal(caps,in->caps[k])||p->start!=seg->start||p->stop!=seg->stop||
+       p->base!=seg->base||p->offset!=seg->offset||p->time!=seg->time||*run<=in->last[k])return FALSE;
+  }
+  if(k==2){
+    if(*id<0||!GST_CLOCK_TIME_IS_VALID(ref)||GST_BUFFER_DURATION(b)!=BLOCK||
+       (in->known[k]&&(*id!=in->audio_id+1||ref<=in->audio_ref||
+          !near(ref-in->audio_ref,BLOCK,5*GST_MSECOND)||!near(*run-in->last[k],BLOCK,5*GST_MSECOND))))return FALSE;
+    in->audio_ref=ref;in->audio_id=*id;
+  }
+  if(!in->known[k]){in->caps[k]=gst_caps_ref(caps);in->seg[k]=*seg;in->known[k]=TRUE;}
+  in->last[k]=*run;return TRUE;
+}
+static gboolean messages(Output *o){
+  GstMessage *m;
+  while((m=gst_bus_pop(o->bus))){
+    GstMessageType type=GST_MESSAGE_TYPE(m);gboolean ok=type!=GST_MESSAGE_ERROR;
+    if(type==GST_MESSAGE_EOS)o->eos=TRUE;
+    if(type==GST_MESSAGE_ELEMENT){
+      const GstStructure *s=gst_message_get_structure(m);
+      if(s&&gst_structure_has_name(s,"splitmuxsink-fragment-opened"))o->opened++;
+      if(s&&gst_structure_has_name(s,"splitmuxsink-fragment-closed"))o->closed++;
+    }
+    gst_message_unref(m);if(!ok)return FALSE;
+  }
+  return TRUE;
+}
+static void release_output(Output *o){
+  if(o->p)gst_element_set_state(o->p,GST_STATE_NULL);
+  for(guint k=0;k<3;k++)if(o->src[k])gst_object_unref(o->src[k]);
+  if(o->bus)gst_object_unref(o->bus);
+  if(o->p)gst_object_unref(o->p);
+}
+static gboolean prepare(Output *o,const gchar *path){
+  o->p=build_output();if(!o->p)return FALSE;
+  o->bus=gst_element_get_bus(o->p);if(!o->bus)return FALSE;
+  GstElement *m=gst_bin_get_by_name(GST_BIN(o->p),"mux");if(!m)return FALSE;
+  g_object_set(m,"location",path,NULL);gst_object_unref(m);
+  const gchar *names[]={"o0","o1","o2"};
+  for(guint k=0;k<3;k++){
+    o->src[k]=GST_APP_SRC(gst_bin_get_by_name(GST_BIN(o->p),names[k]));
+    if(!o->src[k])return FALSE;
+    gst_app_src_set_max_buffers(o->src[k],k==2?64:8);
+    gst_app_src_set_max_bytes(o->src[k],k==2?262144:16777216);
+  }
+  return TRUE;
+}
+static gboolean push(Output *o,GstSample *s,guint k,guint64 run,gint id,guint generation){
+  if(run<o->origin)return FALSE;
+  GstBuffer *b=gst_buffer_copy(gst_sample_get_buffer(s));if(!b)return FALSE;
+  GST_BUFFER_PTS(b)=run-o->origin;
+  if(GST_BUFFER_DTS_IS_VALID(b))GST_BUFFER_DTS(b)=GST_BUFFER_PTS(b);
+  guint64 pts=GST_BUFFER_PTS(b);GstFlowReturn flow;
+  C545dAdmission rc=c545d_admit(o->src[k],b,k==2?64:8,k==2?262144:16777216,&flow);
+  if(rc==C545D_FULL||rc==C545D_INVALID)gst_buffer_unref(b);
+  if(rc!=C545D_PUSHED)return FALSE;
+  if(k==2)g_print("C545D_HANDOFF_AUDIO,generation=%u,row=%u,id=%d,pts_ns=%" G_GUINT64_FORMAT "\n",
+    generation,o->count[k],id,pts);
+  o->count[k]++;return TRUE;
+}
+static gboolean record(Input *in,Output *o,guint gen,GstSample *initial_audio,guint64 deadline){
+  GstSample *s[3]={NULL,NULL,initial_audio};guint64 run[3];gint id[3];
+  gboolean ok=FALSE;
+  for(guint k=0;k<3;k++){
+    if(!s[k])s[k]=gst_app_sink_try_pull_sample(in->sink[k],40*GST_MSECOND);
+    if(!s[k]||!check(in,s[k],k,&run[k],&id[k]))goto done;
+  }
+  o->origin=MIN(run[0],MIN(run[1],run[2]));
+  gst_app_src_set_caps(o->src[2],in->caps[2]);
+  if(gst_util_get_timestamp()>=deadline||
+     gst_element_set_state(o->p,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;
+  for(guint k=0;k<3;k++)if(!push(o,s[k],k,run[k],id[k],gen))goto done;
+  for(guint k=0;k<3;k++){gst_sample_unref(s[k]);s[k]=NULL;}
+  deadline=gst_util_get_timestamp()+8*GST_SECOND;
+  while(o->count[2]<50){
+    if(gst_util_get_timestamp()>=deadline||!live(in,FALSE)||!messages(o)||o->eos)goto done;
+    for(guint k=0;k<3;k++){
+      if(gst_app_src_get_current_level_buffers(o->src[k])>=(k==2?64u:8u))continue;
+      s[k]=gst_app_sink_try_pull_sample(in->sink[k],0);
+      if(!s[k])continue;
+      if(!check(in,s[k],k,&run[k],&id[k])||!push(o,s[k],k,run[k],id[k],gen))goto done;
+      gst_sample_unref(s[k]);s[k]=NULL;
+    }
+    g_usleep(1000);
+  }
+  ok=o->count[0]>=20&&o->count[1]>=20;
+done:
+  for(guint k=0;k<3;k++)if(s[k])gst_sample_unref(s[k]);
+  return ok;
+}
+static gboolean close_output(Input *in,Output *o,guint64 deadline,gboolean hold){
+  for(guint k=0;k<3;k++)if(gst_app_src_end_of_stream(o->src[k])!=GST_FLOW_OK)return FALSE;
+  while(!o->eos){
+    if(gst_util_get_timestamp()>=deadline||!live(in,hold)||!messages(o))return FALSE;
+    if(!o->eos)g_usleep(1000);
+  }
+  if(o->opened!=1||o->closed!=1)return FALSE;
+  for(guint k=0;k<3;k++)if(gst_app_src_get_current_level_buffers(o->src[k])||
+      gst_app_src_get_current_level_bytes(o->src[k]))return FALSE;
+  return gst_element_set_state(o->p,GST_STATE_NULL)!=GST_STATE_CHANGE_FAILURE&&
+    gst_element_get_state(o->p,NULL,NULL,100*GST_MSECOND)==GST_STATE_CHANGE_SUCCESS;
+}
+static gchar *hash_file(const gchar *path){
+  GStatBuf st;gchar *data=NULL;gsize n=0;
+  if(g_stat(path,&st)||st.st_size<=0||st.st_size>64*1024*1024||
+     !g_file_get_contents(path,&data,&n,NULL))return NULL;
+  gchar *h=g_compute_checksum_for_data(G_CHECKSUM_SHA256,(const guchar*)data,n);g_free(data);return h;
+}
+int main(int argc,char **argv){
+  if(argc!=2||g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||
+     g_strcmp0(g_getenv("RUNNER_OS"),"Windows")||g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted"))return 2;
+  gst_init(NULL,NULL);Input in={0};Output out[2]={{0}};GstSample *audio=NULL;
+  gchar *paths[2]={g_build_filename(argv[1],"old-%010d.mp4",NULL),g_build_filename(argv[1],"new-%010d.mp4",NULL)};
+  gchar *old=g_build_filename(argv[1],"old-0000000000.mp4",NULL),*hash=NULL,*after=NULL;
+  gboolean ok=FALSE;guint stage=1;gint cut=-1;guint64 cutoff=0,run=0;
+  in.p=build_input();if(!in.p||!prepare(&out[0],paths[0])||!prepare(&out[1],paths[1]))goto done;
+  in.bus=gst_element_get_bus(in.p);if(!in.bus)goto done;
+  const gchar *names[]={"v0","v1","a"};
+  for(guint k=0;k<3;k++){in.sink[k]=GST_APP_SINK(gst_bin_get_by_name(GST_BIN(in.p),names[k]));if(!in.sink[k])goto done;}
+  GstElement *w=gst_bin_get_by_name(GST_BIN(in.p),"w"),*t=gst_bin_get_by_name(GST_BIN(in.p),"t");
+  if(!w||!t){if(w)gst_object_unref(w);if(t)gst_object_unref(t);goto done;}
+  g_object_set(w,"location","rtsp://127.0.0.1:554/stream1",NULL);
+  g_object_set(t,"location","rtsp://127.0.0.1:554/stream6",NULL);gst_object_unref(w);gst_object_unref(t);
+  if(gst_element_set_state(in.p,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;
+  stage=2;guint64 deadline=gst_util_get_timestamp()+10*GST_SECOND;
+  /* Before measurement, drain all branches until audio carries a real NTP reference. */
+  while(gst_util_get_timestamp()<deadline&&live(&in,FALSE)){
+    for(guint k=0;k<2;k++){GstSample *s=gst_app_sink_try_pull_sample(in.sink[k],0);if(s)gst_sample_unref(s);}
+    audio=gst_app_sink_try_pull_sample(in.sink[2],5*GST_MSECOND);
+    if(audio){
+      guint64 ref;gint id;
+      if(sample_info(audio,&run,&ref,&id)&&id>=0&&GST_CLOCK_TIME_IS_VALID(ref)&&
+         !GST_BUFFER_FLAG_IS_SET(gst_sample_get_buffer(audio),GST_BUFFER_FLAG_DISCONT))break;
+      gst_sample_unref(audio);audio=NULL;
+    }
+  }
+  if(!audio)goto done;
+  stage=3;GstSample *first=audio;audio=NULL;
+  if(!record(&in,&out[0],1,first,gst_util_get_timestamp()+GST_SECOND))goto done;
+  stage=4;audio=gst_app_sink_try_pull_sample(in.sink[2],40*GST_MSECOND);
+  if(!audio||!check(&in,audio,2,&run,&cut))goto done;
+  gst_sample_unref(audio);audio=NULL;
+  cutoff=gst_util_get_timestamp();
+  g_print("C545D_HANDOFF_INJECT,id=%d,expected_loss_ms=40\n",cut);
+  stage=5;if(!close_output(&in,&out[0],cutoff+HOLD,TRUE))goto done;
+  hash=hash_file(old);if(!hash||!live(&in,TRUE)||gst_util_get_timestamp()>=cutoff+HOLD)goto done;
+  g_print("C545D_HANDOFF_OLD_CLOSED,elapsed_us=%" G_GUINT64_FORMAT ",sha256=%s\n",(gst_util_get_timestamp()-cutoff)/GST_USECOND,hash);
+  stage=6;if(!record(&in,&out[1],2,NULL,cutoff+HOLD))goto done;
+  stage=7;if(!close_output(&in,&out[1],gst_util_get_timestamp()+5*GST_SECOND,FALSE))goto done;
+  after=hash_file(old);ok=after&&!strcmp(hash,after);
+done:
+  g_print("C545D_HANDOFF_RESULT,stage=%u,pass=%u,old_audio=%u,new_audio=%u,input_restarts=0,physical_sync_proof=0,publication=0\n",
+    stage,(guint)ok,out[0].count[2],out[1].count[2]);
+  if(audio)gst_sample_unref(audio);
+  if(in.p)gst_element_set_state(in.p,GST_STATE_NULL);
+  for(guint k=0;k<3;k++){if(in.sink[k])gst_object_unref(in.sink[k]);if(in.caps[k])gst_caps_unref(in.caps[k]);}
+  if(in.bus)gst_object_unref(in.bus);if(in.p)gst_object_unref(in.p);
+  for(guint k=0;k<2;k++){release_output(&out[k]);g_free(paths[k]);}
+  g_free(old);g_free(hash);g_free(after);gst_deinit();return ok?0:3;
+}
