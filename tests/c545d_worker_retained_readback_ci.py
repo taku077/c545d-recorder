@@ -24,6 +24,7 @@ def main():
     p.add_argument('root', type=Path)
     p.add_argument('--ffprobe', required=True)
     p.add_argument('--ffmpeg', required=True)
+    p.add_argument('--after-split', action='store_true')
     a = p.parse_args()
     worker = (a.root / 'worker.stderr').read_text(encoding='utf-8-sig').splitlines()
     source = (a.root / 'server.stdout').read_text(encoding='utf-8-sig').splitlines()
@@ -32,6 +33,10 @@ def main():
     need(low >= 240000, 'precut readiness')
     close = one(worker, r'C545D_WORKER_HOLD_CLOSE,pass=1,elapsed_us=(\d+),fragments=([1-4]),output_only=1,publication=0')
     close_us, count = map(int, close.groups())
+    if a.after_split:
+        window = one(worker, r'C545D_WORKER_TRANSFER_SPLIT_WINDOW,opened=2,closed=1,old_audio=(\d+),close_ns=(\d+),last_audio_pts_ns=(\d+),publication=0')
+        before, boundary, audio_pts = map(int, window.groups())
+        need(count == 2 and before == old_count and boundary > 0 and audio_pts > boundary, 'actual split before injection')
     take = int(one(worker, r'C545D_WORKER_TRANSFER_TAKE,old=1,new=2,elapsed_us=(\d+),clock_generation=1,publication=0')[1])
     first = int(one(worker, r'C545D_WORKER_TRANSFER_FIRST_TRIPLET,elapsed_us=(\d+),clock_generation=1,publication=0')[1])
     need(0 < close_us <= take <= first < 240000, 'hold/ownership/actual admission deadline')
