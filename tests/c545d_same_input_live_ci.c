@@ -6,7 +6,7 @@
 #include "c545d_native_graph_v2_ci.h"
 #include "c545d_native_admission_ci.h"
 #include "c545d_audio_identity_ci.h"
-#include "c545d_reference_normalize_ci.h"
+#include "c545d_native_sr_latch_shared_ci.h"
 #include <gst/app/gstappsink.h>
 #include <glib/gstdio.h>
 #include <stdio.h>
@@ -22,7 +22,44 @@ typedef struct {
   GstCaps *caps[3]; GstSegment seg[3]; gboolean known[3];
   guint64 last[3], audio_ref; gint audio_id;
   gboolean ntp; RtClock clock; guint64 refs[3],dur[3],mapped[3]; guint map_count[3];
+  GstElement *rtsp[2]; SrState sr[2]; Attr attr[2]; MetaProbe probes[2][4]; gboolean sr_initialized;
 } Input;
+/* Same proven parser latch as the original recovery worker. Keep all
+ * RTP/SR observation state across the output boundary; stop input before
+ * disconnecting callbacks or freeing the bounded rings. */
+static gboolean attach_latch(Input *in){
+  in->sr_initialized=TRUE;
+  for(guint k=0;k<2;k++){
+    g_mutex_init(&in->sr[k].lock);g_mutex_init(&in->attr[k].lock);
+    in->attr[k].sr=&in->sr[k];
+  }
+  for(guint k=0;k<2;k++){
+    in->sr[k].new_manager=g_signal_connect(in->rtsp[k],"new-manager",G_CALLBACK(sr_manager),&in->sr[k]);
+    if(!in->sr[k].new_manager)return FALSE;
+    for(guint j=0;j<4;j++)in->probes[k][j].attr=&in->attr[k];
+    if(!meta_attach(&in->probes[k][0],in->p,k?"vd1":"vd0","sink",k,0)||
+       !meta_attach(&in->probes[k][1],in->p,k?"vd1":"vd0","src",k,1)||
+       !meta_attach(&in->probes[k][2],in->p,k?"vp1":"vp0","src",k,2)||
+       !meta_attach(&in->probes[k][3],in->p,k?"vc1":"vc0","src",k,3))return FALSE;
+  }
+  return TRUE;
+}
+static gboolean detach_latch(Input *in){
+  if(!in->sr_initialized)return TRUE;
+  gboolean ok=TRUE;
+  for(guint k=0;k<2;k++){
+    for(guint j=0;j<4;j++){
+      MetaProbe *p=&in->probes[k][j];
+      if(p->token)gst_pad_remove_probe(p->pad,p->token);
+      if(p->pad)gst_object_unref(p->pad);
+    }
+    ok=ok&&in->sr[k].total>0&&!in->sr[k].failed&&!in->sr[k].invalid;
+    fprintf(stderr,"C545D_HANDOFF_LATCH_CENSUS,track=%u,attempted=%u,fixed=%u,rejected=%u,sr=%llu,publication=0\n",
+      k,in->attr[k].attempted,in->attr[k].fixed,in->attr[k].rejected,(unsigned long long)in->sr[k].total);
+    sr_close(&in->sr[k],in->rtsp[k],k);attr_clear(&in->attr[k]);
+  }
+  return ok;
+}
 static gboolean near(guint64 a,guint64 b,guint64 tol){
   return a>=b?a-b<=tol:b-a<=tol;
 }
@@ -79,6 +116,9 @@ static gboolean check(Input *in,GstSample *s,guint k,guint64 *run,gint *id){
     if(rc!=RT_OK||!GST_CLOCK_TIME_IS_VALID(value)||
        (in->known[k]&&(value<=in->refs[k]||
          !near(value-in->refs[k],in->dur[k],START_TOL)))){
+      NtpAudit audit; (void)audit_ntp(b,&audit);
+      fprintf(stderr,"C545D_HANDOFF_NTP_AUDIT,track=%u,count=%u,invalid=%u,caps_diff=%u,duration_diff=%u,span_ns=%llu,publication=0\n",
+        k,audit.count,audit.invalid,audit.caps_diff,audit.duration_diff,(unsigned long long)audit.span);
       g_print("C545D_HANDOFF_NTP_REJECT,track=%u,reason=%u,valid=%u,previous=%u,publication=0\n",
         k,(guint)rc,(guint)GST_CLOCK_TIME_IS_VALID(value),(guint)in->known[k]);
       return FALSE;
@@ -231,7 +271,9 @@ int main(int argc,char **argv){
   GstElement *w=gst_bin_get_by_name(GST_BIN(in.p),"w"),*t=gst_bin_get_by_name(GST_BIN(in.p),"t");
   if(!w||!t){if(w)gst_object_unref(w);if(t)gst_object_unref(t);goto done;}
   g_object_set(w,"location","rtsp://127.0.0.1:554/stream1",NULL);
-  g_object_set(t,"location","rtsp://127.0.0.1:554/stream6",NULL);gst_object_unref(w);gst_object_unref(t);
+  g_object_set(t,"location","rtsp://127.0.0.1:554/stream6",NULL);
+  in.rtsp[0]=w;in.rtsp[1]=t;
+  if(in.ntp&&!attach_latch(&in))goto done;
   if(gst_element_set_state(in.p,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;
   stage=2;guint64 deadline=gst_util_get_timestamp()+10*GST_SECOND;
   /* Before measurement, drain all branches until audio carries a real NTP reference. */
@@ -263,12 +305,18 @@ int main(int argc,char **argv){
     in.map_count[0]==out[0].count[0]+out[1].count[0]&&
     in.map_count[1]==out[0].count[1]+out[1].count[1]&&in.map_count[2]==101;
 done:
+  if(in.p){
+    gboolean stopped=gst_element_set_state(in.p,GST_STATE_NULL)!=GST_STATE_CHANGE_FAILURE&&
+      gst_element_get_state(in.p,NULL,NULL,10*GST_SECOND)==GST_STATE_CHANGE_SUCCESS;
+    if(!stopped){fprintf(stderr,"C545D_HANDOFF_INPUT_NULL_FAIL\n");fflush(stderr);return 3;}
+  }
+  if(!detach_latch(&in))ok=FALSE;
+  for(guint k=0;k<2;k++)if(in.rtsp[k])gst_object_unref(in.rtsp[k]);
   if(in.ntp)g_print("C545D_HANDOFF_NTP_RESULT,pass=%u,clock_generation=%" G_GUINT64_FORMAT ",mapped=%u/%u/%u,physical_sync_proof=0,publication=0\n",
     (guint)ok,in.clock.generation,in.map_count[0],in.map_count[1],in.map_count[2]);
   g_print("C545D_HANDOFF_RESULT,stage=%u,pass=%u,old_audio=%u,new_audio=%u,input_restarts=0,physical_sync_proof=0,publication=0\n",
     stage,(guint)ok,out[0].count[2],out[1].count[2]);
   if(audio)gst_sample_unref(audio);
-  if(in.p)gst_element_set_state(in.p,GST_STATE_NULL);
   for(guint k=0;k<3;k++){if(in.sink[k])gst_object_unref(in.sink[k]);if(in.caps[k])gst_caps_unref(in.caps[k]);}
   if(in.bus)gst_object_unref(in.bus);if(in.p)gst_object_unref(in.p);
   for(guint k=0;k<2;k++){release_output(&out[k]);g_free(paths[k]);}
