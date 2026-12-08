@@ -158,6 +158,7 @@ jobs:
           C545D_SAME_INPUT_STOP_RESERVED: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-handoff-stop-reserved]') }}
           C545D_SAME_INPUT_CLAIM_PAIR: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-handoff-claim-pair]') }}
           C545D_WORKER_HOLD: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-hold]') }}
+          C545D_WORKER_TRANSFER: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer]') }}
           C545D_AUDIO_SAME_SERVER: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-audio-same-server]') }}
           # Explicit opt-in for a focused push when manual dispatch is unavailable.
           # Conventional paired timing diagnostic: retain exact bridge IDs and Windows uptime without changing acceptance.
@@ -375,7 +376,9 @@ jobs:
             }
             return
           }
-          $workerHold=$env:C545D_WORKER_HOLD -ceq 'true'
+          $workerTransfer=$env:C545D_WORKER_TRANSFER -ceq 'true'
+          $workerHold=($env:C545D_WORKER_HOLD -ceq 'true') -or $workerTransfer
+          if($workerTransfer){$env:C545D_CI_WORKER_TRANSFER='1'}
           if($workerHold){$env:C545D_CI_WORKER_HOLD='1'}
           $retentionOnly=$env:C545D_AUDIO_RETENTION_ONLY -ceq 'true'
           $gapPair=$env:C545D_AUDIO_GAP_PAIR -ceq 'true'
@@ -782,6 +785,21 @@ jobs:
                   $env:C545D_CI_REFERENCE_TARGET_FILE=$targetPath
                 }
                 $phaseWorker=Start-FrozenWorker ('"'+$phaseArgument+'" '+$case.mode) $phaseOut $phaseErr
+                if($workerTransfer -and $phase -eq 28){
+                  if(!$phaseWorker.WaitForExit(90000) -or $phaseWorker.ExitCode -ne 0 -or $phaseServer.HasExited){throw 'WORKER_TRANSFER_EXIT'}
+                  New-Item -ItemType File -Path $dumpRequest|Out-Null
+                  $dumpDeadline=[DateTime]::UtcNow.AddSeconds(15)
+                  while(!(Select-String -LiteralPath $phaseSource -SimpleMatch 'C545D_CONTINUOUS_DUMP_DONE,rows=256,publication=0' -Quiet)){
+                    if($phaseServer.HasExited -or [DateTime]::UtcNow -ge $dumpDeadline){throw 'WORKER_TRANSFER_DUMP'}
+                    Start-Sleep -Milliseconds 50
+                  }
+                  foreach($file in @(Get-ChildItem -LiteralPath $initialDir,$freshDir -Filter '*.mp4' -File)){
+                    if((Get-StallInventoryStatus $file) -cne 'av'){throw 'WORKER_TRANSFER_AV_DECODE'}
+                  }
+                  python tests/c545d_worker_retained_readback_ci.py $dir --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source
+                  if($LASTEXITCODE -ne 0){throw 'WORKER_TRANSFER_CONTENT'}
+                  continue
+                }
                 if($phase -in @(27,28,30)){
                   if($fixedPair){
                     # Derive only the fixture injection marker from the existing
@@ -1595,7 +1613,8 @@ jobs:
             }
             if($workerHold){
               if($phaseFailures.Count){throw "WORKER_HOLD_PHASE_FAILURES:$($phaseFailures -join ',')"}
-              Write-Output 'C545D_WORKER_HOLD_INTEGRATION_PASS,output_only=1,legacy_reconnect=1,publication=0'
+              if($workerTransfer){Write-Output 'C545D_WORKER_TRANSFER_INTEGRATION_PASS,publication=0'}
+              else{Write-Output 'C545D_WORKER_HOLD_INTEGRATION_PASS,output_only=1,legacy_reconnect=1,publication=0'}
               return
             }
             if($retentionOnly){
