@@ -14,6 +14,7 @@
 #include <stdio.h>
 #define HOLD (240*GST_MSECOND)
 #define BLOCK (40*GST_MSECOND)
+#define CATCHUP_MAX_AUDIO 160u /* fixture census budget, not a production limit */
 typedef struct {
   GstElement *p; GstBus *bus; GstAppSrc *src[3];
   guint count[3],audio_target,opened,closed; gboolean eos;
@@ -214,9 +215,27 @@ static gboolean push(Output *o,GstSample *s,guint k,guint64 run,gint id,guint ge
 }
 static gboolean record_more(Input *in,Output *o,guint gen){
   GstSample *s=NULL;guint64 run;gint id;
-  guint64 deadline=gst_util_get_timestamp()+8*GST_SECOND;
-  while(o->count[2]<o->audio_target){
-    if(gst_util_get_timestamp()>=deadline||!live(in,FALSE)||!messages(o)||o->eos)goto fail;
+  guint64 deadline=gst_util_get_timestamp()+8*GST_SECOND,low_since=0;
+  gboolean catchup=in->ntp&&gen==1;
+  /* The committed startup batch can fill all three input sinks while it
+   * drains. Keep the same owner recording until sustained headroom exists;
+   * never discard backlog or enlarge any media queue or hold deadline. */
+  while(o->count[2]<o->audio_target||catchup){
+    guint64 now=gst_util_get_timestamp();
+    if(now>=deadline||!live(in,FALSE)||!messages(o)||o->eos)goto fail;
+    if(catchup){
+      guint64 levels[3];
+      for(guint k=0;k<3;k++)levels[k]=gst_app_sink_get_current_level_buffers(in->sink[k]);
+      if(o->count[2]>=o->audio_target&&levels[0]<=1&&levels[1]<=1&&levels[2]<=1){
+        if(!low_since)low_since=now;
+        if(now-low_since>=HOLD){
+          g_print("C545D_HANDOFF_READY,old_audio=%u,min_audio=%u,levels=%" G_GUINT64_FORMAT "/%" G_GUINT64_FORMAT "/%" G_GUINT64_FORMAT ",low_us=%" G_GUINT64_FORMAT ",publication=0\n",
+            o->count[2],o->audio_target,levels[0],levels[1],levels[2],(now-low_since)/GST_USECOND);
+          break;
+        }
+      }else low_since=0;
+      if(o->count[2]>=CATCHUP_MAX_AUDIO)goto fail;
+    }
     for(guint k=0;k<3;k++){
       if(gst_app_src_get_current_level_buffers(o->src[k])>=(k==2?64u:8u))continue;
       s=gst_app_sink_try_pull_sample(in->sink[k],0);
@@ -228,6 +247,8 @@ static gboolean record_more(Input *in,Output *o,guint gen){
   }
   return o->count[0]>=20&&o->count[1]>=20;
 fail:
+  if(catchup)g_printerr("C545D_HANDOFF_CATCHUP_REJECT,old_audio=%u,min_audio=%u,levels=%" G_GUINT64_FORMAT "/%" G_GUINT64_FORMAT "/%" G_GUINT64_FORMAT ",publication=0\n",
+    o->count[2],o->audio_target,gst_app_sink_get_current_level_buffers(in->sink[0]),gst_app_sink_get_current_level_buffers(in->sink[1]),gst_app_sink_get_current_level_buffers(in->sink[2]));
   if(s)gst_sample_unref(s);
   return FALSE;
 }
@@ -466,7 +487,7 @@ int main(int argc,char **argv){
   after=hash_file(old);ok=after&&!strcmp(hash,after);
   if(in.ntp)ok=ok&&in.clock.ready&&in.clock.generation==1&&in.clock.seen==7&&
     in.map_count[0]==out[0].count[0]+out[1].count[0]&&
-    in.map_count[1]==out[0].count[1]+out[1].count[1]&&out[0].count[2]==out[0].audio_target&&out[1].count[2]==50&&
+    in.map_count[1]==out[0].count[1]+out[1].count[1]&&out[0].count[2]>=out[0].audio_target&&out[0].count[2]<=CATCHUP_MAX_AUDIO&&out[1].count[2]==50&&
     in.map_count[2]==out[0].count[2]+out[1].count[2]+1;
 done:
   if(in.p){
