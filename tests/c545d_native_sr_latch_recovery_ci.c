@@ -430,9 +430,12 @@ static gchar *output_error_hash(const gchar *prefix){return closed_fixture_hash(
  * lifecycle or a changed session verdict. Readback is performed separately
  * after the worker has exited, with the same file hashes. */
 static gboolean ownership_fragment_count_ok(guint64 n){
-  /* The ordinary single-file fixture retains its coverage requirement. The
-   * fixed-reference pair can straddle a split; bind every closed file. */
-  return n==1||(g_getenv("C545D_CI_REFERENCE_TARGET_FILE")&&n>=2&&n<=4);
+  /* The ordinary single-file fixture retains its coverage requirement.
+   * Both fixed-reference and headroom-qualified hold fixtures can straddle
+   * a split. Bind every closed file with the existing bounded census. */
+  gboolean split_fixture=g_getenv("C545D_CI_REFERENCE_TARGET_FILE")!=NULL||
+    !g_strcmp0(g_getenv("C545D_CI_WORKER_HOLD"),"1");
+  return n==1||(split_fixture&&n>=2&&n<=4);
 }
 static gboolean fault_disposition_closure(const C545dEpochGate *life,
     const C545dFragmentGate *f,gboolean empty,gboolean quiesced){
