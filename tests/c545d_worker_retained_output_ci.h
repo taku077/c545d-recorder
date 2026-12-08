@@ -1,0 +1,187 @@
+/* Hosted-only continuation of the existing worker's actual input.
+ * Old output must already be EOS/NULL. One input owner and clock domain.
+ * Before reservation, reject to legacy teardown/retry. After reservation,
+ * never reuse the old epoch or silently retry this experimental path. */
+#ifndef C545D_WORKER_RETAINED_OUTPUT_CI_H
+#define C545D_WORKER_RETAINED_OUTPUT_CI_H
+#include "c545d_same_input_handoff_ci.h"
+
+static gboolean retained_input_ok(GstBus *bus,GstElement *sink[3],gboolean holding){
+  GstMessage *m=gst_bus_pop_filtered(bus,GST_MESSAGE_ERROR|GST_MESSAGE_EOS);
+  if(m){gst_message_unref(m);return FALSE;}
+  for(guint k=0;k<3;k++){
+    guint64 dropped=0;g_object_get(sink[k],"dropped",&dropped,NULL);
+    if(dropped||gst_app_sink_is_eos(GST_APP_SINK(sink[k]))||
+       (holding&&gst_app_sink_get_current_level_buffers(GST_APP_SINK(sink[k]))>=8))return FALSE;
+  }
+  return TRUE;
+}
+static gboolean retained_stop(C545dSession *session,const gchar *path){
+  if(path&&g_file_test(path,G_FILE_TEST_EXISTS))c545d_session_request_stop(session,session->id);
+  return c545d_session_stopped(session);
+}
+static gboolean retained_validate(GstSample *sample,guint k,GstCaps *caps[3],GstSegment segs[3],
+    const RtClock *clock,guint64 step,guint64 *ref,guint64 *run){
+  if(!sample)return FALSE;
+  GstBuffer *buf=gst_sample_get_buffer(sample),*normal=NULL,*mapped=NULL;
+  GstCaps *cap=gst_sample_get_caps(sample);const GstSegment *seg=gst_sample_get_segment(sample);
+  if(!buf||!seg||!check_caps(cap,k)||!gst_caps_is_equal(cap,caps[k])||!same_segment(seg,&segs[k])||
+     GST_BUFFER_FLAG_IS_SET(buf,GST_BUFFER_FLAG_GAP)||GST_BUFFER_FLAG_IS_SET(buf,GST_BUFFER_FLAG_CORRUPTED)||
+     !GST_CLOCK_TIME_IS_VALID(GST_BUFFER_DURATION(buf))||!GST_BUFFER_DURATION(buf)||
+     (k==2&&GST_BUFFER_DURATION(buf)!=40*GST_MSECOND))return FALSE;
+  RtClock trial=*clock;GstSegment zero;gst_segment_init(&zero,GST_FORMAT_TIME);
+  RtResult rc=normalize_raw(seg,buf,&normal);
+  if(rc==RT_OK)rc=rt_buffer(&trial,k,clock->generation,&zero,normal,&mapped);
+  gboolean ok=rc==RT_OK&&mapped&&trial.last_ref[k]>clock->last_ref[k]&&
+    rt_distance(trial.last_ref[k]-clock->last_ref[k],step)<=START_TOL;
+  if(ok){*ref=trial.last_ref[k];*run=trial.last_run[k];}
+  gst_clear_buffer(&normal);gst_clear_buffer(&mapped);return ok;
+}
+static gint retained_audio_id(GstSample *sample){
+  GstBuffer *b=gst_sample_get_buffer(sample);GstMapInfo map;gint id=-1;
+  if(b&&gst_buffer_map(b,&map,GST_MAP_READ)){
+    id=c545d_audio_id_read(map.data,map.size);gst_buffer_unmap(b,&map);
+  }
+  return id;
+}
+/* Return 0: declined before ownership change (legacy fallback);
+ * 1: new owner, actual AV output EOS/NULL and exact finite coverage;
+ * -1: ownership changed but trial failed (no automatic legacy retry). */
+static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
+    C545dSession *session,Handoff *handoff,GstBus *ib,GstElement *sink[3],
+    GstCaps *caps[3],GstSegment segs[3],RtClock *clock,const guint64 old_dur[3],
+    gint injected,C545dEpochGate *old_epoch){
+  GstElement *out=NULL,*mux=NULL;GstBus *ob=NULL;GstAppSrc *src[3]={0};
+  GstSample *held[3]={0};gchar *hashes[4]={0};
+  guint64 sent[3]={0},dur[3],ref[3],run[3],origin=GST_CLOCK_TIME_NONE;
+  const guint64 limits[3]={8,8,64},bytes[3]={16777216,16777216,262144};
+  guint64 n=session->epoch.closed_fragments,deadline=handoff->started+handoff->budget;
+  guint retained=0,stage=1;gboolean reserved=FALSE,playing=FALSE,covered=FALSE,closed=FALSE;
+  SplitAudit audit={0};C545dBusGate busgate={0};C545dEpochGate next={0};
+  gchar *old_prefix=g_strndup(old_path,strlen(old_path)-strlen("%010d.mp4"));
+  gchar *old_dir=g_path_get_dirname(old_path),*root=g_path_get_dirname(old_dir);
+  gchar *prefix=g_build_filename(root,"restored","segment-",NULL),*path=g_strconcat(prefix,"%010d.mp4",NULL);
+  memcpy(dur,old_dur,sizeof dur);
+  if(!handoff->armed||injected<0||n<1||n>4||retained_stop(session,stop_path))goto done;
+  for(guint i=0;i<n;i++){
+    hashes[i]=closed_fixture_hash(old_prefix,i);if(!hashes[i])goto done;
+    fprintf(stderr,"C545D_WORKER_TRANSFER_OLD_HASH,id=%u,sha256=%s,publication=0\n",i,hashes[i]);
+  }
+  stage=2;
+  out=build_output();if(!out)goto done;
+  mux=gst_bin_get_by_name(GST_BIN(out),"mux");ob=gst_element_get_bus(out);
+  if(!mux||!ob)goto done;
+  g_object_set(mux,"location",path,NULL);
+  const gchar *names[3]={"o0","o1","o2"};
+  for(guint k=0;k<3;k++){
+    src[k]=GST_APP_SRC(gst_bin_get_by_name(GST_BIN(out),names[k]));if(!src[k])goto done;
+    gst_app_src_set_max_buffers(src[k],limits[k]);gst_app_src_set_max_bytes(src[k],bytes[k]);
+  }
+  gst_app_src_set_caps(src[2],caps[2]);
+  stage=3;
+  while(retained<3){
+    if(gst_util_get_timestamp()>=deadline||retained_stop(session,stop_path)||!retained_input_ok(ib,sink,TRUE))goto done;
+    for(guint k=0;k<3;k++)if(!held[k]){
+      held[k]=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),0);
+      if(held[k]){
+        if(!retained_validate(held[k],k,caps,segs,clock,dur[k]+(k==2?40*GST_MSECOND:0),&ref[k],&run[k])||
+           (k==2&&retained_audio_id(held[k])!=injected+1))goto done;
+        retained++;origin=MIN(origin,run[k]);
+      }
+    }
+    if(retained<3)g_usleep(1000);
+  }
+  stage=4;
+  if(!retained_input_ok(ib,sink,TRUE)||retained_stop(session,stop_path)||
+     !c545d_epoch_begin(&next,session->epoch.generation+1)||
+     !c545d_bus_bind(&busgate,&next,out,mux,prefix))goto done;
+  Evidence v={0};
+  v.input_id=1;v.domain_id=clock->generation;v.now=gst_util_get_timestamp();
+  v.next_generation=next.generation;v.ready_mask=7;v.input_healthy=TRUE;
+  v.continuity_proven=TRUE;v.output_empty=TRUE;v.output_null=TRUE;v.hash_verified=TRUE;
+  memcpy(v.first_ref,ref,sizeof ref);
+  /* Same session mutex/claim as the isolated positive and stop probes. */
+  g_mutex_lock(&session->lock);
+  v.stop=session->stopped;
+  if(session->state==C545D_SESSION_GRAPH_OWNED&&handoff_take(handoff,&session->epoch,&v)){
+    *old_epoch=session->epoch;session->epoch=next;session->state=C545D_SESSION_STARTING;reserved=TRUE;
+  }
+  g_mutex_unlock(&session->lock);
+  if(!reserved)goto done;
+  stage=5;
+  if(!c545d_session_claim_graph(session,next.generation)||retained_stop(session,stop_path)||
+     gst_util_get_timestamp()>=deadline)goto done;
+  if(gst_element_set_state(out,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;
+  playing=TRUE;
+  if(retained_stop(session,stop_path)||gst_util_get_timestamp()>=deadline||!retained_input_ok(ib,sink,TRUE))goto drain;
+  fprintf(stderr,"C545D_WORKER_TRANSFER_TAKE,old=1,new=2,elapsed_us=%llu,clock_generation=%llu,publication=0\n",
+    (unsigned long long)((gst_util_get_timestamp()-handoff->started)/GST_USECOND),(unsigned long long)clock->generation);fflush(stderr);
+  /* First owned triplet is a committed held batch, not a second RTSP
+   * startup; subsequent admissions use the same live clock and caps. */
+  guint64 live_deadline=gst_util_get_timestamp()+8*GST_SECOND;
+  while(sent[2]<50){
+    if(gst_util_get_timestamp()>=live_deadline||retained_stop(session,stop_path)||!retained_input_ok(ib,sink,FALSE))goto drain;
+    GstMessage *m;
+    while((m=gst_bus_pop(ob))){
+      gboolean ok=output_message(m,&audit,&session->epoch,&busgate);
+      gst_message_unref(m);if(!ok||audit.eos||audit.refusal)goto drain;
+    }
+    gboolean progress=FALSE;
+    for(guint k=0;k<3;k++){
+      if(k==2&&sent[2]>=50)continue;
+      if(!held[k]){
+        if(gst_app_src_get_current_level_buffers(src[k])>=limits[k])continue;
+        held[k]=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),0);if(!held[k])continue;
+      }
+      if(!retained_validate(held[k],k,caps,segs,clock,dur[k]+(k==2&&!sent[k]?40*GST_MSECOND:0),&ref[k],&run[k])||
+         (k==2&&retained_audio_id(held[k])!=injected+1+(gint)sent[k])||
+         retained_stop(session,stop_path))goto drain;
+      GstBuffer *buf=gst_sample_get_buffer(held[k]);RtResult why;GstFlowReturn flow;
+      C545dRtAdmission ar=c545d_retime_admit(clock,k,clock->generation,&segs[k],buf,origin,src[k],limits[k],bytes[k],&why,&flow);
+      if(ar==C545D_RT_FULL)continue;
+      if(ar!=C545D_RT_PUSHED||!c545d_epoch_accept(&session->epoch,next.generation,k))goto drain;
+      if(k==2)audio_identity_admitted(buf,next.generation,sent[k],sent[k]?1:0,clock->last_run[k]-origin,GST_BUFFER_DURATION(buf));
+      else video_identity_admitted(buf,caps[k],k,next.generation,sent[k],sent[k]?1:0,clock->last_run[k]-origin);
+      dur[k]=GST_BUFFER_DURATION(buf);sent[k]++;gst_sample_unref(held[k]);held[k]=NULL;progress=TRUE;
+    }
+    if(!progress)g_usleep(1000);
+  }
+  covered=sent[0]>=20&&sent[1]>=20&&sent[2]==50&&!held[0]&&!held[1]&&!held[2];
+drain:
+  stage=6;
+  /* Finite hosted fixture termination. No automatic retry after a claim;
+   * best effort finalize already accepted prefix even on a failed trial. */
+  c545d_session_request_stop(session,session->id);
+  if(!c545d_epoch_request(&session->epoch,C545D_E_OPERATOR))goto done;
+  for(guint k=0;k<3;k++)if(gst_app_src_end_of_stream(src[k])!=GST_FLOW_OK||
+    !c545d_epoch_track_eos(&session->epoch,next.generation,k))goto done;
+  guint64 eos_deadline=gst_util_get_timestamp()+60*GST_SECOND;
+  while(!audit.eos&&gst_util_get_timestamp()<eos_deadline){
+    GstMessage *m=gst_bus_timed_pop(ob,GST_SECOND);
+    if(m){gboolean ok=output_message(m,&audit,&session->epoch,&busgate);gst_message_unref(m);if(!ok)goto done;}
+  }
+  closed=audit.eos&&!audit.refusal&&audit.opened==1&&audit.closed==1&&
+    c545d_fragment_complete(&busgate.fragments,&session->epoch);
+  for(guint k=0;k<3;k++)if(gst_app_src_get_current_level_buffers(src[k])||
+    gst_app_src_get_current_level_bytes(src[k])||session->epoch.accepted[k]!=sent[k])closed=FALSE;
+  if(closed)closed=gst_element_set_state(out,GST_STATE_NULL)!=GST_STATE_CHANGE_FAILURE&&
+    gst_element_get_state(out,NULL,NULL,10*GST_SECOND)==GST_STATE_CHANGE_SUCCESS;
+  if(closed&&covered){
+    for(guint i=0;i<n;i++){
+      gchar *after=closed_fixture_hash(old_prefix,i);
+      gboolean same=after&&!strcmp(after,hashes[i]);g_free(after);if(!same){closed=FALSE;break;}
+    }
+  }
+  if(closed&&covered)for(guint k=0;k<3;k++)
+    fprintf(stderr,"C545D_WORKER_NEXT_QUEUE,track=%u,startup=1,cursor=1,sent=%llu,eos=1,level=0,bytes=0,pending=0\n",k,(unsigned long long)sent[k]);
+done:
+  if(out)gst_element_set_state(out,GST_STATE_NULL);
+  for(guint k=0;k<3;k++){if(held[k])gst_sample_unref(held[k]);if(src[k])gst_object_unref(src[k]);}
+  if(ob)gst_object_unref(ob);if(mux)gst_object_unref(mux);if(out)gst_object_unref(out);
+  for(guint i=0;i<4;i++)g_free(hashes[i]);g_free(old_prefix);g_free(old_dir);g_free(root);g_free(prefix);g_free(path);
+  gint result=reserved?(playing&&covered&&closed?1:-1):0;
+  fprintf(stderr,"C545D_WORKER_TRANSFER_RESULT,stage=%u,result=%d,retained=%u,new_audio=%llu,legacy_fallback=%u,publication=0\n",
+    stage,result,retained,(unsigned long long)sent[2],(guint)!reserved);fflush(stderr);
+  return result;
+}
+#endif
