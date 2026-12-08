@@ -1,0 +1,48 @@
+"""CI-only independent readback of the same-input mechanics probe."""
+import argparse
+import hashlib
+import pathlib
+import re
+import shutil
+from c545d_audio_admitted_readback_ci import read_parts, inspect_windows, require
+
+def main():
+    p=argparse.ArgumentParser()
+    p.add_argument('root',type=pathlib.Path)
+    p.add_argument('--ffprobe',required=True)
+    p.add_argument('--ffmpeg',required=True)
+    a=p.parse_args()
+    root=a.root
+    worker=(root/'worker.stdout').read_text(encoding='utf-8-sig')
+    source=(root/'server.stdout').read_text(encoding='utf-8-sig')
+    require(worker.count('C545D_HANDOFF_RESULT,stage=7,pass=1,old_audio=50,new_audio=50,input_restarts=0,physical_sync_proof=0,publication=0')==1,'worker result')
+    for stream in ('stream1','stream6'):
+        require(source.count(f'C545D_FINITE_RTSP_MEDIA_CONFIGURED,stream={stream},real_camera=0')==1,'single RTSP media')
+    require(not any(x in source for x in ('C545D_SYNC_SOURCE_ERROR,','C545D_SYNC_SOURCE_ATTACH_FAIL')),'source error')
+    ids=[int(x) for x in re.findall(r'^C545D_AUDIO_ID_SOURCE,id=(\d+),',source,re.M)]
+    require(ids==list(range(len(ids))) and len(ids)<=256,'source identity census')
+    inject=re.findall(r'^C545D_HANDOFF_INJECT,id=(\d+),expected_loss_ms=40$',worker,re.M)
+    require(len(inject)==1,'injection')
+    cut=int(inject[0])
+    old_hash=re.findall(r'^C545D_HANDOFF_OLD_CLOSED,elapsed_us=\d+,sha256=([0-9a-f]{64})$',worker,re.M)
+    require(len(old_hash)==1,'old seal')
+    require(sorted(x.name for x in root.glob('*.mp4'))==['new-0000000000.mp4','old-0000000000.mp4'],'file inventory')
+    require(hashlib.sha256((root/'old-0000000000.mp4').read_bytes()).hexdigest()==old_hash[0],'old hash changed')
+    for gen,label in [(1,'old'),(2,'new')]:
+        rows=[tuple(map(int,x)) for x in re.findall(r'^C545D_HANDOFF_AUDIO,generation=(\d+),row=(\d+),id=(\d+),pts_ns=(\d+)$',worker,re.M) if int(x[0])==gen]
+        require([x[1] for x in rows]==list(range(50)),'admission census')
+        expected=list(range(cut-50,cut)) if gen==1 else list(range(cut+1,cut+51))
+        require([x[2] for x in rows]==expected and all(i in ids for i in expected),'source/owner identity')
+        admitted=[(g,row,1,identity,pts,40000000) for g,row,identity,pts in rows]
+        dest=root/f'readback-{gen}'
+        dest.mkdir()
+        shutil.copyfile(root/f'{label}-0000000000.mp4',dest/'segment-0000000000.mp4')
+        samples,counts,overlaps=read_parts(dest,[(gen,0,0,1)],a.ffprobe,a.ffmpeg)
+        result=inspect_windows(admitted,samples)
+        holes=max(samples)-min(samples)+1-len(samples) if samples else -1
+        print(f'C545D_HANDOFF_DECODE,generation={gen},matched={result["matched"]},overlaps={overlaps},holes={holes},samples={sum(counts)},publication=0',flush=True)
+        require(result['matched']==50 and overlaps==0 and holes==0,'independent audio readback')
+    print('C545D_HANDOFF_CONTENT_PASS,old=50,new=50,additional_ms=0,injected_ms=40,physical_sync_proof=0,publication=0')
+
+if __name__=='__main__':
+    main()
