@@ -22,6 +22,11 @@ def main():
         starts=[tuple(map(int,x)) for x in re.findall(r'^C545D_HANDOFF_MAPPED_START,generation=(\d+),ref0=(\d+),ref1=(\d+),ref2=(\d+),mapped0=(\d+),mapped1=(\d+),mapped2=(\d+),publication=0$',worker,re.M)]
         counts=re.findall(r'^C545D_HANDOFF_NTP_RESULT,pass=1,clock_generation=1,mapped=(\d+)/(\d+)/101,physical_sync_proof=0,publication=0$',worker,re.M)
         require(len(anchors)==1 and len(starts)==2 and [x[0] for x in starts]==[1,2] and len(counts)==1,'single common clock census')
+        startup=re.findall(r'^C545D_HANDOFF_STARTUP,rows=(\d+)/(\d+)/(\d+),prefix=(\d+)/(\d+)/(\d+),inferred=(\d+),au_proofs=(\d+)/(\d+),publication=0$',worker,re.M)
+        require(len(startup)==1,'bounded startup census')
+        n0,n1,n2,p0,p1,p2,inferred,au0,au1=map(int,startup[0])
+        require(all(0<n<=128 and 0<=p<n for n,p in zip((n0,n1,n2),(p0,p1,p2))) and n2<=50,'startup rows and anchors')
+        require(inferred==p0+p1+p2 and au0<n0 and au1<n1,'inferred prefix and AU proof census')
         ref,run=map(int,anchors[0])
         require(all(int(n)>=40 for n in counts[0]),'video mapping census')
         require(all(x[4+k]==run+x[1+k]-ref for x in starts for k in range(3)),'common reference mapping')
