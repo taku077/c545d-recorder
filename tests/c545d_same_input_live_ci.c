@@ -102,11 +102,17 @@ static gboolean check(Input *in,GstSample *s,guint k,guint64 *run,gint *id){
   GstCaps *caps=gst_sample_get_caps(s);const GstSegment *seg=gst_sample_get_segment(s);
   if(!sample_info(s,run,&ref,id)||!caps||
      GST_BUFFER_FLAG_IS_SET(b,GST_BUFFER_FLAG_GAP)||GST_BUFFER_FLAG_IS_SET(b,GST_BUFFER_FLAG_CORRUPTED)||
-     GST_BUFFER_FLAG_IS_SET(b,GST_BUFFER_FLAG_DISCONT))return FALSE;
+     GST_BUFFER_FLAG_IS_SET(b,GST_BUFFER_FLAG_DISCONT)){
+    g_printerr("C545D_HANDOFF_INPUT_REJECT,track=%u,reason=1,buffer=%u,caps=%u,segment=%u,pts=%u,duration=%u,gap=%u,corrupted=%u,discont=%u,publication=0\n",k,(guint)(b!=NULL),(guint)(caps!=NULL),(guint)(seg!=NULL),(guint)(b&&GST_BUFFER_PTS_IS_VALID(b)),(guint)(b&&GST_BUFFER_DURATION_IS_VALID(b)&&GST_BUFFER_DURATION(b)),(guint)(b&&GST_BUFFER_FLAG_IS_SET(b,GST_BUFFER_FLAG_GAP)),(guint)(b&&GST_BUFFER_FLAG_IS_SET(b,GST_BUFFER_FLAG_CORRUPTED)),(guint)(b&&GST_BUFFER_FLAG_IS_SET(b,GST_BUFFER_FLAG_DISCONT)));
+    return FALSE;
+  }
   if(in->known[k]){
     GstSegment *p=&in->seg[k];
     if(!gst_caps_is_equal(caps,in->caps[k])||p->start!=seg->start||p->stop!=seg->stop||
-       p->base!=seg->base||p->offset!=seg->offset||p->time!=seg->time||*run<=in->last[k])return FALSE;
+       p->base!=seg->base||p->offset!=seg->offset||p->time!=seg->time||*run<=in->last[k]){
+      g_printerr("C545D_HANDOFF_INPUT_REJECT,track=%u,reason=2,caps_equal=%u,segment_equal=%u,run_increasing=%u,publication=0\n",k,(guint)gst_caps_is_equal(caps,in->caps[k]),(guint)(p->start==seg->start&&p->stop==seg->stop&&p->base==seg->base&&p->offset==seg->offset&&p->time==seg->time),(guint)(*run>in->last[k]));
+      return FALSE;
+    }
   }
   if(in->ntp){
     GstBuffer *normalized=NULL;guint64 value=GST_CLOCK_TIME_NONE;
@@ -128,7 +134,10 @@ static gboolean check(Input *in,GstSample *s,guint k,guint64 *run,gint *id){
   if(k==2){
     if(*id<0||!GST_CLOCK_TIME_IS_VALID(ref)||GST_BUFFER_DURATION(b)!=BLOCK||
        (in->known[k]&&(*id!=in->audio_id+1||ref<=in->audio_ref||
-          !near(ref-in->audio_ref,BLOCK,5*GST_MSECOND)||!near(*run-in->last[k],BLOCK,5*GST_MSECOND))))return FALSE;
+          !near(ref-in->audio_ref,BLOCK,5*GST_MSECOND)||!near(*run-in->last[k],BLOCK,5*GST_MSECOND)))){
+      g_printerr("C545D_HANDOFF_INPUT_REJECT,track=2,reason=3,id_valid=%u,ref_valid=%u,duration_ok=%u,previous=%u,publication=0\n",(guint)(*id>=0),(guint)GST_CLOCK_TIME_IS_VALID(ref),(guint)(GST_BUFFER_DURATION(b)==BLOCK),(guint)in->known[k]);
+      return FALSE;
+    }
     in->audio_ref=ref;in->audio_id=*id;
   }
   if(!in->known[k]){in->caps[k]=gst_caps_ref(caps);in->seg[k]=*seg;in->known[k]=TRUE;}
@@ -201,7 +210,8 @@ static gboolean record(Input *in,Output *o,guint gen,GstSample *initial_audio,gu
   gboolean ok=FALSE;
   for(guint k=0;k<3;k++){
     if(!s[k])s[k]=gst_app_sink_try_pull_sample(in->sink[k],40*GST_MSECOND);
-    if(!s[k]||!check(in,s[k],k,&run[k],&id[k]))goto done;
+    if(!s[k]){g_printerr("C545D_HANDOFF_FIRST_PULL_REJECT,generation=%u,track=%u,publication=0\n",gen,k);goto done;}
+    if(!check(in,s[k],k,&run[k],&id[k]))goto done;
   }
   if(in->ntp){
     if(!in->clock.ready){
