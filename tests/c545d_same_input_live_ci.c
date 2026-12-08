@@ -6,6 +6,7 @@
 #include "c545d_native_graph_v2_ci.h"
 #include "c545d_native_admission_ci.h"
 #include "c545d_audio_identity_ci.h"
+#include "c545d_reference_normalize_ci.h"
 #include <gst/app/gstappsink.h>
 #include <glib/gstdio.h>
 #include <stdio.h>
@@ -20,6 +21,7 @@ typedef struct {
   GstElement *p; GstBus *bus; GstAppSink *sink[3];
   GstCaps *caps[3]; GstSegment seg[3]; gboolean known[3];
   guint64 last[3], audio_ref; gint audio_id;
+  gboolean ntp; RtClock clock; guint64 refs[3],dur[3],mapped[3]; guint map_count[3];
 } Input;
 static gboolean near(guint64 a,guint64 b,guint64 tol){
   return a>=b?a-b<=tol:b-a<=tol;
@@ -69,6 +71,20 @@ static gboolean check(Input *in,GstSample *s,guint k,guint64 *run,gint *id){
     if(!gst_caps_is_equal(caps,in->caps[k])||p->start!=seg->start||p->stop!=seg->stop||
        p->base!=seg->base||p->offset!=seg->offset||p->time!=seg->time||*run<=in->last[k])return FALSE;
   }
+  if(in->ntp){
+    GstBuffer *normalized=NULL;guint64 value=GST_CLOCK_TIME_NONE;
+    RtResult rc=normalize_raw(seg,b,&normalized);
+    if(rc==RT_OK)rc=start_ref(normalized,&value);
+    gst_clear_buffer(&normalized);
+    if(rc!=RT_OK||!GST_CLOCK_TIME_IS_VALID(value)||
+       (in->known[k]&&(value<=in->refs[k]||
+         !near(value-in->refs[k],in->dur[k],START_TOL)))){
+      g_print("C545D_HANDOFF_NTP_REJECT,track=%u,reason=%u,valid=%u,previous=%u,publication=0\n",
+        k,(guint)rc,(guint)GST_CLOCK_TIME_IS_VALID(value),(guint)in->known[k]);
+      return FALSE;
+    }
+    in->refs[k]=value;in->dur[k]=GST_BUFFER_DURATION(b);
+  }
   if(k==2){
     if(*id<0||!GST_CLOCK_TIME_IS_VALID(ref)||GST_BUFFER_DURATION(b)!=BLOCK||
        (in->known[k]&&(*id!=in->audio_id+1||ref<=in->audio_ref||
@@ -77,6 +93,21 @@ static gboolean check(Input *in,GstSample *s,guint k,guint64 *run,gint *id){
   }
   if(!in->known[k]){in->caps[k]=gst_caps_ref(caps);in->seg[k]=*seg;in->known[k]=TRUE;}
   in->last[k]=*run;return TRUE;
+}
+/* Same input generation throughout: one existing reference anchor, no
+ * per-file clock restart. Only file-local output origin changes. */
+static gboolean map_run(Input *in,GstSample *s,guint k,guint64 *run){
+  if(!in->ntp)return TRUE;
+  GstBuffer *b=gst_sample_get_buffer(s);const GstSegment *seg=gst_sample_get_segment(s);
+  guint64 pts=GST_CLOCK_TIME_NONE;
+  RtResult rc=rt_map(&in->clock,k,1,seg,GST_BUFFER_PTS(b),in->refs[k],FALSE,&pts);
+  if(rc!=RT_OK){
+    g_print("C545D_HANDOFF_MAP_REJECT,track=%u,reason=%u,publication=0\n",k,(guint)rc);return FALSE;
+  }
+  *run=gst_segment_to_running_time(seg,GST_FORMAT_TIME,pts);
+  if(!GST_CLOCK_TIME_IS_VALID(*run))return FALSE;
+  in->mapped[k]=*run;in->map_count[k]++;
+  return TRUE;
 }
 static gboolean messages(Output *o){
   GstMessage *m;
@@ -132,6 +163,18 @@ static gboolean record(Input *in,Output *o,guint gen,GstSample *initial_audio,gu
     if(!s[k])s[k]=gst_app_sink_try_pull_sample(in->sink[k],40*GST_MSECOND);
     if(!s[k]||!check(in,s[k],k,&run[k],&id[k]))goto done;
   }
+  if(in->ntp){
+    if(!in->clock.ready){
+      /* Owned synthetic common clock only; no real-camera trust assertion. */
+      RtResult rc=rt_begin(&in->clock,1,in->refs,run,TRUE);
+      if(rc!=RT_OK){g_print("C545D_HANDOFF_ANCHOR_REJECT,reason=%u\n",(guint)rc);goto done;}
+      g_print("C545D_HANDOFF_ANCHOR,ref=%" G_GUINT64_FORMAT ",run=%" G_GUINT64_FORMAT ",publication=0\n",
+        in->clock.ref_anchor,in->clock.run_anchor);
+    }
+    for(guint k=0;k<3;k++)if(!map_run(in,s[k],k,&run[k]))goto done;
+    g_print("C545D_HANDOFF_MAPPED_START,generation=%u,ref0=%" G_GUINT64_FORMAT ",ref1=%" G_GUINT64_FORMAT ",ref2=%" G_GUINT64_FORMAT ",mapped0=%" G_GUINT64_FORMAT ",mapped1=%" G_GUINT64_FORMAT ",mapped2=%" G_GUINT64_FORMAT ",publication=0\n",
+      gen,in->refs[0],in->refs[1],in->refs[2],run[0],run[1],run[2]);
+  }
   o->origin=MIN(run[0],MIN(run[1],run[2]));
   gst_app_src_set_caps(o->src[2],in->caps[2]);
   if(gst_util_get_timestamp()>=deadline||
@@ -145,7 +188,7 @@ static gboolean record(Input *in,Output *o,guint gen,GstSample *initial_audio,gu
       if(gst_app_src_get_current_level_buffers(o->src[k])>=(k==2?64u:8u))continue;
       s[k]=gst_app_sink_try_pull_sample(in->sink[k],0);
       if(!s[k])continue;
-      if(!check(in,s[k],k,&run[k],&id[k])||!push(o,s[k],k,run[k],id[k],gen))goto done;
+      if(!check(in,s[k],k,&run[k],&id[k])||!map_run(in,s[k],k,&run[k])||!push(o,s[k],k,run[k],id[k],gen))goto done;
       gst_sample_unref(s[k]);s[k]=NULL;
     }
     g_usleep(1000);
@@ -180,6 +223,7 @@ int main(int argc,char **argv){
   gchar *paths[2]={g_build_filename(argv[1],"old-%010d.mp4",NULL),g_build_filename(argv[1],"new-%010d.mp4",NULL)};
   gchar *old=g_build_filename(argv[1],"old-0000000000.mp4",NULL),*hash=NULL,*after=NULL;
   gboolean ok=FALSE;guint stage=1;gint cut=-1;guint64 cutoff=0,run=0;
+  in.ntp=!g_strcmp0(g_getenv("C545D_CI_HANDOFF_NTP"),"1");
   in.p=build_input();if(!in.p||!prepare(&out[0],paths[0])||!prepare(&out[1],paths[1]))goto done;
   in.bus=gst_element_get_bus(in.p);if(!in.bus)goto done;
   const gchar *names[]={"v0","v1","a"};
@@ -205,7 +249,7 @@ int main(int argc,char **argv){
   stage=3;GstSample *first=audio;audio=NULL;
   if(!record(&in,&out[0],1,first,gst_util_get_timestamp()+GST_SECOND))goto done;
   stage=4;audio=gst_app_sink_try_pull_sample(in.sink[2],40*GST_MSECOND);
-  if(!audio||!check(&in,audio,2,&run,&cut))goto done;
+  if(!audio||!check(&in,audio,2,&run,&cut)||!map_run(&in,audio,2,&run))goto done;
   gst_sample_unref(audio);audio=NULL;
   cutoff=gst_util_get_timestamp();
   g_print("C545D_HANDOFF_INJECT,id=%d,expected_loss_ms=40\n",cut);
@@ -215,7 +259,12 @@ int main(int argc,char **argv){
   stage=6;if(!record(&in,&out[1],2,NULL,cutoff+HOLD))goto done;
   stage=7;if(!close_output(&in,&out[1],gst_util_get_timestamp()+5*GST_SECOND,FALSE))goto done;
   after=hash_file(old);ok=after&&!strcmp(hash,after);
+  if(in.ntp)ok=ok&&in.clock.ready&&in.clock.generation==1&&in.clock.seen==7&&
+    in.map_count[0]==out[0].count[0]+out[1].count[0]&&
+    in.map_count[1]==out[0].count[1]+out[1].count[1]&&in.map_count[2]==101;
 done:
+  if(in.ntp)g_print("C545D_HANDOFF_NTP_RESULT,pass=%u,clock_generation=%" G_GUINT64_FORMAT ",mapped=%u/%u/%u,physical_sync_proof=0,publication=0\n",
+    (guint)ok,in.clock.generation,in.map_count[0],in.map_count[1],in.map_count[2]);
   g_print("C545D_HANDOFF_RESULT,stage=%u,pass=%u,old_audio=%u,new_audio=%u,input_restarts=0,physical_sync_proof=0,publication=0\n",
     stage,(guint)ok,out[0].count[2],out[1].count[2]);
   if(audio)gst_sample_unref(audio);
