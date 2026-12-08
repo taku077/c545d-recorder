@@ -7,6 +7,8 @@
 #include "c545d_native_admission_ci.h"
 #include "c545d_audio_identity_ci.h"
 #include "c545d_native_sr_latch_shared_ci.h"
+#include "c545d_native_au_proof_ci.h"
+#include "c545d_native_start_drain_ci.h"
 #include <gst/app/gstappsink.h>
 #include <glib/gstdio.h>
 #include <stdio.h>
@@ -23,6 +25,7 @@ typedef struct {
   guint64 last[3], audio_ref; gint audio_id;
   gboolean ntp; RtClock clock; guint64 refs[3],dur[3],mapped[3]; guint map_count[3];
   GstElement *rtsp[2]; SrState sr[2]; Attr attr[2]; MetaProbe probes[2][4]; gboolean sr_initialized;
+  Trace *tr[2]; AuTrace *au[2];
 } Input;
 /* Same proven parser latch as the original recovery worker. Keep all
  * RTP/SR observation state across the output boundary; stop input before
@@ -205,6 +208,25 @@ static gboolean push(Output *o,GstSample *s,guint k,guint64 run,gint id,guint ge
     generation,o->count[k],id,pts);
   o->count[k]++;return TRUE;
 }
+static gboolean record_more(Input *in,Output *o,guint gen){
+  GstSample *s=NULL;guint64 run;gint id;
+  guint64 deadline=gst_util_get_timestamp()+8*GST_SECOND;
+  while(o->count[2]<50){
+    if(gst_util_get_timestamp()>=deadline||!live(in,FALSE)||!messages(o)||o->eos)goto fail;
+    for(guint k=0;k<3;k++){
+      if(gst_app_src_get_current_level_buffers(o->src[k])>=(k==2?64u:8u))continue;
+      s=gst_app_sink_try_pull_sample(in->sink[k],0);
+      if(!s)continue;
+      if(!check(in,s,k,&run,&id)||!map_run(in,s,k,&run)||!push(o,s,k,run,id,gen))goto fail;
+      gst_sample_unref(s);s=NULL;
+    }
+    g_usleep(1000);
+  }
+  return o->count[0]>=20&&o->count[1]>=20;
+fail:
+  if(s)gst_sample_unref(s);
+  return FALSE;
+}
 static gboolean record(Input *in,Output *o,guint gen,GstSample *initial_audio,guint64 deadline){
   GstSample *s[3]={NULL,NULL,initial_audio};guint64 run[3];gint id[3];
   gboolean ok=FALSE;
@@ -231,22 +253,120 @@ static gboolean record(Input *in,Output *o,guint gen,GstSample *initial_audio,gu
      gst_element_set_state(o->p,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;
   for(guint k=0;k<3;k++)if(!push(o,s[k],k,run[k],id[k],gen))goto done;
   for(guint k=0;k<3;k++){gst_sample_unref(s[k]);s[k]=NULL;}
-  deadline=gst_util_get_timestamp()+8*GST_SECOND;
-  while(o->count[2]<50){
-    if(gst_util_get_timestamp()>=deadline||!live(in,FALSE)||!messages(o)||o->eos)goto done;
-    for(guint k=0;k<3;k++){
-      if(gst_app_src_get_current_level_buffers(o->src[k])>=(k==2?64u:8u))continue;
-      s[k]=gst_app_sink_try_pull_sample(in->sink[k],0);
-      if(!s[k])continue;
-      if(!check(in,s[k],k,&run[k],&id[k])||!map_run(in,s[k],k,&run[k])||!push(o,s[k],k,run[k],id[k],gen))goto done;
-      gst_sample_unref(s[k]);s[k]=NULL;
-    }
-    g_usleep(1000);
-  }
-  ok=o->count[0]>=20&&o->count[1]>=20;
+  ok=record_more(in,o,gen);
 done:
   for(guint k=0;k<3;k++)if(s[k])gst_sample_unref(s[k]);
   return ok;
+}
+/* Initial input only: identical bounded common-reference transaction and
+ * AU proof used by the legacy CI worker. Retain all qualified startup rows.
+ * Never invoke this on the second output or remap the committed batch. */
+static gboolean attach_start_proof(Input *in){
+  for(guint k=0;k<2;k++){
+    in->tr[k]=g_new0(Trace,1);in->au[k]=g_new0(AuTrace,1);
+    g_mutex_init(&in->tr[k]->lock);g_mutex_init(&in->au[k]->lock);
+    if(!attach(in->tr[k],in->p,k?"vd1":"vd0")||!au_attach(in->au[k],in->p,k?"vp1":"vp0"))return FALSE;
+  }
+  return TRUE;
+}
+static void remove_start_proof(Input *in,gboolean release){
+  for(guint k=0;k<2;k++){
+    Trace *t=in->tr[k];AuTrace *a=in->au[k];
+    if(t&&t->token){gst_pad_remove_probe(t->pad,t->token);t->token=0;}
+    if(a&&a->token){gst_pad_remove_probe(a->pad,a->token);a->token=0;}
+    if(release){
+      if(t){if(t->pad)gst_object_unref(t->pad);g_mutex_clear(&t->lock);g_free(t);in->tr[k]=NULL;}
+      if(a){if(a->pad)gst_object_unref(a->pad);g_mutex_clear(&a->lock);g_free(a);in->au[k]=NULL;}
+    }
+  }
+}
+static gboolean startup_record(Input *in,Output *o){
+  StartGate gate;StartBatch batch={0};C545dDrain drain={0};
+  GstSegment zero;GstSample *s=NULL;GstBuffer *normalized=NULL;
+  guint64 raw_pts[3]={0},first_mapped[3],first_ref[3],audio_pts[50];
+  guint prefix[3]={0},proofs[2]={0};gint audio_ids[50];
+  RtResult rc=RT_WAIT;guint track=3;gboolean ok=FALSE;
+  gst_segment_init(&zero,GST_FORMAT_TIME);
+  start_init(&gate,1,gst_util_get_timestamp());
+  while(start_time_ok(&gate,gst_util_get_timestamp())&&live(in,FALSE)){
+    for(guint k=0;k<3;k++){
+      track=k;s=gst_app_sink_try_pull_sample(in->sink[k],0);if(!s)continue;
+      GstBuffer *b=gst_sample_get_buffer(s);const GstSegment *seg=gst_sample_get_segment(s);
+      GstCaps *caps=gst_sample_get_caps(s);guint64 run,ref;gint id;
+      rc=RT_BUFFER;
+      if(!sample_info(s,&run,&ref,&id)||!caps)goto done;
+      if(in->known[k]){
+        GstSegment *p=&in->seg[k];rc=RT_SEGMENT;
+        if(!gst_caps_is_equal(caps,in->caps[k])||p->start!=seg->start||p->stop!=seg->stop||
+           p->base!=seg->base||p->offset!=seg->offset||p->time!=seg->time||run<=in->last[k])goto done;
+      }
+      if(k==2){
+        rc=RT_GAP;
+        /* This probe's exact 50-row old-file contract is not a production
+         * startup limit. Fail rather than trim a qualified startup batch. */
+        if(gate.n[k]>=50||id<0||GST_BUFFER_DURATION(b)!=BLOCK||
+           (in->known[k]&&id!=in->audio_id+1))goto done;
+      }
+      rc=normalize_raw(seg,b,&normalized);if(rc!=RT_OK)goto done;
+      rc=start_add(&gate,k,1,gst_util_get_timestamp(),&zero,normalized);
+      if(k<2&&rc==RT_GAP&&in->known[k]&&
+         au_prove(in->tr[k],in->au[k],raw_pts[k],GST_BUFFER_PTS(b),in->dur[k])){
+        rc=start_add_checked(&gate,k,1,gst_util_get_timestamp(),&zero,normalized,TRUE);
+        if(rc==RT_OK)proofs[k]++;
+      }
+      gst_clear_buffer(&normalized);if(rc!=RT_OK)goto done;
+      if(k==2){audio_ids[gate.n[k]-1]=id;in->audio_id=id;}
+      if(!in->known[k]){in->caps[k]=gst_caps_ref(caps);in->seg[k]=*seg;in->known[k]=TRUE;}
+      in->last[k]=run;in->dur[k]=GST_BUFFER_DURATION(b);raw_pts[k]=GST_BUFFER_PTS(b);
+      gst_sample_unref(s);s=NULL;
+    }
+    track=3;
+    for(guint k=0;k<3;k++){
+      prefix[k]=0;
+      while(prefix[k]<gate.n[k]&&!GST_CLOCK_TIME_IS_VALID(gate.rows[k][prefix[k]].ref))prefix[k]++;
+    }
+    rc=start_activate(&gate,gst_util_get_timestamp(),TRUE,TRUE,&in->clock,&batch);
+    if(rc==RT_OK)break;
+    if(rc!=RT_WAIT)goto done;
+    g_usleep(1000);
+  }
+  if(rc!=RT_OK||!in->clock.ready||batch.n[2]>50||
+     !c545d_drain_init(&drain,&batch))goto done;
+  for(guint k=0;k<3;k++){
+    first_mapped[k]=GST_BUFFER_PTS(batch.buf[k][0]);
+    if(!rt_translate(in->clock.ref_anchor,in->clock.run_anchor,first_mapped[k],&first_ref[k]))goto done;
+    in->refs[k]=in->clock.last_ref[k];in->mapped[k]=in->clock.last_run[k];
+  }
+  in->audio_ref=in->refs[2];o->origin=drain.origin;
+  for(guint i=0;i<batch.n[2];i++)audio_pts[i]=GST_BUFFER_PTS(batch.buf[2][i])-o->origin;
+  g_print("C545D_HANDOFF_STARTUP,rows=%u/%u/%u,prefix=%u/%u/%u,inferred=%u,au_proofs=%u/%u,publication=0\n",
+    batch.n[0],batch.n[1],batch.n[2],prefix[0],prefix[1],prefix[2],batch.inferred,proofs[0],proofs[1]);
+  g_print("C545D_HANDOFF_ANCHOR,ref=%" G_GUINT64_FORMAT ",run=%" G_GUINT64_FORMAT ",publication=0\n",
+    in->clock.ref_anchor,in->clock.run_anchor);
+  g_print("C545D_HANDOFF_MAPPED_START,generation=1,ref0=%" G_GUINT64_FORMAT ",ref1=%" G_GUINT64_FORMAT ",ref2=%" G_GUINT64_FORMAT ",mapped0=%" G_GUINT64_FORMAT ",mapped1=%" G_GUINT64_FORMAT ",mapped2=%" G_GUINT64_FORMAT ",publication=0\n",
+    first_ref[0],first_ref[1],first_ref[2],first_mapped[0],first_mapped[1],first_mapped[2]);
+  remove_start_proof(in,FALSE);
+  gst_app_src_set_caps(o->src[2],in->caps[2]);
+  if(gst_element_set_state(o->p,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;
+  const guint64 limits[3]={8,8,64},bytes[3]={16777216,16777216,262144};
+  guint64 deadline=gst_util_get_timestamp()+8*GST_SECOND;
+  while(gst_util_get_timestamp()<deadline&&live(in,FALSE)&&messages(o)&&!o->eos){
+    C545dDrainResult dr=c545d_drain_step(&drain,&batch,o->src,limits,bytes);
+    for(guint k=0;k<3;k++)while(o->count[k]<drain.cursor[k]){
+      guint i=o->count[k]++;
+      if(k==2)g_print("C545D_HANDOFF_AUDIO,generation=1,row=%u,id=%d,pts_ns=%" G_GUINT64_FORMAT "\n",
+        i,audio_ids[i],audio_pts[i]);
+      in->map_count[k]++;
+    }
+    if(dr==C545D_DRAIN_ERROR)goto done;
+    if(dr==C545D_DRAIN_DONE){ok=record_more(in,o,1);goto done;}
+    g_usleep(1000);
+  }
+done:
+  if(!ok)g_printerr("C545D_HANDOFF_STARTUP_REJECT,track=%u,reason=%u,rows=%u/%u/%u,publication=0\n",
+    track,(guint)rc,gate.n[0],gate.n[1],gate.n[2]);
+  if(s)gst_sample_unref(s);gst_clear_buffer(&normalized);
+  start_batch_clear(&batch);start_clear(&gate);return ok;
 }
 static gboolean close_output(Input *in,Output *o,guint64 deadline,gboolean hold){
   for(guint k=0;k<3;k++)if(gst_app_src_end_of_stream(o->src[k])!=GST_FLOW_OK)return FALSE;
@@ -283,10 +403,13 @@ int main(int argc,char **argv){
   g_object_set(w,"location","rtsp://127.0.0.1:554/stream1",NULL);
   g_object_set(t,"location","rtsp://127.0.0.1:554/stream6",NULL);
   in.rtsp[0]=w;in.rtsp[1]=t;
-  if(in.ntp&&!attach_latch(&in))goto done;
+  if(in.ntp&&(!attach_latch(&in)||!attach_start_proof(&in)))goto done;
   if(gst_element_set_state(in.p,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;
-  stage=2;guint64 deadline=gst_util_get_timestamp()+10*GST_SECOND;
-  /* Before measurement, drain all branches until audio carries a real NTP reference. */
+  stage=2;
+  if(in.ntp){stage=3;if(!startup_record(&in,&out[0]))goto done;}
+  else{
+  guint64 deadline=gst_util_get_timestamp()+10*GST_SECOND;
+  /* Legacy mechanics-only premeasurement path remains unchanged. */
   while(gst_util_get_timestamp()<deadline&&live(&in,FALSE)){
     for(guint k=0;k<2;k++){GstSample *s=gst_app_sink_try_pull_sample(in.sink[k],0);if(s)gst_sample_unref(s);}
     audio=gst_app_sink_try_pull_sample(in.sink[2],5*GST_MSECOND);
@@ -300,6 +423,7 @@ int main(int argc,char **argv){
   if(!audio)goto done;
   stage=3;GstSample *first=audio;audio=NULL;
   if(!record(&in,&out[0],1,first,gst_util_get_timestamp()+GST_SECOND))goto done;
+  }
   stage=4;audio=gst_app_sink_try_pull_sample(in.sink[2],40*GST_MSECOND);
   if(!audio||!check(&in,audio,2,&run,&cut)||!map_run(&in,audio,2,&run))goto done;
   gst_sample_unref(audio);audio=NULL;
@@ -320,6 +444,7 @@ done:
       gst_element_get_state(in.p,NULL,NULL,10*GST_SECOND)==GST_STATE_CHANGE_SUCCESS;
     if(!stopped){fprintf(stderr,"C545D_HANDOFF_INPUT_NULL_FAIL\n");fflush(stderr);return 3;}
   }
+  remove_start_proof(&in,TRUE);
   if(!detach_latch(&in))ok=FALSE;
   for(guint k=0;k<2;k++)if(in.rtsp[k])gst_object_unref(in.rtsp[k]);
   if(in.ntp)g_print("C545D_HANDOFF_NTP_RESULT,pass=%u,clock_generation=%" G_GUINT64_FORMAT ",mapped=%u/%u/%u,physical_sync_proof=0,publication=0\n",
