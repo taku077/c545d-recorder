@@ -56,7 +56,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   guint64 sent[3]={0},dur[3],ref[3],run[3],origin=GST_CLOCK_TIME_NONE;
   const guint64 limits[3]={8,8,64},bytes[3]={16777216,16777216,262144};
   guint64 n=session->epoch.closed_fragments,deadline=handoff->started+handoff->budget;
-  guint retained=0,stage=1;gboolean reserved=FALSE,playing=FALSE,covered=FALSE,closed=FALSE;
+  guint retained=0,stage=1;gboolean reserved=FALSE,playing=FALSE,covered=FALSE,closed=FALSE,first_triplet=FALSE;
   SplitAudit audit={0};C545dBusGate busgate={0};C545dEpochGate next={0};
   gchar *old_prefix=g_strndup(old_path,strlen(old_path)-strlen("%010d.mp4"));
   gchar *old_dir=g_path_get_dirname(old_path),*root=g_path_get_dirname(old_dir);
@@ -120,7 +120,8 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
    * startup; subsequent admissions use the same live clock and caps. */
   guint64 live_deadline=gst_util_get_timestamp()+8*GST_SECOND;
   while(sent[2]<50){
-    if(gst_util_get_timestamp()>=live_deadline||retained_stop(session,stop_path)||!retained_input_ok(ib,sink,FALSE))goto drain;
+    if(gst_util_get_timestamp()>=live_deadline||(!first_triplet&&gst_util_get_timestamp()>=deadline)||
+       retained_stop(session,stop_path)||!retained_input_ok(ib,sink,!first_triplet))goto drain;
     GstMessage *m;
     while((m=gst_bus_pop(ob))){
       gboolean ok=output_message(m,&audit,&session->epoch,&busgate);
@@ -136,6 +137,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
       if(!retained_validate(held[k],k,caps,segs,clock,dur[k]+(k==2&&!sent[k]?40*GST_MSECOND:0),&ref[k],&run[k])||
          (k==2&&retained_audio_id(held[k])!=injected+1+(gint)sent[k])||
          retained_stop(session,stop_path))goto drain;
+      if(!first_triplet&&gst_util_get_timestamp()>=deadline)goto drain;
       GstBuffer *buf=gst_sample_get_buffer(held[k]);RtResult why;GstFlowReturn flow;
       C545dRtAdmission ar=c545d_retime_admit(clock,k,clock->generation,&segs[k],buf,origin,src[k],limits[k],bytes[k],&why,&flow);
       if(ar==C545D_RT_FULL)continue;
@@ -143,10 +145,16 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
       if(k==2)audio_identity_admitted(buf,next.generation,sent[k],sent[k]?1:0,clock->last_run[k]-origin,GST_BUFFER_DURATION(buf));
       else video_identity_admitted(buf,caps[k],k,next.generation,sent[k],sent[k]?1:0,clock->last_run[k]-origin);
       dur[k]=GST_BUFFER_DURATION(buf);sent[k]++;gst_sample_unref(held[k]);held[k]=NULL;progress=TRUE;
+      if(!first_triplet&&sent[0]&&sent[1]&&sent[2]){
+        guint64 now=gst_util_get_timestamp();if(now>=deadline)goto drain;
+        first_triplet=TRUE;
+        fprintf(stderr,"C545D_WORKER_TRANSFER_FIRST_TRIPLET,elapsed_us=%llu,clock_generation=%llu,publication=0\n",
+          (unsigned long long)((now-handoff->started)/GST_USECOND),(unsigned long long)clock->generation);fflush(stderr);
+      }
     }
     if(!progress)g_usleep(1000);
   }
-  covered=sent[0]>=20&&sent[1]>=20&&sent[2]==50&&!held[0]&&!held[1]&&!held[2];
+  covered=first_triplet&&sent[0]>=20&&sent[1]>=20&&sent[2]==50&&!held[0]&&!held[1]&&!held[2];
 drain:
   stage=6;
   /* Finite hosted fixture termination. No automatic retry after a claim;
