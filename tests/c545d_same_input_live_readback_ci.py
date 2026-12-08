@@ -14,13 +14,18 @@ def main():
     p.add_argument('--ntp',action='store_true')
     p.add_argument('--stop-before-take',action='store_true')
     p.add_argument('--stop-after-reserve',action='store_true')
+    p.add_argument('--stop-after-claim',action='store_true')
     a=p.parse_args()
     root=a.root
     worker=(root/'worker.stdout').read_text(encoding='utf-8-sig')
     source=(root/'server.stdout').read_text(encoding='utf-8-sig')
-    if a.stop_before_take or a.stop_after_reserve:
-        require(a.ntp and not (a.stop_before_take and a.stop_after_reserve),'stop case requires NTP')
-        if a.stop_after_reserve:
+    if a.stop_before_take or a.stop_after_reserve or a.stop_after_claim:
+        require(a.ntp and sum((a.stop_before_take,a.stop_after_reserve,a.stop_after_claim))==1,'stop case requires NTP')
+        if a.stop_after_claim:
+            require(worker.count('C545D_HANDOFF_RESERVED,generation=2,old_preserved=1,publication=0')==1,'actual reservation')
+            require(worker.count('C545D_HANDOFF_CLAIMED_STOP,delivered=1,cancelled=1,claimed=1,start_blocked=1,publication=0')==1,'claimed stop rejection')
+            require(worker.count('C545D_HANDOFF_CLAIMED_CLEANUP,empty=1,input_null=1,output_null=1,session_stopped=1,publication=0')==1,'claimed cleanup')
+        elif a.stop_after_reserve:
             require(worker.count('C545D_HANDOFF_RESERVED,generation=2,old_preserved=1,publication=0')==1,'actual reservation')
             require(worker.count('C545D_HANDOFF_RESERVED_STOP,delivered=1,cancelled=1,claim_blocked=1,new_owner=0,publication=0')==1,'reserved stop rejection')
         else:
