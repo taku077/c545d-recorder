@@ -267,8 +267,27 @@ static gpointer request_probe_stop(gpointer data){
   p->delivered=c545d_session_request_stop(&p->session,p->session.id);
   return NULL;
 }
+/* CI-only adapter: preserve the closed output epoch in old, reserve a
+ * fresh output epoch under the real session stop lock. No legacy seal or
+ * resume on a live input. No GStreamer calls under the lock. */
+static gboolean reserve_output(C545dSession *session,Handoff *h,Output *old,Evidence *v){
+  C545dEpochGate next={0};gboolean ready=FALSE;
+  g_mutex_lock(&session->lock);
+  v->stop=session->stopped;
+  if(session->state==C545D_SESSION_GRAPH_OWNED&&session->epoch.generation==old->epoch.generation&&
+     c545d_epoch_begin(&next,v->next_generation)&&handoff_take(h,&old->epoch,v)){
+    session->epoch=next;session->state=C545D_SESSION_STARTING;ready=TRUE;
+  }
+  g_mutex_unlock(&session->lock);
+  return ready;
+}
+static gpointer stop_reserved_output(gpointer data){
+  C545dSession *session=data;
+  return GINT_TO_POINTER(c545d_session_request_stop(session,session->id));
+}
 static gboolean record(Input *in,Output *o,guint gen,GstSample *initial_audio,guint64 deadline,
-    Handoff *handoff,Output *old,gboolean hash_verified,gboolean stop_case,gboolean *stop_rejected){
+    Handoff *handoff,Output *old,gboolean hash_verified,gboolean stop_case,gboolean *stop_rejected,
+    C545dSession *session,gboolean stop_after_reserve){
   GstSample *s[3]={NULL,NULL,initial_audio};guint64 run[3];gint id[3];
   gboolean ok=FALSE;
   for(guint k=0;k<3;k++){
@@ -324,7 +343,21 @@ static gboolean record(Input *in,Output *o,guint gen,GstSample *initial_audio,gu
       }
       goto done;
     }
-    if(!handoff_take(handoff,&old->epoch,&v)||!c545d_epoch_begin(&o->epoch,gen))goto done;
+    if(!reserve_output(session,handoff,old,&v))goto done;
+    g_print("C545D_HANDOFF_RESERVED,generation=%u,old_preserved=1,publication=0\n",gen);
+    if(stop_after_reserve){
+      GThread *thread=g_thread_new("stop-reserved-output",stop_reserved_output,session);
+      gboolean delivered=GPOINTER_TO_INT(g_thread_join(thread));
+      gboolean claimed=c545d_session_claim_graph(session,gen);
+      if(delivered&&c545d_session_stopped(session)&&g_cancellable_is_cancelled(session->cancel)&&
+         !claimed&&session->state==C545D_SESSION_STOPPED&&session->epoch.generation==gen&&
+         !o->epoch.generation&&!o->count[0]&&!o->count[1]&&!o->count[2]){
+        *stop_rejected=TRUE;
+        g_print("C545D_HANDOFF_RESERVED_STOP,delivered=1,cancelled=1,claim_blocked=1,new_owner=0,publication=0\n");
+      }
+      goto done;
+    }
+    if(!c545d_session_claim_graph(session,gen)||!c545d_epoch_begin(&o->epoch,gen))goto done;
     g_print("C545D_HANDOFF_OWNER_TAKE,old=%llu,new=%llu,old_admitted=%llu/%llu/%llu,one_use=%u,publication=0\n",
       (unsigned long long)old->epoch.generation,(unsigned long long)o->epoch.generation,
       (unsigned long long)old->epoch.accepted[0],(unsigned long long)old->epoch.accepted[1],
@@ -504,8 +537,11 @@ int main(int argc,char **argv){
   gboolean ok=FALSE;guint stage=1;gint cut=-1;guint64 cutoff=0,run=0,end_ref[3]={0};
   Handoff handoff={0};gboolean stop_rejected=FALSE;
   gboolean stop_case=!g_strcmp0(g_getenv("C545D_CI_HANDOFF_STOP"),"1");
+  gboolean stop_after_reserve=!g_strcmp0(g_getenv("C545D_CI_HANDOFF_STOP_RESERVED"),"1");
+  C545dSession session={0};c545d_session_init(&session);
   in.ntp=!g_strcmp0(g_getenv("C545D_CI_HANDOFF_NTP"),"1");
-  if(stop_case&&!in.ntp)goto done;
+  if(((stop_case||stop_after_reserve)&&!in.ntp)||(stop_case&&stop_after_reserve))goto done;
+  if(in.ntp&&(!c545d_epoch_begin(&session.epoch,1)||!c545d_session_claim_graph(&session,1)))goto done;
   in.p=build_input();if(!in.p||!prepare(&out[0],paths[0])||!prepare(&out[1],paths[1]))goto done;
   in.bus=gst_element_get_bus(in.p);if(!in.bus)goto done;
   const gchar *names[]={"v0","v1","a"};
@@ -534,7 +570,7 @@ int main(int argc,char **argv){
   }
   if(!audio)goto done;
   stage=3;GstSample *first=audio;audio=NULL;
-  if(!record(&in,&out[0],1,first,gst_util_get_timestamp()+GST_SECOND,NULL,NULL,FALSE,FALSE,NULL))goto done;
+  if(!record(&in,&out[0],1,first,gst_util_get_timestamp()+GST_SECOND,NULL,NULL,FALSE,FALSE,NULL,&session,FALSE))goto done;
   }
   stage=4;
   if(in.ntp)for(guint k=0;k<3;k++){
@@ -559,8 +595,8 @@ int main(int argc,char **argv){
   if(gst_util_get_timestamp()>=cutoff+HOLD){g_printerr("C545D_HANDOFF_SEAL_REJECT,reason=3,publication=0\n");goto done;}
   g_print("C545D_HANDOFF_OLD_CLOSED,elapsed_us=%" G_GUINT64_FORMAT ",sha256=%s\n",(gst_util_get_timestamp()-cutoff)/GST_USECOND,hash);
   stage=6;
-  gboolean recorded=record(&in,&out[1],2,NULL,cutoff+HOLD,in.ntp?&handoff:NULL,&out[0],hash!=NULL,stop_case,&stop_rejected);
-  if(stop_case){
+  gboolean recorded=record(&in,&out[1],2,NULL,cutoff+HOLD,in.ntp?&handoff:NULL,&out[0],hash!=NULL,stop_case,&stop_rejected,&session,stop_after_reserve);
+  if(stop_case||stop_after_reserve){
     after=hash_file(old);
     ok=!recorded&&stop_rejected&&after&&!strcmp(hash,after)&&out[0].epoch.output_eos&&
       out[0].null_verified&&out[0].epoch.phase==C545D_E_DRAINING&&!out[1].epoch.generation;
@@ -585,8 +621,8 @@ done:
   if(ok&&in.ntp){
     for(guint g=0;g<2;g++)for(guint k=0;k<3;k++)
       if(out[g].epoch.accepted[k]!=out[g].count[k])ok=FALSE;
-    if(ok&&stop_case)g_print("C545D_HANDOFF_STOP_RESULT,old_audio=%u,new_audio=0,input_null=1,old_hash_unchanged=1,publication=0\n",out[0].count[2]);
-    if(ok&&!stop_case)g_print("C545D_HANDOFF_OWNER_RESULT,old_audio=%u,new_audio=%u,old_draining=1,new_output_eos=1,legacy_seal_unused=1,publication=0\n",out[0].count[2],out[1].count[2]);
+    if(ok&&(stop_case||stop_after_reserve))g_print("C545D_HANDOFF_STOP_RESULT,old_audio=%u,new_audio=0,input_null=1,old_hash_unchanged=1,publication=0\n",out[0].count[2]);
+    if(ok&&!stop_case&&!stop_after_reserve)g_print("C545D_HANDOFF_OWNER_RESULT,old_audio=%u,new_audio=%u,old_draining=1,new_output_eos=1,legacy_seal_unused=1,publication=0\n",out[0].count[2],out[1].count[2]);
   }
   remove_start_proof(&in,TRUE);
   if(!detach_latch(&in))ok=FALSE;
@@ -599,5 +635,5 @@ done:
   for(guint k=0;k<3;k++){if(in.sink[k])gst_object_unref(in.sink[k]);if(in.caps[k])gst_caps_unref(in.caps[k]);}
   if(in.bus)gst_object_unref(in.bus);if(in.p)gst_object_unref(in.p);
   for(guint k=0;k<2;k++){release_output(&out[k]);g_free(paths[k]);}
-  g_free(old);g_free(hash);g_free(after);gst_deinit();return ok?0:3;
+  g_free(old);g_free(hash);g_free(after);c545d_session_clear(&session);gst_deinit();return ok?0:3;
 }
