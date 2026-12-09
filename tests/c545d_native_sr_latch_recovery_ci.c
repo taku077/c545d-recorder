@@ -1184,6 +1184,9 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   guint hold_reject=0;
   gboolean transfer_trial=hold_trial&&!g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER"),"1");
   gboolean transfer_split=transfer_trial&&!g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_SPLIT"),"1");
+  gboolean source_sr_trial=transfer_trial&&!g_strcmp0(g_getenv("C545D_CI_WORKER_SR_STEP"),"1")&&
+    !g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_CADENCE"),"1")&&
+    g_strcmp0(g_getenv("C545D_CI_WORKER_CADENCE_CONTROL"),"1");
   Handoff retained_handoff={0};C545dEpochGate retained_old={0};gint transfer_result=0,transfer_injected=-1;
   RetainedGuardAudit deferred_guard={0};
   gboolean audio_restored=stop_phase==AUDIO_LOSS_RESTORED&&(generation==2||generation==3);
@@ -2028,7 +2031,21 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
               if(levels[z]>1)hold_ready=FALSE;
             }
           }
-          if(hold_ready&&(!matched_cut||(target_path?(fence&&id==(gint)target_local):id>=90))){
+          /* Select actual shortened reference interval for this trial only;
+           * retain every original headroom/readiness check and no shadow. */
+          gboolean source_step_ready=TRUE;
+          if(source_sr_trial){
+            GstBuffer *normal=NULL;guint64 ref=GST_CLOCK_TIME_NONE;
+            RtResult rc=normalize_raw(&segs[k],b,&normal);
+            if(rc==RT_OK)rc=start_ref(normal,&ref);
+            gst_clear_buffer(&normal);
+            source_step_ready=id>=90&&rc==RT_OK&&GST_CLOCK_TIME_IS_VALID(ref)&&
+              GST_CLOCK_TIME_IS_VALID(clock.last_ref[2])&&ref>clock.last_ref[2]&&
+              ref-clock.last_ref[2]<35*GST_MSECOND;
+            if(source_step_ready)fprintf(stderr,"C545D_WORKER_SR_STEP_CANDIDATE,id=%d,old_ref=%llu,cut_ref=%llu,ready=%u,publication=0\n",
+              id,(unsigned long long)clock.last_ref[2],(unsigned long long)ref,(guint)hold_ready);
+          }
+          if(hold_ready&&source_step_ready&&(!matched_cut||(target_path?(fence&&id==(gint)target_local):id>=90))){
             if(hold_trial){
               fprintf(stderr,"C545D_WORKER_HOLD_READY,old_audio=%llu,levels=%llu/%llu/%llu,low_us=%llu,publication=0\n",
                 (unsigned long long)sent[2],(unsigned long long)levels[0],(unsigned long long)levels[1],

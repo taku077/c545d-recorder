@@ -174,6 +174,7 @@ jobs:
           C545D_WORKER_TRANSFER_FRESH: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer-fresh]') }}
           C545D_WORKER_TRANSFER_CADENCE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer-cadence]') }}
           C545D_WORKER_CADENCE_CONTROL: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-cadence-control]') }}
+          C545D_WORKER_SR_STEP: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-sr-step]') }}
           C545D_ORIGINAL_PHASE7: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-original-phase7]') }}
           C545D_PHASE7_SHORT_SPLIT: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-phase7-short-split]') }}
           C545D_PHASE7_TRACK_PROOF: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-phase7-track-proof]') }}
@@ -443,7 +444,10 @@ jobs:
             $env:C545D_CI_WORKER_POSTCLAIM_RETRY='1'
           }
           $workerCadenceControl=$env:C545D_WORKER_CADENCE_CONTROL -ceq 'true'
-          $workerTransferCadence=($env:C545D_WORKER_TRANSFER_CADENCE -ceq 'true') -or $workerCadenceControl
+          $workerSrStep=$env:C545D_WORKER_SR_STEP -ceq 'true'
+          if($workerSrStep -and $workerCadenceControl){throw 'CHOOSE_SR_STEP_OR_SHADOW'}
+          if($workerSrStep){$env:C545D_CI_WORKER_SR_STEP='1'}
+          $workerTransferCadence=($env:C545D_WORKER_TRANSFER_CADENCE -ceq 'true') -or $workerCadenceControl -or $workerSrStep
           if($workerCadenceControl){$env:C545D_CI_WORKER_CADENCE_CONTROL='1'}
           $workerTransferFresh=$env:C545D_WORKER_TRANSFER_FRESH -ceq 'true'
           if($workerTransferCadence -and ($workerTransferFresh -or $workerTransferSplit -or $workerTransferContinue -or $workerFileGuard -or $env:C545D_WORKER_TRANSFER -ceq 'true')){throw 'CHOOSE_CADENCE_TRANSFER_ONLY'}
@@ -840,7 +844,8 @@ jobs:
                 [Environment]::SetEnvironmentVariable('C545D_CI_UPSTREAM_REQUEST',$sourceRequest,'Process')
                 $socketControl=if($retainSocket){'1'}else{$null}
                 [Environment]::SetEnvironmentVariable('C545D_CI_PERSISTENT_UDP',$socketControl,'Process')
-                $phaseServer=Start-Process -FilePath $serverExe -ArgumentList 'server' -PassThru -RedirectStandardOutput $phaseSource -RedirectStandardError "$phaseSource.err"
+                if($workerSrStep -and $phase -eq 28){$env:C545D_CI_SOURCE_SR_STEP='1'}
+                try{$phaseServer=Start-Process -FilePath $serverExe -ArgumentList 'server' -PassThru -RedirectStandardOutput $phaseSource -RedirectStandardError "$phaseSource.err"}finally{Remove-Item Env:C545D_CI_SOURCE_SR_STEP -ErrorAction SilentlyContinue}
                 [Environment]::SetEnvironmentVariable('C545D_CI_PERSISTENT_UDP',$null,'Process')
                 # Source-only options are not inherited by the receiver.
                 [Environment]::SetEnvironmentVariable('C545D_CI_CONTINUOUS_DUMP',$null,'Process')
@@ -948,6 +953,7 @@ jobs:
                   if($workerTransferFresh){$transferArgs+='--fresh-anchor'}
                   if($workerTransferCadence){$transferArgs+='--cadence-fresh'}
                   if($workerCadenceControl){$transferArgs+='--cadence-control'}
+                  if($workerSrStep){$transferArgs+='--sr-step'}
                   if($workerTransferSplit){$transferArgs+='--after-split'}
                   if($workerTransferContinue){$transferArgs+='--continue-split'}
                   if($workerFileGuard){$transferArgs+='--file-guard'}
@@ -1831,6 +1837,7 @@ jobs:
                     $_ -cmatch '^C545D_AUDIO_ID_SOURCE,' -or
                     $_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'
                   }|Select-Object -First 1024
+                  if($workerSrStep){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_SOURCE_AUDIO_SR_'}|Select-Object -First 320}
                   Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_CONTINUOUS_BRIDGE_(SUMMARY|ROW),'}|Select-Object -First 257
                   if($conventionalPair -and $phase -eq 30 -or $workerTransferReject -and $phase -eq 28){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_SOURCE_TIMING,stage=[01],id=[0-9]+,generation=[0-9]+,tick_ms=[0-9]+,publication=0$'}|Select-Object -First 768}
                   if($phase -eq 30){

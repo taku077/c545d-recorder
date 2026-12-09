@@ -19,6 +19,45 @@ def one(lines, pattern):
     return m[0]
 
 
+def verify_wire_step(source, worker, injected):
+    """Join decoded references to actual sender RTP and received wire SR."""
+    one(source, r'C545D_SOURCE_AUDIO_SR_ATTACH,session=1,attached=1,interval_ns=1000000000')
+    need(not any(x.startswith('C545D_SOURCE_AUDIO_SR_ERROR,') for x in source), 'source SR errors')
+    packets = audio.rows(source, re.compile(r'C545D_SOURCE_AUDIO_SR_RTP,id=(\d+),ssrc=(\d+),tick=(\d+),seq=(\d+)'), 'C545D_SOURCE_AUDIO_SR_RTP,')
+    need(90 <= injected and injected+2 < len(packets) <= 256, 'source RTP coverage')
+    need([x[0] for x in packets] == list(range(len(packets))), 'source RTP IDs')
+    need(all(y[1] == x[1] and (y[2]-x[2]) % 2**32 == 320 and (y[3]-x[3]) % 2**16 == 1 for x,y in zip(packets,packets[1:])), 'source RTP continuity')
+    reports = audio.rows(source, re.compile(r'C545D_SOURCE_AUDIO_SR_REPORT,index=(\d+),packets=(\d+),ssrc=(\d+),tick=(\d+),original=(\d+),wire=(\d+)'), 'C545D_SOURCE_AUDIO_SR_REPORT,')
+    need(2 <= len(reports) <= 32 and [x[0] for x in reports] == list(range(len(reports))), 'SR report census')
+    fixed = 12111000 * 2**32 // 1000000000
+    need(all(x[2] == packets[0][1] and x[4]-x[5] == (fixed if x[0] and x[1] >= 90 else 0) for x in reports), 'exact source SR alteration')
+    received = [tuple(map(int,m.groups())) for line in worker if (m := re.fullmatch(r'C545D_RECEIVER_SR,track=0,ssrc=(\d+),tick=(\d+),ntp=(\d+),session=1',line))]
+    joined = [x for x in reports if received.count((x[2],x[3],x[5])) == 1]
+    need(any(x[4]==x[5] for x in joined) and any(x[4]!=x[5] for x in joined), 'old and shifted SR received')
+    rows = [tuple(map(int,m.groups())) for line in worker if (m := re.fullmatch(r'C545D_AUDIO_INGRESS_ROW,generation=1,stage=1,row=\d+,id=(\d+),flags=0,pts_ns=(\d+),duration_ns=40000000,ref_valid=1,ref_ns=(\d+),tick_ms=\d+,publication=0',line))]
+    refs = []
+    for ident in range(injected-1,injected+3):
+        hits = [x for x in rows if x[0] == ident]
+        need(len(hits)==1, 'actual decoded pull identity')
+        row = hits[0]
+        _,ss,tick,_ = packets[ident]
+        classes = set()
+        for report in joined:
+            if report[2]!=ss: continue
+            ticks=(tick-report[3]+2**31)%2**32-2**31
+            if abs(ticks)>80000: continue
+            proj=report[5]*1000000000//2**32+ticks*125000
+            if abs(proj-row[2])<=3:
+                classes.add(int(report[4]!=report[5]))
+        need(classes==({0} if ident==injected-1 else {1}), 'unambiguous actual wire SR provenance')
+        refs.append(row[2])
+    candidate = one(worker, rf'C545D_WORKER_SR_STEP_CANDIDATE,id={injected},old_ref=(\d+),cut_ref=(\d+),ready=1,publication=0')
+    need([int(candidate[1]),int(candidate[2])]==refs[:2], 'old anchor and actual cut ref')
+    refusal=one(worker,r'C545D_REJECT_OLD_CADENCE,track=2,delta_ns=(\d+),expected_ns=80000000,nonoverlap=1,old_accept=0,publication=0')
+    need(int(refusal[1])==refs[2]-refs[0] and 0<refs[1]-refs[0]<35000000 and abs(refs[3]-refs[2]-40000000)<=5000000, 'actual reference cadence and fresh pair')
+    print(f'C545D_WORKER_SR_STEP_WIRE_PASS,cut={injected},old_ref_delta_ns={refs[1]-refs[0]},held_delta_ns={refs[2]-refs[0]},next_delta_ns={refs[3]-refs[2]},joined={len(joined)},physical_sync_proof=0,publication=0')
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('root', type=Path)
@@ -27,6 +66,7 @@ def main():
     p.add_argument('--fresh-anchor', action='store_true')
     p.add_argument('--cadence-fresh', action='store_true')
     p.add_argument('--cadence-control', action='store_true')
+    p.add_argument('--sr-step', action='store_true')
     p.add_argument('--after-split', action='store_true')
     p.add_argument('--continue-split', action='store_true')
     p.add_argument('--file-guard', action='store_true')
@@ -39,6 +79,7 @@ def main():
     need(not a.fresh_anchor or not (a.after_split or a.continue_split or a.file_guard or a.postclaim_retry or a.postclaim_stop), 'fresh anchor isolated')
     need(not a.cadence_fresh or not (a.fresh_anchor or a.after_split or a.continue_split or a.file_guard or a.postclaim_retry or a.postclaim_stop), 'cadence fresh isolated')
     need(not a.cadence_control or a.cadence_fresh, 'control requires cadence-fresh')
+    need(not a.sr_step or (a.cadence_fresh and not a.cadence_control), 'wire SR trial isolated')
     target_audio = 125 if a.continue_split else 50
     target_fragments = 2 if a.continue_split else 1
     worker = (a.root / 'worker.stderr').read_text(encoding='utf-8-sig').splitlines()
@@ -107,6 +148,8 @@ def main():
         one(worker, r'C545D_WORKER_TRANSFER_TERMINAL,pass=1,input_null=1,old_output_null=1,input_restarts=0,publication=0')
         one(worker, r'C545D_AUDIO_RECOVERY_TERMINAL,pid=\d+,graphs=2,pass=1')
     injected = int(one(worker, r'C545D_AUDIO_OWNERSHIP_INJECTED,generation=1,local_id=(\d+),duration_ns=40000000,publication=0')[1])
+    if a.sr_step:
+        verify_wire_step(source, worker, injected)
     need(not any(x.startswith(('C545D_AUDIO_ID_ADMITTED_OVERFLOW,','C545D_VIDEO_ID_ADMITTED_OVERFLOW,')) for x in worker), 'admission overflow')
     for stream in ('stream1','stream6'):
         one(source, rf'C545D_FINITE_RTSP_MEDIA_CONFIGURED,stream={stream},real_camera=0')

@@ -2,6 +2,7 @@
  * epoch, not their independently negotiated RTSP running-time zero. */
 #include <gst/video/video.h>
 #include <gst/rtp/gstrtpbuffer.h>
+#include <gst/rtp/gstrtcpbuffer.h>
 #include "c545d_audio_identity_ci.h"
 /* Dedicated owned Windows loopback fixture only. Counts at payloader boundary,
  * not a wire capture. The receiver never receives this target or request path. */
@@ -511,10 +512,102 @@ static gboolean attach_pay(GstElement *bin,guint track){
   gulong token=gst_pad_add_probe(pad,GST_PAD_PROBE_TYPE_BUFFER|GST_PAD_PROBE_TYPE_BUFFER_LIST,pay_probe,GUINT_TO_POINTER(track),NULL);
   gst_object_unref(pad);return token!=0;
 }
+/* Opt-in hosted sender SR step, not ordinary source or recorder policy. */
+static GMutex source_step_lock;
+static guint source_step_packets,source_step_reports,source_step_prepared;
+static gboolean source_step_enabled(void){
+  return !g_strcmp0(g_getenv("C545D_CI_SOURCE_SR_STEP"),"1")&&
+    !g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")&&
+    !g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted");
+}
+static void source_step_packet(GstBuffer *b){
+  GstRTPBuffer r=GST_RTP_BUFFER_INIT;guint8 pcm[640];gint id=-1;
+  g_mutex_lock(&source_step_lock);
+  if(source_step_packets>=C545D_AUDIO_ID_LIMIT)goto done;
+  if(!b||!gst_rtp_buffer_map(b,GST_MAP_READ,&r))goto fail;
+  if(gst_rtp_buffer_get_payload_type(&r)==8&&gst_rtp_buffer_get_payload_len(&r)==320){
+    const guint8 *data=gst_rtp_buffer_get_payload(&r);
+    for(guint j=0;j<320;j++){
+      guint u=data[j]^0x55u,seg=(u>>4)&7u;gint value=(gint)((u&15u)<<4);
+      if(!seg)value+=8;else{value+=0x108;if(seg>1)value<<=seg-1;}
+      GST_WRITE_UINT16_LE(pcm+2*j,(guint16)(gint16)((u&0x80u)?value:-value));
+    }
+    id=c545d_audio_id_read(pcm,sizeof pcm);
+  }
+  if(id>=0&&(guint)id==source_step_packets){
+    g_print("C545D_SOURCE_AUDIO_SR_RTP,id=%u,ssrc=%u,tick=%u,seq=%u\n",
+      (guint)id,gst_rtp_buffer_get_ssrc(&r),gst_rtp_buffer_get_timestamp(&r),(guint)gst_rtp_buffer_get_seq(&r));
+    source_step_packets++;gst_rtp_buffer_unmap(&r);goto done;
+  }
+  gst_rtp_buffer_unmap(&r);
+fail:g_print("C545D_SOURCE_AUDIO_SR_ERROR,packet=%u\n",source_step_packets);
+done:fflush(stdout);g_mutex_unlock(&source_step_lock);
+}
+static GstPadProbeReturn source_step_pay(GstPad *pad,GstPadProbeInfo *info,gpointer unused){
+  (void)pad;(void)unused;
+  if(GST_PAD_PROBE_INFO_TYPE(info)&GST_PAD_PROBE_TYPE_BUFFER)source_step_packet(GST_PAD_PROBE_INFO_BUFFER(info));
+  else if(GST_PAD_PROBE_INFO_TYPE(info)&GST_PAD_PROBE_TYPE_BUFFER_LIST){
+    GstBufferList *l=GST_PAD_PROBE_INFO_BUFFER_LIST(info);
+    if(l)for(guint i=0;i<gst_buffer_list_length(l);i++)source_step_packet(gst_buffer_list_get(l,i));
+  }
+  return GST_PAD_PROBE_OK;
+}
+static gboolean source_step_report(GObject *session,GstBuffer *b,gboolean early,gpointer unused){
+  (void)session;(void)early;(void)unused;
+  GstRTCPBuffer r=GST_RTCP_BUFFER_INIT;GstRTCPPacket p;
+  g_mutex_lock(&source_step_lock);
+  if(!b||!gst_rtcp_buffer_validate(b)||!gst_rtcp_buffer_map(b,GST_MAP_READWRITE,&r)){
+    g_print("C545D_SOURCE_AUDIO_SR_ERROR,map=0\n");goto done;
+  }
+  if(gst_rtcp_buffer_get_first_packet(&r,&p))do{
+    if(gst_rtcp_packet_get_type(&p)!=GST_RTCP_TYPE_SR)continue;
+    guint32 ss,tick,pc,oc;guint64 ntp;
+    gst_rtcp_packet_sr_get_sender_info(&p,&ss,&ntp,&tick,&pc,&oc);
+    guint index=source_step_reports++;
+    guint64 shift=index&&source_step_packets>=90?
+      gst_util_uint64_scale(G_GUINT64_CONSTANT(12111000),G_GUINT64_CONSTANT(1)<<32,GST_SECOND):0;
+    if(index>=32||ntp<=shift){g_print("C545D_SOURCE_AUDIO_SR_ERROR,report=%u\n",index);continue;}
+    if(shift)gst_rtcp_packet_sr_set_sender_info(&p,ss,ntp-shift,tick,pc,oc);
+    guint32 a,t,x,y;guint64 n;
+    gst_rtcp_packet_sr_get_sender_info(&p,&a,&n,&t,&x,&y);
+    if(a!=ss||t!=tick||x!=pc||y!=oc||n!=ntp-shift){g_print("C545D_SOURCE_AUDIO_SR_ERROR,readback=0\n");continue;}
+    g_print("C545D_SOURCE_AUDIO_SR_REPORT,index=%u,packets=%u,ssrc=%u,tick=%u,original=%llu,wire=%llu\n",
+      index,source_step_packets,ss,tick,(unsigned long long)ntp,(unsigned long long)n);
+  }while(gst_rtcp_packet_move_to_next(&p));
+  gst_rtcp_buffer_unmap(&r);
+done:fflush(stdout);g_mutex_unlock(&source_step_lock);return FALSE;
+}
+static void source_step_prepared_cb(GstRTSPMedia *media,gpointer unused){
+  (void)unused;
+  GstRTSPStream *stream=gst_rtsp_media_get_stream(media,1);
+  GObject *session=stream?gst_rtsp_stream_get_rtpsession(stream):NULL;
+  guint64 actual=0;
+  gboolean ok=session&&g_object_class_find_property(G_OBJECT_GET_CLASS(session),"rtcp-min-interval")&&
+    g_signal_lookup("on-sending-rtcp",G_OBJECT_TYPE(session));
+  if(ok){
+    g_object_set(session,"rtcp-min-interval",(guint64)GST_SECOND,NULL);
+    g_object_get(session,"rtcp-min-interval",&actual,NULL);
+    ok=actual==GST_SECOND&&g_signal_connect(session,"on-sending-rtcp",G_CALLBACK(source_step_report),NULL)!=0;
+  }
+  g_mutex_lock(&source_step_lock);
+  if(++source_step_prepared!=1||!ok)g_print("C545D_SOURCE_AUDIO_SR_ERROR,prepared=0\n");
+  g_print("C545D_SOURCE_AUDIO_SR_ATTACH,session=1,attached=%u,interval_ns=%llu\n",(guint)ok,(unsigned long long)actual);
+  fflush(stdout);g_mutex_unlock(&source_step_lock);
+  if(session)g_object_unref(session);
+}
+static gboolean source_step_attach(GstRTSPMedia *media,GstElement *bin){
+  GstElement *pay=gst_bin_get_by_name_recurse_up(GST_BIN(bin),"pay1");
+  GstPad *pad=pay?gst_element_get_static_pad(pay,"src"):NULL;
+  gboolean ok=pad&&gst_pad_add_probe(pad,GST_PAD_PROBE_TYPE_BUFFER|GST_PAD_PROBE_TYPE_BUFFER_LIST,source_step_pay,NULL,NULL);
+  if(ok)ok=g_signal_connect(media,"prepared",G_CALLBACK(source_step_prepared_cb),NULL)!=0;
+  if(pad)gst_object_unref(pad);if(pay)gst_object_unref(pay);
+  return ok;
+}
 static void sync_media(GstRTSPMedia *media,gboolean wide){
   GstElement *bin=gst_rtsp_media_get_element(media);
   gboolean ok=bin&&sync_attach(bin,"syncv",wide?0:1);
   if(ok&&wide)ok=sync_attach(bin,"synca",2);
+  if(ok&&wide&&source_step_enabled())ok=source_step_attach(media,bin);
   if(ok&&wide&&continuous_deferred){
     bridge_attach(bin,"continuous_rx",1);
     if(!g_strcmp0(g_getenv("C545D_CI_PERSISTENT_UDP"),"1"))
