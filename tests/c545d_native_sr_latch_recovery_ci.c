@@ -1237,9 +1237,10 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   AudioIngressTrace *audio_ingress=NULL;
   GstPad *reject_rtp_pad=NULL;gulong reject_rtp_token=0;RejectRtpTrace *reject_rtp=NULL;
   gboolean trace_rejection=(ownership_recovery||audio_restored)&&
-    !g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_REJECT"),"1");
+    (!g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_REJECT"),"1")||!g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_CADENCE"),"1"));
   StartGate *healthy_fresh_gate=NULL;gboolean healthy_fresh_done=FALSE;
   gboolean healthy_fresh_enabled=trace_rejection&&ownership_recovery&&generation==1&&
+    !g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_REJECT"),"1")&&
     !g_strcmp0(g_getenv("C545D_CI_AUDIO_IDENTITY"),"1");
   gboolean trace_audio_ingress=(matched_cut||(audio_restored&&gap_arm&&target_path)||trace_rejection)&&
     !g_strcmp0(g_getenv("C545D_CI_AUDIO_IDENTITY"),"1");
