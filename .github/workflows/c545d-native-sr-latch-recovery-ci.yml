@@ -1663,12 +1663,34 @@ jobs:
                       $tailAuditRC=$LASTEXITCODE
                       $proofRows|Write-Output
                       if($tailAuditRC -ne 0 -or @($proofRows|Where-Object {$_ -ceq 'C545D_FAULT_TRACK_RETENTION_ALTERNATE,strict_aggregate_pass=0,normal_av_pass=0,publication=0'}).Count -ne 1){throw 'PHASE7_TRACK_PROOF_ALTERNATE_NOT_EXERCISED'}
-                      # Require the exact ordinary track-continuity candidate here;
-                      # the separately qualified edit-rounding mode is not this control.
+                      # Two existing exact proof routes: direct rational endpoints
+                      # or the observed initial MP4 edit-list rounding. Neither
+                      # waives missing media, empty audio, or the original gate.
                       $auditRows=@($proofRows|Where-Object {$_ -cmatch '^C545D_FAULT_TAIL_LIVE_AUDIT,'})
                       if($auditRows.Count -ne 1){throw 'PHASE7_TRACK_PROOF_AUDIT'}
                       $proofAudit=($auditRows[0] -replace '^C545D_FAULT_TAIL_LIVE_AUDIT,','')|ConvertFrom-Json
-                      if($proofAudit.track_continuity_retention -ne 1 -or $proofAudit.normal_av_pass -ne 0 -or $proofAudit.publication -ne 0 -or $proofAudit.recovery -ne 0){throw 'PHASE7_TRACK_PROOF_SCOPE'}
+                      $proofMode=$proofAudit.track_continuity_retention
+                      if($proofMode -notin @(1,2) -or $proofAudit.normal_av_pass -ne 0 -or $proofAudit.publication -ne 0 -or $proofAudit.recovery -ne 0 -or $proofAudit.empty_tail_frames -ne 0 -or @($proofAudit.fragments).Count -ne $closed){throw 'PHASE7_TRACK_PROOF_SCOPE'}
+                      $candidateRows=@($proofRows|Where-Object {$_ -cmatch '^C545D_TRACK_CONTINUITY_CANDIDATE,'})
+                      $editRows=@($proofRows|Where-Object {$_ -cmatch '^C545D_FAULT_EDIT_RETENTION_PROOF,'})
+                      if($candidateRows.Count -ne 1){throw 'PHASE7_TRACK_PROOF_CANDIDATE'}
+                      $candidate=($candidateRows[0] -replace '^C545D_TRACK_CONTINUITY_CANDIDATE,','')|ConvertFrom-Json
+                      if($proofMode -eq 1){
+                        if($candidate.candidate -ne 1 -or $editRows.Count -ne 0 -or $null -ne $proofAudit.edit_rounding){throw 'PHASE7_DIRECT_TRACK_PROOF'}
+                      }else{
+                        if($candidate.candidate -ne 0 -or $candidate.reason -cne 'candidate aggregate end unexplained' -or $editRows.Count -ne 1 -or $null -eq $proofAudit.edit_rounding){throw 'PHASE7_EDIT_TRACK_PROOF'}
+                        $edit=($editRows[0] -replace '^C545D_FAULT_EDIT_RETENTION_PROOF,','')|ConvertFrom-Json
+                        foreach($key in @('movie_timescale','empty_ticks','media_ticks','first_admitted_audio_ns')){
+                          if($null -eq $edit.$key -or $edit.$key -ne $proofAudit.edit_rounding.$key){throw 'PHASE7_EDIT_PROOF_BINDING'}
+                        }
+                      }
+                      $proofManifest=Get-Content -LiteralPath (Join-Path $dir 'fault-media.candidate.json') -Raw|ConvertFrom-Json
+                      if($proofManifest.schema -ne ($proofMode+2) -or $proofManifest.track_continuity_retention -ne $proofMode -or @($proofManifest.fragments).Count -ne $closed -or @($proofManifest.fragments|Where-Object {$_.audio_frames -le 0}).Count -ne 0){throw 'PHASE7_MANIFEST_MODE_BINDING'}
+                      if($proofMode -eq 2){
+                        foreach($key in @('movie_timescale','empty_ticks','media_ticks','first_admitted_audio_ns')){
+                          if($proofManifest.edit_rounding.$key -ne $edit.$key){throw 'PHASE7_MANIFEST_EDIT_BINDING'}
+                        }
+                      }
                     }else{
                       python tests/c545d_fault_tail_live_audit_ci.py --phase $phase --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source @manifestArgs $dir
                       $tailAuditRC=$LASTEXITCODE
@@ -1686,7 +1708,7 @@ jobs:
                       if($phase7TrackProof){
                         if($reopened.empty_audio_video_frames -ne 0){throw 'PHASE7_TRACK_PROOF_EMPTY_AUDIO'}
                         foreach($old in $proofHashes.Keys){if((Get-FileHash -LiteralPath $old -Algorithm SHA256).Hash -cne $proofHashes[$old]){throw 'PHASE7_TRACK_PROOF_MEDIA_CHANGED'}}
-                        Write-Output 'C545D_PHASE7_TRACK_PROOF_REOPEN_PASS,mode=1,strict_aggregate_pass=0,original_phase7_pass=0,hashes_unchanged=1,publication=0'
+                        Write-Output "C545D_PHASE7_TRACK_PROOF_REOPEN_PASS,mode=$proofMode,strict_aggregate_pass=0,original_phase7_pass=0,hashes_unchanged=1,publication=0"
                       }
                     }
                     if($strictAudioEmpty){throw 'STALL_MP4_INVENTORY:audio_empty'}
