@@ -28,7 +28,9 @@ def main():
     p.add_argument('--continue-split', action='store_true')
     p.add_argument('--file-guard', action='store_true')
     p.add_argument('--postclaim-retry', action='store_true')
+    p.add_argument('--postclaim-stop', action='store_true')
     a = p.parse_args()
+    need(not a.postclaim_stop or (a.file_guard and not a.after_split and not a.continue_split and not a.postclaim_retry), 'postclaim stop requires guard only')
     need(not a.postclaim_retry or (a.file_guard and not a.after_split and not a.continue_split), 'postclaim retry requires guard only')
     need(not (a.after_split and a.continue_split), 'choose one split mode')
     target_audio = 125 if a.continue_split else 50
@@ -43,6 +45,13 @@ def main():
         cut = one(worker, r'C545D_WORKER_POSTCLAIM_TRANSPORT,qualified=1,source_read=1,pressure=0,new_audio=(\d+),publication=0')
         target_audio = int(cut[1])
         need(50 <= target_audio < 125, 'qualified actual cut')
+    if a.postclaim_stop:
+        stop_ready = one(worker, r'C545D_WORKER_POSTCLAIM_STOP_READY,new_audio=(\d+),publication=0')
+        stop_cut = one(worker, r'C545D_WORKER_POSTCLAIM_OPERATOR_CUT,new_audio=(\d+),publication=0')
+        target_audio = int(stop_cut[1])
+        need(50 <= int(stop_ready[1]) <= target_audio < 125, 'actual external stop before finite target')
+        one(worker, r'C545D_WORKER_POSTCLAIM_DRAIN,reason=4,operator_latched=1,target_reached=0,unadmitted=[0-3],publication=0')
+        need(not any(x.startswith(('C545D_NATIVE_RECONNECT_ATTEMPT,','C545D_WORKER_POSTCLAIM_FAILED,','C545D_WORKER_TRANSFER_RETRY_SEALED,','C545D_AUDIO_RECOVERY_GRAPH,generation=3,')) for x in worker), 'operator stop must not restart')
     ready = one(worker, r'C545D_WORKER_HOLD_READY,old_audio=(\d+),levels=[01]/[01]/[01],low_us=(\d+),publication=0')
     old_count, low = map(int, ready.groups())
     need(low >= 240000, 'precut readiness')
@@ -160,6 +169,8 @@ def main():
         need(video.census(decoded,expected,actual_ids=actual)['admitted_id_coverage_pass']==1, 'fresh video coverage')
         print(f'C545D_WORKER_POSTCLAIM_RECOVERY_READBACK_PASS,old_audio={old_count},retained_audio={target_audio},fresh_audio={len(admitted)},initial_handoff_mapping_gap_ms=0,transport_gap_unmeasured=1,physical_sync_proof=0,publication=0')
         return
+    if a.postclaim_stop:
+        print(f'C545D_WORKER_POSTCLAIM_STOP_READBACK_PASS,external_stop=1,new_audio={target_audio},additional_ms=0,input_restarts=0,publication=0')
     print(f'C545D_WORKER_TRANSFER_CONTENT_PASS,old_audio={old_count},new_audio={target_audio},injected_ms=40,additional_ms=0,old_fragments={count},new_fragments={target_fragments},first_triplet_us={first},input_restarts=0,physical_sync_proof=0,publication=0')
 
 

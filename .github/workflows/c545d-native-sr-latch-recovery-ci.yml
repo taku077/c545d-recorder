@@ -162,6 +162,7 @@ jobs:
           C545D_WORKER_HOLD: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-hold]') }}
           C545D_WORKER_TRANSFER: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer]') }}
           C545D_WORKER_TRANSFER_SPLIT: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer-split]') }}
+          C545D_WORKER_POSTCLAIM_STOP: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-postclaim-stop]') }}
           C545D_WORKER_POSTCLAIM_RETRY: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-postclaim-retry]') }}
           C545D_WORKER_FILE_GUARD: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-file-guard]') }}
           C545D_WORKER_TRANSFER_CONTINUE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer-continue]') }}
@@ -389,7 +390,12 @@ jobs:
           $workerTransferContinue=$env:C545D_WORKER_TRANSFER_CONTINUE -ceq 'true'
           if($workerTransferContinue -and $workerTransferSplit){throw 'CHOOSE_ONE_SPLIT_MODE'}
           $postclaimRetry=$env:C545D_WORKER_POSTCLAIM_RETRY -ceq 'true'
-          $workerFileGuard=($env:C545D_WORKER_FILE_GUARD -ceq 'true') -or $postclaimRetry
+          $postclaimStop=$env:C545D_WORKER_POSTCLAIM_STOP -ceq 'true'
+          $workerFileGuard=($env:C545D_WORKER_FILE_GUARD -ceq 'true') -or $postclaimRetry -or $postclaimStop
+          if($postclaimStop){
+            if($postclaimRetry -or $workerTransferContinue -or $workerTransferSplit){throw 'POSTCLAIM_STOP_SINGLE_OUTPUT'}
+            $env:C545D_CI_WORKER_POSTCLAIM_STOP='1'
+          }
           if($postclaimRetry){
             if($workerTransferContinue -or $workerTransferSplit){throw 'POSTCLAIM_RETRY_SINGLE_OUTPUT'}
             $env:C545D_CI_WORKER_POSTCLAIM_RETRY='1'
@@ -867,6 +873,15 @@ jobs:
                   Write-Output 'C545D_WORKER_POSTCLAIM_RECOVERY_PASS,actual_source_disconnect=1,graphs=3,old_hashes_unchanged=1,transport_gap_unmeasured=1,publication=0'
                   continue
                 }
+                if($postclaimStop -and $phase -eq 28){
+                  $deadline=[DateTime]::UtcNow.AddSeconds(30)
+                  while(!$phaseWorker.HasExited -and !$phaseServer.HasExited -and !(Select-String -LiteralPath $phaseErr -SimpleMatch 'C545D_WORKER_POSTCLAIM_STOP_READY,' -Quiet)){
+                    if([DateTime]::UtcNow -ge $deadline){throw 'POSTCLAIM_STOP_READY_TIMEOUT'}
+                    Start-Sleep -Milliseconds 20
+                  }
+                  if($phaseWorker.HasExited -or $phaseServer.HasExited){throw 'POSTCLAIM_STOP_READY_EXIT'}
+                  New-Item -ItemType File -Path $request|Out-Null
+                }
                 if($workerTransfer -and $phase -eq 28){
                   if(!$phaseWorker.WaitForExit(90000) -or $phaseWorker.ExitCode -ne 0 -or $phaseServer.HasExited){throw 'WORKER_TRANSFER_EXIT'}
                   New-Item -ItemType File -Path $dumpRequest|Out-Null
@@ -882,6 +897,7 @@ jobs:
                   if($workerTransferSplit){$transferArgs+='--after-split'}
                   if($workerTransferContinue){$transferArgs+='--continue-split'}
                   if($workerFileGuard){$transferArgs+='--file-guard'}
+                  if($postclaimStop){$transferArgs+='--postclaim-stop'}
                   python tests/c545d_worker_retained_readback_ci.py @transferArgs
                   if($LASTEXITCODE -ne 0){throw 'WORKER_TRANSFER_CONTENT'}
                   continue
