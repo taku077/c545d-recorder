@@ -335,6 +335,84 @@ static void video_identity_admitted(GstBuffer *b,GstCaps *caps,guint k,
 }
 #define HOUR_RUN_SECONDS 8u
 #include "c545d_native_sr_latch_shared_ci.h"
+/* Rejection-only numeric RTP evidence, no payload/refs retained.
+ * Bound to the actual wide audio branch and negotiated RTP clock-rate.
+ * Exact decoded PTS + NTP matching is an observation, not proof that
+ * separate senders share a clock or that all intervening media survived. */
+#define REJECT_RTP_CAP 256u
+typedef struct {guint64 pts,ref,arrival;guint32 ssrc,tick;guint rate;gboolean valid;} RejectRtpRow;
+typedef struct {GMutex lock;RejectRtpRow row[REJECT_RTP_CAP];guint n,overflow,lists;SrState *sr;} RejectRtpTrace;
+static void reject_rtp_free(gpointer data){
+  RejectRtpTrace *t=data;g_mutex_clear(&t->lock);g_free(t);
+}
+static GstPadProbeReturn reject_rtp_probe(GstPad *pad,GstPadProbeInfo *info,gpointer data){
+  RejectRtpTrace *t=data;
+  if(GST_PAD_PROBE_INFO_TYPE(info)&GST_PAD_PROBE_TYPE_BUFFER){
+    GstBuffer *b=GST_PAD_PROBE_INFO_BUFFER(info);RejectRtpRow row={0};GstRTPBuffer r=GST_RTP_BUFFER_INIT;
+    GstCaps *caps=gst_pad_get_current_caps(pad);gint rate=0;
+    row.arrival=gst_util_get_timestamp();
+    if(b&&caps&&gst_caps_is_fixed(caps)&&gst_caps_get_size(caps)==1){
+      const GstStructure *s=gst_caps_get_structure(caps,0);
+      if(gst_structure_has_name(s,"application/x-rtp")&&!g_strcmp0(gst_structure_get_string(s,"media"),"audio")&&
+         gst_structure_get_int(s,"clock-rate",&rate)&&rate>0&&gst_rtp_buffer_map(b,GST_MAP_READ,&r)){
+        row.rate=(guint)rate;row.ssrc=gst_rtp_buffer_get_ssrc(&r);row.tick=gst_rtp_buffer_get_timestamp(&r);
+        row.pts=GST_BUFFER_PTS(b);gst_rtp_buffer_unmap(&r);
+        row.valid=GST_CLOCK_TIME_IS_VALID(row.pts)&&start_ref(b,&row.ref)==RT_OK&&GST_CLOCK_TIME_IS_VALID(row.ref)&&
+          !GST_BUFFER_FLAG_IS_SET(b,GST_BUFFER_FLAG_GAP)&&!GST_BUFFER_FLAG_IS_SET(b,GST_BUFFER_FLAG_CORRUPTED)&&
+          !GST_BUFFER_FLAG_IS_SET(b,GST_BUFFER_FLAG_DISCONT);
+      }
+    }
+    if(caps)gst_caps_unref(caps);
+    g_mutex_lock(&t->lock);
+    if(t->n<REJECT_RTP_CAP)t->row[t->n++]=row;else if(t->overflow<G_MAXUINT)t->overflow++;
+    g_mutex_unlock(&t->lock);
+  }else if(GST_PAD_PROBE_INFO_TYPE(info)&GST_PAD_PROBE_TYPE_BUFFER_LIST){
+    g_mutex_lock(&t->lock);if(t->lists<G_MAXUINT)t->lists++;g_mutex_unlock(&t->lock);
+  }
+  return GST_PAD_PROBE_OK;
+}
+static RejectRtpTrace *reject_rtp_attach(GstElement *in,SrState *sr,GstPad **pad,gulong *token){
+  GstElement *queue=gst_bin_get_by_name(GST_BIN(in),"ingress2");
+  if(queue){*pad=gst_element_get_static_pad(queue,"sink");gst_object_unref(queue);}
+  if(!*pad)return NULL;
+  RejectRtpTrace *t=g_new0(RejectRtpTrace,1);g_mutex_init(&t->lock);t->sr=sr;
+  g_object_set_data_full(G_OBJECT(*pad),"c545d-reject-rtp-trace",t,reject_rtp_free);
+  *token=gst_pad_add_probe(*pad,GST_PAD_PROBE_TYPE_BUFFER|GST_PAD_PROBE_TYPE_BUFFER_LIST,reject_rtp_probe,t,NULL);
+  return *token?t:NULL;
+}
+static void reject_rtp_held(RejectRtpTrace *t,GstSample *sample){
+  guint rows=0,matches=0,exact=0,session_conflict=0,rate=0,overflow=0,lists=0,sr_invalid=0,sr_failed=0;
+  guint64 nearest=GST_CLOCK_TIME_NONE,ref=GST_CLOCK_TIME_NONE;
+  GstBuffer *b=sample?gst_sample_get_buffer(sample):NULL;
+  gboolean valid=b&&start_ref(b,&ref)==RT_OK&&GST_CLOCK_TIME_IS_VALID(ref)&&GST_CLOCK_TIME_IS_VALID(GST_BUFFER_PTS(b));
+  if(t){
+    g_mutex_lock(&t->lock);
+    overflow=t->overflow;lists=t->lists;
+    g_mutex_lock(&t->sr->lock);
+    SrState *s=t->sr;sr_invalid=s->invalid;sr_failed=s->failed;
+    guint64 begin=s->total>SR_CAP?s->total-SR_CAP:0;
+    for(guint j=0;valid&&j<t->n;j++){
+      RejectRtpRow *r=&t->row[j];
+      if(!r->valid||r->pts!=GST_BUFFER_PTS(b)||r->ref!=ref)continue;
+      rows++;rate=r->rate;guint session=0;gboolean have=FALSE,ambiguous=FALSE;
+      guint local=0,local_exact=0;guint64 local_nearest=GST_CLOCK_TIME_NONE;
+      for(guint64 i=begin;i<s->total;i++){
+        SrRow *v=&s->rows[i%SR_CAP];guint64 projected;
+        if(v->ssrc!=r->ssrc||v->arrival>r->arrival||r->arrival-v->arrival>10*GST_SECOND)continue;
+        if(!have){session=v->session;have=TRUE;}else if(session!=v->session)ambiguous=TRUE;
+        if(!sr_project_rate(v,r->tick,r->rate,&projected))continue;
+        guint64 delta=rt_distance(ref,projected);local++;if(!delta)local_exact++;
+        local_nearest=MIN(local_nearest,delta);
+      }
+      if(ambiguous)session_conflict++;
+      else{matches+=local;exact+=local_exact;nearest=MIN(nearest,local_nearest);}
+    }
+    g_mutex_unlock(&t->sr->lock);g_mutex_unlock(&t->lock);
+  }
+  fprintf(stderr,"C545D_REJECT_AUDIO_SR,attached=%u,held_ref=%u,packet_rows=%u,rate=%u,sr_matches=%u,exact=%u,min_delta_ns=%llu,ambiguous=%u,overflow=%u,lists=%u,sr_invalid=%u,sr_failed=%u,domain_proof=0,publication=0\n",
+    t?1u:0u,valid?1u:0u,rows,rate,matches,exact,(unsigned long long)nearest,session_conflict,overflow,lists,sr_invalid,sr_failed);
+  fflush(stderr);
+}
 
 typedef struct {
   guint opened,closed;guint64 first_close,last_close;gboolean eos;
@@ -1032,6 +1110,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   guint64 extra_audio_sent=0;
   GstPad *audio_ingress_pad=NULL;gulong audio_ingress_token=0;
   AudioIngressTrace *audio_ingress=NULL;
+  GstPad *reject_rtp_pad=NULL;gulong reject_rtp_token=0;RejectRtpTrace *reject_rtp=NULL;
   gboolean trace_rejection=(ownership_recovery||audio_restored)&&
     !g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_REJECT"),"1");
   gboolean trace_audio_ingress=(matched_cut||(audio_restored&&gap_arm&&target_path)||trace_rejection)&&
@@ -1145,6 +1224,8 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     audio_ingress=audio_ingress_attach(in,&audio_ingress_pad,&audio_ingress_token);
     if(!audio_ingress)fprintf(stderr,"C545D_AUDIO_INGRESS_UNAVAILABLE,generation=%llu,publication=0\n",(unsigned long long)generation);
   }
+  if(trace_rejection&&ownership_recovery&&generation==1)
+    reject_rtp=reject_rtp_attach(in,&sr[0],&reject_rtp_pad,&reject_rtp_token);
   ib=gst_element_get_bus(in);
   if(!ib)goto done;
   if(receive_first){
@@ -2169,7 +2250,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     fprintf(stderr,"C545D_WORKER_HOLD_CLOSE,pass=%u,elapsed_us=%llu,fragments=%u,output_only=1,publication=0\n",
       (guint)hold_closed,(unsigned long long)(took/GST_USECOND),split.closed);fflush(stderr);
     if(hold_closed&&transfer_trial){
-      transfer_result=worker_retained_output(path,stop_path,session,&retained_handoff,ib,w,t,sink,caps,segs,&clock,last_dur,transfer_injected,&retained_old,&deferred_guard,audio_ingress);
+      transfer_result=worker_retained_output(path,stop_path,session,&retained_handoff,ib,w,t,sink,caps,segs,&clock,last_dur,transfer_injected,&retained_old,&deferred_guard,audio_ingress,reject_rtp);
       if(transfer_result){
         /* Keep old ledger intact for original cleanup/readback. New owner
          * is finalized only after actual input and both outputs are NULL. */
@@ -2395,6 +2476,8 @@ done:
     if(p->pad)gst_object_unref(p->pad);
     fprintf(stderr,"C545D_NATIVE_META_STAGE,track=%u,stage=%u,seen=%llu,missing=%llu,duplicate=%llu,conflict=%llu\n",k,j,(unsigned long long)p->seen,(unsigned long long)p->missing,(unsigned long long)p->duplicate,(unsigned long long)p->conflict);
   }
+  if(reject_rtp_pad&&reject_rtp_token)gst_pad_remove_probe(reject_rtp_pad,reject_rtp_token);
+  if(reject_rtp_pad)gst_object_unref(reject_rtp_pad);
   sr_close(&sr[0],w,0);sr_close(&sr[1],t,1);
   for(guint k=0;k<2;k++){
     fprintf(stderr,"C545D_NATIVE_SR_LATCH_CENSUS,track=%u,attempted=%u,fixed=%u,rejected=%u\n",k,attr[k].attempted,attr[k].fixed,attr[k].rejected);

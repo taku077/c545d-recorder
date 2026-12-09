@@ -71,16 +71,19 @@ static void sr_manager(GstElement *src,GstElement *m,gpointer data){
 /* 90kHz H264 only. SR ntp is 32.32 NTP, same epoch as reference metadata
  * in 1.28.8 jitterbuffer. Reject >10s RTP displacement, no era unfolding.
  * Diagnostic nominal projection, not a certified uncertainty interval. */
-static gboolean sr_project(const SrRow *r,guint32 tick,guint64 *out){
+static gboolean sr_project_rate(const SrRow *r,guint32 tick,guint rate,guint64 *out){
   guint32 diff=tick-r->tick;
   gboolean forward=diff<0x80000000u;
   guint32 mag=forward?diff:(guint32)(0u-diff);
-  if(mag>900000u||!r->ntp)return FALSE;
+  if(!rate||(guint64)mag>10*(guint64)rate||!r->ntp)return FALSE;
   guint64 ns=gst_util_uint64_scale(r->ntp,GST_SECOND,G_GUINT64_CONSTANT(1)<<32);
-  guint64 d=gst_util_uint64_scale(mag,GST_SECOND,90000);
+  guint64 d=gst_util_uint64_scale(mag,GST_SECOND,rate);
   if(forward){if(d>=GST_CLOCK_TIME_NONE-ns)return FALSE;*out=ns+d;}
   else{if(d>ns)return FALSE;*out=ns-d;}
   return TRUE;
+}
+static gboolean sr_project(const SrRow *r,guint32 tick,guint64 *out){
+  return sr_project_rate(r,tick,90000,out);
 }
 static void sr_compare(SrState *s,GstBuffer *b,guint track,guint32 ssrc,guint32 tick,gboolean attributed){
   guint64 now=gst_util_get_timestamp();guint hits=0,ambiguous=0,session=0,emitted=0;
