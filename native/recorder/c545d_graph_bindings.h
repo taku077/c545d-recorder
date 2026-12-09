@@ -47,18 +47,21 @@ static inline gboolean c545d_bind_camera_inputs(GstElement *wide,GstElement *tel
     return ok;
 }
 
-/* Native fragment gate uses an exact absolute prefix + %010d.mp4.
- * No file creation, filename allocation or legacy naming conversion here.
- * Caller must establish exclusive fresh output namespace and bus binding. */
-static inline gboolean c545d_bind_native_output(GstElement *mux,const gchar *pattern){
+/* Select the same explicit width in the bus gate and output property.
+ * Default fixture remains %010d; product-style %05d is opt-in only.
+ * No file creation, namespace reservation or naming conversion here. */
+static inline gboolean c545d_bind_native_output_width(GstElement *mux,const gchar *pattern,unsigned digits){
     if(!pattern||!g_path_is_absolute(pattern)||!g_utf8_validate(pattern,-1,NULL)||
        !c545d_binding_null_factory(mux,"splitmuxsink"))return FALSE;
-    const gchar *slot=strchr(pattern,'%');
-    if(!slot||slot==pattern||strcmp(slot,"%010d.mp4")||
+    const gchar *suffix=c545d_fragment_suffix(digits),*slot=strchr(pattern,'%');
+    if(!suffix||!slot||slot==pattern||strcmp(slot,suffix)||
        (size_t)(slot-pattern)>C545D_FRAGMENT_PATH_CAP-15u)return FALSE;
     g_object_set(mux,"location",pattern,NULL);
     gchar *actual=NULL;g_object_get(mux,"location",&actual,NULL);
     gboolean ok=!g_strcmp0(actual,pattern);
     g_free(actual);return ok;
+}
+static inline gboolean c545d_bind_native_output(GstElement *mux,const gchar *pattern){
+    return c545d_bind_native_output_width(mux,pattern,10u);
 }
 #endif

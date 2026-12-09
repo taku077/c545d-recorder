@@ -12,11 +12,15 @@ typedef struct {
 } C545dBusGate;
 /* Fresh zeroed adapter per graph; the old graph must be quiescent before
  * destroying its adapter or reusing pointers. Drain the owned output bus. */
+static inline bool c545d_bus_bind_width(C545dBusGate *b, const C545dEpochGate *e,
+        const void *pipeline, const void *mux, const char *prefix, unsigned digits) {
+    if (!b || !pipeline || !mux || pipeline == mux || b->pipeline || b->mux) return false;
+    if (!c545d_fragment_begin_width(&b->fragments,e,prefix,digits)) return false;
+    b->pipeline=pipeline; b->mux=mux; return true;
+}
 static inline bool c545d_bus_bind(C545dBusGate *b, const C545dEpochGate *e,
         const void *pipeline, const void *mux, const char *prefix) {
-    if (!b || !pipeline || !mux || pipeline == mux || b->pipeline || b->mux) return false;
-    if (!c545d_fragment_begin(&b->fragments,e,prefix)) return false;
-    b->pipeline=pipeline; b->mux=mux; return true;
+    return c545d_bus_bind_width(b,e,pipeline,mux,prefix,10u);
 }
 /* Call on every relevant message on the owned bus. Invalid generation,
  * source, fields, order or output error fail closed. The caller stops on
