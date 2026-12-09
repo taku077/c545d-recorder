@@ -356,6 +356,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   gboolean fresh_trial=!g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_FRESH"),"1");
   gboolean cadence_trial=!g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_CADENCE"),"1"),six_complete=FALSE;
   FreshProof proof={0};
+  gboolean cadence_control=cadence_trial&&!g_strcmp0(g_getenv("C545D_CI_WORKER_CADENCE_CONTROL"),"1");
   RtClock fresh_clock={0};RtClock *live_clock=clock;
   gboolean continue_trial=!g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_CONTINUE"),"1");
   /* Exercise the existing ordinary split interval after ownership transfer.
@@ -412,6 +413,23 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
         gboolean valid=retained_validate(held[k],k,caps,segs,clock,expected,&ref[k],&run[k],
           (reject_trial||cadence_trial)&&k==2?&cadence_only:NULL);
         if(k==2&&retained_audio_id(held[k])!=injected+1)goto done;
+        guint64 comparison_last_ref=clock->last_ref[k];
+        if(cadence_control&&k==2){
+          /* Deterministic negative comparator only. The real old clock,
+           * accepted endpoint, source metadata and raw samples stay intact.
+           * A genuine natural refusal is NOT this positive control. */
+          const guint64 shift=20*GST_MSECOND;
+          if(!valid||clock->last_ref[k]<shift||clock->last_run[k]<shift)goto done;
+          guint64 normal_delta=ref[k]-clock->last_ref[k];
+          RtClock shadow=*clock;
+          shadow.last_ref[k]-=shift;shadow.last_run[k]-=shift;
+          comparison_last_ref=shadow.last_ref[k];
+          valid=retained_validate(held[k],k,caps,segs,&shadow,expected,&ref[k],&run[k],&cadence_only);
+          if(valid||!cadence_only||ref[k]<handoff->end_ref[k]||
+             ref[k]-comparison_last_ref!=normal_delta+shift)goto done;
+          fprintf(stderr,"C545D_WORKER_CADENCE_CONTROL,track=2,normal_delta_ns=%llu,shadow_delta_ns=%llu,shift_ns=%llu,actual_clock_unchanged=1,media_unchanged=1,fixture_only=1,publication=0\n",
+            (unsigned long long)normal_delta,(unsigned long long)(ref[k]-comparison_last_ref),(unsigned long long)shift);fflush(stderr);
+        }
         if(!valid){
           /* Only a pure old-anchor audio cadence refusal with explicit
            * non-overlap may enter a separate fixture-only DRY RUN.
@@ -419,7 +437,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
           if((!reject_trial&&!cadence_trial)||k!=2||!cadence_only)goto done;
           gboolean nonoverlap=ref[k]>=handoff->end_ref[k];
           fprintf(stderr,"C545D_REJECT_OLD_CADENCE,track=2,delta_ns=%llu,expected_ns=%llu,nonoverlap=%u,old_accept=0,publication=0\n",
-            (unsigned long long)(ref[k]-clock->last_ref[k]),(unsigned long long)expected,(guint)nonoverlap);
+            (unsigned long long)(ref[k]-comparison_last_ref),(unsigned long long)expected,(guint)nonoverlap);
           fflush(stderr);
           if(!nonoverlap)goto done;
           cadence_mask|=1u<<k;
@@ -641,8 +659,9 @@ drain:
     fprintf(stderr,"C545D_WORKER_POSTCLAIM_OPERATOR_CUT,new_audio=%llu,publication=0\n",(unsigned long long)sent[2]);fflush(stderr);
   }
   guint unadmitted=0;
-  for(guint k=0;k<3;k++)if(held[k]){
-    gst_sample_unref(held[k]);held[k]=NULL;unadmitted++;
+  for(guint k=0;k<3;k++){
+    if(held[k]){gst_sample_unref(held[k]);held[k]=NULL;unadmitted++;}
+    if(second_held[k]){gst_sample_unref(second_held[k]);second_held[k]=NULL;unadmitted++;}
   }
   fprintf(stderr,"C545D_WORKER_POSTCLAIM_DRAIN,reason=%u,operator_latched=%u,target_reached=%u,unadmitted=%u,publication=0\n",
     (guint)drain_reason,(guint)stopped,(guint)covered,unadmitted);fflush(stderr);
@@ -678,7 +697,9 @@ drain:
     fprintf(stderr,"C545D_WORKER_NEXT_QUEUE,track=%u,startup=1,cursor=1,sent=%llu,eos=1,level=0,bytes=0,pending=0\n",k,(unsigned long long)sent[k]);
 done:
   if(out)gst_element_set_state(out,GST_STATE_NULL);
-  for(guint k=0;k<3;k++){if(held[k])gst_sample_unref(held[k]);if(second_held[k])gst_sample_unref(second_held[k]);if(src[k])gst_object_unref(src[k]);}
+  guint cleanup_held=0;
+  for(guint k=0;k<3;k++){if(held[k]){gst_sample_unref(held[k]);cleanup_held++;}if(second_held[k]){gst_sample_unref(second_held[k]);cleanup_held++;}if(src[k])gst_object_unref(src[k]);}
+  if(cadence_trial)fprintf(stderr,"C545D_WORKER_CADENCE_CLEANUP,unadmitted_held=%u,reserved=%u,publication=0\n",cleanup_held,(guint)reserved);
   if(ob)gst_object_unref(ob);if(mux)gst_object_unref(mux);if(out)gst_object_unref(out);
   for(guint i=0;i<4;i++){if(guards[i]!=INVALID_HANDLE_VALUE)CloseHandle(guards[i]);g_free(hashes[i]);}g_free(old_prefix);g_free(old_dir);g_free(root);g_free(prefix);g_free(path);
   gint result=reserved?(playing&&closed?((covered||operator_cut)&&session->epoch.reason==C545D_E_OPERATOR?1:retry_cut&&session->epoch.reason==C545D_E_TRANSPORT?2:-1):-1):0;

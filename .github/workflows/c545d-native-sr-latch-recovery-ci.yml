@@ -173,6 +173,7 @@ jobs:
           C545D_WORKER_TRANSFER_REJECT: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer-reject]') }}
           C545D_WORKER_TRANSFER_FRESH: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer-fresh]') }}
           C545D_WORKER_TRANSFER_CADENCE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer-cadence]') }}
+          C545D_WORKER_CADENCE_CONTROL: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-cadence-control]') }}
           C545D_ORIGINAL_PHASE7: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-original-phase7]') }}
           C545D_PHASE7_SHORT_SPLIT: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-phase7-short-split]') }}
           C545D_PHASE7_TRACK_PROOF: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-phase7-track-proof]') }}
@@ -441,7 +442,9 @@ jobs:
             if($workerTransferContinue -or $workerTransferSplit){throw 'POSTCLAIM_RETRY_SINGLE_OUTPUT'}
             $env:C545D_CI_WORKER_POSTCLAIM_RETRY='1'
           }
-          $workerTransferCadence=$env:C545D_WORKER_TRANSFER_CADENCE -ceq 'true'
+          $workerCadenceControl=$env:C545D_WORKER_CADENCE_CONTROL -ceq 'true'
+          $workerTransferCadence=($env:C545D_WORKER_TRANSFER_CADENCE -ceq 'true') -or $workerCadenceControl
+          if($workerCadenceControl){$env:C545D_CI_WORKER_CADENCE_CONTROL='1'}
           $workerTransferFresh=$env:C545D_WORKER_TRANSFER_FRESH -ceq 'true'
           if($workerTransferCadence -and ($workerTransferFresh -or $workerTransferSplit -or $workerTransferContinue -or $workerFileGuard -or $env:C545D_WORKER_TRANSFER -ceq 'true')){throw 'CHOOSE_CADENCE_TRANSFER_ONLY'}
           if($workerTransferCadence){$env:C545D_CI_WORKER_TRANSFER_CADENCE='1'}
@@ -944,6 +947,7 @@ jobs:
                   $transferArgs=@($dir,'--ffprobe',$ffprobe.Source,'--ffmpeg',$ffmpeg.Source)
                   if($workerTransferFresh){$transferArgs+='--fresh-anchor'}
                   if($workerTransferCadence){$transferArgs+='--cadence-fresh'}
+                  if($workerCadenceControl){$transferArgs+='--cadence-control'}
                   if($workerTransferSplit){$transferArgs+='--after-split'}
                   if($workerTransferContinue){$transferArgs+='--continue-split'}
                   if($workerFileGuard){$transferArgs+='--file-guard'}

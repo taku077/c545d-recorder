@@ -26,6 +26,7 @@ def main():
     p.add_argument('--ffmpeg', required=True)
     p.add_argument('--fresh-anchor', action='store_true')
     p.add_argument('--cadence-fresh', action='store_true')
+    p.add_argument('--cadence-control', action='store_true')
     p.add_argument('--after-split', action='store_true')
     p.add_argument('--continue-split', action='store_true')
     p.add_argument('--file-guard', action='store_true')
@@ -37,6 +38,7 @@ def main():
     need(not (a.after_split and a.continue_split), 'choose one split mode')
     need(not a.fresh_anchor or not (a.after_split or a.continue_split or a.file_guard or a.postclaim_retry or a.postclaim_stop), 'fresh anchor isolated')
     need(not a.cadence_fresh or not (a.fresh_anchor or a.after_split or a.continue_split or a.file_guard or a.postclaim_retry or a.postclaim_stop), 'cadence fresh isolated')
+    need(not a.cadence_control or a.cadence_fresh, 'control requires cadence-fresh')
     target_audio = 125 if a.continue_split else 50
     target_fragments = 2 if a.continue_split else 1
     worker = (a.root / 'worker.stderr').read_text(encoding='utf-8-sig').splitlines()
@@ -76,7 +78,16 @@ def main():
     need(0 < close_us <= take <= first < 240000, 'hold/ownership/actual admission deadline')
     if a.cadence_fresh:
         old_refusal = one(worker, r'C545D_REJECT_OLD_CADENCE,track=2,delta_ns=(\d+),expected_ns=(\d+),nonoverlap=1,old_accept=0,publication=0')
-        need(abs(int(old_refusal[1])-int(old_refusal[2])) > 5000000, 'actual old cadence rejection')
+        need(abs(int(old_refusal[1])-int(old_refusal[2])) > 5000000, 'old cadence comparator rejection')
+        controls = [x for x in worker if x.startswith('C545D_WORKER_CADENCE_CONTROL,')]
+        if a.cadence_control:
+            control = one(worker, r'C545D_WORKER_CADENCE_CONTROL,track=2,normal_delta_ns=(\d+),shadow_delta_ns=(\d+),shift_ns=20000000,actual_clock_unchanged=1,media_unchanged=1,fixture_only=1,publication=0')
+            normal, shadow = map(int, control.groups())
+            need(abs(normal-int(old_refusal[2])) <= 5000000 and shadow-normal==20000000 and shadow==int(old_refusal[1]), 'paired normal/shadow comparator')
+            need(worker.index(controls[0]) < next(i for i,x in enumerate(worker) if x.startswith('C545D_REJECT_OLD_CADENCE,')), 'control before rejection')
+        else:
+            need(not controls, 'no synthetic comparator in natural trial')
+        one(worker, r'C545D_WORKER_CADENCE_CLEANUP,unadmitted_held=0,reserved=1,publication=0')
         marker = 'C545D_WORKER_CADENCE_PREPARED,old_cadence_mask=4,rows=6,source_same=7,inferred=0,fixture_only=1,new_admissions=0,publication=0'
         need(worker.count(marker)==1 and worker.index(marker)<next(i for i,x in enumerate(worker) if x.startswith('C545D_WORKER_TRANSFER_TAKE,')), 'fresh proof before ownership')
         six = int(one(worker, r'C545D_WORKER_CADENCE_SIX_ADMITTED,rows=6,elapsed_us=(\d+),clock_generation=2,publication=0')[1])
@@ -192,7 +203,8 @@ def main():
     if a.fresh_anchor:
         print('C545D_WORKER_FRESH_ANCHOR_READBACK_PASS,same_domain_fixture=1,old_cadence=1,input_restarts=0,additional_ms=0,physical_sync_proof=0,publication=0')
     if a.cadence_fresh:
-        print('C545D_WORKER_CADENCE_FRESH_READBACK_PASS,old_cadence_refused=1,rows=6,input_restarts=0,additional_ms=0,physical_sync_proof=0,publication=0')
+        label = 'C545D_WORKER_CADENCE_CONTROL_READBACK_PASS' if a.cadence_control else 'C545D_WORKER_CADENCE_FRESH_READBACK_PASS'
+        print(f'{label},old_cadence_refused=1,rows=6,input_restarts=0,additional_ms=0,physical_sync_proof=0,publication=0')
     print(f'C545D_WORKER_TRANSFER_CONTENT_PASS,old_audio={old_count},new_audio={target_audio},injected_ms=40,additional_ms=0,old_fragments={count},new_fragments={target_fragments},first_triplet_us={first},input_restarts=0,physical_sync_proof=0,publication=0')
 
 
