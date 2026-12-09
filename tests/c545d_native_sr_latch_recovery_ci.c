@@ -887,6 +887,58 @@ static gboolean check_caps(GstCaps *caps,guint k){
     gst_structure_get_int(s,"rate",&x)&&gst_structure_get_int(s,"channels",&y)&&x==8000&&y==1;
 }
 #include "c545d_worker_retained_output_ci.h"
+
+/* Independent arithmetic feasibility only: observe the first two consecutive
+ * ordinarily admitted raw samples per track in the healthy loopback epoch.
+ * No extra pulls, owner changes, fault prerequisites, or admission decisions.
+ * Shared clock is a fixture assumption; this does not prove source identity,
+ * physical sync, or safe recovery after an actual fault. */
+static void healthy_fresh_finish(StartGate **gate,gboolean *finished,guint reason,RtResult rc,
+    guint n0,guint n1,guint n2,guint denied_domain,guint denied_continuity,guint rows,guint inferred){
+  fprintf(stderr,"C545D_HEALTHY_FRESH_WINDOW,n=%u/%u/%u,domain_denied=%u,continuity_denied=%u,rc=%u,rows=%u,inferred=%u,reason=%u,fixture_only=1,source_proof=0,new_admissions=0,publication=0\n",
+    n0,n1,n2,denied_domain,denied_continuity,(guint)rc,rows,inferred,reason);
+  if(*gate){start_clear(*gate);g_clear_pointer(gate,g_free);}
+  *finished=TRUE;
+}
+static void healthy_fresh_observe(StartGate **slot,gboolean *finished,guint64 generation,
+    guint k,GstBuffer *b,const GstSegment *seg){
+  if(*finished)return;
+  guint64 now=gst_util_get_timestamp();
+  if(!*slot){*slot=g_new0(StartGate,1);start_init(*slot,generation+1,now);}
+  StartGate *g=*slot;StartBatch batch={0};RtClock fresh={0};GstSegment zero;
+  RtResult rc=RT_WAIT;guint reason=0,dd=0,cd=0,rows=0,inferred=0;
+  guint n0=g->n[0],n1=g->n[1],n2=g->n[2];
+  if(now<g->started||now-g->started>=240*GST_MSECOND){reason=1;goto finish;}
+  if(g->n[k]>=2)return;
+  GstBuffer *normal=NULL;guint64 ref=GST_CLOCK_TIME_NONE;
+  gst_segment_init(&zero,GST_FORMAT_TIME);
+  rc=normalize_raw(seg,b,&normal);
+  if(rc==RT_OK)rc=start_ref(normal,&ref);
+  if(rc==RT_OK&&!GST_CLOCK_TIME_IS_VALID(ref))rc=RT_WAIT;
+  if(rc==RT_OK)rc=start_add(g,k,generation+1,now,&zero,normal);
+  gst_clear_buffer(&normal);
+  n0=g->n[0];n1=g->n[1];n2=g->n[2];
+  if(rc!=RT_OK){reason=2;goto finish;}
+  if(n0!=2||n1!=2||n2!=2)return;
+  now=gst_util_get_timestamp();
+  guint64 started=g->started;
+  if(now<started||now-started>=240*GST_MSECOND){reason=1;goto finish;}
+  rc=start_activate(g,now,FALSE,TRUE,&fresh,&batch);
+  dd=rc==RT_DOMAIN&&!fresh.ready&&!fresh.seen&&!batch.n[0]&&!batch.n[1]&&!batch.n[2]&&g->n[0]==2&&g->n[1]==2&&g->n[2]==2;
+  if(!dd){reason=3;goto finish;}
+  rc=start_activate(g,now,TRUE,FALSE,&fresh,&batch);
+  cd=rc==RT_DOMAIN&&!fresh.ready&&!fresh.seen&&!batch.n[0]&&!batch.n[1]&&!batch.n[2]&&g->n[0]==2&&g->n[1]==2&&g->n[2]==2;
+  if(!cd){reason=4;goto finish;}
+  /* Counterfactual arithmetic control only; never output or take ownership. */
+  rc=start_activate(g,now,TRUE,TRUE,&fresh,&batch);
+  rows=batch.n[0]+batch.n[1]+batch.n[2];inferred=batch.inferred;
+  if(rc!=RT_OK||rows!=6||inferred){reason=5;goto finish;}
+  if(gst_util_get_timestamp()-started>=240*GST_MSECOND){reason=1;goto finish;}
+finish:
+  start_batch_clear(&batch);
+  healthy_fresh_finish(slot,finished,reason,rc,n0,n1,n2,dd,cd,rows,inferred);
+}
+
 static void checkpoint(const gchar *phase){fprintf(stderr,"C545D_NATIVE_LIVE_CHECKPOINT,%s\n",phase);fflush(stderr);}
 /* Numeric-only snapshot of currently queued input. These reads are not
  * atomic across streaming threads, and do not prove the buffers qualified. */
@@ -1186,6 +1238,9 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   GstPad *reject_rtp_pad=NULL;gulong reject_rtp_token=0;RejectRtpTrace *reject_rtp=NULL;
   gboolean trace_rejection=(ownership_recovery||audio_restored)&&
     !g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_REJECT"),"1");
+  StartGate *healthy_fresh_gate=NULL;gboolean healthy_fresh_done=FALSE;
+  gboolean healthy_fresh_enabled=trace_rejection&&ownership_recovery&&generation==1&&
+    !g_strcmp0(g_getenv("C545D_CI_AUDIO_IDENTITY"),"1");
   gboolean trace_audio_ingress=(matched_cut||(audio_restored&&gap_arm&&target_path)||trace_rejection)&&
     !g_strcmp0(g_getenv("C545D_CI_AUDIO_IDENTITY"),"1");
   gboolean after_split=!g_strcmp0(gap_arm,"terminal-after-split");
@@ -2173,6 +2228,8 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
           else audio_live_samples+=n/2;
           audio_identity_admitted(b,generation,sent[k],1,last_pts[k],last_dur[k]);
         }else video_identity_admitted(b,caps[k],k,generation,sent[k],1,last_pts[k]);
+        if(healthy_fresh_enabled&&!healthy_fresh_done&&!stall_injected&&!drain.bytes&&sent[k]>startup[k]+2)
+          healthy_fresh_observe(&healthy_fresh_gate,&healthy_fresh_done,generation,k,b,&segs[k]);
         full_since[k]=0;sent[k]++;
         if(extra_audio)extra_audio_sent++;
       }
@@ -2493,6 +2550,10 @@ done:
       if(pending[k]||sent[k]||gst_app_src_get_current_level_buffers(src[k])||
          gst_app_src_get_current_level_bytes(src[k]))startup_absence_exit=FALSE;
     if(!startup_absence_exit){startup_retry_deadline=FALSE;startup_absence.candidate=FALSE;}
+  }
+  if(healthy_fresh_enabled&&!healthy_fresh_done){
+    guint n0=healthy_fresh_gate?healthy_fresh_gate->n[0]:0,n1=healthy_fresh_gate?healthy_fresh_gate->n[1]:0,n2=healthy_fresh_gate?healthy_fresh_gate->n[2]:0;
+    healthy_fresh_finish(&healthy_fresh_gate,&healthy_fresh_done,6,RT_WAIT,n0,n1,n2,0,0,0,0);
   }
   checkpoint("cleanup_input_begin");
   gboolean input_stopped=in&&gst_element_set_state(in,GST_STATE_NULL)!=GST_STATE_CHANGE_FAILURE&&
