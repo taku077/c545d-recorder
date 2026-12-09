@@ -1035,6 +1035,11 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   gboolean trace_audio_ingress=(matched_cut||(audio_restored&&gap_arm&&target_path))&&
     !g_strcmp0(g_getenv("C545D_CI_AUDIO_IDENTITY"),"1");
   gboolean after_split=!g_strcmp0(gap_arm,"terminal-after-split");
+  /* Separate test-only contrast: preserve the original sustained withholding
+   * trigger and prompt cutoff, vary only the automatic split interval. */
+  gboolean short_split=stop_phase==STALL_AUDIO&&multi&&!gap_arm&&
+    !g_strcmp0(g_getenv("C545D_CI_PHASE7_SHORT_SPLIT"),"1")&&
+    g_strcmp0(g_getenv("C545D_CI_GUARDED_STALL"),"1");
   /* Terminal-only candidate: a valid growing owner deficit is observable
    * before the admission watchdog. No injection flag or source marker input. */
   gboolean monitor_deficit=after_split||!g_strcmp0(gap_arm,"terminal")||
@@ -1170,9 +1175,11 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   g_object_get(mux,"max-size-time",&split_time,"max-size-bytes",&split_bytes,NULL);
   if(split_time!=3600*GST_SECOND||split_bytes!=0)goto done;
   if(multi){
-    g_object_set(mux,"max-size-time",4*GST_SECOND,NULL);
+    guint64 requested_split=(short_split?2u:4u)*GST_SECOND;
+    g_object_set(mux,"max-size-time",requested_split,NULL);
     g_object_get(mux,"max-size-time",&split_time,NULL);
-    if(split_time!=4*GST_SECOND)goto done;
+    if(split_time!=requested_split)goto done;
+    if(short_split){fprintf(stderr,"C545D_PHASE7_SHORT_SPLIT,interval_ns=%llu,original_trigger=1,publication=0\n",(unsigned long long)split_time);fflush(stderr);}
   }
   if(!c545d_bind_native_output(mux,path))goto done;
   if(stop_phase==OUTPUT_ERROR_FIRST||stop_phase==OUTPUT_ERROR_SECOND){
@@ -1618,6 +1625,10 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
           (unsigned long long)ends[2],(unsigned long long)ends[0],(unsigned long long)ends[1],split.opened,split.closed);fflush(stderr);
       }
       memcpy(stall_baseline,sent,sizeof sent);
+      if(short_split){
+        fprintf(stderr,"C545D_PHASE7_SHORT_SPLIT_INJECTION,opened=%u,closed=%u,audio_pts_ns=%llu,audio_duration_ns=%llu,publication=0\n",
+          split.opened,split.closed,(unsigned long long)last_pts[2],(unsigned long long)last_dur[2]);fflush(stderr);
+      }
       stall_injected=TRUE;
       if(!g_strcmp0(g_getenv("C545D_CI_GUARDED_STALL"),"1")){
         for(guint k=0;k<3;k++){

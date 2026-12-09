@@ -172,6 +172,7 @@ jobs:
           C545D_WORKER_TRANSFER_CONTINUE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer-continue]') }}
           C545D_WORKER_TRANSFER_REJECT: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer-reject]') }}
           C545D_ORIGINAL_PHASE7: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-original-phase7]') }}
+          C545D_PHASE7_SHORT_SPLIT: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-phase7-short-split]') }}
           C545D_AUDIO_SAME_SERVER: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-audio-same-server]') }}
           # Explicit opt-in for a focused push when manual dispatch is unavailable.
           # Conventional paired timing diagnostic: retain exact bridge IDs and Windows uptime without changing acceptance.
@@ -417,7 +418,10 @@ jobs:
             }
             return
           }
+          $shortPhase7=$env:C545D_PHASE7_SHORT_SPLIT -ceq 'true'
           $originalPhase7=$env:C545D_ORIGINAL_PHASE7 -ceq 'true'
+          if($shortPhase7 -and $originalPhase7){throw 'CHOOSE_ORIGINAL_OR_SHORT_SPLIT'}
+          if($shortPhase7){$originalPhase7=$true;$env:C545D_CI_PHASE7_SHORT_SPLIT='1'}
           $workerTransferSplit=$env:C545D_WORKER_TRANSFER_SPLIT -ceq 'true'
           $workerTransferContinue=$env:C545D_WORKER_TRANSFER_CONTINUE -ceq 'true'
           if($workerTransferContinue -and $workerTransferSplit){throw 'CHOOSE_ONE_SPLIT_MODE'}
@@ -1613,6 +1617,10 @@ jobs:
                   $closed=[int]$Matches[1]
                   $files=@(Get-ChildItem -LiteralPath $dir -Filter '*.mp4' -File)
                   if($files.Count -ne $closed){throw 'STALL_FRAGMENT_CENSUS'}
+                  if($shortPhase7){
+                    if($phase -ne 7 -or @($phaseDiag|Where-Object {$_ -ceq 'C545D_PHASE7_SHORT_SPLIT,interval_ns=2000000000,original_trigger=1,publication=0'}).Count -ne 1 -or @($phaseDiag|Where-Object {$_ -cmatch '^C545D_PHASE7_SHORT_SPLIT_INJECTION,opened=[0-9]+,closed=[0-9]+,audio_pts_ns=[0-9]+,audio_duration_ns=[0-9]+,publication=0$'}).Count -ne 1){throw 'SHORT_SPLIT_FIXTURE_BINDING'}
+                    $phaseDiag|Where-Object {$_ -cmatch '^C545D_PHASE7_SHORT_SPLIT(_INJECTION)?,'}
+                  }
                   $strictAudioEmpty=$false
                   foreach($file in $files){
                     $inventoryStatus=Get-StallInventoryStatus $file
@@ -1779,6 +1787,11 @@ jobs:
               if($conventionalPair){Write-Output "C545D_CONVENTIONAL_PAIR_RESULT,matched=$([int]$matched),additional_ms=$($before.gap)/$($after.gap),persistent_udp=0,publication=0"}
               if($socketPair){Write-Output "C545D_SOCKET_PAIR_RESULT,matched=$([int]$matched),per_media_ms=$($before.gap),retained_ms=$($after.gap),receiver_tcp=1,fixture_only=1"}
               if(!$matched -or $after.gap -gt 100 -or $phaseFailures.Count){throw 'AUDIO_GAP_ACCEPTANCE'}
+              return
+            }
+            if($shortPhase7){
+              if($phaseFailures.Count){throw "SHORT_SPLIT_PHASE7_FAILURES:$($phaseFailures -join ',')"}
+              Write-Output 'C545D_PHASE7_SHORT_SPLIT_CONTROL_PASS,strict=1,original_phase7_pass=0,publication=0'
               return
             }
             if($originalPhase7){
