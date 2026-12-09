@@ -306,7 +306,9 @@ static gboolean continuous_start(void){
   if(continuous_pipeline)return TRUE;
   continuous_deferred=g_getenv("C545D_CI_CONTINUOUS_DUMP")!=NULL;
 #ifdef G_OS_WIN32
-  bridge_timing=continuous_deferred&&g_getenv("C545D_CI_AUDIO_GAP_ARM")&&
+  bridge_timing=continuous_deferred&&
+    (g_getenv("C545D_CI_AUDIO_GAP_ARM")||
+     !g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_REJECT"),"1"))&&
     g_strcmp0(g_getenv("C545D_CI_PERSISTENT_UDP"),"1");
 #endif
   GError *error=NULL;

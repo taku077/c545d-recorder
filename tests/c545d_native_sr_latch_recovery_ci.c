@@ -2717,6 +2717,15 @@ static gboolean audio_recovery_stopped(AudioRecoveryFixture *fixture){
   return c545d_session_stopped(fixture->session);
 }
 
+/* The rejected handoff has a measured 156ms NULL-to-PLAY interval but no
+ * stage attribution. Keep a bounded common Windows uptime trace only for
+ * that hosted negative arm; no media operations or retry-policy changes. */
+static void fallback_timing(guint64 generation,const char *stage){
+  if(!g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_REJECT"),"1")){
+    fprintf(stderr,"C545D_FALLBACK_TIMING,generation=%llu,stage=%s,tick_ms=%llu,publication=0\n",
+      (unsigned long long)generation,stage,(unsigned long long)GetTickCount64());fflush(stderr);
+  }
+}
 static gboolean audio_recovery_probe(GCancellable *cancel,gpointer data){
   AudioRecoveryFixture *fixture=data;
   /* The parent independently verifies old media, then starts the new
@@ -2728,7 +2737,9 @@ static gboolean audio_recovery_probe(GCancellable *cancel,gpointer data){
   gboolean postclaim=!g_strcmp0(g_getenv("C545D_CI_WORKER_POSTCLAIM_RETRY"),"1")&&fixture->graphs==2;
   if((!fixture->ownership_recovery||postclaim)&&(!ready||!g_file_test(ready,G_FILE_TEST_IS_REGULAR)))
     return FALSE;
+  fallback_timing(fixture->graphs+1,"probe_begin");
   gboolean connected=probe(cancel,NULL);
+  fallback_timing(fixture->graphs+1,"probe_end");
   return !audio_recovery_stopped(fixture)&&connected;
 }
 
@@ -2742,8 +2753,11 @@ static gboolean audio_recovery_graph(C545dSession *session,uint64_t generation,g
     fixture->initial_startup?AUDIO_STARTUP_RETRY:fixture->ownership_recovery?AUDIO_OWNERSHIP_RECOVER:AUDIO_LOSS_RECOVER;
   fprintf(stderr,"C545D_AUDIO_RECOVERY_GRAPH,generation=%llu,pid=%lu\n",
     (unsigned long long)generation,(unsigned long)GetCurrentProcessId());fflush(stderr);
-  if(!run(fixture->paths[generation-1],FALSE,generation,session,TRUE,fixture->stop_path,phase)||
-     !census((guint)generation))return FALSE;
+  fallback_timing(generation,"graph_begin");
+  if(!run(fixture->paths[generation-1],FALSE,generation,session,TRUE,fixture->stop_path,phase))return FALSE;
+  fallback_timing(generation,"graph_return");
+  if(!census((guint)generation))return FALSE;
+  fallback_timing(generation,"census_end");
   if(generation==1&&fixture->ownership_recovery&&fixture->expected_graphs==3&&
      !g_strcmp0(g_getenv("C545D_CI_WORKER_POSTCLAIM_RETRY"),"1")&&session->epoch.generation==2&&
      session->state==C545D_SESSION_SEALED&&session->epoch.reason==C545D_E_TRANSPORT&&c545d_epoch_recoverable(&session->epoch)){
@@ -2776,6 +2790,7 @@ static gboolean audio_recovery_graph(C545dSession *session,uint64_t generation,g
       }
       g_free(prefix);g_free(dir);fflush(stderr);
     }
+    fallback_timing(generation,"old_seal_ready");
     fprintf(stderr,"C545D_AUDIO_RECOVERY_OLD_SEALED,pid=%lu,closed=%llu\n",
       (unsigned long)GetCurrentProcessId(),(unsigned long long)session->epoch.closed_fragments);
     fflush(stderr);
