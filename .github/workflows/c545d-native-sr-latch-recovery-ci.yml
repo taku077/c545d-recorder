@@ -162,6 +162,7 @@ jobs:
           C545D_WORKER_HOLD: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-hold]') }}
           C545D_WORKER_TRANSFER: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer]') }}
           C545D_WORKER_TRANSFER_SPLIT: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer-split]') }}
+          C545D_WORKER_TRANSFER_REJECT: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer-reject]') }}
           C545D_ORIGINAL_PHASE7: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-original-phase7]') }}
           C545D_AUDIO_SAME_SERVER: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-audio-same-server]') }}
           # Explicit opt-in for a focused push when manual dispatch is unavailable.
@@ -384,8 +385,11 @@ jobs:
           $workerTransferSplit=$env:C545D_WORKER_TRANSFER_SPLIT -ceq 'true'
           $workerTransfer=($env:C545D_WORKER_TRANSFER -ceq 'true') -or $workerTransferSplit
           if($workerTransferSplit){$env:C545D_CI_WORKER_TRANSFER_SPLIT='1'}
-          $workerHold=($env:C545D_WORKER_HOLD -ceq 'true') -or $workerTransfer
-          if($workerTransfer){$env:C545D_CI_WORKER_TRANSFER='1'}
+          $workerTransferReject=$env:C545D_WORKER_TRANSFER_REJECT -ceq 'true'
+          if($workerTransferReject -and $workerTransfer){throw 'CHOOSE_ONE_TRANSFER_MODE'}
+          $workerHold=($env:C545D_WORKER_HOLD -ceq 'true') -or $workerTransfer -or $workerTransferReject
+          if($workerTransfer -or $workerTransferReject){$env:C545D_CI_WORKER_TRANSFER='1'}
+          if($workerTransferReject){$env:C545D_CI_WORKER_TRANSFER_REJECT='1'}
           if($workerHold){$env:C545D_CI_WORKER_HOLD='1'}
           $retentionOnly=$env:C545D_AUDIO_RETENTION_ONLY -ceq 'true'
           $gapPair=$env:C545D_AUDIO_GAP_PAIR -ceq 'true'
@@ -858,6 +862,18 @@ jobs:
                     $snapshot[$file.FullName]=$Matches[1].ToUpperInvariant()
                     $ownerSnapshotMs+=[long]$Matches[2]
                     if((Get-FileHash -LiteralPath $file.FullName).Hash -cne $snapshot[$file.FullName]){throw 'OWNERSHIP_RECOVERY_OLD_CHANGED_EARLY'}
+                  }
+                  if($workerTransferReject){
+                    $rejections=@($oldDiag|Where-Object {$_ -ceq 'C545D_WORKER_TRANSFER_REJECT,domain_mismatch=1,otherwise_eligible=1,consumed=1,old_owner_unchanged=1,new_output_null=1,new_admissions=0,publication=0'})
+                    $declines=@($oldDiag|Where-Object {$_ -ceq 'C545D_WORKER_TRANSFER_RESULT,stage=4,result=0,retained=3,new_audio=0,legacy_fallback=1,publication=0'})
+                    if($rejections.Count -ne 1 -or $declines.Count -ne 1 -or
+                       @($oldDiag|Where-Object {$_ -cmatch '^C545D_WORKER_TRANSFER_(TAKE|FIRST_TRIPLET),'}).Count){throw 'WORKER_TRANSFER_REJECT_EVIDENCE'}
+                    $heldHashes=@($oldDiag|Where-Object {$_ -cmatch '^C545D_WORKER_TRANSFER_OLD_HASH,'})
+                    if($heldHashes.Count -ne $count){throw 'WORKER_TRANSFER_REJECT_HASH_CENSUS'}
+                    for($i=0;$i -lt $count;$i++){
+                      if($heldHashes[$i] -cnotmatch "^C545D_WORKER_TRANSFER_OLD_HASH,id=$i,sha256=([0-9a-f]{64}),publication=0$" -or
+                         $Matches[1].ToUpperInvariant() -cne $snapshot[$oldFiles[$i].FullName]){throw 'WORKER_TRANSFER_REJECT_HASH'}
+                    }
                   }
                   $deadline=[DateTime]::UtcNow.AddSeconds(45)
                   while(!$phaseWorker.HasExited -and !$phaseServer.HasExited -and !(Select-String -LiteralPath $phaseErr -SimpleMatch 'C545D_NATIVE_LIVE_CHECKPOINT,operator_stop_ready' -Quiet)){
@@ -1632,7 +1648,8 @@ jobs:
             }
             if($workerHold){
               if($phaseFailures.Count){throw "WORKER_HOLD_PHASE_FAILURES:$($phaseFailures -join ',')"}
-              if($workerTransfer){Write-Output 'C545D_WORKER_TRANSFER_INTEGRATION_PASS,publication=0'}
+              if($workerTransferReject){Write-Output 'C545D_WORKER_TRANSFER_REJECT_FALLBACK_PASS,domain_mismatch_fixture=1,legacy_reconnect=1,publication=0'}
+              elseif($workerTransfer){Write-Output 'C545D_WORKER_TRANSFER_INTEGRATION_PASS,publication=0'}
               else{Write-Output 'C545D_WORKER_HOLD_INTEGRATION_PASS,output_only=1,legacy_reconnect=1,publication=0'}
               return
             }
