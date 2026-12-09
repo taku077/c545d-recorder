@@ -13,6 +13,8 @@ on:
       - 'tests/c545d_worker_retained_readback_ci.py'
       - 'native/recorder/c545d_session.h'
       - 'native/recorder/c545d_graph_bindings.h'
+      - 'tests/c545d_product_filename_ci.c'
+      - 'tests/c545d_product_filename_ci.ps1'
       - 'native/recorder/c545d_track_progress.h'
       - 'tests/c545d_native_tail_observer_ci.h'
       - 'tests/c545d_videorate_gap_windows_ci.c'
@@ -154,6 +156,7 @@ jobs:
       - name: Verify native recorder recovery with the owned RTSP fixture
         shell: pwsh
         env:
+          C545D_PRODUCT_FILENAME: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-product-filename]') }}
           C545D_AUDIO_RECOVERY_ONLY: ${{ inputs.audio_recovery_only }}
           C545D_SAME_INPUT_LIVE: ${{ github.event_name == 'push' && (contains(github.event.head_commit.message, '[c545d-same-input-live]') || contains(github.event.head_commit.message, '[c545d-same-input-ntp]')) }}
           C545D_SAME_INPUT_NTP: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-same-input-ntp]') }}
@@ -219,6 +222,34 @@ jobs:
             }finally{
               foreach($key in $settings.Keys){[Environment]::SetEnvironmentVariable($key,$saved[$key],'Process')}
             }
+          }
+          if($env:C545D_PRODUCT_FILENAME -ceq 'true'){
+            $ffmpeg=Get-Command ffmpeg.exe -ErrorAction SilentlyContinue
+            $ffprobe=Get-Command ffprobe.exe -ErrorAction SilentlyContinue
+            if(!$ffmpeg -or !$ffprobe){
+              # Pinned, hash-verified synthetic-test dependency; no Chocolatey feed or shim.
+              # Source: Microsoft winget-pkgs Gyan.FFmpeg 7.1.1 installer manifest.
+              $archive=Join-Path $env:RUNNER_TEMP 'c545d-ffmpeg-7.1.1.zip'
+              $toolsDir=Join-Path $env:RUNNER_TEMP 'c545d-ffmpeg-7.1.1'
+              $url='https://github.com/GyanD/codexffmpeg/releases/download/7.1.1/ffmpeg-7.1.1-full_build.zip'
+              $sha='D760E1B3574402ED18B4865851F87D87E73965A982E6453212DF8621FED1C508'
+              & curl.exe --fail --location --retry 2 --retry-delay 2 --max-time 180 --output $archive $url
+              if($LASTEXITCODE -ne 0){throw 'PINNED_FFMPEG_DOWNLOAD_FAILED'}
+              if((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $sha){throw 'PINNED_FFMPEG_HASH_MISMATCH'}
+              Expand-Archive -LiteralPath $archive -DestinationPath $toolsDir
+              $bin=Join-Path $toolsDir 'ffmpeg-7.1.1-full_build\bin'
+              $ffmpeg=Get-Command (Join-Path $bin 'ffmpeg.exe') -ErrorAction Stop
+              $ffprobe=Get-Command (Join-Path $bin 'ffprobe.exe') -ErrorAction Stop
+            }
+            $filenameExe=Join-Path $workerDir 'product-filename-ci.exe'
+            & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_product_filename_ci.c "/Fe:$filenameExe" /link "/LIBPATH:$sdk/lib" gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib gio-2.0.lib
+            if($LASTEXITCODE -ne 0){throw 'PRODUCT_FILENAME_COMPILE'}
+            & powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File tests/c545d_product_filename_ci.ps1 -RecorderExe $filenameExe -FFmpegPath $ffmpeg.Source -FFprobePath $ffprobe.Source
+            if($LASTEXITCODE -ne 0){throw 'PRODUCT_FILENAME_TEST'}
+            foreach($entry in $ref.dll_sha256.PSObject.Properties){
+              if((Get-FileHash (Join-Path "$sdk/bin" $entry.Name)).Hash -cne $entry.Value){throw 'SDK_REFERENCE_CHANGED'}
+            }
+            exit 0
           }
           $gapTest=Join-Path $env:RUNNER_TEMP 'c545d-videorate-gap-ci.exe'
           & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_videorate_gap_windows_ci.c "/Fe:$gapTest" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
