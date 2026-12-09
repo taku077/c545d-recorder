@@ -1032,7 +1032,9 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   guint64 extra_audio_sent=0;
   GstPad *audio_ingress_pad=NULL;gulong audio_ingress_token=0;
   AudioIngressTrace *audio_ingress=NULL;
-  gboolean trace_audio_ingress=(matched_cut||(audio_restored&&gap_arm&&target_path))&&
+  gboolean trace_rejection=(ownership_recovery||audio_restored)&&
+    !g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_REJECT"),"1");
+  gboolean trace_audio_ingress=(matched_cut||(audio_restored&&gap_arm&&target_path)||trace_rejection)&&
     !g_strcmp0(g_getenv("C545D_CI_AUDIO_IDENTITY"),"1");
   gboolean after_split=!g_strcmp0(gap_arm,"terminal-after-split");
   /* Separate test-only contrast: preserve the original sustained withholding
@@ -2167,7 +2169,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     fprintf(stderr,"C545D_WORKER_HOLD_CLOSE,pass=%u,elapsed_us=%llu,fragments=%u,output_only=1,publication=0\n",
       (guint)hold_closed,(unsigned long long)(took/GST_USECOND),split.closed);fflush(stderr);
     if(hold_closed&&transfer_trial){
-      transfer_result=worker_retained_output(path,stop_path,session,&retained_handoff,ib,w,t,sink,caps,segs,&clock,last_dur,transfer_injected,&retained_old,&deferred_guard);
+      transfer_result=worker_retained_output(path,stop_path,session,&retained_handoff,ib,w,t,sink,caps,segs,&clock,last_dur,transfer_injected,&retained_old,&deferred_guard,audio_ingress);
       if(transfer_result){
         /* Keep old ledger intact for original cleanup/readback. New owner
          * is finalized only after actual input and both outputs are NULL. */

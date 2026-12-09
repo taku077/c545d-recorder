@@ -183,7 +183,7 @@ static gint retained_audio_id(GstSample *sample){
 static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
     C545dSession *session,Handoff *handoff,GstBus *ib,GstElement *w,GstElement *t,GstElement *sink[3],
     GstCaps *caps[3],GstSegment segs[3],RtClock *clock,const guint64 old_dur[3],
-    gint injected,C545dEpochGate *old_epoch,RetainedGuardAudit *deferred){
+    gint injected,C545dEpochGate *old_epoch,RetainedGuardAudit *deferred,AudioIngressTrace *ingress){
   GstElement *out=NULL,*mux=NULL;GstBus *ob=NULL;GstAppSrc *src[3]={0};
   GstSample *held[3]={0};gchar *hashes[4]={0};
   HANDLE guards[4]={INVALID_HANDLE_VALUE,INVALID_HANDLE_VALUE,INVALID_HANDLE_VALUE,INVALID_HANDLE_VALUE};
@@ -241,6 +241,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
     for(guint k=0;k<3;k++)if(!held[k]){
       held[k]=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),0);
       if(held[k]){
+        if(reject_trial&&k==2)audio_ingress_row(ingress,1,gst_sample_get_buffer(held[k]));
         if(!retained_validate(held[k],k,caps,segs,clock,dur[k]+(k==2?40*GST_MSECOND:0),&ref[k],&run[k])||
            (k==2&&retained_audio_id(held[k])!=injected+1))goto done;
         retained++;origin=MIN(origin,run[k]);
@@ -280,6 +281,8 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
        gst_app_src_get_current_level_bytes(src[k]))empty=FALSE;
     if(eligible&&!accepted&&handoff->consumed&&unchanged&&empty){
       fprintf(stderr,"C545D_WORKER_TRANSFER_REJECT,domain_mismatch=1,otherwise_eligible=1,consumed=1,old_owner_unchanged=1,new_output_null=1,new_admissions=0,publication=0\n");
+      fprintf(stderr,"C545D_WORKER_REJECT_HELD_AUDIO,generation=%llu,id=%d,validated=1,admitted=0,tick_ms=%llu,publication=0\n",
+        (unsigned long long)session->epoch.generation,retained_audio_id(held[2]),(unsigned long long)GetTickCount64());
       fflush(stderr);
     }
     goto done;
