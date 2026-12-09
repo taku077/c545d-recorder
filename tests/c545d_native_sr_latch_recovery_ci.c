@@ -944,6 +944,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   gboolean transfer_trial=hold_trial&&!g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER"),"1");
   gboolean transfer_split=transfer_trial&&!g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_SPLIT"),"1");
   Handoff retained_handoff={0};C545dEpochGate retained_old={0};gint transfer_result=0,transfer_injected=-1;
+  RetainedGuardAudit deferred_guard={0};
   gboolean audio_restored=stop_phase==AUDIO_LOSS_RESTORED&&(generation==2||generation==3);
   gboolean startup_retry=stop_phase==AUDIO_STARTUP_RETRY&&(generation==1||session->audio_episode),startup_retry_deadline=FALSE;
   if((audio_recovery||ownership_recovery||audio_restored||startup_retry)&&stop_path&&g_file_test(stop_path,G_FILE_TEST_EXISTS))
@@ -2127,7 +2128,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     fprintf(stderr,"C545D_WORKER_HOLD_CLOSE,pass=%u,elapsed_us=%llu,fragments=%u,output_only=1,publication=0\n",
       (guint)hold_closed,(unsigned long long)(took/GST_USECOND),split.closed);fflush(stderr);
     if(hold_closed&&transfer_trial){
-      transfer_result=worker_retained_output(path,stop_path,session,&retained_handoff,ib,sink,caps,segs,&clock,last_dur,transfer_injected,&retained_old);
+      transfer_result=worker_retained_output(path,stop_path,session,&retained_handoff,ib,sink,caps,segs,&clock,last_dur,transfer_injected,&retained_old,&deferred_guard);
       if(transfer_result){
         /* Keep old ledger intact for original cleanup/readback. New owner
          * is finalized only after actual input and both outputs are NULL. */
@@ -2312,6 +2313,10 @@ done:
   for(guint k=0;k<2;k++)vr_meta_finish(&vr_provenance[k],tail_quiesced,tail[k].n,tail[k+2].n,sent[k]);
   for(guint k=0;k<TAIL_TAPS;k++)tail_finish(&tail[k],tail_quiesced);
   checkpoint("cleanup_output_end");
+  if(deferred_guard.count){
+    gboolean audited=retained_guard_finish(&deferred_guard,input_stopped&&tail_quiesced&&transfer_result==1);
+    ok=ok&&audited;
+  }
   if(startup_reject_trace){
     const char *startup_trace_name=live_eos_trial?"C545D_PHASE19":audio_recovery?"C545D_AUDIO_RECOVERY":"C545D_UPSTREAM";
     fprintf(stderr,"%s_STARTUP_DECISION,activated=%u,stage=%u,reason=%u,reject_captured=%u,publication=0\n",

@@ -50,6 +50,31 @@ static gchar *retained_guard_digest(HANDLE h,const BY_HANDLE_FILE_INFORMATION *b
   gchar *digest=ok?g_strdup(g_checksum_get_string(sum)):NULL;g_checksum_free(sum);return digest;
 }
 
+/* The outer graph owner receives these handles only after clean new output
+ * EOS/NULL. It verifies content after its actual input/old output NULL. */
+typedef struct {
+  guint count;
+  HANDLE handles[4];
+  BY_HANDLE_FILE_INFORMATION info[4];
+} RetainedGuardAudit;
+static gboolean retained_guard_finish(RetainedGuardAudit *a,gboolean quiesced){
+  gboolean ok=quiesced&&a->count>0&&a->count<=4;
+  fprintf(stderr,"C545D_WORKER_FILE_GUARD_AUDIT_BEGIN,graphs_null=%u,count=%u,publication=0\n",(guint)quiesced,a->count);fflush(stderr);
+  for(guint i=0;i<a->count;i++){
+    if(ok){
+      gchar *digest=retained_guard_digest(a->handles[i],&a->info[i]);
+      if(!digest)ok=FALSE;
+      else{
+        fprintf(stderr,"C545D_WORKER_FILE_GUARD_HASH,id=%u,sha256=%s,identity_unchanged=1,publication=0\n",i,digest);fflush(stderr);g_free(digest);
+      }
+    }
+    if(!CloseHandle(a->handles[i]))ok=FALSE;
+  }
+  a->count=0;
+  fprintf(stderr,"C545D_WORKER_FILE_GUARD_AUDIT_END,pass=%u,handles_retained=0,publication=0\n",(guint)ok);fflush(stderr);
+  return ok;
+}
+
 static gboolean retained_input_ok(GstBus *bus,GstElement *sink[3],gboolean holding){
   GstMessage *m=gst_bus_pop_filtered(bus,GST_MESSAGE_ERROR|GST_MESSAGE_EOS);
   if(m){gst_message_unref(m);return FALSE;}
@@ -90,11 +115,12 @@ static gint retained_audio_id(GstSample *sample){
 }
 /* Return 0: declined before ownership change (legacy fallback);
  * 1: new owner, actual AV output EOS/NULL and exact finite coverage;
+ * guarded content audit remains mandatory in the outer cleanup;
  * -1: ownership changed but trial failed (no automatic legacy retry). */
 static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
     C545dSession *session,Handoff *handoff,GstBus *ib,GstElement *sink[3],
     GstCaps *caps[3],GstSegment segs[3],RtClock *clock,const guint64 old_dur[3],
-    gint injected,C545dEpochGate *old_epoch){
+    gint injected,C545dEpochGate *old_epoch,RetainedGuardAudit *deferred){
   GstElement *out=NULL,*mux=NULL;GstBus *ob=NULL;GstAppSrc *src[3]={0};
   GstSample *held[3]={0};gchar *hashes[4]={0};
   HANDLE guards[4]={INVALID_HANDLE_VALUE,INVALID_HANDLE_VALUE,INVALID_HANDLE_VALUE,INVALID_HANDLE_VALUE};
@@ -114,7 +140,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   gchar *old_dir=g_path_get_dirname(old_path),*root=g_path_get_dirname(old_dir);
   gchar *prefix=g_build_filename(root,"restored","segment-",NULL),*path=g_strconcat(prefix,"%010d.mp4",NULL);
   memcpy(dur,old_dur,sizeof dur);
-  if(!handoff->armed||injected<0||n<1||n>4||(guard_trial&&reject_trial)||retained_stop(session,stop_path))goto done;
+  if(!handoff->armed||injected<0||n<1||n>4||(guard_trial&&(reject_trial||!deferred||deferred->count))||retained_stop(session,stop_path))goto done;
   for(guint i=0;i<n;i++){
     if(guard_trial){
       if(gst_util_get_timestamp()>=deadline||!retained_guard_open(old_prefix,i,&guards[i],&guard_info[i]))goto done;
@@ -263,9 +289,8 @@ drain:
   if(closed&&covered){
     for(guint i=0;i<n;i++){
       if(guard_trial){
-        gchar *digest=retained_guard_digest(guards[i],&guard_info[i]);
-        if(!digest){closed=FALSE;break;}
-        fprintf(stderr,"C545D_WORKER_FILE_GUARD_HASH,id=%u,sha256=%s,identity_unchanged=1,publication=0\n",i,digest);fflush(stderr);g_free(digest);
+        deferred->handles[i]=guards[i];deferred->info[i]=guard_info[i];
+        guards[i]=INVALID_HANDLE_VALUE;deferred->count++;
       }else{
         gchar *after=closed_fixture_hash(old_prefix,i);
         gboolean same=after&&!strcmp(after,hashes[i]);g_free(after);if(!same){closed=FALSE;break;}

@@ -69,7 +69,14 @@ def main():
             marker = f'C545D_WORKER_FILE_GUARD,id={j},write_denied=1,delete_denied=1,content_read=0,publication=0'
             need(worker.count(marker)==1 and worker.index(marker)<take_index, 'actual file guard before claim')
         need(not any(x.startswith('C545D_WORKER_TRANSFER_OLD_HASH,') for x in worker), 'guard path did full hold hash')
-        need(all(i>close_index for i,x in enumerate(worker) if x.startswith(hash_prefix+',')), 'deferred hash ordering')
+        result_index = next(i for i,x in enumerate(worker) if x.startswith('C545D_WORKER_TRANSFER_RESULT,'))
+        begin = f'C545D_WORKER_FILE_GUARD_AUDIT_BEGIN,graphs_null=1,count={count},publication=0'
+        end = 'C545D_WORKER_FILE_GUARD_AUDIT_END,pass=1,handles_retained=0,publication=0'
+        need(worker.count(begin)==1 and worker.count(end)==1, 'deferred audit lifecycle')
+        begin_index, end_index = worker.index(begin),worker.index(end)
+        terminal_index = next(i for i,x in enumerate(worker) if x.startswith('C545D_WORKER_TRANSFER_TERMINAL,'))
+        need(close_index < result_index < begin_index < end_index < terminal_index, 'audit after input and output NULL before terminal success')
+        need(all(begin_index<i<end_index for i,x in enumerate(worker) if x.startswith(hash_prefix+',')), 'deferred hash ordering')
     for line in worker:
         if line.startswith(hash_prefix+','):
             suffix = ',identity_unchanged=1' if a.file_guard else ''
