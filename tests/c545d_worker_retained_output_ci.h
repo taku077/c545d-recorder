@@ -214,6 +214,88 @@ static void retained_fresh_preflight(GstSample *held[3],guint64 generation){
     mask,domain_denied,continuity_denied,(guint)rc,rows,inferred);
   start_batch_clear(&batch);start_clear(&gate);fflush(stderr);
 }
+/* Owned shared-clock loopback only: test a fresh multi-row transaction
+ * within the ORIGINAL hold deadline. No old RtClock or handoff token reuse.
+ * This is a dry run: samples are never pushed or claimed by a new owner.
+ * Extra pulls are experimental and must not be compared as a gap fix. */
+static void retained_fresh_window(GstSample *held[3],RejectSource ids[3],Attr attr[2],
+    RejectRtpTrace *audio,AudioIngressTrace *ingress,C545dSession *session,const gchar *stop_path,
+    GstBus *ib,GstElement *sink[3],GstCaps *caps[3],GstSegment segs[3],guint64 generation,guint64 deadline){
+  StartGate gate={0};StartBatch batch={0};RtClock fresh={0};GstSegment zero;
+  guint mask=0,second=0,source_same=0,rows=0,inferred=0,reason=0,conflict_denied=0;
+  RtResult rc=RT_WAIT;
+  gst_segment_init(&zero,GST_FORMAT_TIME);
+  start_init(&gate,generation,gst_util_get_timestamp());
+  for(guint k=0;k<3;k++){
+    GstBuffer *normal=NULL;guint64 ref=GST_CLOCK_TIME_NONE;
+    if(gst_util_get_timestamp()>=deadline){reason=1;goto finish;}
+    if(retained_stop(session,stop_path)){reason=2;goto finish;}
+    if(!ids[k].valid||!held[k]){reason=3;goto finish;}
+    rc=normalize_raw(gst_sample_get_segment(held[k]),gst_sample_get_buffer(held[k]),&normal);
+    if(rc==RT_OK)rc=start_ref(normal,&ref);
+    if(rc==RT_OK&&!GST_CLOCK_TIME_IS_VALID(ref))rc=RT_WAIT;
+    if(rc==RT_OK)rc=start_add(&gate,k,generation,gst_util_get_timestamp(),&zero,normal);
+    /* Actual held audio copied header only: conflicting duplicate NTP
+     * must fail canonicalization, not be selected as a new trusted epoch. */
+    if(k==2&&rc==RT_OK&&ref<GST_CLOCK_TIME_NONE-1){
+      GstBuffer *bad=gst_buffer_copy(normal),*ignored=NULL;GstCaps *ntp=gst_caps_new_empty_simple("timestamp/x-ntp");
+      if(bad&&ntp&&gst_buffer_add_reference_timestamp_meta(bad,ntp,ref+1,GST_CLOCK_TIME_NONE))
+        conflict_denied=normalize_raw(&zero,bad,&ignored)==RT_DOMAIN&&!ignored;
+      gst_clear_buffer(&ignored);gst_clear_buffer(&bad);if(ntp)gst_caps_unref(ntp);
+    }
+    gst_clear_buffer(&normal);
+    if(rc!=RT_OK){reason=4;goto finish;}
+    mask|=1u<<k;
+  }
+  if(!conflict_denied){reason=5;goto finish;}
+  while(second!=7){
+    if(gst_util_get_timestamp()>=deadline){reason=1;goto finish;}
+    if(retained_stop(session,stop_path)){reason=2;goto finish;}
+    if(!retained_input_ok(ib,sink,TRUE)){reason=6;goto finish;}
+    for(guint k=0;k<3;k++)if(!(second&(1u<<k))){
+      if(gst_util_get_timestamp()>=deadline){reason=1;goto finish;}
+      if(retained_stop(session,stop_path)){reason=2;goto finish;}
+      GstSample *sample=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),0);
+      if(!sample)continue;
+      second|=1u<<k;
+      GstBuffer *b=gst_sample_get_buffer(sample),*normal=NULL;
+      const GstSegment *seg=gst_sample_get_segment(sample);
+      GstCaps *cap=gst_sample_get_caps(sample);
+      if(k==2)audio_ingress_row(ingress,1,b);
+      if(!b||!seg||!cap||!gst_caps_is_equal(cap,caps[k])||!same_segment(seg,&segs[k])){
+        gst_sample_unref(sample);reason=7;goto finish;
+      }
+      RejectSource id=k<2?reject_video_source(&attr[k],sample):reject_rtp_held(audio,sample);
+      if(!id.valid||id.ssrc!=ids[k].ssrc||id.session!=ids[k].session||id.rate!=ids[k].rate){
+        gst_sample_unref(sample);reason=8;goto finish;
+      }
+      source_same|=1u<<k;
+      guint64 ref=GST_CLOCK_TIME_NONE;
+      rc=normalize_raw(seg,b,&normal);
+      if(rc==RT_OK)rc=start_ref(normal,&ref);
+      if(rc==RT_OK&&!GST_CLOCK_TIME_IS_VALID(ref))rc=RT_WAIT;
+      if(rc==RT_OK)rc=start_add(&gate,k,generation,gst_util_get_timestamp(),&zero,normal);
+      gst_clear_buffer(&normal);gst_sample_unref(sample);
+      if(rc!=RT_OK){reason=4;goto finish;}
+    }
+    if(second!=7)g_usleep(1000);
+  }
+  if(gst_util_get_timestamp()>=deadline){reason=1;goto finish;}
+  if(retained_stop(session,stop_path)){reason=2;goto finish;}
+  if(!retained_input_ok(ib,sink,TRUE)){reason=6;goto finish;}
+  /* Fixture trust is the same source-side shared clock assumption as
+   * ordinary startup. All six explicit references and strict per-track
+   * continuity are checked by start_activate; no duration inference. */
+  rc=start_activate(&gate,gst_util_get_timestamp(),TRUE,TRUE,&fresh,&batch);
+  rows=batch.n[0]+batch.n[1]+batch.n[2];inferred=batch.inferred;
+  if(rc!=RT_OK||rows!=6||inferred){reason=9;goto finish;}
+  if(gst_util_get_timestamp()>=deadline){reason=1;goto finish;}
+  if(retained_stop(session,stop_path)){reason=2;goto finish;}
+finish:
+  fprintf(stderr,"C545D_REJECT_FRESH_WINDOW,first=%u,second=%u,source_same=%u,conflict_denied=%u,rc=%u,rows=%u,inferred=%u,reason=%u,fixture_only=1,new_admissions=0,publication=0\n",
+    mask,second,source_same,conflict_denied,(guint)rc,rows,inferred,reason);
+  start_batch_clear(&batch);start_clear(&gate);fflush(stderr);
+}
 /* Return 0: declined before ownership change (legacy fallback);
  * 1: new owner, actual AV output EOS/NULL and exact finite coverage;
  * guarded content audit remains mandatory in the outer cleanup;
@@ -324,7 +406,8 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
       fprintf(stderr,"C545D_WORKER_REJECT_HELD_AUDIO,generation=%llu,id=%d,validated=1,admitted=0,tick_ms=%llu,publication=0\n",
         (unsigned long long)session->epoch.generation,retained_audio_id(held[2]),(unsigned long long)GetTickCount64());
       retained_fresh_preflight(held,next.generation);
-      reject_triplet_cname(attr,reject_rtp,held);
+      RejectSource ids[3]={0};reject_triplet_cname(attr,reject_rtp,held,ids);
+      retained_fresh_window(held,ids,attr,reject_rtp,ingress,session,stop_path,ib,sink,caps,segs,next.generation,deadline);
       fflush(stderr);
     }
     goto done;

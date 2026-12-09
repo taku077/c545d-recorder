@@ -470,8 +470,8 @@ done:
   if(manager)gst_object_unref(manager);
   return name;
 }
-static void reject_triplet_cname(Attr attr[2],RejectRtpTrace *audio,GstSample *held[3]){
-  RejectSource ids[3]={reject_video_source(&attr[0],held[0]),reject_video_source(&attr[1],held[1]),reject_rtp_held(audio,held[2])};
+static void reject_triplet_cname(Attr attr[2],RejectRtpTrace *audio,GstSample *held[3],RejectSource ids[3]){
+  ids[0]=reject_video_source(&attr[0],held[0]);ids[1]=reject_video_source(&attr[1],held[1]);ids[2]=reject_rtp_held(audio,held[2]);
   gchar *names[3]={0};guint sources=0,cnames=0,equal=0;
   for(guint k=0;k<3;k++){
     if(ids[k].valid)sources|=1u<<k;
