@@ -151,7 +151,8 @@ static gboolean retained_stop(C545dSession *session,const gchar *path){
   return c545d_session_stopped(session);
 }
 static gboolean retained_validate(GstSample *sample,guint k,GstCaps *caps[3],GstSegment segs[3],
-    const RtClock *clock,guint64 step,guint64 *ref,guint64 *run){
+    const RtClock *clock,guint64 step,guint64 *ref,guint64 *run,gboolean *cadence_only){
+  if(cadence_only)*cadence_only=FALSE;
   if(!sample)return FALSE;
   GstBuffer *buf=gst_sample_get_buffer(sample),*normal=NULL,*mapped=NULL;
   GstCaps *cap=gst_sample_get_caps(sample);const GstSegment *seg=gst_sample_get_segment(sample);
@@ -164,6 +165,9 @@ static gboolean retained_validate(GstSample *sample,guint k,GstCaps *caps[3],Gst
   if(rc==RT_OK)rc=rt_buffer(&trial,k,clock->generation,&zero,normal,&mapped);
   gboolean ok=rc==RT_OK&&mapped&&trial.last_ref[k]>clock->last_ref[k]&&
     rt_distance(trial.last_ref[k]-clock->last_ref[k],step)<=START_TOL;
+  if(cadence_only&&!ok&&rc==RT_OK&&mapped&&trial.last_ref[k]>clock->last_ref[k]){
+    *cadence_only=TRUE;*ref=trial.last_ref[k];*run=trial.last_run[k];
+  }
   if(ok){*ref=trial.last_ref[k];*run=trial.last_run[k];}
   gst_clear_buffer(&normal);gst_clear_buffer(&mapped);return ok;
 }
@@ -358,18 +362,54 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   }
   gst_app_src_set_caps(src[2],caps[2]);
   stage=3;
-  while(retained<3){
+  guint collected=0,cadence_mask=0;
+  while(collected<3){
     if(gst_util_get_timestamp()>=deadline||retained_stop(session,stop_path)||!retained_input_ok(ib,sink,TRUE))goto done;
     for(guint k=0;k<3;k++)if(!held[k]){
       held[k]=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),0);
       if(held[k]){
         if(reject_trial&&k==2)audio_ingress_row(ingress,1,gst_sample_get_buffer(held[k]));
-        if(!retained_validate(held[k],k,caps,segs,clock,dur[k]+(k==2?40*GST_MSECOND:0),&ref[k],&run[k])||
-           (k==2&&retained_audio_id(held[k])!=injected+1))goto done;
-        retained++;origin=MIN(origin,run[k]);
+        gboolean cadence_only=FALSE;
+        guint64 expected=dur[k]+(k==2?40*GST_MSECOND:0);
+        gboolean valid=retained_validate(held[k],k,caps,segs,clock,expected,&ref[k],&run[k],
+          reject_trial&&k==2?&cadence_only:NULL);
+        if(k==2&&retained_audio_id(held[k])!=injected+1)goto done;
+        if(!valid){
+          /* Only a pure old-anchor audio cadence refusal with explicit
+           * non-overlap may enter a separate fixture-only DRY RUN.
+           * The original stage3 decision remains a refusal. */
+          if(!reject_trial||k!=2||!cadence_only)goto done;
+          gboolean nonoverlap=ref[k]>=handoff->end_ref[k];
+          fprintf(stderr,"C545D_REJECT_OLD_CADENCE,track=2,delta_ns=%llu,expected_ns=%llu,nonoverlap=%u,old_accept=0,publication=0\n",
+            (unsigned long long)(ref[k]-clock->last_ref[k]),(unsigned long long)expected,(guint)nonoverlap);
+          fflush(stderr);
+          if(!nonoverlap)goto done;
+          cadence_mask|=1u<<k;
+        }else{retained++;origin=MIN(origin,run[k]);}
+        collected++;
       }
     }
-    if(retained<3)g_usleep(1000);
+    if(collected<3)g_usleep(1000);
+  }
+  if(cadence_mask){
+    if(cadence_mask!=4||retained!=2||gst_util_get_timestamp()>=deadline||
+       retained_stop(session,stop_path)||!retained_input_ok(ib,sink,TRUE))goto done;
+    for(guint k=0;k<3;k++)if(ref[k]<handoff->end_ref[k])goto done;
+    g_mutex_lock(&session->lock);
+    gboolean unchanged=session->state==C545D_SESSION_GRAPH_OWNED&&
+      session->epoch.generation==handoff->generation&&!session->stopped&&
+      !memcmp(session->epoch.accepted,handoff->accepted,sizeof handoff->accepted);
+    g_mutex_unlock(&session->lock);
+    GstState state=GST_STATE_VOID_PENDING;
+    gboolean empty=gst_element_get_state(out,&state,NULL,0)==GST_STATE_CHANGE_SUCCESS&&state==GST_STATE_NULL;
+    for(guint k=0;k<3;k++)if(sent[k]||gst_app_src_get_current_level_buffers(src[k])||
+       gst_app_src_get_current_level_bytes(src[k]))empty=FALSE;
+    if(unchanged&&empty&&handoff->generation<G_MAXUINT64){
+      fprintf(stderr,"C545D_REJECT_STAGE3_FRESH_SCOPE,cadence_mask=4,old_owner_unchanged=1,nonoverlap=1,new_output_null=1,new_admissions=0,publication=0\n");
+      RejectSource ids[3]={0};reject_triplet_cname(attr,reject_rtp,held,ids);
+      retained_fresh_window(held,ids,attr,reject_rtp,ingress,session,stop_path,ib,sink,caps,segs,handoff->generation+1,deadline);
+    }
+    goto done;
   }
   stage=4;
   if(!retained_input_ok(ib,sink,TRUE)||retained_stop(session,stop_path)||
@@ -469,7 +509,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
         held[k]=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),0);if(!held[k])continue;
       }
       if(retained_stop(session,stop_path)){operator_cut=first_triplet;goto drain;}
-      if(!retained_validate(held[k],k,caps,segs,clock,dur[k]+(k==2&&!sent[k]?40*GST_MSECOND:0),&ref[k],&run[k])||
+      if(!retained_validate(held[k],k,caps,segs,clock,dur[k]+(k==2&&!sent[k]?40*GST_MSECOND:0),&ref[k],&run[k],NULL)||
          (k==2&&retained_audio_id(held[k])!=injected+1+(gint)sent[k])){drain_reason=C545D_E_DOMAIN;goto drain;}
       if(!first_triplet&&gst_util_get_timestamp()>=deadline)goto drain;
       GstBuffer *buf=gst_sample_get_buffer(held[k]);RtResult why;GstFlowReturn flow;
