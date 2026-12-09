@@ -26,6 +26,7 @@ def main():
     p.add_argument('--ffmpeg', required=True)
     p.add_argument('--after-split', action='store_true')
     p.add_argument('--continue-split', action='store_true')
+    p.add_argument('--file-guard', action='store_true')
     a = p.parse_args()
     need(not (a.after_split and a.continue_split), 'choose one split mode')
     target_audio = 125 if a.continue_split else 50
@@ -60,9 +61,19 @@ def main():
     need(0 < len(mapping) <= 256 and [x[0] for x in mapping] == list(range(len(mapping))), 'one continuous source mapping')
     need(all(0 <= x[1] < 256 for x in mapping) and all(y[1]>x[1] for x,y in zip(mapping,mapping[1:])), 'mapping order')
     hashes = []
+    hash_prefix = 'C545D_WORKER_FILE_GUARD_HASH' if a.file_guard else 'C545D_WORKER_TRANSFER_OLD_HASH'
+    if a.file_guard:
+        take_index = next(i for i,x in enumerate(worker) if x.startswith('C545D_WORKER_TRANSFER_TAKE,'))
+        close_index = max(i for i,x in enumerate(worker) if x.startswith('C545D_NATIVE_FRAGMENT_TIMING,generation=2,'))
+        for j in range(count):
+            marker = f'C545D_WORKER_FILE_GUARD,id={j},write_denied=1,delete_denied=1,content_read=0,publication=0'
+            need(worker.count(marker)==1 and worker.index(marker)<take_index, 'actual file guard before claim')
+        need(not any(x.startswith('C545D_WORKER_TRANSFER_OLD_HASH,') for x in worker), 'guard path did full hold hash')
+        need(all(i>close_index for i,x in enumerate(worker) if x.startswith(hash_prefix+',')), 'deferred hash ordering')
     for line in worker:
-        if line.startswith('C545D_WORKER_TRANSFER_OLD_HASH,'):
-            m = re.fullmatch(r'C545D_WORKER_TRANSFER_OLD_HASH,id=(\d+),sha256=([0-9a-f]{64}),publication=0',line)
+        if line.startswith(hash_prefix+','):
+            suffix = ',identity_unchanged=1' if a.file_guard else ''
+            m = re.fullmatch(rf'{hash_prefix},id=(\d+),sha256=([0-9a-f]{{64}}){suffix},publication=0',line)
             need(m is not None,'old hash format')
             hashes.append((int(m[1]),m[2]))
     need([x[0] for x in hashes] == list(range(count)), 'old hash census')
@@ -102,6 +113,8 @@ def main():
     need(refs == list(range(refs[0],refs[0]+len(refs))), 'no unaccounted generated source block')
     for k in range(2):
         need(videos[1][k][0] == videos[0][k][-1]+1,'video boundary identity')
+    if a.file_guard:
+        print(f'C545D_WORKER_FILE_GUARD_READBACK_PASS,guarded={count},deferred_sha256=1,prehold_sha256=0,publication=0')
     print(f'C545D_WORKER_TRANSFER_CONTENT_PASS,old_audio={old_count},new_audio={target_audio},injected_ms=40,additional_ms=0,old_fragments={count},new_fragments={target_fragments},first_triplet_us={first},input_restarts=0,physical_sync_proof=0,publication=0')
 
 

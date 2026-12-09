@@ -5,6 +5,50 @@
 #ifndef C545D_WORKER_RETAINED_OUTPUT_CI_H
 #define C545D_WORKER_RETAINED_OUTPUT_CI_H
 #include "c545d_same_input_handoff_ci.h"
+#include <windows.h>
+
+/* Windows hosted-only alternative to full-file reads in the hold window.
+ * A read-only handle denying write/delete is protection, NOT a pre-hold hash.
+ * Hold it until deferred content verification; never claim hash_verified. */
+static gboolean retained_guard_open(const gchar *prefix,guint id,HANDLE *guard,BY_HANDLE_FILE_INFORMATION *info){
+  gchar *path=g_strdup_printf("%s%010u.mp4",prefix,id);
+  gunichar2 *wide=g_utf8_to_utf16(path,-1,NULL,NULL,NULL);g_free(path);
+  if(!wide)return FALSE;
+  HANDLE h=CreateFileW((LPCWSTR)wide,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,NULL);
+  if(h==INVALID_HANDLE_VALUE){g_free(wide);return FALSE;}
+  gboolean ok=GetFileType(h)==FILE_TYPE_DISK&&GetFileInformationByHandle(h,info)&&
+    !(info->dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))&&
+    (info->nFileSizeHigh||info->nFileSizeLow);
+  const DWORD accesses[2]={GENERIC_WRITE,DELETE};
+  for(guint k=0;ok&&k<2;k++){
+    HANDLE probe=CreateFileW((LPCWSTR)wide,accesses[k],FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,NULL,OPEN_EXISTING,0,NULL);
+    DWORD error=probe==INVALID_HANDLE_VALUE?GetLastError():ERROR_SUCCESS;
+    if(probe!=INVALID_HANDLE_VALUE)CloseHandle(probe);
+    if(error!=ERROR_SHARING_VIOLATION)ok=FALSE;
+  }
+  g_free(wide);
+  if(!ok){CloseHandle(h);return FALSE;}
+  *guard=h;
+  fprintf(stderr,"C545D_WORKER_FILE_GUARD,id=%u,write_denied=1,delete_denied=1,content_read=0,publication=0\n",id);fflush(stderr);
+  return TRUE;
+}
+static gchar *retained_guard_digest(HANDLE h,const BY_HANDLE_FILE_INFORMATION *before){
+  BY_HANDLE_FILE_INFORMATION after={0};
+  GChecksum *sum=g_checksum_new(G_CHECKSUM_SHA256);if(!sum)return NULL;
+  guchar block[65536];DWORD got=0;guint64 total=0;
+  gboolean ok=TRUE;
+  do {
+    if(!ReadFile(h,block,sizeof block,&got,NULL)){ok=FALSE;break;}
+    if(got){g_checksum_update(sum,block,(gssize)got);total+=got;}
+  }while(got);
+  guint64 expected=((guint64)before->nFileSizeHigh<<32)|before->nFileSizeLow;
+  ok=ok&&total==expected&&GetFileInformationByHandle(h,&after)&&
+    before->dwVolumeSerialNumber==after.dwVolumeSerialNumber&&
+    before->nFileIndexHigh==after.nFileIndexHigh&&before->nFileIndexLow==after.nFileIndexLow&&
+    before->nFileSizeHigh==after.nFileSizeHigh&&before->nFileSizeLow==after.nFileSizeLow&&
+    CompareFileTime(&before->ftLastWriteTime,&after.ftLastWriteTime)==0;
+  gchar *digest=ok?g_strdup(g_checksum_get_string(sum)):NULL;g_checksum_free(sum);return digest;
+}
 
 static gboolean retained_input_ok(GstBus *bus,GstElement *sink[3],gboolean holding){
   GstMessage *m=gst_bus_pop_filtered(bus,GST_MESSAGE_ERROR|GST_MESSAGE_EOS);
@@ -53,6 +97,9 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
     gint injected,C545dEpochGate *old_epoch){
   GstElement *out=NULL,*mux=NULL;GstBus *ob=NULL;GstAppSrc *src[3]={0};
   GstSample *held[3]={0};gchar *hashes[4]={0};
+  HANDLE guards[4]={INVALID_HANDLE_VALUE,INVALID_HANDLE_VALUE,INVALID_HANDLE_VALUE,INVALID_HANDLE_VALUE};
+  BY_HANDLE_FILE_INFORMATION guard_info[4]={{0}};
+  gboolean guard_trial=!g_strcmp0(g_getenv("C545D_CI_WORKER_FILE_GUARD"),"1");
   guint64 sent[3]={0},dur[3],ref[3],run[3],origin=GST_CLOCK_TIME_NONE;
   const guint64 limits[3]={8,8,64},bytes[3]={16777216,16777216,262144};
   guint64 n=session->epoch.closed_fragments,deadline=handoff->started+handoff->budget;
@@ -67,10 +114,14 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   gchar *old_dir=g_path_get_dirname(old_path),*root=g_path_get_dirname(old_dir);
   gchar *prefix=g_build_filename(root,"restored","segment-",NULL),*path=g_strconcat(prefix,"%010d.mp4",NULL);
   memcpy(dur,old_dur,sizeof dur);
-  if(!handoff->armed||injected<0||n<1||n>4||retained_stop(session,stop_path))goto done;
+  if(!handoff->armed||injected<0||n<1||n>4||(guard_trial&&reject_trial)||retained_stop(session,stop_path))goto done;
   for(guint i=0;i<n;i++){
-    hashes[i]=closed_fixture_hash(old_prefix,i);if(!hashes[i])goto done;
-    fprintf(stderr,"C545D_WORKER_TRANSFER_OLD_HASH,id=%u,sha256=%s,publication=0\n",i,hashes[i]);
+    if(guard_trial){
+      if(gst_util_get_timestamp()>=deadline||!retained_guard_open(old_prefix,i,&guards[i],&guard_info[i]))goto done;
+    }else{
+      hashes[i]=closed_fixture_hash(old_prefix,i);if(!hashes[i])goto done;
+      fprintf(stderr,"C545D_WORKER_TRANSFER_OLD_HASH,id=%u,sha256=%s,publication=0\n",i,hashes[i]);
+    }
   }
   stage=2;
   out=build_output();if(!out)goto done;
@@ -109,7 +160,8 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   Evidence v={0};
   v.input_id=1;v.domain_id=clock->generation;v.now=gst_util_get_timestamp();
   v.next_generation=next.generation;v.ready_mask=7;v.input_healthy=TRUE;
-  v.continuity_proven=TRUE;v.output_empty=TRUE;v.output_null=TRUE;v.hash_verified=TRUE;
+  v.continuity_proven=TRUE;v.output_empty=TRUE;v.output_null=TRUE;
+  v.hash_verified=!guard_trial;v.closed_files_guarded=guard_trial;
   memcpy(v.first_ref,ref,sizeof ref);
   /* Same session mutex/claim as the isolated positive and stop probes. */
   g_mutex_lock(&session->lock);
@@ -137,7 +189,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
     }
     goto done;
   }
-  if(session->state==C545D_SESSION_GRAPH_OWNED&&handoff_take(handoff,&session->epoch,&v)){
+  if(session->state==C545D_SESSION_GRAPH_OWNED&&handoff_take_impl(handoff,&session->epoch,&v,guard_trial)){
     *old_epoch=session->epoch;session->epoch=next;session->state=C545D_SESSION_STARTING;reserved=TRUE;
   }
   g_mutex_unlock(&session->lock);
@@ -210,8 +262,14 @@ drain:
     gst_element_get_state(out,NULL,NULL,10*GST_SECOND)==GST_STATE_CHANGE_SUCCESS;
   if(closed&&covered){
     for(guint i=0;i<n;i++){
-      gchar *after=closed_fixture_hash(old_prefix,i);
-      gboolean same=after&&!strcmp(after,hashes[i]);g_free(after);if(!same){closed=FALSE;break;}
+      if(guard_trial){
+        gchar *digest=retained_guard_digest(guards[i],&guard_info[i]);
+        if(!digest){closed=FALSE;break;}
+        fprintf(stderr,"C545D_WORKER_FILE_GUARD_HASH,id=%u,sha256=%s,identity_unchanged=1,publication=0\n",i,digest);fflush(stderr);g_free(digest);
+      }else{
+        gchar *after=closed_fixture_hash(old_prefix,i);
+        gboolean same=after&&!strcmp(after,hashes[i]);g_free(after);if(!same){closed=FALSE;break;}
+      }
     }
   }
   if(closed&&covered)for(guint k=0;k<3;k++)
@@ -220,7 +278,7 @@ done:
   if(out)gst_element_set_state(out,GST_STATE_NULL);
   for(guint k=0;k<3;k++){if(held[k])gst_sample_unref(held[k]);if(src[k])gst_object_unref(src[k]);}
   if(ob)gst_object_unref(ob);if(mux)gst_object_unref(mux);if(out)gst_object_unref(out);
-  for(guint i=0;i<4;i++)g_free(hashes[i]);g_free(old_prefix);g_free(old_dir);g_free(root);g_free(prefix);g_free(path);
+  for(guint i=0;i<4;i++){if(guards[i]!=INVALID_HANDLE_VALUE)CloseHandle(guards[i]);g_free(hashes[i]);}g_free(old_prefix);g_free(old_dir);g_free(root);g_free(prefix);g_free(path);
   gint result=reserved?(playing&&covered&&closed?1:-1):0;
   fprintf(stderr,"C545D_WORKER_TRANSFER_RESULT,stage=%u,result=%d,retained=%u,new_audio=%llu,legacy_fallback=%u,publication=0\n",
     stage,result,retained,(unsigned long long)sent[2],(guint)!reserved);fflush(stderr);

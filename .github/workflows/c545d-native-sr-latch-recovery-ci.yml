@@ -162,6 +162,7 @@ jobs:
           C545D_WORKER_HOLD: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-hold]') }}
           C545D_WORKER_TRANSFER: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer]') }}
           C545D_WORKER_TRANSFER_SPLIT: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer-split]') }}
+          C545D_WORKER_FILE_GUARD: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-file-guard]') }}
           C545D_WORKER_TRANSFER_CONTINUE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer-continue]') }}
           C545D_WORKER_TRANSFER_REJECT: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer-reject]') }}
           C545D_ORIGINAL_PHASE7: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-original-phase7]') }}
@@ -386,7 +387,9 @@ jobs:
           $workerTransferSplit=$env:C545D_WORKER_TRANSFER_SPLIT -ceq 'true'
           $workerTransferContinue=$env:C545D_WORKER_TRANSFER_CONTINUE -ceq 'true'
           if($workerTransferContinue -and $workerTransferSplit){throw 'CHOOSE_ONE_SPLIT_MODE'}
-          $workerTransfer=($env:C545D_WORKER_TRANSFER -ceq 'true') -or $workerTransferSplit -or $workerTransferContinue
+          $workerFileGuard=$env:C545D_WORKER_FILE_GUARD -ceq 'true'
+          $workerTransfer=($env:C545D_WORKER_TRANSFER -ceq 'true') -or $workerTransferSplit -or $workerTransferContinue -or $workerFileGuard
+          if($workerFileGuard){$env:C545D_CI_WORKER_FILE_GUARD='1'}
           if($workerTransferContinue){$env:C545D_CI_WORKER_TRANSFER_CONTINUE='1'}
           if($workerTransferSplit){$env:C545D_CI_WORKER_TRANSFER_SPLIT='1'}
           $workerTransferReject=$env:C545D_WORKER_TRANSFER_REJECT -ceq 'true'
@@ -819,6 +822,7 @@ jobs:
                   $transferArgs=@($dir,'--ffprobe',$ffprobe.Source,'--ffmpeg',$ffmpeg.Source)
                   if($workerTransferSplit){$transferArgs+='--after-split'}
                   if($workerTransferContinue){$transferArgs+='--continue-split'}
+                  if($workerFileGuard){$transferArgs+='--file-guard'}
                   python tests/c545d_worker_retained_readback_ci.py @transferArgs
                   if($LASTEXITCODE -ne 0){throw 'WORKER_TRANSFER_CONTENT'}
                   continue
