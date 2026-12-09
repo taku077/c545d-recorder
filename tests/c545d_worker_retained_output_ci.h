@@ -174,6 +174,46 @@ static gint retained_audio_id(GstSample *sample){
   }
   return id;
 }
+/* Rejection-only preflight: actual held raw samples, new EMPTY clock.
+ * No sender-domain or continuity proof is established by this function.
+ * TRUE/TRUE is a counterfactual arithmetic control, never permission to
+ * record. Neither the old clock, owner, source nor output is touched. */
+static void retained_fresh_preflight(GstSample *held[3],guint64 generation){
+  StartGate gate={0};StartBatch batch={0};RtClock fresh={0};
+  GstSegment zero;gst_segment_init(&zero,GST_FORMAT_TIME);
+  guint64 now=gst_util_get_timestamp();
+  guint mask=0,domain_denied=0,continuity_denied=0,rows=0,inferred=0;
+  RtResult rc=RT_WAIT;
+  start_init(&gate,generation,now);
+  for(guint k=0;k<3;k++){
+    GstBuffer *normal=NULL;guint64 ref=GST_CLOCK_TIME_NONE;
+    if(!held[k]){rc=RT_BUFFER;break;}
+    rc=normalize_raw(gst_sample_get_segment(held[k]),gst_sample_get_buffer(held[k]),&normal);
+    if(rc==RT_OK)rc=start_ref(normal,&ref);
+    if(rc==RT_OK&&!GST_CLOCK_TIME_IS_VALID(ref))rc=RT_WAIT;
+    if(rc==RT_OK)rc=start_add(&gate,k,generation,gst_util_get_timestamp(),&zero,normal);
+    gst_clear_buffer(&normal);
+    if(rc!=RT_OK)break;
+    mask|=1u<<k;
+  }
+  if(mask==7){
+    RtResult denied=start_activate(&gate,gst_util_get_timestamp(),FALSE,TRUE,&fresh,&batch);
+    domain_denied=denied==RT_DOMAIN&&!fresh.ready&&!fresh.seen&&!batch.n[0]&&!batch.n[1]&&!batch.n[2]&&
+      gate.n[0]==1&&gate.n[1]==1&&gate.n[2]==1;
+    if(domain_denied){
+      denied=start_activate(&gate,gst_util_get_timestamp(),TRUE,FALSE,&fresh,&batch);
+      continuity_denied=denied==RT_DOMAIN&&!fresh.ready&&!fresh.seen&&!batch.n[0]&&!batch.n[1]&&!batch.n[2]&&
+        gate.n[0]==1&&gate.n[1]==1&&gate.n[2]==1;
+    }
+    if(domain_denied&&continuity_denied){
+      rc=start_activate(&gate,gst_util_get_timestamp(),TRUE,TRUE,&fresh,&batch);
+      rows=batch.n[0]+batch.n[1]+batch.n[2];inferred=batch.inferred;
+    }else rc=RT_DOMAIN;
+  }
+  fprintf(stderr,"C545D_REJECT_FRESH_PREFLIGHT,mask=%u,domain_denied=%u,continuity_denied=%u,arithmetic_rc=%u,rows=%u,inferred=%u,independent_domain=0,continuity_proof=0,new_admissions=0,publication=0\n",
+    mask,domain_denied,continuity_denied,(guint)rc,rows,inferred);
+  start_batch_clear(&batch);start_clear(&gate);fflush(stderr);
+}
 /* Return 0: declined before ownership change (legacy fallback);
  * 1: new owner, actual AV output EOS/NULL and exact finite coverage;
  * guarded content audit remains mandatory in the outer cleanup;
@@ -283,6 +323,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
       fprintf(stderr,"C545D_WORKER_TRANSFER_REJECT,domain_mismatch=1,otherwise_eligible=1,consumed=1,old_owner_unchanged=1,new_output_null=1,new_admissions=0,publication=0\n");
       fprintf(stderr,"C545D_WORKER_REJECT_HELD_AUDIO,generation=%llu,id=%d,validated=1,admitted=0,tick_ms=%llu,publication=0\n",
         (unsigned long long)session->epoch.generation,retained_audio_id(held[2]),(unsigned long long)GetTickCount64());
+      retained_fresh_preflight(held,next.generation);
       fflush(stderr);
     }
     goto done;

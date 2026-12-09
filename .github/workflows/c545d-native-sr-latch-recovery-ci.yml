@@ -1003,6 +1003,910 @@ jobs:
                       $rejections=@($oldDiag|Where-Object {$_ -ceq 'C545D_WORKER_TRANSFER_REJECT,domain_mismatch=1,otherwise_eligible=1,consumed=1,old_owner_unchanged=1,new_output_null=1,new_admissions=0,publication=0'})
                       $declines=@($oldDiag|Where-Object {$_ -ceq 'C545D_WORKER_TRANSFER_RESULT,stage=4,result=0,retained=3,new_audio=0,legacy_fallback=1,publication=0'})
                       if($entryEligible -ne 1 -or $rejections.Count -ne 1 -or $declines.Count -ne 1){throw 'WORKER_TRANSFER_REJECT_EVIDENCE'}
+                      $freshProof=@($oldDiag|Where-Object {$_ -cmatch '^C545D_REJECT_FRESH_PREFLIGHT,'})
+                      if($freshProof.Count -ne 1 -or $freshProof[0] -cnotmatch '^C545D_REJECT_FRESH_PREFLIGHT,mask=7,domain_denied=1,continuity_denied=1,arithmetic_rc=([0-8]),rows=([03]),inferred=0,independent_domain=0,continuity_proof=0,new_admissions=0,publication=0
+                      if($heldHashes.Count -ne $count){throw 'WORKER_TRANSFER_REJECT_HASH_CENSUS'}
+                      for($i=0;$i -lt $count;$i++){
+                        if($heldHashes[$i] -cnotmatch "^C545D_WORKER_TRANSFER_OLD_HASH,id=$i,sha256=([0-9a-f]{64}),publication=0$" -or
+                           $Matches[1].ToUpperInvariant() -cne $snapshot[$oldFiles[$i].FullName]){throw 'WORKER_TRANSFER_REJECT_HASH'}
+                      }
+                    }
+                  }
+                  $deadline=[DateTime]::UtcNow.AddSeconds(45)
+                  while(!$phaseWorker.HasExited -and !$phaseServer.HasExited -and !(Select-String -LiteralPath $phaseErr -SimpleMatch 'C545D_NATIVE_LIVE_CHECKPOINT,operator_stop_ready' -Quiet)){
+                    if([DateTime]::UtcNow -ge $deadline){throw 'OWNERSHIP_RECOVERY_FRESH_DEADLINE'}
+                    Start-Sleep -Milliseconds 50
+                  }
+                  if($phaseWorker.HasExited -or $phaseServer.HasExited){throw 'OWNERSHIP_RECOVERY_FRESH_EXIT'}
+                  New-Item -ItemType File -Path $request|Out-Null
+                  if(!$phaseWorker.WaitForExit(90000) -or $phaseWorker.ExitCode -ne 0 -or $phaseServer.HasExited){throw 'OWNERSHIP_RECOVERY_TERMINAL'}
+                  $phaseDiag=@(Get-Content -LiteralPath $phaseErr)
+                  $emptyOld=0
+                  foreach($file in $oldFiles){
+                    $inventory=Get-StallInventoryStatus $file
+                    if($inventory -ceq 'audio_empty' -and $fixedPair){$emptyOld++;continue}
+                    if($inventory -cne 'av'){throw 'OWNERSHIP_RECOVERY_OLD_INVENTORY'}
+                  }
+                  $second=@(Select-String -LiteralPath $phaseErr -SimpleMatch "C545D_AUDIO_RECOVERY_GRAPH,generation=2,pid=$workerId" -CaseSensitive)
+                  if($second.Count -ne 1 -or
+                     @($phaseDiag|Where-Object {$_ -ceq "C545D_AUDIO_RECOVERY_TERMINAL,pid=$workerId,graphs=2,pass=1"}).Count -ne 1){throw 'OWNERSHIP_RECOVERY_GENERATION'}
+                  $newFiles=@(Get-ChildItem -LiteralPath $freshDir -Filter '*.mp4' -File)
+                  if($newFiles.Count -ne 1 -or (Get-StallInventoryStatus $newFiles[0]) -cne 'av'){throw 'OWNERSHIP_RECOVERY_NEW_INVENTORY'}
+                  Get-Content -LiteralPath $phaseErr|Select-Object -Skip ($second[0].LineNumber-1)|Set-Content -LiteralPath (Join-Path $freshDir 'worker.stderr') -Encoding utf8
+                  if($phase -in @(28,30)){
+                    # Audit-only request after worker exit; never delay actual reconnect.
+                    New-Item -ItemType File -Path $dumpRequest|Out-Null
+                    $dumpDeadline=[DateTime]::UtcNow.AddSeconds(15)
+                    while(!(Select-String -LiteralPath $phaseSource -SimpleMatch 'C545D_CONTINUOUS_DUMP_DONE,rows=256,publication=0' -Quiet)){
+                      if($phaseServer.HasExited -or [DateTime]::UtcNow -ge $dumpDeadline){throw 'CONTINUOUS_DUMP_DEADLINE'}
+                      Start-Sleep -Milliseconds 50
+                    }
+                  }
+                  $srcAll=@(Get-Content -LiteralPath $phaseSource)
+                  $starts=@(Select-String -LiteralPath $phaseSource -Pattern '^C545D_AUDIO_ID_SOURCE,id=0,' -CaseSensitive)
+                  if($starts.Count -ne 2 -or @($srcAll|Where-Object {$_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'}).Count){throw 'OWNERSHIP_RECOVERY_SOURCE_GENERATIONS'}
+                  $phaseDiag|Select-Object -First ($second[0].LineNumber-1)|Set-Content -LiteralPath (Join-Path $initialDir 'worker.stderr') -Encoding utf8
+                  $sourceBefore=@($srcAll|Select-Object -First ($starts[1].LineNumber-1))
+                  $sourceBefore|Set-Content -LiteralPath (Join-Path $initialDir 'server.stdout') -Encoding utf8
+                  $sourceAfter=@($srcAll|Select-Object -Skip ($starts[1].LineNumber-1))
+                  $sourceAfter|Set-Content -LiteralPath (Join-Path $freshDir 'server.stdout') -Encoding utf8
+                  $oldAudio=@(python tests/c545d_audio_admitted_readback_ci.py --generation 1 --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $initialDir)
+                  if($LASTEXITCODE -ne 0 -or $oldAudio.Count -ne 1 -or $oldAudio[0] -cnotmatch '^C545D_AUDIO_ADMITTED_READBACK,(\{.*\})$'){throw 'OWNERSHIP_RECOVERY_OLD_AUDIO'}
+                  $oldRead=$Matches[1]|ConvertFrom-Json;Write-Output $oldAudio[0]
+                  python tests/c545d_video_fault_readback_ci.py --generation 1 --exact-admission --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $initialDir
+                  if($LASTEXITCODE -ne 0){throw 'OWNERSHIP_RECOVERY_OLD_VIDEO'}
+                  $newAudio=@(python tests/c545d_audio_admitted_readback_ci.py --generation 2 --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $freshDir)
+                  if($LASTEXITCODE -ne 0 -or $newAudio.Count -ne 1 -or $newAudio[0] -cnotmatch '^C545D_AUDIO_ADMITTED_READBACK,(\{.*\})$'){throw 'OWNERSHIP_RECOVERY_NEW_AUDIO'}
+                  $newRead=$Matches[1]|ConvertFrom-Json;Write-Output $newAudio[0]
+                  python tests/c545d_video_fault_readback_ci.py --generation 2 --exact-admission --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $freshDir
+                  if($LASTEXITCODE -ne 0){throw 'OWNERSHIP_RECOVERY_NEW_VIDEO'}
+                  foreach($file in $oldFiles){
+                    if((Get-FileHash -LiteralPath $file.FullName).Hash -cne $snapshot[$file.FullName]){throw 'OWNERSHIP_RECOVERY_OLD_CHANGED'}
+                  }
+                  foreach($old in $priorHashes.Keys){if((Get-FileHash -LiteralPath $old).Hash -cne $priorHashes[$old]){throw 'OWNERSHIP_RECOVERY_PRIOR_CHANGED'}}
+                  # Only marker-associated source clock endpoints, not exact PCM
+                  # or a recorder-only outage. Excludes independent decode wait,
+                  # and excludes the parent ready-marker handshake.
+                  $oldRow=@($sourceBefore|Where-Object {$_ -cmatch "^C545D_AUDIO_ID_SOURCE,id=$($oldRead.last_id),pts_ns=[0-9]+,truth_valid=1,offset_ns=[0-9]+$"})
+                  $newRow=@(Get-Content -LiteralPath (Join-Path $freshDir 'server.stdout')|Where-Object {$_ -cmatch "^C545D_AUDIO_ID_SOURCE,id=$($newRead.first_id),pts_ns=[0-9]+,truth_valid=1,offset_ns=[0-9]+$"})
+                  if($oldRow.Count -ne 1 -or $newRow.Count -ne 1){throw 'OWNERSHIP_RECOVERY_COMMON_CLOCK_ENDPOINT'}
+                  $oldEnd=[long]($oldRow[0] -creplace '^.*offset_ns=','')+40000000
+                  $newStart=[long]($newRow[0] -creplace '^.*offset_ns=','')
+                  if($newStart -lt $oldEnd){throw 'OWNERSHIP_RECOVERY_COMMON_CLOCK_ORDER'}
+                  $cut=@($phaseDiag|Where-Object {$_ -cmatch '^C545D_AUDIO_OWNERSHIP_RECOVERY_CLASSIFIED,qualified=1,tick_ms=[0-9]+,publication=0$'})
+                  $transfer=@($phaseDiag|Where-Object {$_ -cmatch "^C545D_AUDIO_RECOVERY_FIRST_TRANSFER,generation=2,pid=$workerId,tick_ms=[0-9]+$"})
+                  if($cut.Count -ne 1 -or $transfer.Count -ne 1){throw 'OWNERSHIP_RECOVERY_LATENCY_CENSUS'}
+                  $cutTick=[long]($cut[0] -creplace '^.*tick_ms=([0-9]+),publication=0$','$1')
+                  $transferTick=[long]($transfer[0] -creplace '^.*tick_ms=','')
+                  if($transferTick -lt $cutTick){throw 'OWNERSHIP_RECOVERY_LATENCY_ORDER'}
+                  # Same-process monotonic stage timing, not source content loss.
+                  $ticks=@($cutTick)
+                  $stageKeys=@('1,input_null_return','1,output_eos','2,input_play_request','2,first_validated_audio_pull','2,startup_activated')
+                  # Output-only hold closes the old output before input NULL.
+                  # Preserve the conventional order for all other arms.
+                  if($workerHold -and !$rejectAtEntry){$stageKeys=@('1,output_eos','1,input_null_return','2,input_play_request','2,first_validated_audio_pull','2,startup_activated')}
+                  foreach($key in $stageKeys){
+                    $gen,$stage=$key.Split(',')
+                    $hit=@($phaseDiag|Where-Object {$_ -cmatch "^C545D_OWNERSHIP_TIMING,generation=$gen,stage=$stage,tick_ms=[0-9]+,publication=0$"})
+                    if($hit.Count -ne 1){throw 'OWNERSHIP_TIMING_CENSUS'}
+                    $ticks+=[long]($hit[0] -creplace '^.*tick_ms=([0-9]+),publication=0$','$1')
+                  }
+                  $ticks+=$transferTick
+                  for($i=1;$i -lt $ticks.Count;$i++){if($ticks[$i] -lt $ticks[$i-1]){throw 'OWNERSHIP_TIMING_ORDER'}}
+                  if($workerHold -and !$rejectAtEntry){
+                    Write-Output "C545D_WORKER_HOLD_TIMING,phase=$phase,cutoff_to_eos_ms=$($ticks[1]-$ticks[0]),eos_to_null_return_ms=$($ticks[2]-$ticks[1]),null_return_to_new_play_ms=$($ticks[3]-$ticks[2]),play_to_audio_pull_ms=$($ticks[4]-$ticks[3]),audio_pull_to_activation_ms=$($ticks[5]-$ticks[4]),activation_to_transfer_ms=$($ticks[6]-$ticks[5]),total_ms=$($ticks[6]-$ticks[0]),content_gap_proof=0,publication=0"
+                  }else{
+                    Write-Output "C545D_OWNERSHIP_TIMING_BREAKDOWN,phase=$phase,cutoff_to_null_return_ms=$($ticks[1]-$ticks[0]),null_return_to_eos_ms=$($ticks[2]-$ticks[1]),eos_to_new_play_ms=$($ticks[3]-$ticks[2]),play_to_audio_pull_ms=$($ticks[4]-$ticks[3]),audio_pull_to_activation_ms=$($ticks[5]-$ticks[4]),activation_to_transfer_ms=$($ticks[6]-$ticks[5]),total_ms=$($ticks[6]-$ticks[0]),content_gap_proof=0,publication=0"
+                  }
+
+                  # Separate generated-but-not-admitted tail/prefix from the
+                  # interval unobserved by the source marker log. No claim that
+                  # an unobserved interval proves source silence or availability.
+                  $lastOldId=[long]$oldRead.source_rows-1
+                  $lastGenerated=@($sourceBefore|Where-Object {$_ -cmatch "^C545D_AUDIO_ID_SOURCE,id=$lastOldId,pts_ns=[0-9]+,truth_valid=1,offset_ns=[0-9]+$"})
+                  $firstGenerated=@($sourceAfter|Where-Object {$_ -cmatch '^C545D_AUDIO_ID_SOURCE,id=0,pts_ns=[0-9]+,truth_valid=1,offset_ns=[0-9]+$'})
+                  if($lastGenerated.Count -ne 1 -or $firstGenerated.Count -ne 1){throw 'OWNERSHIP_RECOVERY_SOURCE_EDGE_CENSUS'}
+                  $lastGeneratedEnd=[long]($lastGenerated[0] -creplace '^.*offset_ns=','')+40000000
+                  $firstGeneratedStart=[long]($firstGenerated[0] -creplace '^.*offset_ns=','')
+                  if($lastGeneratedEnd -lt $oldEnd -or $newStart -lt $firstGeneratedStart){throw 'OWNERSHIP_RECOVERY_SOURCE_EDGE_ORDER'}
+                  if($phase -in @(28,30)){
+                    # The producer is independent of RTSP graph lifetime.
+                    # Require real observed blocks and exact ID association;
+                    # absence of evidence is a failed diagnostic, not zero loss.
+                    if(@($srcAll|Where-Object {$_ -ceq 'C545D_CONTINUOUS_SOURCE_STARTED,limit=256,block_ns=40000000,publication=0'}).Count -ne 1 -or
+                       @($srcAll|Where-Object {$_ -cmatch '^C545D_CONTINUOUS_SOURCE_ERROR'}).Count){throw 'CONTINUOUS_SOURCE_STATE'}
+                    $refRows=@{}
+                    foreach($line in $srcAll){
+                      if($line -cmatch '^C545D_CONTINUOUS_SOURCE_BLOCK,id=([0-9]+),pts_ns=([0-9]+),clock_ns=([0-9]+)$'){
+                        $rid=[int]$Matches[1];$rp=[long]$Matches[2];$rc=[long]$Matches[3]
+                        if($refRows.ContainsKey($rid) -or $rid -ne $refRows.Count){throw 'CONTINUOUS_SOURCE_CENSUS'}
+                        $refRows[$rid]=@{pts=$rp;clock=$rc}
+                      }
+                    }
+                    if($refRows.Count -ne 256 -or @($srcAll|Where-Object {$_ -ceq 'C545D_CONTINUOUS_DUMP_DONE,rows=256,publication=0'}).Count -ne 1){throw 'CONTINUOUS_DUMP_CENSUS'}
+                    $maps=@()
+                    foreach($sourcePart in @(@{rows=$sourceBefore;read=$oldRead},@{rows=$sourceAfter;read=$newRead})){
+                      $map=@{}
+                      foreach($line in $sourcePart.rows){
+                        if($line -cmatch '^C545D_CONTINUOUS_SOURCE_MAP,local_id=([0-9]+),reference_id=([0-9]+)$'){
+                          $lid=[int]$Matches[1];$rid=[int]$Matches[2]
+                          if($map.ContainsKey($lid) -or !$refRows.ContainsKey($rid)){throw 'CONTINUOUS_MAP_CENSUS'}
+                          $map[$lid]=$rid
+                        }
+                      }
+                      $a=[int]$sourcePart.read.first_id;$b=[int]$sourcePart.read.last_id
+                      if($b-$a+1 -ne $sourcePart.read.matched){throw 'CONTINUOUS_MAP_ADMITTED_RANGE'}
+                      for($k=$a;$k -le $b;$k++){
+                        if(!$map.ContainsKey($k) -or ($k -gt $a -and $map[$k] -ne $map[$k-1]+1)){throw 'CONTINUOUS_MAP_ADMITTED_SEQUENCE'}
+                      }
+                      $maps+=@{first=[int]$map[$a];last=[int]$map[$b];local=$map}
+                    }
+                    $left=$maps[0].last;$right=$maps[1].first
+                    if($right -le $left){throw 'CONTINUOUS_SOURCE_ORDER'}
+                    $maxObservedStep=0L
+                    for($k=$left+1;$k -le $right;$k++){
+                      if(!$refRows.ContainsKey($k) -or !$refRows.ContainsKey($k-1)){throw 'CONTINUOUS_SOURCE_MISSING'}
+                      $step=$refRows[$k].clock-$refRows[$k-1].clock
+                      if($refRows[$k].pts-$refRows[$k-1].pts -ne 40000000 -or $step -le 0){throw 'CONTINUOUS_SOURCE_TIMING'}
+                      $maxObservedStep=[Math]::Max($maxObservedStep,[long]$step)
+                    }
+                    $skipped=$right-$left-1
+                    $observed=$refRows[$right].clock-$refRows[$left].clock
+                    # Attribute the intentionally discarded sample using its
+                    # decoded ID, not just the aggregate counter difference.
+                    $injected=@($oldDiag|Where-Object {$_ -cmatch '^C545D_AUDIO_OWNERSHIP_INJECTED,'})
+                    $pendingInjected=@($oldDiag|Where-Object {$_ -cmatch '^C545D_AUDIO_OWNERSHIP_INJECTED_PENDING,'})
+                    if($injected.Count -ne 1 -or $pendingInjected.Count -ne 0 -or
+                       $injected[0] -cnotmatch '^C545D_AUDIO_OWNERSHIP_INJECTED,generation=1,local_id=([0-9]+),duration_ns=40000000,publication=0$'){throw 'CONTINUOUS_INJECTION_IDENTITY'}
+                    $injectedLocal=[int]$Matches[1]
+                    if(!$maps[0].local.ContainsKey($injectedLocal)){throw 'CONTINUOUS_INJECTION_MAPPING'}
+                    $injectedRef=[int]$maps[0].local[$injectedLocal]
+                    if($injectedRef -le $left -or $injectedRef -ge $right){throw 'CONTINUOUS_INJECTION_NOT_IN_GAP'}
+                    $oldMapped=0;$newMapped=0;$unmapped=0
+                    $oldRefs=@($maps[0].local.Values);$newRefs=@($maps[1].local.Values)
+                    for($k=$left+1;$k -lt $right;$k++){
+                      $inOld=$oldRefs -contains $k;$inNew=$newRefs -contains $k
+                      if($inOld -and $inNew){throw 'CONTINUOUS_GAP_MAP_OVERLAP'}
+                      if($inOld){$oldMapped++}elseif($inNew){$newMapped++}else{$unmapped++}
+                    }
+                    if($oldMapped -lt 1 -or $oldMapped+$newMapped+$unmapped -ne $skipped){throw 'CONTINUOUS_GAP_PARTITION'}
+                    Write-Output "C545D_CONTINUOUS_GAP_PARTITION,injected_reference=$injectedRef,injected_ns=40000000,other_old_mapped_ns=$([long]($oldMapped-1)*40000000),new_mapped_ns=$([long]$newMapped*40000000),unmapped_ns=$([long]$unmapped*40000000),total_missing_ns=$([long]$skipped*40000000),recorder_only_gap_proof=0,publication=0"
+                    # Only count a comparison horizon if real generated blocks
+                    # span it and the recovered recording reaches its end.
+                    $end=$left+$comparisonBlocks
+                    $ownershipCut=@($oldDiag|Where-Object {$_ -cmatch '^C545D_AUDIO_OWNERSHIP_CUTOFF,valid=1,pulled=[1-9][0-9]*,pushed=[1-9][0-9]*,admitted=[1-9][0-9]*,pending=0,healthy_checks=[1-9][0-9]*,one_unaccounted=1,publication=0$'})
+                    if($phase -eq 28 -and $ownershipCut.Count -eq 1 -and $end -lt 256 -and $maps[1].last -ge $end){
+                      $horizonValid=$true
+                      for($k=$left+1;$k -le $end;$k++){
+                        if(!$refRows.ContainsKey($k) -or !$refRows.ContainsKey($k-1) -or
+                           $refRows[$k].pts-$refRows[$k-1].pts -ne 40000000 -or
+                           $refRows[$k].clock -le $refRows[$k-1].clock){$horizonValid=$false;break}
+                      }
+                      if($horizonValid){$recoveryComparison=@{missing=[Math]::Min($comparisonBlocks,$skipped)}}
+                    }
+                    if($retainSocket){
+                      foreach($g in @(1,2)){
+                        if(@($srcAll|Where-Object {$_ -ceq "C545D_CONTINUOUS_SOCKET_ATTACH,generation=$g,previous_inactive=1,retained=1,publication=0"}).Count -ne 1){throw 'SOCKET_CONTROL_ATTACHMENT'}
+                      }
+                      if(@($srcAll|Where-Object {$_ -cmatch '^C545D_CONTINUOUS_BRIDGE_SUMMARY,valid=1,tx=256,rx=[0-9]+,tx_attached=1,rx_attached=2,attach_failed=0,bad=0/0,overflow=0/0,unknown=0,publication=0$'}).Count -ne 1){throw 'SOCKET_CONTROL_BRIDGE'}
+                      $bridgeMissing=0
+                      for($k=$left+1;$k -lt $right;$k++){
+                        $row=@($srcAll|Where-Object {$_ -cmatch "^C545D_CONTINUOUS_BRIDGE_ROW,id=$k,tx=1,rx=[0-9]+,publication=0$"})
+                        if($row.Count -ne 1){throw 'SOCKET_CONTROL_ROW'}
+                        if($row[0] -ceq "C545D_CONTINUOUS_BRIDGE_ROW,id=$k,tx=1,rx=0,publication=0"){$bridgeMissing++}
+                      }
+                      Write-Output "C545D_SOCKET_CONTROL_RESULT,missing_ns=$([long]$skipped*40000000),additional_ns=$([long]($skipped-1)*40000000),bridge_missing_ns=$([long]$bridgeMissing*40000000),exact_cutoff_match=0,normal_av_pass=0,publication=0"
+                    }
+                    Write-Output "C545D_CONTINUOUS_RECOVERY_RESULT,last_saved_reference=$left,first_saved_reference=$right,missing_generated_blocks=$skipped,missing_generated_ns=$([long]$skipped*40000000),observed_source_span_ns=$observed,max_observed_step_ns=$maxObservedStep,generated_census=1,recorder_only_gap_proof=0,normal_av_pass=0,publication=0"
+                  }
+                  if($retentionOnly -or $gapPair){
+                    python tests/c545d_disposition_binding_ci.py $initialDir --classifier $retentionClassifier --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source --phase $phase
+                    if($LASTEXITCODE -ne 0){throw 'AUDIO_RETENTION_OWNERSHIP_READBACK'}
+                  }
+                  if($gapPair){
+                    if(!$retainSocket){
+                      if(@($srcAll|Where-Object {$_ -cmatch '^C545D_CONTINUOUS_SOCKET_ATTACH,'}).Count){throw 'UNEXPECTED_PERSISTENT_SOCKET'}
+                      Write-Output "C545D_CONVENTIONAL_AUDIO_GAP,arm=$($case.arm),persistent_udp=0,additional_ms=$(($skipped-1)*40),recorder_only_gap_proof=0,publication=0"
+                    }else{
+                      $stats=@($srcAll|Where-Object {$_ -cmatch '^C545D_JITTER_UNPREPARED,valid=1,'})
+                      $join=@($srcAll|Where-Object {$_ -cmatch '^C545D_CONTINUOUS_JITTER_SUMMARY,valid=1,'})
+                      if($stats.Count -ne 1 -or $join.Count -ne 1){throw 'OLD_JITTER_ATTRIBUTION'}
+                    }
+                    $service=@($phaseDiag|Where-Object {$_ -cmatch '^C545D_AUDIO_SERVICE,'})
+                    if($service.Count -ne 1 -or $service[0] -cnotmatch '^C545D_AUDIO_SERVICE,extra_enabled=([01]),extra_admitted=([0-9]+)$'){throw 'AUDIO_SERVICE_CENSUS'}
+                    if([int]$Matches[1] -ne [int]($case.arm -ceq 'priority') -or
+                       ([long]$Matches[2] -gt 0) -ne ($case.arm -ceq 'priority')){throw 'AUDIO_SERVICE_ARM'}
+                    if($fixedPair){
+                      $fence=@($oldDiag|Where-Object {$_ -cmatch '^C545D_AUDIO_SOURCE_FENCE,local=[0-9]+,owner_wait_us=[0-9]+$'})
+                      if($injectedRef -ne 94 -or $left -ne 93 -or $fence.Count -ne 1){throw 'REFERENCE_CUTOFF_MISMATCH'}
+                      $early=@($phaseDiag|Where-Object {$_ -cmatch '^C545D_RECOVERY_OUTPUT_BUILT_AFTER_INPUT,generation=2,elapsed_us=[0-9]+$'})
+                      if($early.Count -ne [int]($case.arm -ceq 'priority')){throw 'RECOVERY_INPUT_ORDER'}
+                    }
+                    $pairResults[$label]=@{ref=$injectedRef;last=$left;gap=($skipped-1)*40}
+                    Write-Output "C545D_AUDIO_GAP_MEASURE,arm=$label,cut=$injectedRef,last=$left,first=$right,additional_ms=$(($skipped-1)*40),transfer_ms=$($transferTick-$cutTick)"
+                  }
+                  if($workerHold){
+                    $ready=@($oldDiag|Where-Object {$_ -cmatch '^C545D_WORKER_HOLD_READY,old_audio=([0-9]+),levels=[01]/[01]/[01],low_us=([0-9]+),publication=0$'})
+                    if($ready.Count -ne 1 -or $ready[0] -cnotmatch 'low_us=([0-9]+),' -or [long]$Matches[1] -lt 240000){throw 'WORKER_HOLD_READY'}
+                    if($rejectAtEntry){
+                      if(@($oldDiag|Where-Object {$_ -ceq 'C545D_WORKER_HOLD_RESULT,closed=0,reject=0,legacy_reconnect=1,publication=0'}).Count -ne 1){throw 'WORKER_HOLD_ENTRY_RESULT'}
+                    }else{
+                      $hold=@($oldDiag|Where-Object {$_ -cmatch '^C545D_WORKER_HOLD_CLOSE,pass=1,elapsed_us=([0-9]+),fragments=[1-9][0-9]*,output_only=1,publication=0$'})
+                      if($hold.Count -ne 1 -or $hold[0] -cnotmatch 'elapsed_us=([0-9]+),' -or [long]$Matches[1] -ge 240000){throw 'WORKER_HOLD_CLOSE'}
+                      if(@($oldDiag|Where-Object {$_ -ceq 'C545D_WORKER_HOLD_RESULT,closed=1,reject=0,legacy_reconnect=1,publication=0'}).Count -ne 1){throw 'WORKER_HOLD_RESULT'}
+                    }
+                  }
+                  if($emptyOld){throw "OWNERSHIP_RECOVERY_OLD_INVENTORY:audio_empty:$emptyOld"}
+                  Write-Output "C545D_AUDIO_OWNERSHIP_RECOVERY_SOURCE_EDGES,old_generated_tail_blocks=$($lastOldId-$oldRead.last_id),new_generated_prefix_blocks=$($newRead.first_id),old_tail_ns=$($lastGeneratedEnd-$oldEnd),source_unobserved_signed_ns=$($firstGeneratedStart-$lastGeneratedEnd),new_prefix_ns=$($newStart-$firstGeneratedStart),source_continuity_proof=0,publication=0"
+                  Write-Output "C545D_AUDIO_OWNERSHIP_RECOVERY_LATENCY,owner_snapshot_ms=$ownerSnapshotMs,parent_ready_wait=0,classification_to_first_transfer_ms=$($transferTick-$cutTick),publication=0"
+                  Write-Output "C545D_AUDIO_OWNERSHIP_RECOVERY_ACTUAL_PASS,pid=$workerId,server_pid=$($phaseServer.Id),old_end_ns=$oldEnd,new_start_ns=$newStart,marker_span_ns=$($newStart-$oldEnd),audit_wait_included=0,source_continuity_proof=0,recorder_only_gap_proof=0,old_immutable=1,normal_av_pass=0,phase7_waiver=0,publication=0"
+                  if($workerTransferReject){
+                    if($rejectAtEntry){
+                      Write-Output "C545D_WORKER_TRANSFER_ENTRY_FALLBACK_PASS,old_immutable=1,additional_ms=$(($skipped-1)*40),domain_case_covered=0,publication=0"
+                      throw 'WORKER_TRANSFER_DOMAIN_CASE_NOT_REACHED'
+                    }
+                    Write-Output "C545D_WORKER_TRANSFER_DOMAIN_FALLBACK_READBACK_PASS,additional_ms=$(($skipped-1)*40),publication=0"
+                  }
+                  continue
+                }
+                if($phase -in @(23,24)){
+                  $workerId=$phaseWorker.Id
+                  $finalGeneration=if($phase -eq 24){3}else{2}
+                  $emptyMark="C545D_INITIAL_AUDIO_EMPTY,pid=$workerId,generation=1,recoverable=1,publication=0"
+                  $deadline=[DateTime]::UtcNow.AddSeconds(30)
+                  while(!$phaseWorker.HasExited -and !$phaseServer.HasExited -and !(Select-String -LiteralPath $phaseErr -SimpleMatch $emptyMark -Quiet)){
+                    if([DateTime]::UtcNow -ge $deadline){throw 'INITIAL_AUDIO_EMPTY_DEADLINE'}
+                    Start-Sleep -Milliseconds 50
+                  }
+                  if($phaseWorker.HasExited -or $phaseServer.HasExited){throw 'INITIAL_AUDIO_EMPTY_EXIT'}
+                  $sourceDiag=@(Get-Content -LiteralPath $phaseSource)
+                  if(@($sourceDiag|Where-Object {$_ -ceq 'C545D_STARTUP_SOURCE_ATTACHED,wide_audio=1,tcp=1,rtp=1,rtcp=1,publication=0'}).Count -ne 1 -or
+                     @($sourceDiag|Where-Object {$_ -ceq 'C545D_STARTUP_SOURCE_DROP,kind=rtp,positive=1,publication=0'}).Count -ne 1 -or
+                     @($sourceDiag|Where-Object {$_ -cmatch '^C545D_(STARTUP_SOURCE_ATTACH_FAIL|SYNC_SOURCE_(ERROR|ATTACH_FAIL))'}).Count){throw 'INITIAL_AUDIO_SOURCE_PROOF'}
+                  if(@(Get-ChildItem -LiteralPath $initialDir -Filter '*.mp4' -File).Count){throw 'INITIAL_AUDIO_UNEXPECTED_MP4'}
+                  $phaseServer.Kill();if(!$phaseServer.WaitForExit(5000)){throw 'INITIAL_AUDIO_OLD_SOURCE_EXIT'}
+                  $phaseServer.Dispose();$phaseServer=$null
+                  if($phase -eq 24){
+                    # A second genuinely silent RTSP graph, not a TCP failure
+                    # or a reset of the session retry episode. Fresh source
+                    # process avoids reusing synthetic clock/identity state.
+                    $secondSource=Join-Path $stillAbsentDir 'server.stdout'
+                    [Environment]::SetEnvironmentVariable('C545D_CI_STARTUP_SILENCE','1','Process')
+                    try{
+                      $phaseServer=Start-Process -FilePath $serverExe -ArgumentList 'server' -PassThru -RedirectStandardOutput $secondSource -RedirectStandardError "$secondSource.err"
+                    }finally{
+                      [Environment]::SetEnvironmentVariable('C545D_CI_STARTUP_SILENCE',$null,'Process')
+                    }
+                    $deadline=[DateTime]::UtcNow.AddSeconds(30)
+                    while(!$phaseServer.HasExited -and !$phaseWorker.HasExited -and !(Select-String -LiteralPath $secondSource -SimpleMatch 'C545D_FINITE_RTSP_SERVER,ready=1,loopback_only=1' -Quiet)){
+                      if([DateTime]::UtcNow -ge $deadline){throw 'REPEATED_AUDIO_SOURCE_DEADLINE'}
+                      Start-Sleep -Milliseconds 50
+                    }
+                    if($phaseServer.HasExited -or $phaseWorker.HasExited){throw 'REPEATED_AUDIO_SOURCE_EXIT'}
+                    New-Item -ItemType File -Path (Join-Path $dir 'verified-source.ready')|Out-Null
+                    $secondEmpty="C545D_INITIAL_AUDIO_EMPTY,pid=$workerId,generation=2,recoverable=1,publication=0"
+                    $deadline=[DateTime]::UtcNow.AddSeconds(40)
+                    while(!$phaseWorker.HasExited -and !$phaseServer.HasExited -and !(Select-String -LiteralPath $phaseErr -SimpleMatch $secondEmpty -Quiet)){
+                      if([DateTime]::UtcNow -ge $deadline){throw 'REPEATED_AUDIO_EMPTY_DEADLINE'}
+                      Start-Sleep -Milliseconds 50
+                    }
+                    if($phaseWorker.HasExited -or $phaseServer.HasExited){throw 'REPEATED_AUDIO_EMPTY_EXIT'}
+                    $secondDiag=@(Get-Content -LiteralPath $secondSource)
+                    if(@($secondDiag|Where-Object {$_ -ceq 'C545D_STARTUP_SOURCE_ATTACHED,wide_audio=1,tcp=1,rtp=1,rtcp=1,publication=0'}).Count -ne 1 -or
+                       @($secondDiag|Where-Object {$_ -ceq 'C545D_STARTUP_SOURCE_DROP,kind=rtp,positive=1,publication=0'}).Count -ne 1 -or
+                       @($secondDiag|Where-Object {$_ -cmatch '^C545D_(STARTUP_SOURCE_ATTACH_FAIL|SYNC_SOURCE_(ERROR|ATTACH_FAIL))'}).Count){throw 'REPEATED_AUDIO_SOURCE_PROOF'}
+                    if(@(Get-ChildItem -LiteralPath $stillAbsentDir -Filter '*.mp4' -File).Count){throw 'REPEATED_AUDIO_UNEXPECTED_MP4'}
+                    $phaseServer.Kill();if(!$phaseServer.WaitForExit(5000)){throw 'REPEATED_AUDIO_SOURCE_CLEANUP'}
+                    $phaseServer.Dispose();$phaseServer=$null
+                  }
+                  $freshSource=Join-Path $freshDir 'server.stdout'
+                  $phaseServer=Start-Process -FilePath $serverExe -ArgumentList 'server' -PassThru -RedirectStandardOutput $freshSource -RedirectStandardError "$freshSource.err"
+                  $deadline=[DateTime]::UtcNow.AddSeconds(30)
+                  while(!$phaseServer.HasExited -and !$phaseWorker.HasExited -and !(Select-String -LiteralPath $freshSource -SimpleMatch 'C545D_FINITE_RTSP_SERVER,ready=1,loopback_only=1' -Quiet)){
+                    if([DateTime]::UtcNow -ge $deadline){throw 'INITIAL_AUDIO_FRESH_SOURCE_DEADLINE'}
+                    Start-Sleep -Milliseconds 50
+                  }
+                  if($phaseServer.HasExited -or $phaseWorker.HasExited){throw 'INITIAL_AUDIO_FRESH_SOURCE_EXIT'}
+                  $readyName=if($phase -eq 24){'verified-source-2.ready'}else{'verified-source.ready'}
+                  New-Item -ItemType File -Path (Join-Path $dir $readyName)|Out-Null
+                  $deadline=[DateTime]::UtcNow.AddSeconds(45)
+                  while(!$phaseWorker.HasExited -and !$phaseServer.HasExited -and !(Select-String -LiteralPath $phaseErr -SimpleMatch 'C545D_NATIVE_LIVE_CHECKPOINT,operator_stop_ready' -Quiet)){
+                    if([DateTime]::UtcNow -ge $deadline){throw 'INITIAL_AUDIO_FRESH_AV_DEADLINE'}
+                    Start-Sleep -Milliseconds 50
+                  }
+                  if($phaseServer.HasExited -or $phaseWorker.HasExited){throw 'INITIAL_AUDIO_FRESH_AV_EXIT'}
+                  New-Item -ItemType File -Path $request|Out-Null
+                  if(!$phaseWorker.WaitForExit(90000) -or $phaseWorker.ExitCode -ne 0){throw 'INITIAL_AUDIO_WORKER_STOP'}
+                  $phaseDiag=@(Get-Content -LiteralPath $phaseErr)
+                  if(@($phaseDiag|Where-Object {$_ -ceq $emptyMark}).Count -ne 1 -or
+                     @($phaseDiag|Where-Object {$_ -ceq "C545D_AUDIO_RECOVERY_GRAPH,generation=$finalGeneration,pid=$workerId"}).Count -ne 1 -or
+                     @($phaseDiag|Where-Object {$_ -ceq "C545D_AUDIO_RECOVERY_TERMINAL,pid=$workerId,graphs=$finalGeneration,pass=1"}).Count -ne 1 -or
+                     @($phaseDiag|Where-Object {$_ -cmatch "^C545D_AUDIO_RECOVERY_FIRST_TRANSFER,generation=$finalGeneration,pid=$workerId,tick_ms=[0-9]+$"}).Count -ne 1 -or
+                     @($phaseDiag|Where-Object {$_ -cmatch "^C545D_NATIVE_GATE_SEAL,generation=$finalGeneration,phase=2,admitted=[1-9][0-9]*/[1-9][0-9]*/[1-9][0-9]*,closed=1,recoverable=0,pass=1$"}).Count -ne 1){throw 'INITIAL_AUDIO_SAME_PROCESS_GATE'}
+                  if($phase -eq 24){
+                    if(@($phaseDiag|Where-Object {$_ -ceq $secondEmpty}).Count -ne 1 -or
+                       @($phaseDiag|Where-Object {$_ -ceq "C545D_AUDIO_RECOVERY_GRAPH,generation=2,pid=$workerId"}).Count -ne 1 -or
+                       @(Get-ChildItem -LiteralPath $stillAbsentDir -Filter '*.mp4' -File).Count){throw 'REPEATED_AUDIO_EMPTY_GATE'}
+                    foreach($gen in @(1,2)){
+                      if(@($phaseDiag|Where-Object {$_ -cmatch "^C545D_STARTUP_ABSENCE_ADAPTER,generation=$gen,samples=[1-9][0-9]*,valid_samples=[1-9][0-9]*,audio_seen=0,deadline_seen=1,candidate=1,retry_authorized=0,publication=0$"}).Count -ne 1){throw "REPEATED_AUDIO_RECEIVER_PROOF:$gen"}
+                    }
+                    $attemptRows=@($phaseDiag|Where-Object {$_ -cmatch '^C545D_NATIVE_RECONNECT_ATTEMPT,'})
+                    $attempt=0;$connected=0
+                    foreach($row in $attemptRows){
+                      $attempt++
+                      if($row -cnotmatch "^C545D_NATIVE_RECONNECT_ATTEMPT,attempt=$attempt,connected=([01]),delay_ms=([0-9]+)$"){throw 'REPEATED_AUDIO_RETRY_RESET'}
+                      if($Matches[1] -ceq '1'){$connected++;if($Matches[2] -cne '0'){throw 'REPEATED_AUDIO_RETRY_CONNECTED_DELAY'}}
+                    }
+                    if($connected -ne 2){throw 'REPEATED_AUDIO_RETRY_CENSUS'}
+                  }
+                  $newFiles=@(Get-ChildItem -LiteralPath $freshDir -Filter '*.mp4' -File)
+                  if($newFiles.Count -ne 1 -or (Get-StallInventoryStatus $newFiles[0]) -cne 'av' -or
+                     @(Get-ChildItem -LiteralPath $initialDir -Filter '*.mp4' -File).Count){throw 'INITIAL_AUDIO_INVENTORY'}
+                  $second=@(Select-String -LiteralPath $phaseErr -SimpleMatch "C545D_AUDIO_RECOVERY_GRAPH,generation=$finalGeneration,pid=$workerId" -CaseSensitive)
+                  if($second.Count -ne 1){throw 'INITIAL_AUDIO_LOG_CENSUS'}
+                  Get-Content -LiteralPath $phaseErr|Select-Object -Skip ($second[0].LineNumber-1)|Set-Content -LiteralPath (Join-Path $freshDir 'worker.stderr') -Encoding utf8
+                  python tests/c545d_audio_admitted_readback_ci.py --generation $finalGeneration --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $freshDir
+                  if($LASTEXITCODE -ne 0){throw 'INITIAL_AUDIO_AUDIO_READBACK'}
+                  python tests/c545d_video_fault_readback_ci.py --generation $finalGeneration --exact-admission --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $freshDir
+                  if($LASTEXITCODE -ne 0){throw 'INITIAL_AUDIO_VIDEO_READBACK'}
+                  foreach($old in $priorHashes.Keys){if((Get-FileHash -LiteralPath $old).Hash -cne $priorHashes[$old]){throw 'INITIAL_AUDIO_OLD_FILE_CHANGED'}}
+                  if($phase -eq 24){
+                    Write-Output "C545D_REPEATED_AUDIO_ACTUAL_RECOVERY_PASS,pid=$workerId,empty=2,attempts=$attempt,connected=2,shared_episode=1,new_files=1,same_process=1,old_immutable=1,publication=0"
+                  }else{
+                    Write-Output "C545D_INITIAL_AUDIO_ACTUAL_RECOVERY_PASS,pid=$workerId,empty=1,new_files=1,same_process=1,old_immutable=1,publication=0"
+                  }
+                  continue
+                }
+                if($phase -eq 22){
+                  if(!$phaseWorker.WaitForExit(30000)){throw 'STARTUP_ABSENCE_DEADLINE'}
+                  $phaseDiag=@(Get-Content -LiteralPath $phaseErr)
+                  $sourceDiag=@(Get-Content -LiteralPath $phaseSource)
+                  if($phaseServer.HasExited){throw 'STARTUP_ABSENCE_SOURCE_EXIT'}
+                  if(@($sourceDiag|Where-Object {$_ -ceq 'C545D_STARTUP_SOURCE_ATTACHED,wide_audio=1,tcp=1,rtp=1,rtcp=1,publication=0'}).Count -ne 1 -or
+                     @($sourceDiag|Where-Object {$_ -ceq 'C545D_STARTUP_SOURCE_DROP,kind=rtp,positive=1,publication=0'}).Count -ne 1 -or
+                     @($sourceDiag|Where-Object {$_ -cmatch '^C545D_(STARTUP_SOURCE_ATTACH_FAIL|SYNC_SOURCE_(ERROR|ATTACH_FAIL))'}).Count){throw 'STARTUP_ABSENCE_SOURCE_PROOF'}
+                  if($phaseWorker.ExitCode -ne 5 -or @($phaseDiag|Where-Object {$_ -cmatch '^C545D_STARTUP_ABSENCE_ADAPTER,generation=3,samples=[1-9][0-9]*,valid_samples=[1-9][0-9]*,audio_seen=0,deadline_seen=1,candidate=1,retry_authorized=0,publication=0$'}).Count -ne 1){throw 'STARTUP_ABSENCE_RECEIVER_PROOF'}
+                  if(@($phaseDiag|Where-Object {$_ -ceq 'C545D_STARTUP_ABSENCE_EMPTY_TEARDOWN,qualified=1,empty=1,graphs_null=1,terminal=1,retry_authorized=0,publication=0'}).Count -ne 1){throw 'STARTUP_ABSENCE_EMPTY_TEARDOWN'}
+                  if(@(Get-ChildItem -LiteralPath $dir -Filter '*.mp4' -File).Count){throw 'STARTUP_ABSENCE_UNEXPECTED_MP4'}
+                  if(@($phaseDiag|Where-Object {$_ -cmatch '^C545D_NATIVE_(GATE_RESUME|RECONNECT_ATTEMPT|RECONNECT_READY),'}).Count){throw 'STARTUP_ABSENCE_IMPLICIT_RETRY'}
+                  foreach($old in $priorHashes.Keys){
+                    if((Get-FileHash -LiteralPath $old).Hash -cne $priorHashes[$old]){throw 'STARTUP_ABSENCE_OLD_FILE_CHANGED'}
+                  }
+                  Write-Output 'C545D_STARTUP_ABSENCE_ACTUAL_RTSP_PASS,source=1,receiver=1,empty=1,graphs_null=1,old_immutable=1,retry_authorized=0,publication=0'
+                  continue
+                }
+                if($phase -eq 19){
+                  if(!$phaseWorker.WaitForExit(45000)){throw 'LIVE_EOS_DEADLINE'}
+                  $phaseDiag=@(Get-Content -LiteralPath $phaseErr)
+                  if($phaseWorker.ExitCode -ne 0 -or @($phaseDiag|Where-Object {$_ -ceq 'C545D_LIVE_EOS_OBSERVED,flow=-2,failed=1,eos=1/0/0,repeat_error=1,pass=1,publication=0'}).Count -ne 1){throw 'LIVE_EOS_OBSERVATION'}
+                  if(@($phaseDiag|Where-Object {$_ -ceq 'C545D_LIVE_EOS_FIXTURE,closed=1,prior_hash_ok=1,graphs_null=1,recoverable=0,pass=1,publication=0'}).Count -ne 1){throw 'LIVE_EOS_TERMINAL_GATE'}
+                  if(@($phaseDiag|Where-Object {$_ -ceq 'C545D_LIVE_EOS_DRIVER,graphs=1,probes=0,pass=1,publication=0'}).Count -ne 1){throw 'LIVE_EOS_DRIVER'}
+                  $before=@($phaseDiag|Where-Object {$_ -cmatch '^C545D_LIVE_EOS_PRIOR_SHA256,sha256=[a-f0-9]{64}$'})
+                  $first=Get-Item -LiteralPath (Join-Path $dir 'segment-0000000000.mp4')
+                  if($before.Count -ne 1 -or (Get-FileHash -LiteralPath $first.FullName).Hash -ine ($before[0].Split('=')[1])){throw 'LIVE_EOS_PRIOR_HASH'}
+                  if((Get-StallInventoryStatus $first) -cne 'av'){throw 'LIVE_EOS_PRIOR_DECODE'}
+                  foreach($old in $priorHashes.Keys){if((Get-FileHash -LiteralPath $old).Hash -cne $priorHashes[$old]){throw 'LIVE_EOS_OLD_FILE_CHANGED'}}
+                  $priorHashes[$first.FullName]=(Get-FileHash -LiteralPath $first.FullName).Hash
+                  $tails=@(Get-ChildItem -LiteralPath $dir -Filter '*.mp4' -File|Where-Object {$_.Name -cne $first.Name})
+                  Write-Output "C545D_LIVE_EOS_DIAGNOSTIC_PASS,phase=19,unqualified_tail_files=$($tails.Count),normal_av_pass=0,publication=0"
+                  continue
+                }
+                if($phase -in @(16,17,18,20,21)){
+                  if(!$phaseWorker.WaitForExit(45000)){throw 'DOMAIN_CONFLICT_DEADLINE'}
+                  $phaseDiag=@(Get-Content -LiteralPath $phaseErr)
+                  $mark='C545D_DOMAIN_CONFLICT_FIXTURE,injected=1,observed=1,unchanged=1,safe=1,graphs_null=1,closed=1,recoverable=0,pass=1,publication=0'
+                  if($phaseWorker.ExitCode -ne 0 -or @($phaseDiag|Where-Object {$_ -ceq $mark}).Count -ne 1){throw 'DOMAIN_CONFLICT_GATE'}
+                  if(@($phaseDiag|Where-Object {$_ -ceq 'C545D_DOMAIN_CONFLICT_DRIVER,graphs=1,probes=0,pass=1,publication=0'}).Count -ne 1){throw 'DOMAIN_CONFLICT_DRIVER'}
+                  if($phase -eq 20 -and (@($phaseDiag|Where-Object {$_ -ceq 'C545D_NATIVE_CLOCK_GAP_REJECT,generation=1,track=0,reason=7,publication=0'}).Count -ne 1 -or @($phaseDiag|Where-Object {$_ -ceq 'C545D_NATIVE_CLOCK_GAP_DRAIN,closed=1,closure=1,normal_av_pass=0,publication=0'}).Count -ne 1)){throw 'CLOCK_GAP_CLOSURE'}
+                  if($phase -eq 21 -and (@($phaseDiag|Where-Object {$_ -ceq 'C545D_DOMAIN_CONFLICT_INJECTED,track=0,variant=range,publication=0'}).Count -ne 1 -or @($phaseDiag|Where-Object {$_ -ceq 'C545D_NATIVE_CLOCK_RANGE_REJECT,generation=1,track=0,reason=4,publication=0'}).Count -ne 1 -or @($phaseDiag|Where-Object {$_ -ceq 'C545D_NATIVE_CLOCK_RANGE_DRAIN,closed=1,closure=1,normal_av_pass=0,publication=0'}).Count -ne 1)){throw 'CLOCK_RANGE_CLOSURE'}
+                  $files=@(Get-ChildItem -LiteralPath $dir -Filter '*.mp4' -File)
+                  if($files.Count -ne 1 -or $files[0].Name -cne 'segment-0000000000.mp4' -or (Get-StallInventoryStatus $files[0]) -cne 'av'){throw 'DOMAIN_CONFLICT_INVENTORY'}
+                  python tests/c545d_audio_admitted_readback_ci.py --generation 1 --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $dir
+                  $domainAudioRC=$LASTEXITCODE
+                  python tests/c545d_video_fault_readback_ci.py --generation 1 --exact-admission --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $dir
+                  $domainVideoRC=$LASTEXITCODE
+                  if($domainAudioRC -ne 0 -or $domainVideoRC -ne 0){throw "DOMAIN_CONFLICT_READBACK:audio=$domainAudioRC,video=$domainVideoRC"}
+                  foreach($old in $priorHashes.Keys){if((Get-FileHash -LiteralPath $old).Hash -cne $priorHashes[$old]){throw 'DOMAIN_CONFLICT_OLD_FILE_CHANGED'}}
+                  $priorHashes[$files[0].FullName]=(Get-FileHash -LiteralPath $files[0].FullName).Hash
+                  Write-Output "C545D_DOMAIN_CONFLICT_DIAGNOSTIC_PASS,phase=$phase,normal_av_pass=0,publication=0"
+                  continue
+                }
+                if($phase -in @(14,15)){
+                  if(!$phaseWorker.WaitForExit(45000)){throw 'OUTPUT_ERROR_DEADLINE'}
+                  $phaseDiag=@(Get-Content -LiteralPath $phaseErr)
+                  $expected=$phase-14
+                  $mark="C545D_OUTPUT_ERROR_FIXTURE,fail_at=$expected,closed=$expected,prior_hash_ok=1,graphs_null=1,recoverable=0,pass=1,publication=0"
+                  if($phaseWorker.ExitCode -ne 0 -or @($phaseDiag|Where-Object {$_ -ceq $mark}).Count -ne 1){throw 'OUTPUT_ERROR_TERMINAL_GATE'}
+                  if(@($phaseDiag|Where-Object {$_ -ceq 'C545D_OUTPUT_ERROR_DRIVER,graphs=1,probes=0,pass=1,publication=0'}).Count -ne 1){throw 'OUTPUT_ERROR_DRIVER_GATE'}
+                  $files=@(Get-ChildItem -LiteralPath $dir -Filter '*.mp4' -File)
+                  if($files.Count -ne $expected -or (Test-Path -LiteralPath (Join-Path $dir 'absent-output'))){throw 'OUTPUT_ERROR_FILE_CENSUS'}
+                  if($expected -eq 1){
+                    $before=@($phaseDiag|Where-Object {$_ -cmatch '^C545D_OUTPUT_ERROR_PRIOR_SHA256,sha256=[a-f0-9]{64}$'})
+                    if($before.Count -ne 1 -or $files[0].Name -cne 'segment-0000000000.mp4'){throw 'OUTPUT_ERROR_PRIOR_ID'}
+                    if((Get-FileHash -LiteralPath $files[0].FullName).Hash -ine ($before[0].Split('=')[1])){throw 'OUTPUT_ERROR_PRIOR_HASH'}
+                    if((Get-StallInventoryStatus $files[0]) -cne 'av'){throw 'OUTPUT_ERROR_PRIOR_DECODE'}
+                    $priorHashes[$files[0].FullName]=(Get-FileHash -LiteralPath $files[0].FullName).Hash
+                  }
+                  foreach($old in $priorHashes.Keys){if((Get-FileHash -LiteralPath $old).Hash -cne $priorHashes[$old]){throw 'OUTPUT_ERROR_OLD_FILE_CHANGED'}}
+                  Write-Output "C545D_OUTPUT_ERROR_DIAGNOSTIC_PASS,phase=$phase,closed=$expected,normal_av_pass=0,publication=0"
+                  continue
+                }
+                if($phase -in @(11,12,13)){
+                  $deadline=[DateTime]::UtcNow.AddSeconds(30)
+                  while(!$phaseWorker.HasExited -and !$phaseServer.HasExited -and !(Select-String -LiteralPath $phaseErr -SimpleMatch 'C545D_NATIVE_LIVE_CHECKPOINT,upstream_observe_ready' -Quiet)){
+                    if([DateTime]::UtcNow -ge $deadline){throw 'UPSTREAM_READY_DEADLINE'}
+                    Start-Sleep -Milliseconds 25
+                  }
+                  if($phaseWorker.HasExited -or $phaseServer.HasExited){throw 'UPSTREAM_READY_EXIT'}
+                  New-Item -ItemType File -Path $sourceRequest|Out-Null
+                  if(!$phaseWorker.WaitForExit(45000)){throw 'UPSTREAM_STOP_DEADLINE'}
+                  $phaseDiag=@(Get-Content -LiteralPath $phaseErr)
+                  if($phaseWorker.ExitCode -ne 0 -or @($phaseDiag|Where-Object {$_ -cmatch '^C545D_UPSTREAM_SAFE_STOP,mask=[0-7],closed=[1-9][0-9]*,pass=1,publication=0$'}).Count -ne 1){throw 'UPSTREAM_SAFE_STOP'}
+                  python tests/c545d_upstream_observation_ci.py $dir --expected-track $sourceTarget
+                  if($LASTEXITCODE -ne 0){throw 'UPSTREAM_OBSERVATION_EVIDENCE'}
+                  $files=@(Get-ChildItem -LiteralPath $dir -Filter '*.mp4' -File)
+                  if(!$files.Count){throw 'UPSTREAM_NO_MP4'}
+                  foreach($file in $files){
+                    $inventoryStatus=Get-StallInventoryStatus $file
+                    if($inventoryStatus -cne 'av' -and $inventoryStatus -cne 'audio_empty'){throw "UPSTREAM_INVENTORY:$inventoryStatus"}
+                  }
+                  python tests/c545d_audio_admitted_readback_ci.py --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $dir
+                  if($LASTEXITCODE -ne 0){throw 'UPSTREAM_AUDIO_READBACK'}
+                  python tests/c545d_video_fault_readback_ci.py --exact-admission --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $dir
+                  if($LASTEXITCODE -ne 0){throw 'UPSTREAM_VIDEO_READBACK'}
+                  Write-Output "C545D_UPSTREAM_DIAGNOSTIC_PASS,phase=$phase,normal_av_pass=0,publication=0"
+                  if($phase -eq 13){
+                    # Separate hosted-only explicit fresh-session recovery
+                    # control, NOT a production auto-reconnect or same-process
+                    # resume. The source suppression latch is permanent in
+                    # the old fixture process. Require exclusive audio loss
+                    # and the existing verified old-session safe stop first.
+                    if(@($phaseDiag|Where-Object {$_ -cmatch '^C545D_UPSTREAM_SAFE_STOP,mask=4,closed=[1-9][0-9]*,pass=1,publication=0$'}).Count -ne 1){throw 'AUDIO_RESTORE_EXCLUSIVE_SAFE_STOP'}
+                    $oldHashes=@{}
+                    foreach($file in $files){$oldHashes[$file.FullName]=(Get-FileHash -LiteralPath $file.FullName).Hash}
+                    $clock=[Diagnostics.Stopwatch]::StartNew()
+                    if(!$phaseServer.HasExited){$phaseServer.Kill();if(!$phaseServer.WaitForExit(5000)){throw 'AUDIO_RESTORE_OLD_SOURCE_EXIT'}}
+                    if(!$phaseWorker.HasExited){throw 'AUDIO_RESTORE_OLD_WORKER_EXIT'}
+                    $restored=Join-Path $root 'phase-13-restored'
+                    New-Item -ItemType Directory -Path $restored|Out-Null
+                    $restoreSource=Join-Path $restored 'server.stdout'
+                    $restoreErr=Join-Path $restored 'worker.stderr'
+                    $restoreOut=Join-Path $restored 'worker.stdout'
+                    $restoreServer=$null;$restoreWorker=$null
+                    try{
+                      $restoreServer=Start-Process -FilePath $serverExe -ArgumentList 'server' -PassThru -RedirectStandardOutput $restoreSource -RedirectStandardError "$restoreSource.err"
+                      $deadline=[DateTime]::UtcNow.AddSeconds(30)
+                      while(!$restoreServer.HasExited -and !(Select-String -LiteralPath $restoreSource -SimpleMatch 'C545D_FINITE_RTSP_SERVER,ready=1,loopback_only=1' -Quiet)){
+                        if([DateTime]::UtcNow -ge $deadline){throw 'AUDIO_RESTORE_SOURCE_READY_DEADLINE'}
+                        Start-Sleep -Milliseconds 50
+                      }
+                      if($restoreServer.HasExited){throw 'AUDIO_RESTORE_SOURCE_EXIT'}
+                      $sourceReadyMs=$clock.ElapsedMilliseconds
+                      $restoreWorker=Start-FrozenWorker ('"'+$restored+'" --stop-before-split') $restoreOut $restoreErr
+                      $workerStartMs=$clock.ElapsedMilliseconds
+                      $deadline=[DateTime]::UtcNow.AddSeconds(40)
+                      $ready=$false
+                      while([DateTime]::UtcNow -lt $deadline -and !$restoreWorker.HasExited -and !$restoreServer.HasExited){
+                        if((Test-Path -LiteralPath $restoreErr) -and (Select-String -LiteralPath $restoreErr -SimpleMatch 'C545D_NATIVE_LIVE_CHECKPOINT,operator_stop_ready' -Quiet)){$ready=$true;break}
+                        Start-Sleep -Milliseconds 25
+                      }
+                      if(!$ready -or $restoreWorker.HasExited -or $restoreServer.HasExited){throw 'AUDIO_RESTORE_FRESH_AV_NOT_READY'}
+                      $readyMs=$clock.ElapsedMilliseconds
+                      New-Item -ItemType File -Path (Join-Path $restored 'stop.request')|Out-Null
+                      if(!$restoreWorker.WaitForExit(90000)){throw 'AUDIO_RESTORE_STOP_DEADLINE'}
+                      $exitMs=$clock.ElapsedMilliseconds
+                      $restoreDiag=@(Get-Content -LiteralPath $restoreErr)
+                      if($restoreWorker.ExitCode -ne 0 -or @($restoreDiag|Where-Object {$_ -ceq 'C545D_NATIVE_STOP_PHASE,phase=3,pass=1'}).Count -ne 1){throw 'AUDIO_RESTORE_WORKER_STOP'}
+                      if(@($restoreDiag|Where-Object {$_ -cmatch '^C545D_NATIVE_GATE_SEAL,generation=3,phase=2,admitted=[1-9][0-9]*/[1-9][0-9]*/[1-9][0-9]*,closed=1,recoverable=0,pass=1$'}).Count -ne 1){throw 'AUDIO_RESTORE_SEAL'}
+                      if(@($restoreDiag|Where-Object {$_ -cmatch '^C545D_NATIVE_AUDIO_ADMISSION,generation=3,startup_samples_8k=[1-9][0-9]*,live_samples_8k=[1-9][0-9]*,invalid_size=0,last_mapped_pts_ns=[0-9]+,last_duration_ns=[1-9][0-9]*,pass=1$'}).Count -ne 1){throw 'AUDIO_RESTORE_LIVE_AUDIO'}
+                      $fresh=@(Get-ChildItem -LiteralPath $restored -Filter '*.mp4' -File)
+                      if($fresh.Count -ne 1 -or $fresh[0].Name -cne 'segment-0000000000.mp4' -or (Get-StallInventoryStatus $fresh[0]) -cne 'av'){throw 'AUDIO_RESTORE_FRESH_MP4'}
+                      python tests/c545d_audio_admitted_readback_ci.py --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $restored
+                      if($LASTEXITCODE -ne 0){throw 'AUDIO_RESTORE_AUDIO_READBACK'}
+                      python tests/c545d_video_fault_readback_ci.py --exact-admission --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $restored
+                      if($LASTEXITCODE -ne 0){throw 'AUDIO_RESTORE_VIDEO_READBACK'}
+                      foreach($old in $oldHashes.Keys){if((Get-FileHash -LiteralPath $old).Hash -cne $oldHashes[$old]){throw 'AUDIO_RESTORE_OLD_FILE_CHANGED'}}
+                      foreach($old in $priorHashes.Keys){if((Get-FileHash -LiteralPath $old).Hash -cne $priorHashes[$old]){throw 'AUDIO_RESTORE_PRIOR_FILE_CHANGED'}}
+                      Write-Output "C545D_AUDIO_FRESH_SESSION_RESTORE_PASS,old_files=$($oldHashes.Count),new_files=1,source_ready_ms=$sourceReadyMs,worker_start_ms=$workerStartMs,qualified_ready_observed_ms=$readyMs,worker_exit_ms=$exitMs,old_immutable=1,auto_resume=0,same_process=0,physical_sync_proof=0,publication=0"
+                    }finally{
+                      if($restoreWorker){if(!$restoreWorker.HasExited){$restoreWorker.Kill();$null=$restoreWorker.WaitForExit(5000)};$restoreWorker.Dispose()}
+                      if($restoreServer){if(!$restoreServer.HasExited){$restoreServer.Kill();if(!$restoreServer.WaitForExit(5000)){throw 'AUDIO_RESTORE_SERVER_CLEANUP'}};$restoreServer.Dispose()}
+                      if(Test-Path -LiteralPath $restoreErr){Get-Content -LiteralPath $restoreErr|Where-Object {$_ -cmatch '^C545D_NATIVE_(AUDIO_ADMISSION|GATE_SEAL|STOP_PHASE|LIVE_EXIT|LIVE_QUEUE),'}}
+                    }
+                  }
+                  continue
+                }
+                if($phase -in @(25,26,29)){
+                  if(!$phaseWorker.WaitForExit(45000)){throw 'AUDIO_OWNERSHIP_DEADLINE'}
+                  $phaseDiag=@(Get-Content -LiteralPath $phaseErr)
+                  $cut=@($phaseDiag|Where-Object {$_ -cmatch '^C545D_AUDIO_OWNERSHIP_CUTOFF,valid=1,pulled=[1-9][0-9]*,pushed=[1-9][0-9]*,admitted=[1-9][0-9]*,pending=[01],healthy_checks=[1-9][0-9]*,one_unaccounted=1,publication=0$'})
+                  $seal=@($phaseDiag|Where-Object {$_ -cmatch '^C545D_AUDIO_OWNERSHIP_FIXTURE,cutoff=1,graphs_null=1,closed=([1-9][0-9]*),pass=1,publication=0$'})
+                  if($phaseWorker.ExitCode -ne 0 -or $cut.Count -ne 1 -or $seal.Count -ne 1 -or
+                     $seal[0] -cnotmatch ',closed=([1-9][0-9]*),'){throw 'AUDIO_OWNERSHIP_CUTOFF_GATE'}
+                  $closed=[int]$Matches[1]
+                  if($phase -eq 26){
+                    $window=@($phaseDiag|Where-Object {$_ -cmatch '^C545D_AUDIO_OWNERSHIP_BOUNDARY_WINDOW,audio_end_ns=(39[0-9]{8}),left_end_ns=[0-9]+,right_end_ns=[0-9]+,split_ns=4000000000,opened=[01],closed=0,publication=0$'})
+                    if($window.Count -ne 1){throw 'AUDIO_OWNERSHIP_BOUNDARY_WINDOW'}
+                  }
+                  $files=@(Get-ChildItem -LiteralPath $dir -Filter '*.mp4' -File)
+                  if($files.Count -ne $closed){throw 'AUDIO_OWNERSHIP_FRAGMENT_CENSUS'}
+                  $ownershipEmpty=0
+                  foreach($file in $files){
+                    $inventory=Get-StallInventoryStatus $file
+                    if($inventory -ceq 'audio_empty' -and $phase -eq 26){$ownershipEmpty++;continue}
+                    if($inventory -cne 'av'){throw 'AUDIO_OWNERSHIP_AUDIO_EMPTY'}
+                    & $decoder $file.FullName ids-only|Where-Object {$_ -cmatch '^C545D_NATIVE_DECODE_(MARK|TIMING),'}
+                    if($LASTEXITCODE -ne 0){throw 'AUDIO_OWNERSHIP_DECODE'}
+                  }
+                  $ownershipAudio=@(python tests/c545d_audio_admitted_readback_ci.py --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $dir)
+                  if($LASTEXITCODE -ne 0){throw 'AUDIO_OWNERSHIP_AUDIO_READBACK'}
+                  $ownershipAudio|Write-Output
+                  python tests/c545d_video_fault_readback_ci.py --exact-admission --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $dir
+                  if($LASTEXITCODE -ne 0){throw 'AUDIO_OWNERSHIP_VIDEO_READBACK'}
+                  foreach($old in $priorHashes.Keys){if((Get-FileHash -LiteralPath $old).Hash -cne $priorHashes[$old]){throw 'AUDIO_OWNERSHIP_OLD_FILE_CHANGED'}}
+                  if($phase -eq 29){
+                    if(@($phaseDiag|Where-Object {$_ -cmatch '^C545D_AUDIO_ISOLATED_WINDOW,generation=3,video_pending=0,audio_previous_pending=0,full_since=0,local_id=[0-9]+,duration_ns=40000000,publication=0$'}).Count -ne 1){throw 'OWNERSHIP_ISOLATED_WINDOW'}
+                    # Terminal control: same single withheld ownership block,
+                    # same independent producer, no user stop/restart.
+                    if($closed -ne 1 -or $phaseServer.HasExited -or
+                       $ownershipAudio.Count -ne 1 -or $ownershipAudio[0] -cnotmatch '^C545D_AUDIO_ADMITTED_READBACK,(\{.*\})$'){throw 'CONTINUOUS_TERMINAL_CONTROL'}
+                    $terminalRead=$Matches[1]|ConvertFrom-Json
+                    $terminalHash=(Get-FileHash -LiteralPath $files[0].FullName).Hash
+                    # Audit-only request after worker exit; never delay actual reconnect.
+                    New-Item -ItemType File -Path $dumpRequest|Out-Null
+                    $dumpDeadline=[DateTime]::UtcNow.AddSeconds(15)
+                    while(!(Select-String -LiteralPath $phaseSource -SimpleMatch 'C545D_CONTINUOUS_DUMP_DONE,rows=256,publication=0' -Quiet)){
+                      if($phaseServer.HasExited -or [DateTime]::UtcNow -ge $dumpDeadline){throw 'CONTINUOUS_DUMP_DEADLINE'}
+                      Start-Sleep -Milliseconds 50
+                    }
+                    $srcTerminal=@(Get-Content -LiteralPath $phaseSource)
+                    $terminalMap=@{}
+                    foreach($line in $srcTerminal){
+                      if($line -cmatch '^C545D_CONTINUOUS_SOURCE_MAP,local_id=([0-9]+),reference_id=([0-9]+)$'){
+                        $lid=[int]$Matches[1];$rid=[int]$Matches[2]
+                        if($terminalMap.ContainsKey($lid)){throw 'CONTINUOUS_TERMINAL_MAP_DUPLICATE'}
+                        $terminalMap[$lid]=$rid
+                      }
+                    }
+                    $a=[int]$terminalRead.first_id;$b=[int]$terminalRead.last_id
+                    if($b-$a+1 -ne $terminalRead.matched){throw 'CONTINUOUS_TERMINAL_ADMITTED_RANGE'}
+                    for($k=$a;$k -le $b;$k++){
+                      if(!$terminalMap.ContainsKey($k) -or ($k -gt $a -and $terminalMap[$k] -ne $terminalMap[$k-1]+1)){throw 'CONTINUOUS_TERMINAL_MAP_SEQUENCE'}
+                    }
+                    $left=[int]$terminalMap[$b];$end=$left+$comparisonBlocks
+                    if($end -ge 256){throw 'CONTINUOUS_TERMINAL_CAPACITY'}
+                    $deadline=[DateTime]::UtcNow.AddSeconds(15)
+                    while(!(Select-String -LiteralPath $phaseSource -Pattern "^C545D_CONTINUOUS_SOURCE_BLOCK,id=$end," -Quiet)){
+                      if($phaseServer.HasExited -or [DateTime]::UtcNow -ge $deadline){throw 'CONTINUOUS_TERMINAL_HORIZON'}
+                      Start-Sleep -Milliseconds 50
+                    }
+                    $srcTerminal=@(Get-Content -LiteralPath $phaseSource)
+                    if(@($srcTerminal|Where-Object {$_ -ceq 'C545D_CONTINUOUS_SOURCE_STARTED,limit=256,block_ns=40000000,publication=0'}).Count -ne 1 -or
+                       @($srcTerminal|Where-Object {$_ -cmatch '^C545D_(CONTINUOUS_SOURCE_ERROR|SYNC_SOURCE_(ERROR|ATTACH_FAIL))'}).Count){throw 'CONTINUOUS_TERMINAL_SOURCE'}
+                    $refRows=@{}
+                    foreach($line in $srcTerminal){
+                      if($line -cmatch '^C545D_CONTINUOUS_SOURCE_BLOCK,id=([0-9]+),pts_ns=([0-9]+),clock_ns=([0-9]+)$'){
+                        $rid=[int]$Matches[1];$rp=[long]$Matches[2];$rc=[long]$Matches[3]
+                        if($refRows.ContainsKey($rid) -or $rid -ne $refRows.Count){throw 'CONTINUOUS_TERMINAL_CENSUS'}
+                        $refRows[$rid]=@{pts=$rp;clock=$rc}
+                      }
+                    }
+                    for($k=$left+1;$k -le $end;$k++){
+                      if(!$refRows.ContainsKey($k) -or !$refRows.ContainsKey($k-1) -or
+                         $refRows[$k].pts-$refRows[$k-1].pts -ne 40000000 -or
+                         $refRows[$k].clock -le $refRows[$k-1].clock){throw 'CONTINUOUS_TERMINAL_TIMING'}
+                    }
+                    if(@(Get-ChildItem -LiteralPath $dir -Filter '*.mp4' -File).Count -ne 1 -or
+                       (Get-FileHash -LiteralPath $files[0].FullName).Hash -cne $terminalHash){throw 'CONTINUOUS_TERMINAL_FILE_CHANGED'}
+                    if($refRows.Count -ne 256 -or @($srcTerminal|Where-Object {$_ -ceq 'C545D_CONTINUOUS_DUMP_DONE,rows=256,publication=0'}).Count -ne 1){throw 'CONTINUOUS_DUMP_CENSUS'}
+                    Write-Output "C545D_CONTINUOUS_TERMINAL_RESULT,last_saved_reference=$left,horizon_blocks=$comparisonBlocks,missing_blocks=$comparisonBlocks,missing_ns=$([long]$comparisonBlocks*40000000),generated_census=1,old_immutable=1,publication=0"
+                    if(!$recoveryComparison){throw 'CONTINUOUS_COMPARISON_RECOVERY_UNAVAILABLE'}
+                    Write-Output "C545D_CONTINUOUS_POLICY_COMPARISON,horizon_blocks=$comparisonBlocks,terminal_missing_blocks=$comparisonBlocks,recovery_missing_blocks=$($recoveryComparison.missing),recovered_blocks=$($comparisonBlocks-$recoveryComparison.missing),terminal_missing_ns=$([long]$comparisonBlocks*40000000),recovery_missing_ns=$([long]$recoveryComparison.missing*40000000),one_unaccounted_each=1,independent_source_each=1,exact_cutoff_match=0,recorder_only_gap_proof=0,normal_av_pass=0,phase7_waiver=0,publication=0"
+                  }
+                  if($phase -eq 26){
+                    Write-Output "C545D_AUDIO_OWNERSHIP_BOUNDARY_RESULT,files=$closed,audio_empty=$ownershipEmpty,one_unaccounted=1,admitted_readback=1,old_immutable=1,normal_av_pass=0,phase7_waiver=0,publication=0"
+                    if($ownershipEmpty){throw 'AUDIO_OWNERSHIP_BOUNDARY_AUDIO_EMPTY'}
+                  }else{
+                    Write-Output "C545D_AUDIO_OWNERSHIP_ACTUAL_PASS,files=$closed,one_unaccounted=1,old_immutable=1,normal_av_pass=0,phase7_waiver=0,publication=0"
+                  }
+                  continue
+                }
+                if($phase -ge 5 -and $phase -le 9){
+                  if(!$phaseWorker.WaitForExit(45000)){throw 'STALL_FIXTURE_DEADLINE'}
+                  $track=if($phase -ge 8){2}else{$phase-5}
+                  $mask=1 -shl $track
+                  $phaseDiag=@(Get-Content -LiteralPath $phaseErr)
+                  $stall=@($phaseDiag|Where-Object {$_ -cmatch "^C545D_NATIVE_STALL_FIXTURE,track=$track,mask=$mask,closed=([1-9][0-9]*),pass=1$"})
+                  if($phaseWorker.ExitCode -ne 0 -or $stall.Count -ne 1 -or $stall[0] -cnotmatch ',closed=([1-9][0-9]*),'){throw 'STALL_FIXTURE_GATE'}
+                  $closed=[int]$Matches[1]
+                  $files=@(Get-ChildItem -LiteralPath $dir -Filter '*.mp4' -File)
+                  if($files.Count -ne $closed){throw 'STALL_FRAGMENT_CENSUS'}
+                  if($shortPhase7){
+                    if($phase -ne 7 -or @($phaseDiag|Where-Object {$_ -ceq 'C545D_PHASE7_SHORT_SPLIT,interval_ns=2000000000,original_trigger=1,publication=0'}).Count -ne 1 -or @($phaseDiag|Where-Object {$_ -cmatch '^C545D_PHASE7_SHORT_SPLIT_INJECTION,opened=[0-9]+,closed=[0-9]+,audio_pts_ns=[0-9]+,audio_duration_ns=[0-9]+,publication=0$'}).Count -ne 1){throw 'SHORT_SPLIT_FIXTURE_BINDING'}
+                    $phaseDiag|Where-Object {$_ -cmatch '^C545D_PHASE7_SHORT_SPLIT(_INJECTION)?,'}
+                  }
+                  $strictAudioEmpty=$false
+                  foreach($file in $files){
+                    $inventoryStatus=Get-StallInventoryStatus $file
+                    if($phase -eq 7 -and $inventoryStatus -ceq 'audio_empty'){
+                      # Retain strict failure, but collect independent evidence first.
+                      $strictAudioEmpty=$true
+                      continue
+                    }
+                    if($phase -eq 9){
+                      # Additional fault diagnostic, NOT a replacement for strict phases 5-8.
+                      if($inventoryStatus -cne 'av' -and $inventoryStatus -cne 'audio_empty'){throw "AUDIO_ID_INVENTORY:$inventoryStatus"}
+                    }else{
+                      if($inventoryStatus -cne 'av'){throw "STALL_MP4_INVENTORY:$inventoryStatus"}
+                      & $decoder $file.FullName ids-only | Where-Object {$_ -cmatch '^C545D_NATIVE_DECODE_(MARK|TIMING),'}
+                      if($LASTEXITCODE -ne 0){throw 'STALL_MP4_DECODE'}
+                    }
+                  }
+                  if($phase -in @(7,8,9)){
+                    python tests/c545d_audio_admitted_readback_ci.py --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $dir
+                    $tailAudioRC=$LASTEXITCODE
+                    python tests/c545d_video_fault_readback_ci.py --exact-admission --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $dir
+                    $tailVideoRC=$LASTEXITCODE
+                    python tests/c545d_fault_tail_live_audit_ci.py --selftest
+                    if($LASTEXITCODE -ne 0){throw 'FAULT_TAIL_LIVE_SELFTEST'}
+                    $manifestArgs=@()
+                    if($tailAudioRC -eq 0 -and $tailVideoRC -eq 0){
+                      python tests/c545d_fault_manifest_candidate_ci.py
+                      if($LASTEXITCODE -ne 0){throw 'FAULT_MANIFEST_SELFTEST'}
+                      $manifestArgs=@('--candidate-manifest')
+                    }
+                    if($phase7TrackProof){
+                      if($phase -ne 7 -or $strictAudioEmpty -or $closed -lt 2 -or $tailAudioRC -ne 0 -or $tailVideoRC -ne 0){throw 'PHASE7_TRACK_PROOF_PRECONDITION'}
+                      $proofHashes=@{}
+                      foreach($file in $files){$proofHashes[$file.FullName]=(Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash}
+                      $manifestArgs+='--track-continuity-retention'
+                      $proofRows=@(python tests/c545d_fault_tail_live_audit_ci.py --phase $phase --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source @manifestArgs $dir)
+                      $tailAuditRC=$LASTEXITCODE
+                      $proofRows|Write-Output
+                      if($tailAuditRC -ne 0 -or @($proofRows|Where-Object {$_ -ceq 'C545D_FAULT_TRACK_RETENTION_ALTERNATE,strict_aggregate_pass=0,normal_av_pass=0,publication=0'}).Count -ne 1){throw 'PHASE7_TRACK_PROOF_ALTERNATE_NOT_EXERCISED'}
+                      # Two existing exact proof routes: direct rational endpoints
+                      # or the observed initial MP4 edit-list rounding. Neither
+                      # waives missing media, empty audio, or the original gate.
+                      $auditRows=@($proofRows|Where-Object {$_ -cmatch '^C545D_FAULT_TAIL_LIVE_AUDIT,'})
+                      if($auditRows.Count -ne 1){throw 'PHASE7_TRACK_PROOF_AUDIT'}
+                      $proofAudit=($auditRows[0] -replace '^C545D_FAULT_TAIL_LIVE_AUDIT,','')|ConvertFrom-Json
+                      $proofMode=$proofAudit.track_continuity_retention
+                      if($proofMode -notin @(1,2) -or $proofAudit.normal_av_pass -ne 0 -or $proofAudit.publication -ne 0 -or $proofAudit.recovery -ne 0 -or $proofAudit.empty_tail_frames -ne 0 -or @($proofAudit.fragments).Count -ne $closed){throw 'PHASE7_TRACK_PROOF_SCOPE'}
+                      $candidateRows=@($proofRows|Where-Object {$_ -cmatch '^C545D_TRACK_CONTINUITY_CANDIDATE,'})
+                      $editRows=@($proofRows|Where-Object {$_ -cmatch '^C545D_FAULT_EDIT_RETENTION_PROOF,'})
+                      if($candidateRows.Count -ne 1){throw 'PHASE7_TRACK_PROOF_CANDIDATE'}
+                      $candidate=($candidateRows[0] -replace '^C545D_TRACK_CONTINUITY_CANDIDATE,','')|ConvertFrom-Json
+                      if($proofMode -eq 1){
+                        if($candidate.candidate -ne 1 -or $editRows.Count -ne 0 -or $null -ne $proofAudit.edit_rounding){throw 'PHASE7_DIRECT_TRACK_PROOF'}
+                      }else{
+                        if($candidate.candidate -ne 0 -or $candidate.reason -cne 'candidate aggregate end unexplained' -or $editRows.Count -ne 1 -or $null -eq $proofAudit.edit_rounding){throw 'PHASE7_EDIT_TRACK_PROOF'}
+                        $edit=($editRows[0] -replace '^C545D_FAULT_EDIT_RETENTION_PROOF,','')|ConvertFrom-Json
+                        foreach($key in @('movie_timescale','empty_ticks','media_ticks','first_admitted_audio_ns')){
+                          if($null -eq $edit.$key -or $edit.$key -ne $proofAudit.edit_rounding.$key){throw 'PHASE7_EDIT_PROOF_BINDING'}
+                        }
+                      }
+                      $proofManifest=Get-Content -LiteralPath (Join-Path $dir 'fault-media.candidate.json') -Raw|ConvertFrom-Json
+                      if($proofManifest.schema -ne ($proofMode+2) -or $proofManifest.track_continuity_retention -ne $proofMode -or @($proofManifest.fragments).Count -ne $closed -or @($proofManifest.fragments|Where-Object {$_.audio_frames -le 0}).Count -ne 0){throw 'PHASE7_MANIFEST_MODE_BINDING'}
+                      if($proofMode -eq 2){
+                        foreach($key in @('movie_timescale','empty_ticks','media_ticks','first_admitted_audio_ns')){
+                          if($proofManifest.edit_rounding.$key -ne $edit.$key){throw 'PHASE7_MANIFEST_EDIT_BINDING'}
+                        }
+                      }
+                    }else{
+                      python tests/c545d_fault_tail_live_audit_ci.py --phase $phase --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source @manifestArgs $dir
+                      $tailAuditRC=$LASTEXITCODE
+                    }
+                    Write-Output "C545D_FAULT_TAIL_READBACK_STATUS,phase=$phase,audio_rc=$tailAudioRC,video_rc=$tailVideoRC,audit_rc=$tailAuditRC,strict_audio_empty=$([int]$strictAudioEmpty),normal_av_pass=0,publication=0"
+                    if($tailAudioRC -eq 0 -and $tailVideoRC -eq 0 -and $tailAuditRC -eq 0){
+                      node tests/c545d_fault_manifest_reopen_ci.mjs --selftest
+                      if($LASTEXITCODE -ne 0){throw 'FAULT_MANIFEST_REOPEN_SELFTEST'}
+                      $reopenOutput=@(node tests/c545d_fault_manifest_reopen_ci.mjs $dir)
+                      $reopenRC=$LASTEXITCODE
+                      if($reopenRC -ne 0 -or $reopenOutput.Count -ne 1){throw 'FAULT_MANIFEST_REOPEN'}
+                      $reopened=$reopenOutput[0]|ConvertFrom-Json
+                      if($reopened.status -cne 'private_fault_candidate_reopened' -or $reopened.fragments -ne $closed -or $reopened.normal_av_pass -ne 0 -or $reopened.publication -ne 0 -or $reopened.recovery -ne 0){throw 'FAULT_MANIFEST_REOPEN_SCOPE'}
+                      Write-Output "C545D_FAULT_MANIFEST_REOPEN_PASS,phase=$phase,files=$closed,video_frames=$($reopened.video_frames),empty_audio_video_frames=$($reopened.empty_audio_video_frames),publication=0"
+                      if($phase7TrackProof){
+                        if($reopened.empty_audio_video_frames -ne 0){throw 'PHASE7_TRACK_PROOF_EMPTY_AUDIO'}
+                        foreach($old in $proofHashes.Keys){if((Get-FileHash -LiteralPath $old -Algorithm SHA256).Hash -cne $proofHashes[$old]){throw 'PHASE7_TRACK_PROOF_MEDIA_CHANGED'}}
+                        Write-Output "C545D_PHASE7_TRACK_PROOF_REOPEN_PASS,mode=$proofMode,strict_aggregate_pass=0,original_phase7_pass=0,hashes_unchanged=1,publication=0"
+                      }
+                    }
+                    if($strictAudioEmpty){throw 'STALL_MP4_INVENTORY:audio_empty'}
+                    if($tailAudioRC -ne 0 -or $tailVideoRC -ne 0 -or $tailAuditRC -ne 0){throw 'FAULT_TAIL_INDEPENDENT_EVIDENCE'}
+                    if($phase -eq 9){
+                      Write-Output "C545D_AUDIO_ID_DIAGNOSTIC_PASS,phase=9,files=$closed,normal_av_pass=0,publication=0"
+                      continue
+                    }
+                  }
+                  if($gapPair -and !$fixedPair -and $phase -eq 7){
+                    if($closed -lt 2 -or @($phaseDiag|Where-Object {$_ -cmatch '^C545D_AUDIO_OWNER_DEFICIT,missing=[1-9][0-9]*,admitted=[1-9][0-9]*,retry=0$'}).Count -ne 1){throw 'AFTER_SPLIT_DEFICIT'}
+                    Write-Output "C545D_AFTER_SPLIT_TERMINAL_PASS,files=$closed,original_phase7_pass=0"
+                    continue
+                  }
+                  if($phase7TrackProof){continue}
+                  Write-Output "C545D_NATIVE_STALL_READBACK_PASS,phase=$phase,track=$track,mask=$mask,files=$closed"
+                  continue
+                }
+                $deadline=[DateTime]::UtcNow.AddSeconds(40)
+                $phaseReady=$false
+                while([DateTime]::UtcNow -lt $deadline -and !$phaseWorker.HasExited -and !$phaseServer.HasExited){
+                  if((Test-Path -LiteralPath $phaseErr) -and (Select-String -LiteralPath $phaseErr -SimpleMatch "C545D_NATIVE_LIVE_CHECKPOINT,$readyMarker" -Quiet)){
+                    $phaseReady=$true
+                    break
+                  }
+                  Start-Sleep -Milliseconds 25
+                }
+                if(!$phaseReady -or $phaseWorker.HasExited -or $phaseServer.HasExited){throw 'STOP_PHASE_NOT_READY'}
+                New-Item -ItemType File -Path $request|Out-Null
+                Write-Output "C545D_NATIVE_STOP_PHASE_REQUEST,phase=$phase,pid=$($phaseWorker.Id)"
+                if(!$phaseWorker.WaitForExit(90000)){throw 'STOP_PHASE_EXIT_DEADLINE'}
+                $phaseDiag=@(Get-Content -LiteralPath $phaseErr)
+                if($phase -eq 4){
+                  if($phaseWorker.ExitCode -ne 0 -or @($phaseDiag|Where-Object {$_ -ceq 'C545D_NATIVE_RETRY_READY_STOP,ready=1,blocked=1,attempts=1'}).Count -ne 1){throw 'RETRY_READY_STOP'}
+                  continue
+                }
+                $workerPhase=$phase
+                if($phaseWorker.ExitCode -ne 0 -or @($phaseDiag|Where-Object {$_ -ceq "C545D_NATIVE_STOP_PHASE,phase=$workerPhase,pass=1"}).Count -ne 1){throw 'STOP_PHASE_EXIT'}
+                $observed=[Array]::IndexOf($phaseDiag,'C545D_NATIVE_LIVE_CHECKPOINT,operator_stop_observed')
+                if($observed -le [Array]::IndexOf($phaseDiag,'C545D_NATIVE_LIVE_CHECKPOINT,operator_stop_ready')){throw 'STOP_PHASE_ORDER'}
+                if(@($phaseDiag|Where-Object {$_ -cmatch '^C545D_NATIVE_(GATE_RESUME|RECONNECT_ATTEMPT|RECONNECT_READY),'}).Count){throw 'STOP_PHASE_IMPLICIT_RESTART'}
+                $phaseFiles=@(Get-ChildItem -LiteralPath $dir -Filter '*.mp4' -File)
+                if($phase -eq 1){
+                  if($phaseFiles.Count -ne 0 -or @($phaseDiag|Where-Object {$_ -ceq 'C545D_NATIVE_PRE_CLOCK_CANCEL,graphs_null=1,admitted=0,opened=0,pass=1'}).Count -ne 1){throw 'PRE_CLOCK_CANCELLATION'}
+                }else{
+                  $seal=@($phaseDiag|Where-Object {$_ -cmatch '^C545D_NATIVE_GATE_SEAL,generation=3,phase=2,admitted=[0-9]+/[0-9]+/[0-9]+,closed=1,recoverable=0,pass=1$'})
+                  if($seal.Count -ne 1 -or $phaseFiles.Count -ne 1 -or $phaseFiles[0].Name -cne 'segment-0000000000.mp4'){throw 'STOP_PHASE_SEAL'}
+                  if($seal[0] -cnotmatch ',admitted=([0-9]+)/([0-9]+)/[0-9]+,'){throw 'STOP_PHASE_ADMISSION'}
+                  $phaseLeft=$Matches[1];$phaseRight=$Matches[2]
+                  foreach($k in @(0,1,2)){
+                    $queue=@($phaseDiag|Where-Object {$_ -cmatch "^C545D_NATIVE_LIVE_QUEUE,track=$k,startup=[0-9]+,cursor=[0-9]+,sent=[1-9][0-9]*,eos=1,level=0,bytes=0,pending=0$"})
+                    if($queue.Count -ne 1 -or $queue[0] -cnotmatch ',startup=([0-9]+),cursor=([0-9]+),sent=([0-9]+),'){throw 'STOP_PHASE_QUEUE'}
+                    if($Matches[1] -cne $Matches[2] -or ($workerPhase -eq 2 -and $Matches[1] -cne $Matches[3])){throw 'STOP_PHASE_STARTUP_CENSUS'}
+                  }
+                  if($phase -eq 2){
+                    if((Get-StallInventoryStatus $phaseFiles[0]) -cne 'av'){throw 'STARTUP_ID_INVENTORY'}
+                    python tests/c545d_audio_admitted_readback_ci.py --startup-only --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $dir
+                    if($LASTEXITCODE -ne 0){throw 'STARTUP_AUDIO_ADMITTED_READBACK'}
+                    python tests/c545d_video_fault_readback_ci.py --exact-admission --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $dir
+                    if($LASTEXITCODE -ne 0){throw 'STARTUP_VIDEO_ADMITTED_READBACK'}
+                    Write-Output 'C545D_STARTUP_ID_DIAGNOSTIC_PASS,phase=2,normal_av_pass=0,publication=0'
+                  }else{
+                  $phaseReadback=Join-Path $dir 'readback.txt'
+                  $marks=@(& $decoder $phaseFiles[0].FullName ids)
+                  if($LASTEXITCODE -ne 0){
+                    $marks|Where-Object {$_ -cmatch '^C545D_NATIVE_DECODE_(MARK|TIMING),'}
+                    throw 'STOP_PHASE_MP4_DECODE'
+                  }
+                  $marks|Set-Content -LiteralPath $phaseReadback -Encoding utf8
+                  python tests/c545d_native_multi_id_audit_ci.py --single-fragment --expected $phaseLeft $phaseRight $phaseSource $phaseReadback
+                  if($LASTEXITCODE -ne 0){throw 'STOP_PHASE_MP4_IDENTITY'}
+                  }
+                  $priorHashes[$phaseFiles[0].FullName]=(Get-FileHash -LiteralPath $phaseFiles[0].FullName).Hash
+                }
+                foreach($old in $priorHashes.Keys){
+                  if((Get-FileHash -LiteralPath $old).Hash -cne $priorHashes[$old]){throw 'STOP_PHASE_OLD_FILE_CHANGED'}
+                }
+                Write-Output "C545D_NATIVE_STOP_PHASE_PASS,phase=$phase,mp4=$($phaseFiles.Count),previous_exited=1,new_process=1,unique_path=1"
+              }catch{
+                $phaseFailures+= $phase
+                Write-Output "C545D_NATIVE_STOP_PHASE_FAIL,phase=$phase,error=$($_.Exception.Message)"
+              }finally{
+                if($fixedPair){Remove-Item Env:C545D_CI_REFERENCE_TARGET_FILE -ErrorAction SilentlyContinue}
+                if($gapPair){Remove-Item Env:C545D_CI_AUDIO_GAP_ARM -ErrorAction SilentlyContinue}
+                [Environment]::SetEnvironmentVariable('C545D_CI_AUDIO_IDENTITY',$savedAudioId,'Process')
+                [Environment]::SetEnvironmentVariable('C545D_CI_UPSTREAM_TRACK',$savedUpstreamTrack,'Process')
+                [Environment]::SetEnvironmentVariable('C545D_CI_UPSTREAM_REQUEST',$savedUpstreamRequest,'Process')
+                [Environment]::SetEnvironmentVariable('C545D_CI_STARTUP_SILENCE',$savedStartupSilence,'Process')
+                [Environment]::SetEnvironmentVariable('C545D_CI_CONTINUOUS_AUDIO',$savedContinuous,'Process')
+                [Environment]::SetEnvironmentVariable('C545D_CI_ISOLATED_OWNERSHIP',$savedIsolated,'Process')
+                [Environment]::SetEnvironmentVariable('C545D_CI_CONTINUOUS_DUMP',$savedDump,'Process')
+                [Environment]::SetEnvironmentVariable('C545D_CI_PERSISTENT_UDP',$savedSocket,'Process')
+                if($phaseWorker){if(!$phaseWorker.HasExited){$phaseWorker.Kill();$null=$phaseWorker.WaitForExit(5000)};$phaseWorker.Dispose()}
+                if($phaseServer){if(!$phaseServer.HasExited){$phaseServer.Kill();if(!$phaseServer.WaitForExit(5000)){throw 'STOP_PHASE_SERVER_CLEANUP'}};$phaseServer.Dispose()}
+                if(Test-Path -LiteralPath $phaseErr){Get-Content -LiteralPath $phaseErr}
+                if($phase -in @(11,12,13) -and (Test-Path -LiteralPath $phaseSource)){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_UPSTREAM_' -or $_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'}}
+                if($phase -in @(22,23,24) -and (Test-Path -LiteralPath $phaseSource)){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_STARTUP_SOURCE_' -or $_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'}}
+                if($phase -in @(28,29,30) -and (Test-Path -LiteralPath $phaseSource)){
+                  # Bounded synthetic numeric evidence only; no stderr paths,
+                  # arbitrary text, media or credentials.
+                  Get-Content -LiteralPath $phaseSource|Where-Object {
+                    $_ -cmatch '^C545D_CONTINUOUS_SOURCE_(STARTED|BLOCK|MAP|ERROR),' -or
+                    $_ -cmatch '^C545D_AUDIO_ID_SOURCE,' -or
+                    $_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'
+                  }|Select-Object -First 1024
+                  Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_CONTINUOUS_BRIDGE_(SUMMARY|ROW),'}|Select-Object -First 257
+                  if($conventionalPair -and $phase -eq 30 -or $workerTransferReject -and $phase -eq 28){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_SOURCE_TIMING,stage=[01],id=[0-9]+,generation=[0-9]+,tick_ms=[0-9]+,publication=0$'}|Select-Object -First 768}
+                  if($phase -eq 30){
+                    if($gapPair){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_JITTER_(DROP|INSERT|NULL_REQUEST|UNPREPARED),'}|Select-Object -First 520}
+                    Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_CONTINUOUS_SOCKET_ATTACH,'}|Select-Object -First 2
+                    Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_CONTINUOUS_JITTER_(SUMMARY|ROW),'}|Select-Object -First 257
+                  }
+                }
+                if($phase -eq 24 -and (Test-Path -LiteralPath (Join-Path $dir 'still-absent/server.stdout'))){Get-Content -LiteralPath (Join-Path $dir 'still-absent/server.stdout')|Where-Object {$_ -cmatch '^C545D_STARTUP_SOURCE_' -or $_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'}}
+                if($phase -in @(7,8,9,16,17,18) -and (Test-Path -LiteralPath $phaseSource)){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_AUDIO_ID_SOURCE,' -or $_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'}}
+              }
+            }
+            if($gapPair){
+              if($pairResults.Count -ne 2){throw "AUDIO_GAP_PAIR_INCOMPLETE:$($phaseFailures -join ',')"}
+              if($socketPair){$before=$pairResults['per-media'];$after=$pairResults.retained}
+              else{$before=$pairResults.serial;$after=$pairResults.priority}
+              $matched=$before.ref -eq $after.ref -and $before.last -eq $after.last
+              Write-Output "C545D_AUDIO_GAP_PAIR,matched=$([int]$matched),cut=$($before.ref)/$($after.ref),additional_ms=$($before.gap)/$($after.gap),phase_failures=$($phaseFailures -join ',')"
+              if($conventionalPair){Write-Output "C545D_CONVENTIONAL_PAIR_RESULT,matched=$([int]$matched),additional_ms=$($before.gap)/$($after.gap),persistent_udp=0,publication=0"}
+              if($socketPair){Write-Output "C545D_SOCKET_PAIR_RESULT,matched=$([int]$matched),per_media_ms=$($before.gap),retained_ms=$($after.gap),receiver_tcp=1,fixture_only=1"}
+              if(!$matched -or $after.gap -gt 100 -or $phaseFailures.Count){throw 'AUDIO_GAP_ACCEPTANCE'}
+              return
+            }
+            if($shortPhase7){
+              if($phaseFailures.Count){throw "SHORT_SPLIT_PHASE7_FAILURES:$($phaseFailures -join ',')"}
+              if($phase7TrackProof){Write-Output 'C545D_PHASE7_TRACK_PROOF_PASS,strict_aggregate_pass=0,original_phase7_pass=0,publication=0'}
+              else{Write-Output 'C545D_PHASE7_SHORT_SPLIT_CONTROL_PASS,strict=1,original_phase7_pass=0,publication=0'}
+              return
+            }
+            if($originalPhase7){
+              if($phaseFailures.Count){throw "ORIGINAL_PHASE7_FAILURES:$($phaseFailures -join ',')"}
+              Write-Output 'C545D_ORIGINAL_PHASE7_REGRESSION_PASS,strict=1,publication=0'
+              return
+            }
+            if($workerHold){
+              if($phaseFailures.Count){throw "WORKER_HOLD_PHASE_FAILURES:$($phaseFailures -join ',')"}
+              if($workerTransferReject){Write-Output 'C545D_WORKER_TRANSFER_REJECT_FALLBACK_PASS,domain_mismatch_fixture=1,legacy_reconnect=1,publication=0'}
+              elseif($workerTransfer){Write-Output 'C545D_WORKER_TRANSFER_INTEGRATION_PASS,publication=0'}
+              else{Write-Output 'C545D_WORKER_HOLD_INTEGRATION_PASS,output_only=1,legacy_reconnect=1,publication=0'}
+              return
+            }
+            if($retentionOnly){
+              if($phaseFailures.Count){throw "AUDIO_RETENTION_PHASE_FAILURES:$($phaseFailures -join ',')"}
+              Write-Output 'C545D_AUDIO_RETENTION_INTEGRATION_PASS,source_loss=1,ownership_loss=1,phase7_waiver=0,publication=0'
+              return
+            }
+            # All owned fixture servers have exited. Separate stop trial uses
+            # the same retry loop and an actual failed loopback connection.
+            $stopOut=Join-Path $root 'stop.stdout'
+            $stopErr=Join-Path $root 'stop.stderr'
+            $stopWorker=$null
+            try{
+              $stopWorker=Start-FrozenWorker '--stop-test' $stopOut $stopErr
+              if(!$stopWorker.WaitForExit(15000)){throw 'STOP_TRIAL_DEADLINE'}
+              $stopRc=$stopWorker.ExitCode
+              $stopRows=@(Get-Content -LiteralPath $stopOut)
+              $stopDiag=@(Get-Content -LiteralPath $stopErr)
+              $stopRows
+              $stopDiag
+              if($stopRc -ne 0){throw 'STOP_TRIAL_EXIT'}
+              if(@($stopDiag|Where-Object {$_ -ceq 'C545D_NATIVE_FROZEN_MODULES,epoch=3,loaded_paths=2'}).Count -ne 1){throw 'STOP_FROZEN_PATH'}
+              $stopMark=@($stopRows|Where-Object {$_.StartsWith('C545D_NATIVE_STOP_TRIAL,')})
+              if($stopMark.Count -ne 1 -or $stopMark[0] -cnotmatch '^C545D_NATIVE_STOP_TRIAL,backoff=1,attempts=1,latched=1,pre_cancel=1,latency_us=([0-9]+)$'){throw 'STOP_TRIAL_MARKER'}
+              if([long]$Matches[1] -gt 1000000){throw 'STOP_LATENCY'}
+              $stopProbes=@($stopDiag|Where-Object {$_.StartsWith('C545D_NATIVE_RECONNECT_ATTEMPT,')})
+              if($stopProbes.Count -ne 1 -or $stopProbes[0] -cne 'C545D_NATIVE_RECONNECT_ATTEMPT,attempt=1,connected=0,delay_ms=4000'){throw 'STOP_EXTRA_PROBE'}
+              foreach($entry in $frozenIdentity.files.PSObject.Properties){
+                if((Get-FileHash -LiteralPath (Join-Path $workerDir $entry.Name)).Hash -cne $entry.Value){throw 'STAGED_DLL_CHANGED'}
+              }
+              foreach($entry in $ref.dll_sha256.PSObject.Properties){
+                if((Get-FileHash -LiteralPath (Join-Path "$sdk/bin" $entry.Name)).Hash -cne $entry.Value){throw 'STOCK_SDK_CHANGED'}
+              }
+              if($gapRC -eq 6){
+                Write-Output "C545D_GAP_CANDIDATE_FAIL,phase_failures=$($phaseFailures -join ','),publication=0"
+                throw "GAP_NO_COMMON_CANDIDATE;STOP_PHASE_FAILURES:$($phaseFailures -join ',')"
+              }
+              if($phaseFailures.Count){throw "STOP_PHASE_FAILURES:$($phaseFailures -join ',')"} 
+              Write-Output "C545D_NATIVE_SR_LATCH_RECOVERY_CI_PASS,epochs=3,mp4=$fileTotal,loaded_path_checks=5,staged_hashes=3,stock_hashes=6,stop=1,release_HOLD=1,real_camera=0"
+            }finally{
+              if($stopWorker){if(!$stopWorker.HasExited){$stopWorker.Kill();$null=$stopWorker.WaitForExit(5000)};$stopWorker.Dispose()}
+              if(Test-Path -LiteralPath $stopOut){Get-Content -LiteralPath $stopOut}
+              if(Test-Path -LiteralPath $stopErr){Get-Content -LiteralPath $stopErr}
+            }
+          }finally{
+            if($worker){if(!$worker.HasExited){$worker.Kill();$null=$worker.WaitForExit(5000)};$worker.Dispose()}
+            if(Test-Path -LiteralPath $stdout){Get-Content -LiteralPath $stdout}
+            if(Test-Path -LiteralPath $stderr){Get-Content -LiteralPath $stderr}
+            foreach($armRoot in $armRoots){Remove-Item -LiteralPath $armRoot -Recurse -Force}
+            if(Test-Path -LiteralPath $root){Remove-Item -LiteralPath $root -Recurse -Force}
+          }
+){throw 'REJECT_FRESH_PREFLIGHT_SCOPE'}
+                      if(([int]$Matches[1] -eq 0) -ne ([int]$Matches[2] -eq 3)){throw 'REJECT_FRESH_PREFLIGHT_CENSUS'}
                       $heldHashes=@($oldDiag|Where-Object {$_ -cmatch '^C545D_WORKER_TRANSFER_OLD_HASH,'})
                       if($heldHashes.Count -ne $count){throw 'WORKER_TRANSFER_REJECT_HASH_CENSUS'}
                       for($i=0;$i -lt $count;$i++){
