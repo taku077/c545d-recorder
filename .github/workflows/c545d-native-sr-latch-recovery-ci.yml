@@ -863,16 +863,28 @@ jobs:
                     $ownerSnapshotMs+=[long]$Matches[2]
                     if((Get-FileHash -LiteralPath $file.FullName).Hash -cne $snapshot[$file.FullName]){throw 'OWNERSHIP_RECOVERY_OLD_CHANGED_EARLY'}
                   }
+                  $rejectAtEntry=$false
                   if($workerTransferReject){
-                    $rejections=@($oldDiag|Where-Object {$_ -ceq 'C545D_WORKER_TRANSFER_REJECT,domain_mismatch=1,otherwise_eligible=1,consumed=1,old_owner_unchanged=1,new_output_null=1,new_admissions=0,publication=0'})
-                    $declines=@($oldDiag|Where-Object {$_ -ceq 'C545D_WORKER_TRANSFER_RESULT,stage=4,result=0,retained=3,new_audio=0,legacy_fallback=1,publication=0'})
-                    if($rejections.Count -ne 1 -or $declines.Count -ne 1 -or
-                       @($oldDiag|Where-Object {$_ -cmatch '^C545D_WORKER_TRANSFER_(TAKE|FIRST_TRIPLET),'}).Count){throw 'WORKER_TRANSFER_REJECT_EVIDENCE'}
-                    $heldHashes=@($oldDiag|Where-Object {$_ -cmatch '^C545D_WORKER_TRANSFER_OLD_HASH,'})
-                    if($heldHashes.Count -ne $count){throw 'WORKER_TRANSFER_REJECT_HASH_CENSUS'}
-                    for($i=0;$i -lt $count;$i++){
-                      if($heldHashes[$i] -cnotmatch "^C545D_WORKER_TRANSFER_OLD_HASH,id=$i,sha256=([0-9a-f]{64}),publication=0$" -or
-                         $Matches[1].ToUpperInvariant() -cne $snapshot[$oldFiles[$i].FullName]){throw 'WORKER_TRANSFER_REJECT_HASH'}
+                    $entries=@($oldDiag|Where-Object {$_ -cmatch '^C545D_WORKER_HOLD_ENTRY,'})
+                    if($entries.Count -ne 1 -or $entries[0] -cnotmatch '^C545D_WORKER_HOLD_ENTRY,eligible=([01]),levels=([0-8])/([0-8])/([0-8]),publication=0$'){throw 'WORKER_TRANSFER_REJECT_ENTRY'}
+                    $entryEligible=[int]$Matches[1]
+                    $entryLevels=@([int]$Matches[2],[int]$Matches[3],[int]$Matches[4])
+                    $rejectAtEntry=$entryEligible -eq 0 -and @($entryLevels|Where-Object {$_ -gt 1}).Count -gt 0
+                    if(@($oldDiag|Where-Object {$_ -cmatch '^C545D_WORKER_TRANSFER_(TAKE|FIRST_TRIPLET),'}).Count){throw 'WORKER_TRANSFER_UNEXPECTED_TAKE'}
+                    if($rejectAtEntry){
+                      if(@($oldDiag|Where-Object {$_ -cmatch '^C545D_WORKER_TRANSFER_(REJECT|RESULT|OLD_HASH),'}).Count -or
+                         @($oldDiag|Where-Object {$_ -cmatch '^C545D_WORKER_HOLD_CLOSE,'}).Count){throw 'WORKER_TRANSFER_ENTRY_SCOPE'}
+                      Write-Output "C545D_WORKER_TRANSFER_ENTRY_DECLINED,levels=$($entryLevels -join '/'),domain_case_covered=0,publication=0"
+                    }else{
+                      $rejections=@($oldDiag|Where-Object {$_ -ceq 'C545D_WORKER_TRANSFER_REJECT,domain_mismatch=1,otherwise_eligible=1,consumed=1,old_owner_unchanged=1,new_output_null=1,new_admissions=0,publication=0'})
+                      $declines=@($oldDiag|Where-Object {$_ -ceq 'C545D_WORKER_TRANSFER_RESULT,stage=4,result=0,retained=3,new_audio=0,legacy_fallback=1,publication=0'})
+                      if($entryEligible -ne 1 -or $rejections.Count -ne 1 -or $declines.Count -ne 1){throw 'WORKER_TRANSFER_REJECT_EVIDENCE'}
+                      $heldHashes=@($oldDiag|Where-Object {$_ -cmatch '^C545D_WORKER_TRANSFER_OLD_HASH,'})
+                      if($heldHashes.Count -ne $count){throw 'WORKER_TRANSFER_REJECT_HASH_CENSUS'}
+                      for($i=0;$i -lt $count;$i++){
+                        if($heldHashes[$i] -cnotmatch "^C545D_WORKER_TRANSFER_OLD_HASH,id=$i,sha256=([0-9a-f]{64}),publication=0$" -or
+                           $Matches[1].ToUpperInvariant() -cne $snapshot[$oldFiles[$i].FullName]){throw 'WORKER_TRANSFER_REJECT_HASH'}
+                      }
                     }
                   }
                   $deadline=[DateTime]::UtcNow.AddSeconds(45)
@@ -947,7 +959,7 @@ jobs:
                   $stageKeys=@('1,input_null_return','1,output_eos','2,input_play_request','2,first_validated_audio_pull','2,startup_activated')
                   # Output-only hold closes the old output before input NULL.
                   # Preserve the conventional order for all other arms.
-                  if($workerHold){$stageKeys=@('1,output_eos','1,input_null_return','2,input_play_request','2,first_validated_audio_pull','2,startup_activated')}
+                  if($workerHold -and !$rejectAtEntry){$stageKeys=@('1,output_eos','1,input_null_return','2,input_play_request','2,first_validated_audio_pull','2,startup_activated')}
                   foreach($key in $stageKeys){
                     $gen,$stage=$key.Split(',')
                     $hit=@($phaseDiag|Where-Object {$_ -cmatch "^C545D_OWNERSHIP_TIMING,generation=$gen,stage=$stage,tick_ms=[0-9]+,publication=0$"})
@@ -956,7 +968,7 @@ jobs:
                   }
                   $ticks+=$transferTick
                   for($i=1;$i -lt $ticks.Count;$i++){if($ticks[$i] -lt $ticks[$i-1]){throw 'OWNERSHIP_TIMING_ORDER'}}
-                  if($workerHold){
+                  if($workerHold -and !$rejectAtEntry){
                     Write-Output "C545D_WORKER_HOLD_TIMING,phase=$phase,cutoff_to_eos_ms=$($ticks[1]-$ticks[0]),eos_to_null_return_ms=$($ticks[2]-$ticks[1]),null_return_to_new_play_ms=$($ticks[3]-$ticks[2]),play_to_audio_pull_ms=$($ticks[4]-$ticks[3]),audio_pull_to_activation_ms=$($ticks[5]-$ticks[4]),activation_to_transfer_ms=$($ticks[6]-$ticks[5]),total_ms=$($ticks[6]-$ticks[0]),content_gap_proof=0,publication=0"
                   }else{
                     Write-Output "C545D_OWNERSHIP_TIMING_BREAKDOWN,phase=$phase,cutoff_to_null_return_ms=$($ticks[1]-$ticks[0]),null_return_to_eos_ms=$($ticks[2]-$ticks[1]),eos_to_new_play_ms=$($ticks[3]-$ticks[2]),play_to_audio_pull_ms=$($ticks[4]-$ticks[3]),audio_pull_to_activation_ms=$($ticks[5]-$ticks[4]),activation_to_transfer_ms=$($ticks[6]-$ticks[5]),total_ms=$($ticks[6]-$ticks[0]),content_gap_proof=0,publication=0"
@@ -1091,14 +1103,25 @@ jobs:
                   if($workerHold){
                     $ready=@($oldDiag|Where-Object {$_ -cmatch '^C545D_WORKER_HOLD_READY,old_audio=([0-9]+),levels=[01]/[01]/[01],low_us=([0-9]+),publication=0$'})
                     if($ready.Count -ne 1 -or $ready[0] -cnotmatch 'low_us=([0-9]+),' -or [long]$Matches[1] -lt 240000){throw 'WORKER_HOLD_READY'}
-                    $hold=@($oldDiag|Where-Object {$_ -cmatch '^C545D_WORKER_HOLD_CLOSE,pass=1,elapsed_us=([0-9]+),fragments=[1-9][0-9]*,output_only=1,publication=0$'})
-                    if($hold.Count -ne 1 -or $hold[0] -cnotmatch 'elapsed_us=([0-9]+),' -or [long]$Matches[1] -ge 240000){throw 'WORKER_HOLD_CLOSE'}
-                    if(@($oldDiag|Where-Object {$_ -ceq 'C545D_WORKER_HOLD_RESULT,closed=1,reject=0,legacy_reconnect=1,publication=0'}).Count -ne 1){throw 'WORKER_HOLD_RESULT'}
+                    if($rejectAtEntry){
+                      if(@($oldDiag|Where-Object {$_ -ceq 'C545D_WORKER_HOLD_RESULT,closed=0,reject=0,legacy_reconnect=1,publication=0'}).Count -ne 1){throw 'WORKER_HOLD_ENTRY_RESULT'}
+                    }else{
+                      $hold=@($oldDiag|Where-Object {$_ -cmatch '^C545D_WORKER_HOLD_CLOSE,pass=1,elapsed_us=([0-9]+),fragments=[1-9][0-9]*,output_only=1,publication=0$'})
+                      if($hold.Count -ne 1 -or $hold[0] -cnotmatch 'elapsed_us=([0-9]+),' -or [long]$Matches[1] -ge 240000){throw 'WORKER_HOLD_CLOSE'}
+                      if(@($oldDiag|Where-Object {$_ -ceq 'C545D_WORKER_HOLD_RESULT,closed=1,reject=0,legacy_reconnect=1,publication=0'}).Count -ne 1){throw 'WORKER_HOLD_RESULT'}
+                    }
                   }
                   if($emptyOld){throw "OWNERSHIP_RECOVERY_OLD_INVENTORY:audio_empty:$emptyOld"}
                   Write-Output "C545D_AUDIO_OWNERSHIP_RECOVERY_SOURCE_EDGES,old_generated_tail_blocks=$($lastOldId-$oldRead.last_id),new_generated_prefix_blocks=$($newRead.first_id),old_tail_ns=$($lastGeneratedEnd-$oldEnd),source_unobserved_signed_ns=$($firstGeneratedStart-$lastGeneratedEnd),new_prefix_ns=$($newStart-$firstGeneratedStart),source_continuity_proof=0,publication=0"
                   Write-Output "C545D_AUDIO_OWNERSHIP_RECOVERY_LATENCY,owner_snapshot_ms=$ownerSnapshotMs,parent_ready_wait=0,classification_to_first_transfer_ms=$($transferTick-$cutTick),publication=0"
                   Write-Output "C545D_AUDIO_OWNERSHIP_RECOVERY_ACTUAL_PASS,pid=$workerId,server_pid=$($phaseServer.Id),old_end_ns=$oldEnd,new_start_ns=$newStart,marker_span_ns=$($newStart-$oldEnd),audit_wait_included=0,source_continuity_proof=0,recorder_only_gap_proof=0,old_immutable=1,normal_av_pass=0,phase7_waiver=0,publication=0"
+                  if($workerTransferReject){
+                    if($rejectAtEntry){
+                      Write-Output "C545D_WORKER_TRANSFER_ENTRY_FALLBACK_PASS,old_immutable=1,additional_ms=$(($skipped-1)*40),domain_case_covered=0,publication=0"
+                      throw 'WORKER_TRANSFER_DOMAIN_CASE_NOT_REACHED'
+                    }
+                    Write-Output "C545D_WORKER_TRANSFER_DOMAIN_FALLBACK_READBACK_PASS,additional_ms=$(($skipped-1)*40),publication=0"
+                  }
                   continue
                 }
                 if($phase -in @(23,24)){
