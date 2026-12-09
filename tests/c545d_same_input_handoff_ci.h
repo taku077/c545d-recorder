@@ -59,4 +59,54 @@ static bool handoff_take(Handoff *h, const C545dEpochGate *e, const Evidence *v)
     return handoff_take_impl(h,e,v,false);
 }
 
+/* CI-only prospective authorization for an OLD-CADENCE-ONLY refusal before
+ * any ownership decision. A changed mapping generation is not a new clock
+ * domain. Caller must establish source provenance and clock trust independently;
+ * this numerical contract cannot establish either. Never revive a consumed
+ * token (including the deliberate domain-mismatch refusal).
+ * Keep the original deadline, EOS, hash, stop and nonoverlap predicates.
+ * All times below are ns. Two explicit rows per track; no inferred refs.
+ * Boundary reference gap is NOT a measurement of missing decoded content. */
+typedef struct {
+    uint64_t input_id, domain_id, generation;
+    uint64_t ref[3][2], duration[3][2];
+    unsigned old_cadence_mask, source_same_mask, explicit_mask[2];
+    bool domain_verified, conflict_free, fixture_only;
+} FreshProof;
+
+static bool fresh_proof_valid(const Handoff *h, const Evidence *v,
+        const FreshProof *p) {
+    const uint64_t tolerance=5000000, max_duration=1000000000;
+    if (!h || !v || !p || !h->armed || h->consumed ||
+        !p->fixture_only || !p->domain_verified || !p->conflict_free ||
+        p->old_cadence_mask!=4 || p->source_same_mask!=7 ||
+        p->explicit_mask[0]!=7 || p->explicit_mask[1]!=7 ||
+        p->input_id!=h->input_id || p->input_id!=v->input_id ||
+        p->domain_id!=h->domain_id || p->domain_id!=v->domain_id ||
+        h->generation==UINT64_MAX || p->generation!=h->generation+1 ||
+        p->generation!=v->next_generation) return false;
+    for (unsigned k=0;k<3;k++) {
+        uint64_t a=p->ref[k][0], b=p->ref[k][1], d=p->duration[k][0];
+        if (a!=v->first_ref[k] || a<h->end_ref[k] || a==UINT64_MAX ||
+            b==UINT64_MAX || b<=a || !d || d>max_duration ||
+            !p->duration[k][1] || p->duration[k][1]>max_duration ||
+            d>=UINT64_MAX-a || p->duration[k][1]>=UINT64_MAX-b)
+            return false;
+        uint64_t delta=b-a;
+        if ((delta>d?delta-d:d-delta)>tolerance) return false;
+    }
+    return true;
+}
+/* Only the original UNUSED authority can be spent, exactly once. A failed
+ * fresh proposal consumes it as well. Do not modify the old epoch. The
+ * successful proof is a prerequisite, not a media/owner commit. */
+static bool handoff_take_fresh(Handoff *h,const C545dEpochGate *old,
+        const Evidence *v,const FreshProof *p) {
+    if (!h || !h->armed || h->consumed) return false;
+    Evidence checked={0};
+    if (v) checked=*v;
+    checked.continuity_proven=fresh_proof_valid(h,v,p);
+    return handoff_take(h,old,&checked);
+}
+
 #endif

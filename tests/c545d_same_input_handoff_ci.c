@@ -63,7 +63,69 @@ static void fragment_width_selftest(void) {
     assert(!c545d_fragment_format(name,4,prefix,5,0));
     puts("C545D_FRAGMENT_WIDTH_CONTRACT_PASS,widths=5/10,closed_each=2,negative_bus=8,actual_mp4=0,publication=0");
 }
+
+static void fresh_contract_selftest(void) {
+    const uint64_t end[3]={1000000000,1100000000,1200000000};
+    unsigned refused=0;
+    for(unsigned i=0;i<=23;i++){
+        C545dEpochGate old={0};Handoff h={0};
+        seed(&old);
+        assert(handoff_begin(&h,&old,7,9,100,240,end));
+        if(i!=14)finish_output(&old);
+        Evidence v={0};
+        v.input_id=7;v.domain_id=9;v.now=200;v.next_generation=2;
+        v.ready_mask=7;v.input_healthy=v.output_empty=v.output_null=v.hash_verified=true;
+        /* Old cadence did not pass. Supply independent prospective proof. */
+        v.continuity_proven=false;
+        FreshProof p={0};p.input_id=7;p.domain_id=9;p.generation=2;
+        p.old_cadence_mask=4;p.source_same_mask=7;
+        p.explicit_mask[0]=p.explicit_mask[1]=7;
+        p.domain_verified=p.conflict_free=p.fixture_only=true;
+        for(unsigned k=0;k<3;k++){
+            uint64_t d=k==2?40000000:66666666;
+            v.first_ref[k]=end[k]+(k==2?50000000:0);
+            p.ref[k][0]=v.first_ref[k];p.ref[k][1]=p.ref[k][0]+d;
+            p.duration[k][0]=p.duration[k][1]=d;
+        }
+        switch(i){
+        case 1:p.old_cadence_mask=0;break;
+        case 2:p.old_cadence_mask=5;break;
+        case 3:p.source_same_mask=3;break;
+        case 4:p.explicit_mask[1]=3;break;
+        case 5:p.domain_verified=false;break;
+        case 6:p.conflict_free=false;break;
+        case 7:p.fixture_only=false;break;
+        case 8:p.input_id=8;break;
+        case 9:p.domain_id=10;break;
+        case 10:p.generation=3;break;
+        case 11:--p.ref[2][0];break;
+        case 12:p.ref[2][0]=v.first_ref[2]=end[2]-1;break;
+        case 13:p.ref[2][1]+=5000001;break;
+        case 15:v.now=340;break;
+        case 16:v.stop=true;break;
+        case 17:v.pressure=true;break;
+        case 18:v.hash_verified=false;break;
+        case 19:++old.accepted[2];break;
+        case 20:{Evidence invalid=v;invalid.domain_id=0;
+                 assert(!handoff_take(&h,&old,&invalid));break;}
+        case 21:p.ref[2][1]=UINT64_MAX;break;
+        case 22:p.duration[2][1]=0;break;
+        case 23:p.ref[2][1]=p.ref[2][0];break;
+        }
+        C545dEpochGate before=old;
+        bool ok=handoff_take_fresh(&h,&old,&v,&p);
+        assert(ok==(i==0));
+        if(!ok)refused++;
+        assert(h.consumed&&!h.armed);
+        assert(!handoff_take_fresh(&h,&old,&v,&p));
+        assert(!handoff_take(&h,&old,&v));
+        assert(!memcmp(&before,&old,sizeof old));
+    }
+    assert(refused==23);
+    puts("C545D_FRESH_PROOF_CONTRACT_PASS,positive=1,negative=23,old_cadence_only=1,consumed_reuse=0,actual_rtsp=0,actual_mp4=0,publication=0");
+}
 int main(void) {
+    fresh_contract_selftest();
     fragment_width_selftest();
     const uint64_t end[3]={1000,1100,1200};
     unsigned rejected=0;
