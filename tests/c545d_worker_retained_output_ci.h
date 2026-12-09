@@ -228,7 +228,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
     g_object_get(mux,"max-size-time",&split_time,NULL);
     if(split_time!=4*GST_SECOND)goto done;
   }
-  g_object_set(mux,"location",path,NULL);
+  if(!c545d_bind_native_output(mux,path))goto done;
   const gchar *names[3]={"o0","o1","o2"};
   for(guint k=0;k<3;k++){
     src[k]=GST_APP_SRC(gst_bin_get_by_name(GST_BIN(out),names[k]));if(!src[k])goto done;

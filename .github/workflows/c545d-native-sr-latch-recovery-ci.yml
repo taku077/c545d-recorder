@@ -12,6 +12,7 @@ on:
       - 'tests/c545d_worker_retained_output_ci.h'
       - 'tests/c545d_worker_retained_readback_ci.py'
       - 'native/recorder/c545d_session.h'
+      - 'native/recorder/c545d_graph_bindings.h'
       - 'native/recorder/c545d_track_progress.h'
       - 'tests/c545d_native_tail_observer_ci.h'
       - 'tests/c545d_videorate_gap_windows_ci.c'
@@ -893,6 +894,7 @@ jobs:
                   foreach($file in @(Get-ChildItem -LiteralPath $initialDir,$freshDir -Filter '*.mp4' -File)){
                     if((Get-StallInventoryStatus $file) -cne 'av'){throw 'WORKER_TRANSFER_AV_DECODE'}
                   }
+                  if(@(Get-Content -LiteralPath $phaseErr|Where-Object {$_ -ceq 'C545D_NATIVE_GRAPH_BINDING_PROBE,pass=1,invalid_cases=4,fixture_auth_cleared=1,publication=0'}).Count -ne 1){throw 'GRAPH_BINDING_PROBE'}
                   $transferArgs=@($dir,'--ffprobe',$ffprobe.Source,'--ffmpeg',$ffmpeg.Source)
                   if($workerTransferSplit){$transferArgs+='--after-split'}
                   if($workerTransferContinue){$transferArgs+='--continue-split'}

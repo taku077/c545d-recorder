@@ -9,6 +9,7 @@
  * Common origin is fixed and the clock's last_ref/last_run are per track.
  * Short output; actual hour rollover not qualified. */
 #include "c545d_native_graph_v2_ci.h"
+#include "../native/recorder/c545d_graph_bindings.h"
 #include "c545d_native_drain_eos_ci.h"
 #include "c545d_native_retime_admission_ci.h"
 #include "c545d_native_tail_observer_ci.h"
@@ -922,6 +923,33 @@ static void startup_absence_observe(C545dStartupAbsenceObservation *o,C545dStart
  * probe before PLAY. The bounded, nonleaky appsinks can then receive while
  * the new generation constructs its output; admission still requires the
  * original three-track reference and startup gates. */
+/* Verify literal credentials on the actual NULL elements without contacting
+ * a server. Use only public synthetic constants; never log property values. */
+static gboolean ci_graph_binding_probe(GstElement *w,GstElement *t){
+  const gchar *user="fixture user",*password="fixture \" ! % \\ secret";
+  if(!c545d_bind_camera_inputs(w,t,"127.0.0.1",user,password,FALSE))return FALSE;
+  gboolean ok=!c545d_bind_camera_inputs(w,t,"not-an-ip",user,password,FALSE)&&
+    !c545d_bind_camera_inputs(w,t,"127.0.0.1",user,NULL,FALSE)&&
+    !c545d_bind_camera_inputs(w,t,"127.0.0.1",user,password,TRUE)&&
+    !c545d_bind_camera_inputs(w,w,"127.0.0.1",user,password,FALSE);
+  GstElement *sources[2]={w,t};
+  const gchar *urls[2]={"rtsp://127.0.0.1:554/stream1","rtsp://127.0.0.1:554/stream6"};
+  for(guint k=0;k<2;k++){
+    gchar *actual=NULL,*u=NULL,*p=NULL;
+    g_object_get(sources[k],"location",&actual,"user-id",&u,"user-pw",&p,NULL);
+    ok=ok&&!g_strcmp0(actual,urls[k])&&!g_strcmp0(u,user)&&!g_strcmp0(p,password);
+    g_free(actual);g_free(u);g_free(p);
+  }
+  /* Replace dummy credentials before the actual loopback connection. */
+  if(!c545d_bind_camera_inputs(w,t,"127.0.0.1",NULL,NULL,TRUE))ok=FALSE;
+  for(guint k=0;k<2;k++){
+    gchar *u=NULL,*p=NULL;
+    g_object_get(sources[k],"user-id",&u,"user-pw",&p,NULL);
+    ok=ok&&!u&&!p;g_free(u);g_free(p);
+  }
+  fprintf(stderr,"C545D_NATIVE_GRAPH_BINDING_PROBE,pass=%u,invalid_cases=4,fixture_auth_cleared=1,publication=0\n",(guint)ok);
+  fflush(stderr);return ok;
+}
 static gboolean start_recording_input(GstElement *in,gboolean restored,guint64 generation,guint64 *play_at){
   checkpoint("input_play_begin");
   *play_at=gst_util_get_timestamp();
@@ -1097,8 +1125,8 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   sr[0].new_manager=g_signal_connect(w,"new-manager",G_CALLBACK(sr_manager),&sr[0]);
   sr[1].new_manager=g_signal_connect(t,"new-manager",G_CALLBACK(sr_manager),&sr[1]);
   if(!sr[0].new_manager||!sr[1].new_manager)goto done;
-  g_object_set(w,"location","rtsp://127.0.0.1:554/stream1",NULL);
-  g_object_set(t,"location","rtsp://127.0.0.1:554/stream6",NULL);
+  if(generation==1&&transfer_trial&&!ci_graph_binding_probe(w,t))goto done;
+  if(!c545d_bind_camera_inputs(w,t,"127.0.0.1",NULL,NULL,TRUE))goto done;
   if(!attach(&tr[0],in,"vd0")||!attach(&tr[1],in,"vd1")||!au_attach(&au[0],in,"vp0")||!au_attach(&au[1],in,"vp1"))goto done;
   for(guint k=0;k<2;k++){
     for(guint j=0;j<4;j++)probes[k][j].attr=&attr[k];
@@ -1146,7 +1174,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     g_object_get(mux,"max-size-time",&split_time,NULL);
     if(split_time!=4*GST_SECOND)goto done;
   }
-  g_object_set(mux,"location",path,NULL);
+  if(!c545d_bind_native_output(mux,path))goto done;
   if(stop_phase==OUTPUT_ERROR_FIRST||stop_phase==OUTPUT_ERROR_SECOND){
     output_trial.enabled=TRUE;output_trial.fail_at=stop_phase==OUTPUT_ERROR_FIRST?0:1;
     output_trial.prefix=g_strndup(path,strlen(path)-strlen("%010d.mp4"));
