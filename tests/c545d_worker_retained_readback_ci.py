@@ -27,12 +27,22 @@ def main():
     p.add_argument('--after-split', action='store_true')
     p.add_argument('--continue-split', action='store_true')
     p.add_argument('--file-guard', action='store_true')
+    p.add_argument('--postclaim-retry', action='store_true')
     a = p.parse_args()
+    need(not a.postclaim_retry or (a.file_guard and not a.after_split and not a.continue_split), 'postclaim retry requires guard only')
     need(not (a.after_split and a.continue_split), 'choose one split mode')
     target_audio = 125 if a.continue_split else 50
     target_fragments = 2 if a.continue_split else 1
     worker = (a.root / 'worker.stderr').read_text(encoding='utf-8-sig').splitlines()
     source = (a.root / 'server.stdout').read_text(encoding='utf-8-sig').splitlines()
+    if a.postclaim_retry:
+        graph3 = next(i for i,x in enumerate(worker) if x.startswith('C545D_AUDIO_RECOVERY_GRAPH,generation=3,'))
+        recovered_worker = worker[graph3:]
+        one(recovered_worker, r'C545D_AUDIO_RECOVERY_TERMINAL,pid=\d+,graphs=3,pass=1')
+        worker = worker[:graph3]
+        cut = one(worker, r'C545D_WORKER_POSTCLAIM_TRANSPORT,qualified=1,source_read=1,pressure=0,new_audio=(\d+),publication=0')
+        target_audio = int(cut[1])
+        need(50 <= target_audio < 125, 'qualified actual cut')
     ready = one(worker, r'C545D_WORKER_HOLD_READY,old_audio=(\d+),levels=[01]/[01]/[01],low_us=(\d+),publication=0')
     old_count, low = map(int, ready.groups())
     need(low >= 240000, 'precut readiness')
@@ -45,19 +55,28 @@ def main():
     take = int(one(worker, r'C545D_WORKER_TRANSFER_TAKE,old=1,new=2,elapsed_us=(\d+),clock_generation=1,publication=0')[1])
     first = int(one(worker, r'C545D_WORKER_TRANSFER_FIRST_TRIPLET,elapsed_us=(\d+),clock_generation=1,publication=0')[1])
     need(0 < close_us <= take <= first < 240000, 'hold/ownership/actual admission deadline')
-    one(worker, rf'C545D_WORKER_TRANSFER_RESULT,stage=6,result=1,retained=3,new_audio={target_audio},legacy_fallback=0,publication=0')
-    one(worker, r'C545D_WORKER_TRANSFER_TERMINAL,pass=1,input_null=1,old_output_null=1,input_restarts=0,publication=0')
-    one(worker, r'C545D_AUDIO_RECOVERY_TERMINAL,pid=\d+,graphs=2,pass=1')
+    result_code = 2 if a.postclaim_retry else 1
+    one(worker, rf'C545D_WORKER_TRANSFER_RESULT,stage=6,result={result_code},retained=3,new_audio={target_audio},legacy_fallback=0,publication=0')
+    terminal_prefix = 'C545D_WORKER_TRANSFER_TERMINAL,'
+    if a.postclaim_retry:
+        terminal_prefix = 'C545D_WORKER_TRANSFER_RETRY_SEALED,'
+        one(worker, r'C545D_WORKER_TRANSFER_RETRY_SEALED,pass=1,input_null=1,old_output_null=1,generation=2,publication=0')
+        one(worker, r'C545D_WORKER_POSTCLAIM_DRAIN,reason=1,operator_latched=0,target_reached=0,unadmitted=[0-3],publication=0')
+    else:
+        one(worker, r'C545D_WORKER_TRANSFER_TERMINAL,pass=1,input_null=1,old_output_null=1,input_restarts=0,publication=0')
+        one(worker, r'C545D_AUDIO_RECOVERY_TERMINAL,pid=\d+,graphs=2,pass=1')
     injected = int(one(worker, r'C545D_AUDIO_OWNERSHIP_INJECTED,generation=1,local_id=(\d+),duration_ns=40000000,publication=0')[1])
     need(not any(x.startswith(('C545D_AUDIO_ID_ADMITTED_OVERFLOW,','C545D_VIDEO_ID_ADMITTED_OVERFLOW,')) for x in worker), 'admission overflow')
     for stream in ('stream1','stream6'):
         one(source, rf'C545D_FINITE_RTSP_MEDIA_CONFIGURED,stream={stream},real_camera=0')
     one(source, r'C545D_CONTINUOUS_SOURCE_STARTED,limit=256,block_ns=40000000,publication=0')
-    one(source, r'C545D_CONTINUOUS_DUMP_DONE,rows=256,publication=0')
+    if not a.postclaim_retry:
+        one(source, r'C545D_CONTINUOUS_DUMP_DONE,rows=256,publication=0')
     mapping = audio.rows(source, re.compile(r'C545D_CONTINUOUS_SOURCE_MAP,local_id=(\d+),reference_id=(\d+)'), 'C545D_CONTINUOUS_SOURCE_MAP,')
     generated = audio.rows(source, re.compile(r'C545D_CONTINUOUS_SOURCE_BLOCK,id=(\d+),pts_ns=(\d+),clock_ns=(\d+)'), 'C545D_CONTINUOUS_SOURCE_BLOCK,')
-    need(len(generated) == 256 and [x[0] for x in generated] == list(range(256)), 'generated census')
-    need(all(y[1]-x[1] == 40000000 and y[2]>x[2] for x,y in zip(generated,generated[1:])), 'generated timing')
+    if not a.postclaim_retry:
+        need(len(generated) == 256 and [x[0] for x in generated] == list(range(256)), 'generated census')
+        need(all(y[1]-x[1] == 40000000 and y[2]>x[2] for x,y in zip(generated,generated[1:])), 'generated timing')
     need(0 < len(mapping) <= 256 and [x[0] for x in mapping] == list(range(len(mapping))), 'one continuous source mapping')
     need(all(0 <= x[1] < 256 for x in mapping) and all(y[1]>x[1] for x,y in zip(mapping,mapping[1:])), 'mapping order')
     hashes = []
@@ -74,7 +93,7 @@ def main():
         end = 'C545D_WORKER_FILE_GUARD_AUDIT_END,pass=1,handles_retained=0,publication=0'
         need(worker.count(begin)==1 and worker.count(end)==1, 'deferred audit lifecycle')
         begin_index, end_index = worker.index(begin),worker.index(end)
-        terminal_index = next(i for i,x in enumerate(worker) if x.startswith('C545D_WORKER_TRANSFER_TERMINAL,'))
+        terminal_index = next(i for i,x in enumerate(worker) if x.startswith(terminal_prefix))
         need(close_index < result_index < begin_index < end_index < terminal_index, 'audit after input and output NULL before terminal success')
         need(all(begin_index<i<end_index for i,x in enumerate(worker) if x.startswith(hash_prefix+',')), 'deferred hash ordering')
     for line in worker:
@@ -122,6 +141,25 @@ def main():
         need(videos[1][k][0] == videos[0][k][-1]+1,'video boundary identity')
     if a.file_guard:
         print(f'C545D_WORKER_FILE_GUARD_READBACK_PASS,guarded={count},deferred_sha256=1,prehold_sha256=0,publication=0')
+    if a.postclaim_retry:
+        fresh = a.root / 'postclaim-restored'
+        fresh_source = (fresh / 'server.stdout').read_text(encoding='utf-8-sig').splitlines()
+        for stream in ('stream1','stream6'):
+            one(fresh_source, rf'C545D_FINITE_RTSP_MEDIA_CONFIGURED,stream={stream},real_camera=0')
+        selected = [x for x in recovered_worker if x.startswith(tuple(f'{k},generation=3,' for k in (
+            'C545D_AUDIO_ID_ADMITTED','C545D_VIDEO_ID_ADMITTED','C545D_NATIVE_FRAGMENT_TIMING')))]
+        selected += [x for x in recovered_worker if x.startswith('C545D_NATIVE_LIVE_QUEUE,')]
+        src, admitted, fragments = audio.evidence(fresh_source, selected, generation=3)
+        need(all(x[2] == 1 for x in src) and len(fragments)==1, 'fresh source truth and fragment')
+        samples, _, overlaps = audio.read_parts(fresh, fragments, a.ffprobe, a.ffmpeg)
+        need(samples and not overlaps and max(samples)-min(samples)+1==len(samples), 'fresh audio holes/overlaps')
+        v = audio.inspect_windows(admitted,samples)
+        need(v['matched']==len(admitted), 'fresh decoded audio identity')
+        expected, _, actual = video.evidence(selected, exact=True, generation=3)
+        decoded = [video.read_video(path,a.ffprobe,a.ffmpeg) for path in sorted(fresh.glob('segment-*.mp4'))]
+        need(video.census(decoded,expected,actual_ids=actual)['admitted_id_coverage_pass']==1, 'fresh video coverage')
+        print(f'C545D_WORKER_POSTCLAIM_RECOVERY_READBACK_PASS,old_audio={old_count},retained_audio={target_audio},fresh_audio={len(admitted)},initial_handoff_mapping_gap_ms=0,transport_gap_unmeasured=1,physical_sync_proof=0,publication=0')
+        return
     print(f'C545D_WORKER_TRANSFER_CONTENT_PASS,old_audio={old_count},new_audio={target_audio},injected_ms=40,additional_ms=0,old_fragments={count},new_fragments={target_fragments},first_triplet_us={first},input_restarts=0,physical_sync_proof=0,publication=0')
 
 

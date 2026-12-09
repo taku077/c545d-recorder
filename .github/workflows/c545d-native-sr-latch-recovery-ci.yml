@@ -162,6 +162,7 @@ jobs:
           C545D_WORKER_HOLD: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-hold]') }}
           C545D_WORKER_TRANSFER: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer]') }}
           C545D_WORKER_TRANSFER_SPLIT: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer-split]') }}
+          C545D_WORKER_POSTCLAIM_RETRY: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-postclaim-retry]') }}
           C545D_WORKER_FILE_GUARD: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-file-guard]') }}
           C545D_WORKER_TRANSFER_CONTINUE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer-continue]') }}
           C545D_WORKER_TRANSFER_REJECT: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer-reject]') }}
@@ -387,7 +388,12 @@ jobs:
           $workerTransferSplit=$env:C545D_WORKER_TRANSFER_SPLIT -ceq 'true'
           $workerTransferContinue=$env:C545D_WORKER_TRANSFER_CONTINUE -ceq 'true'
           if($workerTransferContinue -and $workerTransferSplit){throw 'CHOOSE_ONE_SPLIT_MODE'}
-          $workerFileGuard=$env:C545D_WORKER_FILE_GUARD -ceq 'true'
+          $postclaimRetry=$env:C545D_WORKER_POSTCLAIM_RETRY -ceq 'true'
+          $workerFileGuard=($env:C545D_WORKER_FILE_GUARD -ceq 'true') -or $postclaimRetry
+          if($postclaimRetry){
+            if($workerTransferContinue -or $workerTransferSplit){throw 'POSTCLAIM_RETRY_SINGLE_OUTPUT'}
+            $env:C545D_CI_WORKER_POSTCLAIM_RETRY='1'
+          }
           $workerTransfer=($env:C545D_WORKER_TRANSFER -ceq 'true') -or $workerTransferSplit -or $workerTransferContinue -or $workerFileGuard
           if($workerFileGuard){$env:C545D_CI_WORKER_FILE_GUARD='1'}
           if($workerTransferContinue){$env:C545D_CI_WORKER_TRANSFER_CONTINUE='1'}
@@ -807,7 +813,60 @@ jobs:
                   $targetPath=Join-Path $dir 'target.local'
                   $env:C545D_CI_REFERENCE_TARGET_FILE=$targetPath
                 }
+                if($postclaimRetry -and $phase -eq 28){
+                  $postclaimDir=Join-Path $dir 'postclaim-restored'
+                  New-Item -ItemType Directory -Path $postclaimDir|Out-Null
+                }
                 $phaseWorker=Start-FrozenWorker ('"'+$phaseArgument+'" '+$case.mode) $phaseOut $phaseErr
+                if($postclaimRetry -and $phase -eq 28){
+                  $deadline=[DateTime]::UtcNow.AddSeconds(30)
+                  while(!$phaseWorker.HasExited -and !$phaseServer.HasExited -and !(Select-String -LiteralPath $phaseErr -SimpleMatch 'C545D_WORKER_POSTCLAIM_READY,' -Quiet)){
+                    if([DateTime]::UtcNow -ge $deadline){throw 'POSTCLAIM_READY_TIMEOUT'}
+                    Start-Sleep -Milliseconds 20
+                  }
+                  if($phaseWorker.HasExited -or $phaseServer.HasExited){throw 'POSTCLAIM_READY_EXIT'}
+                  $phaseServer.Kill();if(!$phaseServer.WaitForExit(5000)){throw 'POSTCLAIM_SOURCE_STOP'}
+                  $phaseServer.Dispose();$phaseServer=$null
+                  $deadline=[DateTime]::UtcNow.AddSeconds(75)
+                  while(!$phaseWorker.HasExited -and !(Select-String -LiteralPath $phaseErr -SimpleMatch 'C545D_WORKER_TRANSFER_RETRY_SEALED,pass=1,' -Quiet)){
+                    if([DateTime]::UtcNow -ge $deadline){throw 'POSTCLAIM_SEAL_TIMEOUT'}
+                    Start-Sleep -Milliseconds 50
+                  }
+                  if($phaseWorker.HasExited){throw 'POSTCLAIM_SEAL_EXIT'}
+                  $sealed=@{}
+                  foreach($file in @(Get-ChildItem -LiteralPath $initialDir,$freshDir -Filter '*.mp4' -File)){
+                    if((Get-StallInventoryStatus $file) -cne 'av'){throw 'POSTCLAIM_SEALED_AV'}
+                    $sealed[$file.FullName]=(Get-FileHash -LiteralPath $file.FullName).Hash
+                  }
+                  if($sealed.Count -ne 2){throw 'POSTCLAIM_SEALED_COUNT'}
+                  $postclaimSource=Join-Path $postclaimDir 'server.stdout'
+                  $phaseServer=Start-Process -FilePath $serverExe -ArgumentList 'server' -PassThru -RedirectStandardOutput $postclaimSource -RedirectStandardError "$postclaimSource.err"
+                  $deadline=[DateTime]::UtcNow.AddSeconds(30)
+                  while(!$phaseServer.HasExited -and !$phaseWorker.HasExited -and !(Select-String -LiteralPath $postclaimSource -SimpleMatch 'C545D_FINITE_RTSP_SERVER,ready=1,loopback_only=1' -Quiet)){
+                    if([DateTime]::UtcNow -ge $deadline){throw 'POSTCLAIM_NEW_SOURCE_TIMEOUT'}
+                    Start-Sleep -Milliseconds 50
+                  }
+                  if($phaseWorker.HasExited -or $phaseServer.HasExited){throw 'POSTCLAIM_NEW_SOURCE_EXIT'}
+                  New-Item -ItemType File -Path (Join-Path $dir 'verified-source-2.ready')|Out-Null
+                  $deadline=[DateTime]::UtcNow.AddSeconds(45)
+                  while(!$phaseWorker.HasExited -and !$phaseServer.HasExited -and !(Select-String -LiteralPath $phaseErr -SimpleMatch 'C545D_NATIVE_LIVE_CHECKPOINT,operator_stop_ready' -Quiet)){
+                    if([DateTime]::UtcNow -ge $deadline){throw 'POSTCLAIM_NEW_AV_TIMEOUT'}
+                    Start-Sleep -Milliseconds 50
+                  }
+                  if($phaseWorker.HasExited -or $phaseServer.HasExited){throw 'POSTCLAIM_NEW_AV_EXIT'}
+                  New-Item -ItemType File -Path $request|Out-Null
+                  if(!$phaseWorker.WaitForExit(90000) -or $phaseWorker.ExitCode -ne 0){throw 'POSTCLAIM_WORKER_STOP'}
+                  foreach($file in $sealed.Keys){
+                    if((Get-FileHash -LiteralPath $file).Hash -cne $sealed[$file]){throw 'POSTCLAIM_SEALED_FILE_CHANGED'}
+                  }
+                  foreach($file in @(Get-ChildItem -LiteralPath $postclaimDir -Filter '*.mp4' -File)){
+                    if((Get-StallInventoryStatus $file) -cne 'av'){throw 'POSTCLAIM_FRESH_AV'}
+                  }
+                  python tests/c545d_worker_retained_readback_ci.py $dir --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source --file-guard --postclaim-retry
+                  if($LASTEXITCODE -ne 0){throw 'POSTCLAIM_CONTENT'}
+                  Write-Output 'C545D_WORKER_POSTCLAIM_RECOVERY_PASS,actual_source_disconnect=1,graphs=3,old_hashes_unchanged=1,transport_gap_unmeasured=1,publication=0'
+                  continue
+                }
                 if($workerTransfer -and $phase -eq 28){
                   if(!$phaseWorker.WaitForExit(90000) -or $phaseWorker.ExitCode -ne 0 -or $phaseServer.HasExited){throw 'WORKER_TRANSFER_EXIT'}
                   New-Item -ItemType File -Path $dumpRequest|Out-Null

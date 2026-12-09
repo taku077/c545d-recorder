@@ -85,6 +85,39 @@ static gboolean retained_input_ok(GstBus *bus,GstElement *sink[3],gboolean holdi
   }
   return TRUE;
 }
+/* Pinned 1.28.8 TCP loop: EOF posts RESOURCE/READ warning; other
+ * receive errors post RESOURCE/READ error. Require the exact owned RTSP
+ * source and interleaved-loop diagnostic. A generic EOS or queue/drop
+ * symptom alone does not authorize a transport retry. CI-only candidate. */
+static gint retained_postclaim_input(GstBus *bus,GstElement *w,GstElement *t,GstElement *sink[3]){
+  GstMessage *m;gboolean transport=FALSE,other_error=FALSE,eos=FALSE;
+  while((m=gst_bus_pop_filtered(bus,GST_MESSAGE_ERROR|GST_MESSAGE_EOS|GST_MESSAGE_WARNING))){
+    GstMessageType type=GST_MESSAGE_TYPE(m);
+    if(type==GST_MESSAGE_EOS)eos=TRUE;
+    else{
+      GError *err=NULL;gchar *debug=NULL;
+      if(type==GST_MESSAGE_ERROR)gst_message_parse_error(m,&err,&debug);
+      else gst_message_parse_warning(m,&err,&debug);
+      gboolean owned=GST_MESSAGE_SRC(m)==GST_OBJECT(w)||GST_MESSAGE_SRC(m)==GST_OBJECT(t);
+      gboolean read=owned&&err&&err->domain==GST_RESOURCE_ERROR&&err->code==GST_RESOURCE_ERROR_READ&&
+        debug&&strstr(debug,"gst_rtspsrc_loop_interleaved")&&
+        (type==GST_MESSAGE_ERROR?strstr(debug,"Could not receive message.")!=NULL:
+          strstr(debug,"The server closed the connection.")!=NULL);
+      if(read)transport=TRUE;
+      else if(type==GST_MESSAGE_ERROR)other_error=TRUE;
+      g_clear_error(&err);g_free(debug);
+    }
+    gst_message_unref(m);
+  }
+  for(guint k=0;k<3;k++){
+    guint64 dropped=0;g_object_get(sink[k],"dropped",&dropped,NULL);
+    if(dropped)other_error=TRUE;
+    if(gst_app_sink_is_eos(GST_APP_SINK(sink[k])))eos=TRUE;
+  }
+  if(other_error)return -1;
+  if(transport)return 1;
+  return eos?-1:0;
+}
 static gboolean retained_stop(C545dSession *session,const gchar *path){
   if(path&&g_file_test(path,G_FILE_TEST_EXISTS))c545d_session_request_stop(session,session->id);
   return c545d_session_stopped(session);
@@ -116,9 +149,11 @@ static gint retained_audio_id(GstSample *sample){
 /* Return 0: declined before ownership change (legacy fallback);
  * 1: new owner, actual AV output EOS/NULL and exact finite coverage;
  * guarded content audit remains mandatory in the outer cleanup;
+ * 2: qualified transport cut, accepted prefix drained; outer owner must
+ * prove NULL and seal before the ordinary session retry may run;
  * -1: ownership changed but trial failed (no automatic legacy retry). */
 static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
-    C545dSession *session,Handoff *handoff,GstBus *ib,GstElement *sink[3],
+    C545dSession *session,Handoff *handoff,GstBus *ib,GstElement *w,GstElement *t,GstElement *sink[3],
     GstCaps *caps[3],GstSegment segs[3],RtClock *clock,const guint64 old_dur[3],
     gint injected,C545dEpochGate *old_epoch,RetainedGuardAudit *deferred){
   GstElement *out=NULL,*mux=NULL;GstBus *ob=NULL;GstAppSrc *src[3]={0};
@@ -133,7 +168,8 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   gboolean continue_trial=!g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_CONTINUE"),"1");
   /* Exercise the existing ordinary split interval after ownership transfer.
    * The finite source and original hold/live deadlines remain unchanged. */
-  const guint64 target_audio=continue_trial?125:50;
+  gboolean retry_trial=!g_strcmp0(g_getenv("C545D_CI_WORKER_POSTCLAIM_RETRY"),"1"),retry_ready=FALSE,retry_cut=FALSE;
+  const guint64 target_audio=(continue_trial||retry_trial)?125:50;
   guint retained=0,stage=1;gboolean reserved=FALSE,playing=FALSE,covered=FALSE,closed=FALSE,first_triplet=FALSE;
   SplitAudit audit={0};C545dBusGate busgate={0};C545dEpochGate next={0};
   C545dEpochReason drain_reason=C545D_E_STALL;
@@ -141,7 +177,8 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   gchar *old_dir=g_path_get_dirname(old_path),*root=g_path_get_dirname(old_dir);
   gchar *prefix=g_build_filename(root,"restored","segment-",NULL),*path=g_strconcat(prefix,"%010d.mp4",NULL);
   memcpy(dur,old_dur,sizeof dur);
-  if(!handoff->armed||injected<0||n<1||n>4||(guard_trial&&(reject_trial||!deferred||deferred->count))||retained_stop(session,stop_path))goto done;
+  if(!handoff->armed||injected<0||n<1||n>4||(guard_trial&&(reject_trial||!deferred||deferred->count))||
+     (retry_trial&&(!guard_trial||continue_trial||reject_trial))||retained_stop(session,stop_path))goto done;
   for(guint i=0;i<n;i++){
     if(guard_trial){
       if(gst_util_get_timestamp()>=deadline||!retained_guard_open(old_prefix,i,&guards[i],&guard_info[i]))goto done;
@@ -234,11 +271,29 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   guint64 live_deadline=gst_util_get_timestamp()+8*GST_SECOND;
   while(sent[2]<target_audio){
     if(gst_util_get_timestamp()>=live_deadline||(!first_triplet&&gst_util_get_timestamp()>=deadline)||
-       retained_stop(session,stop_path)||!retained_input_ok(ib,sink,!first_triplet))goto drain;
+       retained_stop(session,stop_path)||((!retry_trial||!first_triplet)&&!retained_input_ok(ib,sink,!first_triplet)))goto drain;
     GstMessage *m;
     while((m=gst_bus_pop(ob))){
       gboolean ok=output_message(m,&audit,&session->epoch,&busgate);
       gst_message_unref(m);if(!ok||audit.eos||audit.refusal){drain_reason=C545D_E_MUX_REFUSAL;goto drain;}
+    }
+    if(retry_trial&&first_triplet){
+      gboolean pressure=FALSE;
+      for(guint k=0;k<3;k++)if(gst_app_src_get_current_level_buffers(src[k])>=limits[k]||
+         gst_app_src_get_current_level_bytes(src[k])>=bytes[k])pressure=TRUE;
+      gint health=retained_postclaim_input(ib,w,t,sink);
+      if(health){
+        if(health==1&&retry_ready&&!pressure&&audit.opened&&!audit.refusal&&
+           session->epoch.phase==C545D_E_ACTIVE&&session->epoch.reason==C545D_E_NONE){
+          retry_cut=TRUE;drain_reason=C545D_E_TRANSPORT;
+          fprintf(stderr,"C545D_WORKER_POSTCLAIM_TRANSPORT,qualified=1,source_read=1,pressure=0,new_audio=%llu,publication=0\n",(unsigned long long)sent[2]);fflush(stderr);
+        }
+        goto drain;
+      }
+      if(!retry_ready&&sent[2]>=50&&sent[0]>=20&&sent[1]>=20&&audit.opened&&!pressure){
+        retry_ready=TRUE;
+        fprintf(stderr,"C545D_WORKER_POSTCLAIM_READY,new_audio=%llu,publication=0\n",(unsigned long long)sent[2]);fflush(stderr);
+      }
     }
     gboolean progress=FALSE;
     for(guint k=0;k<3;k++){
@@ -270,7 +325,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
     }
     if(!progress)g_usleep(1000);
   }
-  covered=first_triplet&&sent[0]>=20&&sent[1]>=20&&sent[2]==target_audio&&!held[0]&&!held[1]&&!held[2];
+  covered=!retry_trial&&first_triplet&&sent[0]>=20&&sent[1]>=20&&sent[2]==target_audio&&!held[0]&&!held[1]&&!held[2];
 drain:
   stage=6;
   /* A test reaching its intended coverage requests a finite fixture stop.
@@ -280,7 +335,7 @@ drain:
    * accepted prefix. Do not grant retry on an unqualified transport guess. */
   if(covered)c545d_session_request_stop(session,session->id);
   gboolean stopped=retained_stop(session,stop_path);
-  if(stopped)drain_reason=C545D_E_OPERATOR;
+  if(stopped){drain_reason=C545D_E_OPERATOR;retry_cut=FALSE;}
   guint unadmitted=0;
   for(guint k=0;k<3;k++)if(held[k]){
     gst_sample_unref(held[k]);held[k]=NULL;unadmitted++;
@@ -301,7 +356,7 @@ drain:
     gst_app_src_get_current_level_bytes(src[k])||session->epoch.accepted[k]!=sent[k])closed=FALSE;
   if(closed)closed=gst_element_set_state(out,GST_STATE_NULL)!=GST_STATE_CHANGE_FAILURE&&
     gst_element_get_state(out,NULL,NULL,10*GST_SECOND)==GST_STATE_CHANGE_SUCCESS;
-  if(closed&&covered){
+  if(closed&&(covered||retry_cut)){
     for(guint i=0;i<n;i++){
       if(guard_trial){
         deferred->handles[i]=guards[i];deferred->info[i]=guard_info[i];
@@ -312,14 +367,14 @@ drain:
       }
     }
   }
-  if(closed&&covered)for(guint k=0;k<3;k++)
+  if(closed&&(covered||retry_cut))for(guint k=0;k<3;k++)
     fprintf(stderr,"C545D_WORKER_NEXT_QUEUE,track=%u,startup=1,cursor=1,sent=%llu,eos=1,level=0,bytes=0,pending=0\n",k,(unsigned long long)sent[k]);
 done:
   if(out)gst_element_set_state(out,GST_STATE_NULL);
   for(guint k=0;k<3;k++){if(held[k])gst_sample_unref(held[k]);if(src[k])gst_object_unref(src[k]);}
   if(ob)gst_object_unref(ob);if(mux)gst_object_unref(mux);if(out)gst_object_unref(out);
   for(guint i=0;i<4;i++){if(guards[i]!=INVALID_HANDLE_VALUE)CloseHandle(guards[i]);g_free(hashes[i]);}g_free(old_prefix);g_free(old_dir);g_free(root);g_free(prefix);g_free(path);
-  gint result=reserved?(playing&&covered&&closed?1:-1):0;
+  gint result=reserved?(playing&&closed?(covered?1:retry_cut&&session->epoch.reason==C545D_E_TRANSPORT?2:-1):-1):0;
   if(result<0){
     /* No transfer retry or reuse of the old generation on unknown failures.
      * Leave an explicit terminal epoch for the existing session finalizer. */
