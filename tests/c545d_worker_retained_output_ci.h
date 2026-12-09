@@ -343,7 +343,7 @@ finish:
 static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
     C545dSession *session,Handoff *handoff,GstBus *ib,GstElement *w,GstElement *t,GstElement *sink[3],
     GstCaps *caps[3],GstSegment segs[3],RtClock *clock,const guint64 old_dur[3],
-    gint injected,C545dEpochGate *old_epoch,RetainedGuardAudit *deferred,AudioIngressTrace *ingress,RejectRtpTrace *reject_rtp,Attr attr[2]){
+    gint injected,C545dEpochGate *old_epoch,RetainedGuardAudit *deferred,AudioIngressTrace *ingress,RejectRtpTrace *reject_rtp,Attr attr[2],const guint64 last_committed_raw[3]){
   GstElement *out=NULL,*mux=NULL;GstBus *ob=NULL;GstAppSrc *src[3]={0};
   GstSample *held[3]={0},*second_held[3]={0};gchar *hashes[4]={0};
   HANDLE guards[4]={INVALID_HANDLE_VALUE,INVALID_HANDLE_VALUE,INVALID_HANDLE_VALUE,INVALID_HANDLE_VALUE};
@@ -464,6 +464,18 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
       fprintf(stderr,"C545D_REJECT_STAGE3_FRESH_SCOPE,cadence_mask=4,old_owner_unchanged=1,nonoverlap=1,new_output_null=1,new_admissions=0,publication=0\n");
       RejectSource ids[3]={0};reject_triplet_cname(attr,reject_rtp,held,ids);
       if(cadence_trial){
+        /* Bind the held window to the last actually admitted raw sample
+         * in each old track, not merely the two new rows to each other.
+         * Exact packet/SR lookup is fail-closed on absent/ambiguous evidence. */
+        guint old_mask=0,same_mask=0;
+        for(guint k=0;k<3;k++){
+          RejectSource prev=k<2?reject_video_key(&attr[k],last_committed_raw[k],clock->last_ref[k]):
+            reject_rtp_key(reject_rtp,last_committed_raw[k],clock->last_ref[k]);
+          if(prev.valid)old_mask|=1u<<k;
+          if(prev.valid&&ids[k].valid&&prev.session==ids[k].session&&prev.ssrc==ids[k].ssrc&&prev.rate==ids[k].rate)same_mask|=1u<<k;
+        }
+        fprintf(stderr,"C545D_WORKER_CADENCE_OLD_SOURCE,old=%u,same=%u,exact_key=1,clock_truth=0,publication=0\n",old_mask,same_mask);fflush(stderr);
+        if(old_mask!=7||same_mask!=7||gst_util_get_timestamp()>=deadline)goto done;
         proof.input_id=handoff->input_id;proof.domain_id=handoff->domain_id;
         proof.generation=handoff->generation+1;proof.old_cadence_mask=cadence_mask;
         /* Only the already-established owned shared-clock loopback fixture.

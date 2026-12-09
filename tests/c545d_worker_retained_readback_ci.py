@@ -88,7 +88,10 @@ def main():
         else:
             need(not controls, 'no synthetic comparator in natural trial')
         one(worker, r'C545D_WORKER_CADENCE_CLEANUP,unadmitted_held=0,reserved=1,publication=0')
+        old_source = 'C545D_WORKER_CADENCE_OLD_SOURCE,old=7,same=7,exact_key=1,clock_truth=0,publication=0'
+        need(worker.count(old_source)==1, 'old admitted source association')
         marker = 'C545D_WORKER_CADENCE_PREPARED,old_cadence_mask=4,rows=6,source_same=7,inferred=0,fixture_only=1,new_admissions=0,publication=0'
+        need(old_source in worker and marker in worker and worker.index(old_source)<worker.index(marker), 'old source before fresh preparation')
         need(worker.count(marker)==1 and worker.index(marker)<next(i for i,x in enumerate(worker) if x.startswith('C545D_WORKER_TRANSFER_TAKE,')), 'fresh proof before ownership')
         six = int(one(worker, r'C545D_WORKER_CADENCE_SIX_ADMITTED,rows=6,elapsed_us=(\d+),clock_generation=2,publication=0')[1])
         need(first <= six < 240000, 'six actual admissions before hold deadline')

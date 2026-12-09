@@ -381,12 +381,11 @@ static RejectRtpTrace *reject_rtp_attach(GstElement *in,SrState *sr,GstPad **pad
   return *token?t:NULL;
 }
 typedef struct {gboolean valid;guint session;guint32 ssrc;guint rate;} RejectSource;
-static RejectSource reject_rtp_held(RejectRtpTrace *t,GstSample *sample){
+static RejectSource reject_rtp_key(RejectRtpTrace *t,guint64 pts,guint64 ref){
   RejectSource source={0};
   guint rows=0,matches=0,exact=0,session_conflict=0,rate=0,overflow=0,lists=0,sr_invalid=0,sr_failed=0;
-  guint64 nearest=GST_CLOCK_TIME_NONE,ref=GST_CLOCK_TIME_NONE;
-  GstBuffer *b=sample?gst_sample_get_buffer(sample):NULL;
-  gboolean valid=b&&start_ref(b,&ref)==RT_OK&&GST_CLOCK_TIME_IS_VALID(ref)&&GST_CLOCK_TIME_IS_VALID(GST_BUFFER_PTS(b));
+  guint64 nearest=GST_CLOCK_TIME_NONE;
+  gboolean valid=GST_CLOCK_TIME_IS_VALID(ref)&&GST_CLOCK_TIME_IS_VALID(pts);
   if(t){
     g_mutex_lock(&t->lock);
     overflow=t->overflow;lists=t->lists;
@@ -395,7 +394,7 @@ static RejectSource reject_rtp_held(RejectRtpTrace *t,GstSample *sample){
     guint64 begin=s->total>SR_CAP?s->total-SR_CAP:0;
     for(guint j=0;valid&&j<t->n;j++){
       RejectRtpRow *r=&t->row[j];
-      if(!r->valid||r->pts!=GST_BUFFER_PTS(b)||r->ref!=ref)continue;
+      if(!r->valid||r->pts!=pts||r->ref!=ref)continue;
       rows++;rate=r->rate;guint session=0;gboolean have=FALSE,ambiguous=FALSE;
       guint local=0,local_exact=0;guint64 local_nearest=GST_CLOCK_TIME_NONE;
       for(guint64 i=begin;i<s->total;i++){
@@ -419,19 +418,24 @@ static RejectSource reject_rtp_held(RejectRtpTrace *t,GstSample *sample){
   return source;
 }
 
-/* Compare only packet rows whose recorded SR identity is still in the
- * existing ring. Do not infer missing packet identities or clock truth. */
-static RejectSource reject_video_source(Attr *a,GstSample *sample){
-  RejectSource out={0};guint candidates=0;gboolean mixed=FALSE;
+static RejectSource reject_rtp_held(RejectRtpTrace *t,GstSample *sample){
   GstBuffer *b=sample?gst_sample_get_buffer(sample):NULL;
   guint64 ref=GST_CLOCK_TIME_NONE;
-  if(!b||start_ref(b,&ref)!=RT_OK||!GST_CLOCK_TIME_IS_VALID(ref)||!GST_CLOCK_TIME_IS_VALID(GST_BUFFER_PTS(b)))return out;
+  if(!b||start_ref(b,&ref)!=RT_OK)ref=GST_CLOCK_TIME_NONE;
+  return reject_rtp_key(t,b?GST_BUFFER_PTS(b):GST_CLOCK_TIME_NONE,ref);
+}
+
+/* Compare only packet rows whose recorded SR identity is still in the
+ * existing ring. Do not infer missing packet identities or clock truth. */
+static RejectSource reject_video_key(Attr *a,guint64 pts,guint64 ref){
+  RejectSource out={0};guint candidates=0;gboolean mixed=FALSE;
+  if(!GST_CLOCK_TIME_IS_VALID(ref)||!GST_CLOCK_TIME_IS_VALID(pts))return out;
   g_mutex_lock(&a->lock);g_mutex_lock(&a->sr->lock);
   guint64 begin=a->total>ATTR_CAP?a->total-ATTR_CAP:0;
   SrState *s=a->sr;guint64 sb=s->total>SR_CAP?s->total-SR_CAP:0;
   for(guint64 i=begin;i<a->total;i++){
     AttrRow *r=&a->rows[i%ATTR_CAP];
-    if(!r->valid||r->pts!=GST_BUFFER_PTS(b)||r->ref!=ref||!r->version||r->version<=sb||r->version>s->total)continue;
+    if(!r->valid||r->pts!=pts||r->ref!=ref||!r->version||r->version<=sb||r->version>s->total)continue;
     SrRow *sr=&s->rows[(r->version-1)%SR_CAP];guint64 projected;
     if(sr->ssrc!=r->ssrc||sr->session!=r->session||!sr_project(sr,r->tick,&projected)||projected!=ref)continue;
     if(candidates&&(out.ssrc!=r->ssrc||out.session!=r->session))mixed=TRUE;
@@ -441,6 +445,12 @@ static RejectSource reject_video_source(Attr *a,GstSample *sample){
   out.valid=out.valid&&!mixed&&!s->invalid&&!s->failed;
   g_mutex_unlock(&a->sr->lock);g_mutex_unlock(&a->lock);
   return out;
+}
+static RejectSource reject_video_source(Attr *a,GstSample *sample){
+  GstBuffer *b=sample?gst_sample_get_buffer(sample):NULL;
+  guint64 ref=GST_CLOCK_TIME_NONE;
+  if(!b||start_ref(b,&ref)!=RT_OK)ref=GST_CLOCK_TIME_NONE;
+  return reject_video_key(a,b?GST_BUFFER_PTS(b):GST_CLOCK_TIME_NONE,ref);
 }
 /* Standard GStreamer session/source readback. No raw SDES/CNAME logs.
  * Snapshot may be missing or changed; matching CNAME is association only. */
@@ -1238,6 +1248,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   GstPad *reject_rtp_pad=NULL;gulong reject_rtp_token=0;RejectRtpTrace *reject_rtp=NULL;
   gboolean trace_rejection=(ownership_recovery||audio_restored)&&
     (!g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_REJECT"),"1")||!g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_CADENCE"),"1"));
+  guint64 last_committed_raw[3]={GST_CLOCK_TIME_NONE,GST_CLOCK_TIME_NONE,GST_CLOCK_TIME_NONE};
   StartGate *healthy_fresh_gate=NULL;gboolean healthy_fresh_done=FALSE;
   gboolean healthy_fresh_enabled=trace_rejection&&ownership_recovery&&generation==1&&
     !g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_REJECT"),"1")&&
@@ -2215,6 +2226,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
          * from the borrowed input, not a transferred buffer reference. */
         last_pts[k]=clock.last_run[k]>=drain.origin?clock.last_run[k]-drain.origin:GST_CLOCK_TIME_NONE;
         last_dur[k]=GST_BUFFER_DURATION(b);
+        if(trace_rejection)last_committed_raw[k]=GST_BUFFER_PTS(b);
         if(lead_enabled){
           if(!GST_CLOCK_TIME_IS_VALID(last_pts[k])||!GST_CLOCK_TIME_IS_VALID(last_dur[k])||
              last_dur[k]>=GST_CLOCK_TIME_NONE-last_pts[k]||
@@ -2381,7 +2393,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     fprintf(stderr,"C545D_WORKER_HOLD_CLOSE,pass=%u,elapsed_us=%llu,fragments=%u,output_only=1,publication=0\n",
       (guint)hold_closed,(unsigned long long)(took/GST_USECOND),split.closed);fflush(stderr);
     if(hold_closed&&transfer_trial){
-      transfer_result=worker_retained_output(path,stop_path,session,&retained_handoff,ib,w,t,sink,caps,segs,&clock,last_dur,transfer_injected,&retained_old,&deferred_guard,audio_ingress,reject_rtp,attr);
+      transfer_result=worker_retained_output(path,stop_path,session,&retained_handoff,ib,w,t,sink,caps,segs,&clock,last_dur,transfer_injected,&retained_old,&deferred_guard,audio_ingress,reject_rtp,attr,last_committed_raw);
       if(transfer_result){
         /* Keep old ledger intact for original cleanup/readback. New owner
          * is finalized only after actual input and both outputs are NULL. */
