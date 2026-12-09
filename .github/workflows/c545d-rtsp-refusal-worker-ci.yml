@@ -497,7 +497,7 @@ jobs:
             if(Test-Path -LiteralPath $workerErr){
               # Existing bounded numerical fixture evidence; no new live
               # logging, raw stderr, paths, or media in the retained artifact.
-              $terminal=@(Get-Content -LiteralPath $workerErr|Where-Object {$_ -match '^C545D_(MUX_HANDOFF_REJECT|GAP_CLOCK|RTP_PATH_WRITE|DISPOSITION_CLOSURE|RECOVERY_DOMAIN_(DRAIN_BEGIN|DRAIN_DONE|SAFE_STOP)|NATIVE_(OUTPUT_REJECT|OUTPUT_EOS_MISSING|LIVE_RESULT|LIVE_EXIT|LIVE_QUEUE|AUDIO_QUEUE_RESULT|AUDIO_ADMISSION|HOUR_RESULT|FAULT_RESULT|DOMAIN_RESULT|GATE_(FRAGMENT|SEAL)|STALL_(EVIDENCE|CUTOFF)|TRACK_STALL(_DRAIN)?|CLOCK_(GAP|RANGE)_(REJECT|DRAIN)|MUX_REFUSAL.*)),'})
+              $terminal=@(Get-Content -LiteralPath $workerErr|Where-Object {$_ -match '^C545D_(MUX_ROLLOVER_STATE|MUX_HANDOFF_REJECT|GAP_CLOCK|RTP_PATH_WRITE|DISPOSITION_CLOSURE|RECOVERY_DOMAIN_(DRAIN_BEGIN|DRAIN_DONE|SAFE_STOP)|NATIVE_(OUTPUT_REJECT|OUTPUT_EOS_MISSING|LIVE_RESULT|LIVE_EXIT|LIVE_QUEUE|AUDIO_QUEUE_RESULT|AUDIO_ADMISSION|HOUR_RESULT|FAULT_RESULT|DOMAIN_RESULT|GATE_(FRAGMENT|SEAL)|STALL_(EVIDENCE|CUTOFF)|TRACK_STALL(_DRAIN)?|CLOCK_(GAP|RANGE)_(REJECT|DRAIN)|MUX_REFUSAL.*)),'})
               $terminal|Write-Output
               if($terminal.Count){$terminal|Set-Content -LiteralPath (Join-Path $comparison "$arm-terminal.txt") -Encoding utf8}
             }
