@@ -89,34 +89,62 @@ static gboolean retained_input_ok(GstBus *bus,GstElement *sink[3],gboolean holdi
  * receive errors post RESOURCE/READ error. Require the exact owned RTSP
  * source and interleaved-loop diagnostic. A generic EOS or queue/drop
  * symptom alone does not authorize a transport retry. CI-only candidate. */
-static gint retained_postclaim_input(GstBus *bus,GstElement *w,GstElement *t,GstElement *sink[3]){
-  GstMessage *m;gboolean transport=FALSE,other_error=FALSE,eos=FALSE;
+typedef struct {
+  guint read_error_mask,transport_mask,followup_mask,other_errors,eos_mask,drop_mask;
+} RetainedTransportEvidence;
+static gint retained_postclaim_input(GstBus *bus,GstElement *w,GstElement *t,GstElement *sink[3],
+    RetainedTransportEvidence *proof){
+  GstMessage *m;gboolean changed=FALSE;
   while((m=gst_bus_pop_filtered(bus,GST_MESSAGE_ERROR|GST_MESSAGE_EOS|GST_MESSAGE_WARNING))){
     GstMessageType type=GST_MESSAGE_TYPE(m);
-    if(type==GST_MESSAGE_EOS)eos=TRUE;
+    if(type==GST_MESSAGE_EOS){proof->eos_mask|=8;changed=TRUE;}
     else{
       GError *err=NULL;gchar *debug=NULL;
       if(type==GST_MESSAGE_ERROR)gst_message_parse_error(m,&err,&debug);
       else gst_message_parse_warning(m,&err,&debug);
-      gboolean owned=GST_MESSAGE_SRC(m)==GST_OBJECT(w)||GST_MESSAGE_SRC(m)==GST_OBJECT(t);
-      gboolean read=owned&&err&&err->domain==GST_RESOURCE_ERROR&&err->code==GST_RESOURCE_ERROR_READ&&
-        debug&&strstr(debug,"gst_rtspsrc_loop_interleaved")&&
-        (type==GST_MESSAGE_ERROR?strstr(debug,"Could not receive message.")!=NULL:
-          strstr(debug,"The server closed the connection.")!=NULL);
-      if(read)transport=TRUE;
-      else if(type==GST_MESSAGE_ERROR)other_error=TRUE;
+      guint owner=GST_MESSAGE_SRC(m)==GST_OBJECT(w)?1u:GST_MESSAGE_SRC(m)==GST_OBJECT(t)?2u:0u;
+      gboolean resource=err&&err->domain==GST_RESOURCE_ERROR&&err->code==GST_RESOURCE_ERROR_READ;
+      gboolean tcp_loop=debug&&strstr(debug,"gst_rtspsrc_loop_interleaved");
+      gboolean receive=debug&&strstr(debug,"Could not receive message.");
+      gboolean eof=debug&&strstr(debug,"The server closed the connection.");
+      gboolean read=owner&&resource&&tcp_loop&&(type==GST_MESSAGE_ERROR?receive:eof);
+      const GstStructure *details=NULL;gint flow=0;
+      if(type==GST_MESSAGE_ERROR)gst_message_parse_error_details(m,&details);
+      gboolean flow_error=details&&gst_structure_get_int(details,"flow-return",&flow)&&flow==GST_FLOW_ERROR;
+      /* gst_rtspsrc_loop posts STREAM/FAILED after its interleaved loop
+       * returned FLOW_ERROR. Only correlate this exact secondary event with
+       * a preceding qualified READ error from the SAME element. */
+      gboolean follow=type==GST_MESSAGE_ERROR&&owner&&(proof->read_error_mask&owner)&&
+        err&&err->domain==GST_STREAM_ERROR&&err->code==GST_STREAM_ERROR_FAILED&&flow_error&&
+        debug&&strstr(debug,"gst_rtspsrc_loop (")!=NULL;
+      if(read){
+        proof->transport_mask|=owner;
+        if(type==GST_MESSAGE_ERROR)proof->read_error_mask|=owner;
+      }else if(follow)proof->followup_mask|=owner;
+      else if(type==GST_MESSAGE_ERROR)proof->other_errors++;
+      if(read||type==GST_MESSAGE_ERROR||resource){
+        fprintf(stderr,"C545D_WORKER_POSTCLAIM_BUS,owner=%u,error=%u,resource_read=%u,tcp_loop=%u,receive=%u,eof=%u,flow_error=%u,followup=%u,qualified=%u,publication=0\n",
+          owner,(guint)(type==GST_MESSAGE_ERROR),(guint)resource,(guint)tcp_loop,(guint)receive,(guint)eof,
+          (guint)flow_error,(guint)follow,(guint)read);fflush(stderr);
+        changed=TRUE;
+      }
       g_clear_error(&err);g_free(debug);
     }
     gst_message_unref(m);
   }
   for(guint k=0;k<3;k++){
     guint64 dropped=0;g_object_get(sink[k],"dropped",&dropped,NULL);
-    if(dropped)other_error=TRUE;
-    if(gst_app_sink_is_eos(GST_APP_SINK(sink[k])))eos=TRUE;
+    if(dropped&&!(proof->drop_mask&(1u<<k))){proof->drop_mask|=1u<<k;changed=TRUE;}
+    if(gst_app_sink_is_eos(GST_APP_SINK(sink[k]))&&!(proof->eos_mask&(1u<<k))){
+      proof->eos_mask|=1u<<k;changed=TRUE;
+    }
   }
-  if(other_error)return -1;
-  if(transport)return 1;
-  return eos?-1:0;
+  if(changed)fprintf(stderr,"C545D_WORKER_POSTCLAIM_INPUT,transport_mask=%u,read_mask=%u,followup_mask=%u,other_errors=%u,eos_mask=%u,drop_mask=%u,publication=0\n",
+    proof->transport_mask,proof->read_error_mask,proof->followup_mask,proof->other_errors,proof->eos_mask,proof->drop_mask);
+  if(changed)fflush(stderr);
+  if(proof->other_errors||proof->drop_mask)return -1;
+  if(proof->transport_mask)return 1;
+  return proof->eos_mask?-1:0;
 }
 static gboolean retained_stop(C545dSession *session,const gchar *path){
   if(path&&g_file_test(path,G_FILE_TEST_EXISTS))c545d_session_request_stop(session,session->id);
@@ -173,6 +201,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   guint retained=0,stage=1;gboolean reserved=FALSE,playing=FALSE,covered=FALSE,closed=FALSE,first_triplet=FALSE;
   SplitAudit audit={0};C545dBusGate busgate={0};C545dEpochGate next={0};
   C545dEpochReason drain_reason=C545D_E_STALL;
+  RetainedTransportEvidence transport_proof={0};
   gchar *old_prefix=g_strndup(old_path,strlen(old_path)-strlen("%010d.mp4"));
   gchar *old_dir=g_path_get_dirname(old_path),*root=g_path_get_dirname(old_dir);
   gchar *prefix=g_build_filename(root,"restored","segment-",NULL),*path=g_strconcat(prefix,"%010d.mp4",NULL);
@@ -281,8 +310,10 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
       gboolean pressure=FALSE;
       for(guint k=0;k<3;k++)if(gst_app_src_get_current_level_buffers(src[k])>=limits[k]||
          gst_app_src_get_current_level_bytes(src[k])>=bytes[k])pressure=TRUE;
-      gint health=retained_postclaim_input(ib,w,t,sink);
+      gint health=retained_postclaim_input(ib,w,t,sink,&transport_proof);
       if(health){
+        fprintf(stderr,"C545D_WORKER_POSTCLAIM_DECISION,health=%d,ready=%u,pressure=%u,opened=%u,phase=%u,reason=%u,publication=0\n",
+          health,(guint)retry_ready,(guint)pressure,audit.opened,(guint)session->epoch.phase,(guint)session->epoch.reason);fflush(stderr);
         if(health==1&&retry_ready&&!pressure&&audit.opened&&!audit.refusal&&
            session->epoch.phase==C545D_E_ACTIVE&&session->epoch.reason==C545D_E_NONE){
           retry_cut=TRUE;drain_reason=C545D_E_TRANSPORT;
@@ -356,6 +387,9 @@ drain:
     gst_app_src_get_current_level_bytes(src[k])||session->epoch.accepted[k]!=sent[k])closed=FALSE;
   if(closed)closed=gst_element_set_state(out,GST_STATE_NULL)!=GST_STATE_CHANGE_FAILURE&&
     gst_element_get_state(out,NULL,NULL,10*GST_SECOND)==GST_STATE_CHANGE_SUCCESS;
+  if(retry_cut&&retained_postclaim_input(ib,w,t,sink,&transport_proof)!=1){
+    retry_cut=FALSE;closed=FALSE;
+  }
   if(closed&&(covered||retry_cut)){
     for(guint i=0;i<n;i++){
       if(guard_trial){
