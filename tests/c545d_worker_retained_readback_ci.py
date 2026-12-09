@@ -25,7 +25,11 @@ def main():
     p.add_argument('--ffprobe', required=True)
     p.add_argument('--ffmpeg', required=True)
     p.add_argument('--after-split', action='store_true')
+    p.add_argument('--continue-split', action='store_true')
     a = p.parse_args()
+    need(not (a.after_split and a.continue_split), 'choose one split mode')
+    target_audio = 125 if a.continue_split else 50
+    target_fragments = 2 if a.continue_split else 1
     worker = (a.root / 'worker.stderr').read_text(encoding='utf-8-sig').splitlines()
     source = (a.root / 'server.stdout').read_text(encoding='utf-8-sig').splitlines()
     ready = one(worker, r'C545D_WORKER_HOLD_READY,old_audio=(\d+),levels=[01]/[01]/[01],low_us=(\d+),publication=0')
@@ -40,7 +44,7 @@ def main():
     take = int(one(worker, r'C545D_WORKER_TRANSFER_TAKE,old=1,new=2,elapsed_us=(\d+),clock_generation=1,publication=0')[1])
     first = int(one(worker, r'C545D_WORKER_TRANSFER_FIRST_TRIPLET,elapsed_us=(\d+),clock_generation=1,publication=0')[1])
     need(0 < close_us <= take <= first < 240000, 'hold/ownership/actual admission deadline')
-    one(worker, r'C545D_WORKER_TRANSFER_RESULT,stage=6,result=1,retained=3,new_audio=50,legacy_fallback=0,publication=0')
+    one(worker, rf'C545D_WORKER_TRANSFER_RESULT,stage=6,result=1,retained=3,new_audio={target_audio},legacy_fallback=0,publication=0')
     one(worker, r'C545D_WORKER_TRANSFER_TERMINAL,pass=1,input_null=1,old_output_null=1,input_restarts=0,publication=0')
     one(worker, r'C545D_AUDIO_RECOVERY_TERMINAL,pid=\d+,graphs=2,pass=1')
     injected = int(one(worker, r'C545D_AUDIO_OWNERSHIP_INJECTED,generation=1,local_id=(\d+),duration_ns=40000000,publication=0')[1])
@@ -70,7 +74,9 @@ def main():
         selected += [x.replace(q,'C545D_NATIVE_LIVE_QUEUE,',1) for x in worker if x.startswith(q)]
         src, admitted, fragments = audio.evidence(source, selected, generation=g)
         need(all(x[2] == 1 for x in src), 'source truth')
-        need(len(fragments) == (count if g == 1 else 1), 'fragment count')
+        need(len(fragments) == (count if g == 1 else target_fragments), 'fragment count')
+        if g == 2 and a.continue_split:
+            need(fragments[1][2] > 0 and any(row[4] >= fragments[1][2] for row in admitted), 'admitted audio beyond new split')
         root = a.root / folder
         files = sorted(root.glob('segment-*.mp4'))
         need(len(files) == len(fragments), 'file count')
@@ -88,7 +94,7 @@ def main():
         ids.append([r[3] for r in admitted])
         videos.append(actual)
         print(f'C545D_WORKER_TRANSFER_READBACK,generation={g},audio={len(admitted)},video0={len(actual[0])},video1={len(actual[1])},fragments={len(fragments)},publication=0')
-    need(len(ids[0]) == old_count and len(ids[1]) == 50, 'admission scope')
+    need(len(ids[0]) == old_count and len(ids[1]) == target_audio, 'admission scope')
     need(ids[0][-1]+1 == injected and ids[1][0] == injected+1,'one injected block only')
     span = list(range(ids[0][0],ids[1][-1]+1))
     need(span[-1] < len(mapping), 'mapping coverage')
@@ -96,7 +102,7 @@ def main():
     need(refs == list(range(refs[0],refs[0]+len(refs))), 'no unaccounted generated source block')
     for k in range(2):
         need(videos[1][k][0] == videos[0][k][-1]+1,'video boundary identity')
-    print(f'C545D_WORKER_TRANSFER_CONTENT_PASS,old_audio={old_count},new_audio=50,injected_ms=40,additional_ms=0,old_fragments={count},first_triplet_us={first},input_restarts=0,physical_sync_proof=0,publication=0')
+    print(f'C545D_WORKER_TRANSFER_CONTENT_PASS,old_audio={old_count},new_audio={target_audio},injected_ms=40,additional_ms=0,old_fragments={count},new_fragments={target_fragments},first_triplet_us={first},input_restarts=0,physical_sync_proof=0,publication=0')
 
 
 if __name__ == '__main__':

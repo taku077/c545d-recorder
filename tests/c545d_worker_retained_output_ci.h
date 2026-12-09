@@ -57,6 +57,10 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   const guint64 limits[3]={8,8,64},bytes[3]={16777216,16777216,262144};
   guint64 n=session->epoch.closed_fragments,deadline=handoff->started+handoff->budget;
   gboolean reject_trial=!g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_REJECT"),"1");
+  gboolean continue_trial=!g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_CONTINUE"),"1");
+  /* Exercise the existing ordinary split interval after ownership transfer.
+   * The finite source and original hold/live deadlines remain unchanged. */
+  const guint64 target_audio=continue_trial?125:50;
   guint retained=0,stage=1;gboolean reserved=FALSE,playing=FALSE,covered=FALSE,closed=FALSE,first_triplet=FALSE;
   SplitAudit audit={0};C545dBusGate busgate={0};C545dEpochGate next={0};
   gchar *old_prefix=g_strndup(old_path,strlen(old_path)-strlen("%010d.mp4"));
@@ -72,6 +76,12 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   out=build_output();if(!out)goto done;
   mux=gst_bin_get_by_name(GST_BIN(out),"mux");ob=gst_element_get_bus(out);
   if(!mux||!ob)goto done;
+  if(continue_trial){
+    guint64 split_time=0;
+    g_object_set(mux,"max-size-time",4*GST_SECOND,NULL);
+    g_object_get(mux,"max-size-time",&split_time,NULL);
+    if(split_time!=4*GST_SECOND)goto done;
+  }
   g_object_set(mux,"location",path,NULL);
   const gchar *names[3]={"o0","o1","o2"};
   for(guint k=0;k<3;k++){
@@ -143,7 +153,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   /* First owned triplet is a committed held batch, not a second RTSP
    * startup; subsequent admissions use the same live clock and caps. */
   guint64 live_deadline=gst_util_get_timestamp()+8*GST_SECOND;
-  while(sent[2]<50){
+  while(sent[2]<target_audio){
     if(gst_util_get_timestamp()>=live_deadline||(!first_triplet&&gst_util_get_timestamp()>=deadline)||
        retained_stop(session,stop_path)||!retained_input_ok(ib,sink,!first_triplet))goto drain;
     GstMessage *m;
@@ -153,7 +163,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
     }
     gboolean progress=FALSE;
     for(guint k=0;k<3;k++){
-      if(k==2&&sent[2]>=50)continue;
+      if(k==2&&sent[2]>=target_audio)continue;
       if(!held[k]){
         if(gst_app_src_get_current_level_buffers(src[k])>=limits[k])continue;
         held[k]=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),0);if(!held[k])continue;
@@ -178,7 +188,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
     }
     if(!progress)g_usleep(1000);
   }
-  covered=first_triplet&&sent[0]>=20&&sent[1]>=20&&sent[2]==50&&!held[0]&&!held[1]&&!held[2];
+  covered=first_triplet&&sent[0]>=20&&sent[1]>=20&&sent[2]==target_audio&&!held[0]&&!held[1]&&!held[2];
 drain:
   stage=6;
   /* Finite hosted fixture termination. No automatic retry after a claim;
@@ -192,7 +202,7 @@ drain:
     GstMessage *m=gst_bus_timed_pop(ob,GST_SECOND);
     if(m){gboolean ok=output_message(m,&audit,&session->epoch,&busgate);gst_message_unref(m);if(!ok)goto done;}
   }
-  closed=audit.eos&&!audit.refusal&&audit.opened==1&&audit.closed==1&&
+  closed=audit.eos&&!audit.refusal&&audit.opened==(continue_trial?2u:1u)&&audit.closed==audit.opened&&
     c545d_fragment_complete(&busgate.fragments,&session->epoch);
   for(guint k=0;k<3;k++)if(gst_app_src_get_current_level_buffers(src[k])||
     gst_app_src_get_current_level_bytes(src[k])||session->epoch.accepted[k]!=sent[k])closed=FALSE;
