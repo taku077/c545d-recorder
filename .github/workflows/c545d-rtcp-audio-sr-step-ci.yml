@@ -49,3 +49,4 @@ jobs:
           $rc=$LASTEXITCODE
           $rows|Write-Output
           if($rc -ne 0 -or @($rows|Where-Object {$_ -ceq 'C545D_AUDIO_SR_REPLAY_PASS,tracks=2,packets_each=125,sr_each=2,rtp_delta=23880,ntp_delta_ns=2972889000,shift_ns=-12111000,payload_identity=1,actual_rtcp=1,actual_rtsp=0,actual_mp4=0,publication=0'}).Count -ne 1){throw 'AUDIO_SR_REPLAY_INCOMPLETE'}
+          if(@($rows|Where-Object {$_ -ceq 'C545D_AUDIO_SR_DECODE_PASS,blocks=250,pcm_samples=80000,pcm_exact=1,ref_exact=1,pts_exact_from_rtp=1,actual_rtsp=0,actual_mp4=0,publication=0'}).Count -ne 1){throw 'AUDIO_SR_DECODE_INCOMPLETE'}
