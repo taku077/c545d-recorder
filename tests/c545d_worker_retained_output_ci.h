@@ -136,6 +136,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   const guint64 target_audio=continue_trial?125:50;
   guint retained=0,stage=1;gboolean reserved=FALSE,playing=FALSE,covered=FALSE,closed=FALSE,first_triplet=FALSE;
   SplitAudit audit={0};C545dBusGate busgate={0};C545dEpochGate next={0};
+  C545dEpochReason drain_reason=C545D_E_STALL;
   gchar *old_prefix=g_strndup(old_path,strlen(old_path)-strlen("%010d.mp4"));
   gchar *old_dir=g_path_get_dirname(old_path),*root=g_path_get_dirname(old_dir);
   gchar *prefix=g_build_filename(root,"restored","segment-",NULL),*path=g_strconcat(prefix,"%010d.mp4",NULL);
@@ -237,7 +238,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
     GstMessage *m;
     while((m=gst_bus_pop(ob))){
       gboolean ok=output_message(m,&audit,&session->epoch,&busgate);
-      gst_message_unref(m);if(!ok||audit.eos||audit.refusal)goto drain;
+      gst_message_unref(m);if(!ok||audit.eos||audit.refusal){drain_reason=C545D_E_MUX_REFUSAL;goto drain;}
     }
     gboolean progress=FALSE;
     for(guint k=0;k<3;k++){
@@ -246,14 +247,17 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
         if(gst_app_src_get_current_level_buffers(src[k])>=limits[k])continue;
         held[k]=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),0);if(!held[k])continue;
       }
+      if(retained_stop(session,stop_path))goto drain;
       if(!retained_validate(held[k],k,caps,segs,clock,dur[k]+(k==2&&!sent[k]?40*GST_MSECOND:0),&ref[k],&run[k])||
-         (k==2&&retained_audio_id(held[k])!=injected+1+(gint)sent[k])||
-         retained_stop(session,stop_path))goto drain;
+         (k==2&&retained_audio_id(held[k])!=injected+1+(gint)sent[k])){drain_reason=C545D_E_DOMAIN;goto drain;}
       if(!first_triplet&&gst_util_get_timestamp()>=deadline)goto drain;
       GstBuffer *buf=gst_sample_get_buffer(held[k]);RtResult why;GstFlowReturn flow;
       C545dRtAdmission ar=c545d_retime_admit(clock,k,clock->generation,&segs[k],buf,origin,src[k],limits[k],bytes[k],&why,&flow);
       if(ar==C545D_RT_FULL)continue;
-      if(ar!=C545D_RT_PUSHED||!c545d_epoch_accept(&session->epoch,next.generation,k))goto drain;
+      if(ar!=C545D_RT_PUSHED||!c545d_epoch_accept(&session->epoch,next.generation,k)){
+        if(ar==C545D_RT_REJECT)drain_reason=C545D_E_DOMAIN;
+        goto drain;
+      }
       if(k==2)audio_identity_admitted(buf,next.generation,sent[k],sent[k]?1:0,clock->last_run[k]-origin,GST_BUFFER_DURATION(buf));
       else video_identity_admitted(buf,caps[k],k,next.generation,sent[k],sent[k]?1:0,clock->last_run[k]-origin);
       dur[k]=GST_BUFFER_DURATION(buf);sent[k]++;gst_sample_unref(held[k]);held[k]=NULL;progress=TRUE;
@@ -269,10 +273,21 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   covered=first_triplet&&sent[0]>=20&&sent[1]>=20&&sent[2]==target_audio&&!held[0]&&!held[1]&&!held[2];
 drain:
   stage=6;
-  /* Finite hosted fixture termination. No automatic retry after a claim;
-   * best effort finalize already accepted prefix even on a failed trial. */
-  c545d_session_request_stop(session,session->id);
-  if(!c545d_epoch_request(&session->epoch,C545D_E_OPERATOR))goto done;
+  /* A test reaching its intended coverage requests a finite fixture stop.
+   * An actual Stop is separately latched. Unexpected faults must NOT be
+   * relabelled as operator Stop; unknown input health remains terminal.
+   * Freeze admission, explicitly release unadmitted samples, drain the
+   * accepted prefix. Do not grant retry on an unqualified transport guess. */
+  if(covered)c545d_session_request_stop(session,session->id);
+  gboolean stopped=retained_stop(session,stop_path);
+  if(stopped)drain_reason=C545D_E_OPERATOR;
+  guint unadmitted=0;
+  for(guint k=0;k<3;k++)if(held[k]){
+    gst_sample_unref(held[k]);held[k]=NULL;unadmitted++;
+  }
+  fprintf(stderr,"C545D_WORKER_POSTCLAIM_DRAIN,reason=%u,operator_latched=%u,target_reached=%u,unadmitted=%u,publication=0\n",
+    (guint)drain_reason,(guint)stopped,(guint)covered,unadmitted);fflush(stderr);
+  if(!c545d_epoch_request(&session->epoch,drain_reason))goto done;
   for(guint k=0;k<3;k++)if(gst_app_src_end_of_stream(src[k])!=GST_FLOW_OK||
     !c545d_epoch_track_eos(&session->epoch,next.generation,k))goto done;
   guint64 eos_deadline=gst_util_get_timestamp()+60*GST_SECOND;
@@ -305,6 +320,13 @@ done:
   if(ob)gst_object_unref(ob);if(mux)gst_object_unref(mux);if(out)gst_object_unref(out);
   for(guint i=0;i<4;i++){if(guards[i]!=INVALID_HANDLE_VALUE)CloseHandle(guards[i]);g_free(hashes[i]);}g_free(old_prefix);g_free(old_dir);g_free(root);g_free(prefix);g_free(path);
   gint result=reserved?(playing&&covered&&closed?1:-1):0;
+  if(result<0){
+    /* No transfer retry or reuse of the old generation on unknown failures.
+     * Leave an explicit terminal epoch for the existing session finalizer. */
+    c545d_epoch_fail(&session->epoch);
+    fprintf(stderr,"C545D_WORKER_POSTCLAIM_FAILED,reason=%u,stop_latched=%u,recoverable=0,publication=0\n",
+      (guint)session->epoch.reason,(guint)c545d_session_stopped(session));fflush(stderr);
+  }
   fprintf(stderr,"C545D_WORKER_TRANSFER_RESULT,stage=%u,result=%d,retained=%u,new_audio=%llu,legacy_fallback=%u,publication=0\n",
     stage,result,retained,(unsigned long long)sent[2],(guint)!reserved);fflush(stderr);
   return result;
