@@ -56,6 +56,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   guint64 sent[3]={0},dur[3],ref[3],run[3],origin=GST_CLOCK_TIME_NONE;
   const guint64 limits[3]={8,8,64},bytes[3]={16777216,16777216,262144};
   guint64 n=session->epoch.closed_fragments,deadline=handoff->started+handoff->budget;
+  gboolean reject_trial=!g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_REJECT"),"1");
   guint retained=0,stage=1;gboolean reserved=FALSE,playing=FALSE,covered=FALSE,closed=FALSE,first_triplet=FALSE;
   SplitAudit audit={0};C545dBusGate busgate={0};C545dEpochGate next={0};
   gchar *old_prefix=g_strndup(old_path,strlen(old_path)-strlen("%010d.mp4"));
@@ -103,6 +104,29 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   /* Same session mutex/claim as the isolated positive and stop probes. */
   g_mutex_lock(&session->lock);
   v.stop=session->stopped;
+  if(reject_trial){
+    /* Hosted negative control only: change the proposed domain evidence,
+     * never the actual input clock or timestamps. The otherwise identical
+     * proposal must pass so another failed condition cannot fake coverage. */
+    Handoff control=*handoff;
+    gboolean eligible=session->state==C545D_SESSION_GRAPH_OWNED&&
+      handoff_take(&control,&session->epoch,&v);
+    Evidence invalid=v;invalid.domain_id=0;
+    gboolean accepted=handoff_take(handoff,&session->epoch,&invalid);
+    gboolean unchanged=session->epoch.generation==handoff->generation&&
+      session->state==C545D_SESSION_GRAPH_OWNED&&
+      !memcmp(session->epoch.accepted,handoff->accepted,sizeof handoff->accepted);
+    g_mutex_unlock(&session->lock);
+    GstState state=GST_STATE_VOID_PENDING;
+    gboolean empty=gst_element_get_state(out,&state,NULL,0)==GST_STATE_CHANGE_SUCCESS&&state==GST_STATE_NULL;
+    for(guint k=0;k<3;k++)if(sent[k]||gst_app_src_get_current_level_buffers(src[k])||
+       gst_app_src_get_current_level_bytes(src[k]))empty=FALSE;
+    if(eligible&&!accepted&&handoff->consumed&&unchanged&&empty){
+      fprintf(stderr,"C545D_WORKER_TRANSFER_REJECT,domain_mismatch=1,otherwise_eligible=1,consumed=1,old_owner_unchanged=1,new_output_null=1,new_admissions=0,publication=0\n");
+      fflush(stderr);
+    }
+    goto done;
+  }
   if(session->state==C545D_SESSION_GRAPH_OWNED&&handoff_take(handoff,&session->epoch,&v)){
     *old_epoch=session->epoch;session->epoch=next;session->state=C545D_SESSION_STARTING;reserved=TRUE;
   }
