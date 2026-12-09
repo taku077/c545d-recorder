@@ -173,6 +173,7 @@ jobs:
           C545D_WORKER_TRANSFER_REJECT: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer-reject]') }}
           C545D_ORIGINAL_PHASE7: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-original-phase7]') }}
           C545D_PHASE7_SHORT_SPLIT: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-phase7-short-split]') }}
+          C545D_PHASE7_TRACK_PROOF: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-phase7-track-proof]') }}
           C545D_AUDIO_SAME_SERVER: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-audio-same-server]') }}
           # Explicit opt-in for a focused push when manual dispatch is unavailable.
           # Conventional paired timing diagnostic: retain exact bridge IDs and Windows uptime without changing acceptance.
@@ -418,7 +419,9 @@ jobs:
             }
             return
           }
-          $shortPhase7=$env:C545D_PHASE7_SHORT_SPLIT -ceq 'true'
+          $phase7TrackProof=$env:C545D_PHASE7_TRACK_PROOF -ceq 'true'
+          if($phase7TrackProof -and $env:C545D_PHASE7_SHORT_SPLIT -ceq 'true'){throw 'CHOOSE_STRICT_OR_TRACK_PROOF'}
+          $shortPhase7=($env:C545D_PHASE7_SHORT_SPLIT -ceq 'true') -or $phase7TrackProof
           $originalPhase7=$env:C545D_ORIGINAL_PHASE7 -ceq 'true'
           if($shortPhase7 -and $originalPhase7){throw 'CHOOSE_ORIGINAL_OR_SHORT_SPLIT'}
           if($shortPhase7){$originalPhase7=$true;$env:C545D_CI_PHASE7_SHORT_SPLIT='1'}
@@ -1651,8 +1654,25 @@ jobs:
                       if($LASTEXITCODE -ne 0){throw 'FAULT_MANIFEST_SELFTEST'}
                       $manifestArgs=@('--candidate-manifest')
                     }
-                    python tests/c545d_fault_tail_live_audit_ci.py --phase $phase --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source @manifestArgs $dir
-                    $tailAuditRC=$LASTEXITCODE
+                    if($phase7TrackProof){
+                      if($phase -ne 7 -or $strictAudioEmpty -or $closed -lt 2 -or $tailAudioRC -ne 0 -or $tailVideoRC -ne 0){throw 'PHASE7_TRACK_PROOF_PRECONDITION'}
+                      $proofHashes=@{}
+                      foreach($file in $files){$proofHashes[$file.FullName]=(Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash}
+                      $manifestArgs+='--track-continuity-retention'
+                      $proofRows=@(python tests/c545d_fault_tail_live_audit_ci.py --phase $phase --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source @manifestArgs $dir)
+                      $tailAuditRC=$LASTEXITCODE
+                      $proofRows|Write-Output
+                      if($tailAuditRC -ne 0 -or @($proofRows|Where-Object {$_ -ceq 'C545D_FAULT_TRACK_RETENTION_ALTERNATE,strict_aggregate_pass=0,normal_av_pass=0,publication=0'}).Count -ne 1){throw 'PHASE7_TRACK_PROOF_ALTERNATE_NOT_EXERCISED'}
+                      # Require the exact ordinary track-continuity candidate here;
+                      # the separately qualified edit-rounding mode is not this control.
+                      $auditRows=@($proofRows|Where-Object {$_ -cmatch '^C545D_FAULT_TAIL_LIVE_AUDIT,'})
+                      if($auditRows.Count -ne 1){throw 'PHASE7_TRACK_PROOF_AUDIT'}
+                      $proofAudit=($auditRows[0] -replace '^C545D_FAULT_TAIL_LIVE_AUDIT,','')|ConvertFrom-Json
+                      if($proofAudit.track_continuity_retention -ne 1 -or $proofAudit.normal_av_pass -ne 0 -or $proofAudit.publication -ne 0 -or $proofAudit.recovery -ne 0){throw 'PHASE7_TRACK_PROOF_SCOPE'}
+                    }else{
+                      python tests/c545d_fault_tail_live_audit_ci.py --phase $phase --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source @manifestArgs $dir
+                      $tailAuditRC=$LASTEXITCODE
+                    }
                     Write-Output "C545D_FAULT_TAIL_READBACK_STATUS,phase=$phase,audio_rc=$tailAudioRC,video_rc=$tailVideoRC,audit_rc=$tailAuditRC,strict_audio_empty=$([int]$strictAudioEmpty),normal_av_pass=0,publication=0"
                     if($tailAudioRC -eq 0 -and $tailVideoRC -eq 0 -and $tailAuditRC -eq 0){
                       node tests/c545d_fault_manifest_reopen_ci.mjs --selftest
@@ -1663,6 +1683,11 @@ jobs:
                       $reopened=$reopenOutput[0]|ConvertFrom-Json
                       if($reopened.status -cne 'private_fault_candidate_reopened' -or $reopened.fragments -ne $closed -or $reopened.normal_av_pass -ne 0 -or $reopened.publication -ne 0 -or $reopened.recovery -ne 0){throw 'FAULT_MANIFEST_REOPEN_SCOPE'}
                       Write-Output "C545D_FAULT_MANIFEST_REOPEN_PASS,phase=$phase,files=$closed,video_frames=$($reopened.video_frames),empty_audio_video_frames=$($reopened.empty_audio_video_frames),publication=0"
+                      if($phase7TrackProof){
+                        if($reopened.empty_audio_video_frames -ne 0){throw 'PHASE7_TRACK_PROOF_EMPTY_AUDIO'}
+                        foreach($old in $proofHashes.Keys){if((Get-FileHash -LiteralPath $old -Algorithm SHA256).Hash -cne $proofHashes[$old]){throw 'PHASE7_TRACK_PROOF_MEDIA_CHANGED'}}
+                        Write-Output 'C545D_PHASE7_TRACK_PROOF_REOPEN_PASS,mode=1,strict_aggregate_pass=0,original_phase7_pass=0,hashes_unchanged=1,publication=0'
+                      }
                     }
                     if($strictAudioEmpty){throw 'STALL_MP4_INVENTORY:audio_empty'}
                     if($tailAudioRC -ne 0 -or $tailVideoRC -ne 0 -or $tailAuditRC -ne 0){throw 'FAULT_TAIL_INDEPENDENT_EVIDENCE'}
@@ -1676,6 +1701,7 @@ jobs:
                     Write-Output "C545D_AFTER_SPLIT_TERMINAL_PASS,files=$closed,original_phase7_pass=0"
                     continue
                   }
+                  if($phase7TrackProof){continue}
                   Write-Output "C545D_NATIVE_STALL_READBACK_PASS,phase=$phase,track=$track,mask=$mask,files=$closed"
                   continue
                 }
@@ -1791,7 +1817,8 @@ jobs:
             }
             if($shortPhase7){
               if($phaseFailures.Count){throw "SHORT_SPLIT_PHASE7_FAILURES:$($phaseFailures -join ',')"}
-              Write-Output 'C545D_PHASE7_SHORT_SPLIT_CONTROL_PASS,strict=1,original_phase7_pass=0,publication=0'
+              if($phase7TrackProof){Write-Output 'C545D_PHASE7_TRACK_PROOF_PASS,strict_aggregate_pass=0,original_phase7_pass=0,publication=0'}
+              else{Write-Output 'C545D_PHASE7_SHORT_SPLIT_CONTROL_PASS,strict=1,original_phase7_pass=0,publication=0'}
               return
             }
             if($originalPhase7){
