@@ -223,7 +223,7 @@ static void retained_fresh_preflight(GstSample *held[3],guint64 generation){
 static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
     C545dSession *session,Handoff *handoff,GstBus *ib,GstElement *w,GstElement *t,GstElement *sink[3],
     GstCaps *caps[3],GstSegment segs[3],RtClock *clock,const guint64 old_dur[3],
-    gint injected,C545dEpochGate *old_epoch,RetainedGuardAudit *deferred,AudioIngressTrace *ingress,RejectRtpTrace *reject_rtp){
+    gint injected,C545dEpochGate *old_epoch,RetainedGuardAudit *deferred,AudioIngressTrace *ingress,RejectRtpTrace *reject_rtp,Attr attr[2]){
   GstElement *out=NULL,*mux=NULL;GstBus *ob=NULL;GstAppSrc *src[3]={0};
   GstSample *held[3]={0};gchar *hashes[4]={0};
   HANDLE guards[4]={INVALID_HANDLE_VALUE,INVALID_HANDLE_VALUE,INVALID_HANDLE_VALUE,INVALID_HANDLE_VALUE};
@@ -324,7 +324,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
       fprintf(stderr,"C545D_WORKER_REJECT_HELD_AUDIO,generation=%llu,id=%d,validated=1,admitted=0,tick_ms=%llu,publication=0\n",
         (unsigned long long)session->epoch.generation,retained_audio_id(held[2]),(unsigned long long)GetTickCount64());
       retained_fresh_preflight(held,next.generation);
-      reject_rtp_held(reject_rtp,held[2]);
+      reject_triplet_cname(attr,reject_rtp,held);
       fflush(stderr);
     }
     goto done;
