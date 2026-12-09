@@ -1,5 +1,11 @@
 # C545D recorder — agent operating contract
 
+## 2026-12-09 JST — 最新のユーザー決定（優先適用）
+- 現行安定版は現在トラブルなしとのユーザー報告。継続使用し、現行版の不具合が発生した場合は現行版として個別対応する。GStreamerの更新等を契機に必要性・変更内容・互換性を確認して更新を検討する。自動更新・実機介入の承認ではない。
+- 次期版は製品化を急がない。未解決技術課題の解消を最優先とし、製品統合・GUI/命名・配布・リリース等の製品化優先を停止する。既存の成果・検証結果は保持する。未解決技術課題の解決に直接必要な変更のみ例外とする。
+- 現在のP2では従来Phase 7の厳格な未達（持続音声途絶時の分割境界・保全）と引き継ぎ拒否時の追加音声欠落（360ms、目標100ms以下）を優先。安全条件・証拠性を維持し、上流実装と既存実測を再利用して根本原因を追う。未達を合格に読み替えず、無根拠な再試験や異常放置で分割を成立させない。P3以降はP2の残課題を整理後に従来の承認範囲で扱う。新規機能、実機診断、マージ、公開、Codex移管はこの決定によって許可されない。
+
+
 Status: owner accepted hybrid development; current phase P2. Explicit owner authorization is required for each new phase or implementation scope. Release HOLD. No production/host changes.
 
 ## Start here

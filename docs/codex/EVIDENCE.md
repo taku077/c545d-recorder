@@ -1,5 +1,12 @@
 # 成果・証拠台帳 — concise baseline for Codex
 
+## 2026-12-09 JST — 最新のユーザー決定（優先適用）
+- 現行安定版は現在トラブルなしとのユーザー報告。継続使用し、現行版の不具合が発生した場合は現行版として個別対応する。GStreamerの更新等を契機に必要性・変更内容・互換性を確認して更新を検討する。自動更新・実機介入の承認ではない。
+- 次期版は製品化を急がない。未解決技術課題の解消を最優先とし、製品統合・GUI/命名・配布・リリース等の製品化優先を停止する。既存の成果・検証結果は保持する。未解決技術課題の解決に直接必要な変更のみ例外とする。
+- 現在のP2では従来Phase 7の厳格な未達（持続音声途絶時の分割境界・保全）と引き継ぎ拒否時の追加音声欠落（360ms、目標100ms以下）を優先。安全条件・証拠性を維持し、上流実装と既存実測を再利用して根本原因を追う。未達を合格に読み替えず、無根拠な再試験や異常放置で分割を成立させない。P3以降はP2の残課題を整理後に従来の承認範囲で扱う。新規機能、実機診断、マージ、公開、Codex移管はこの決定によって許可されない。
+- 直前の製品名引き渡し試験 [48315008259/job148341947415](https://github.com/taku077/c545d-recorder/actions/runs/48315008259/job/148341947415) graph SUCCESS、他2 job skipped。試験SHA cdcc902ada41e392af6ffd5e934cb6e9577ae72f。実ログ：collision blocked1 error183、promote id0–5 PASS、promoted6 final_after_null1、graph closed6 EOS1 NULL1、decoded6 renamed6 guard_deferred1 collision_preserved1 hashes_unchanged1、source_hashes6 stage_hidden_from_legacy_predicate1。合成MP4・直接改名の限定試験であり、実RTSP、同時watcher、4件制限解消、異常終了回収は未検証。これ以上の製品統合を優先しない。従来Phase7 FAIL [48134801739/job147720297344](https://github.com/taku077/c545d-recorder/actions/runs/48134801739/job/147720297344)、拒否時追加360ms [48262865155/job148160870697](https://github.com/taku077/c545d-recorder/actions/runs/48262865155/job/148160870697) の解決へ戻る。
+
+
 ## 2026-12-08 JST — 固定IDのソケット比較で追加320→120 ms、P2未完了
 
 - 開始時ライブHEAD `2ee8a903669c9a5119dffe1580169e9e334ac590`。試験対象 `c0109f393ded5245384a7b9d8dabe803e9691cc5`、初回 `e2429a22732c681025e5e49078a2284400a1fd92`。短時間比較の録画TCPワーカーは両方とも音声優先。既存のソケット維持を合成サーバーの比較側で有効化した。初回は両方の安全窓が期限内に成立せず追加欠落は測定不能。再検証では遮断の3音声ブロック手前から必要な映像受入を優先し、既存の安全判定と40 ms期限を維持。 [初回Windows実ログ](https://github.com/taku077/c545d-recorder/actions/runs/47867532342/job/146797817295) [再検証Windows実ログ](https://github.com/taku077/c545d-recorder/actions/runs/47868186567/job/146800131158)
