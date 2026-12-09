@@ -6,7 +6,7 @@
 #include <glib/gstdio.h>
 #include <stdio.h>
 
-enum { PRESSURE_STAGES=17, PRESSURE_SAMPLES=6400, PRESSURE_INTERVAL_US=25000,
+enum { PRESSURE_STAGES=23, PRESSURE_SAMPLES=6400, PRESSURE_INTERVAL_US=25000,
        PRESSURE_REASONS=12 };
 typedef struct {
   const gchar *name;
@@ -141,6 +141,15 @@ static void pressure_start(GstElement *in,GstElement *out,GstElement *split){
   pressure_named(in,"ingress0","rtp_ingress_l",TRUE,"sink","src");
   pressure_named(in,"ingress1","rtp_ingress_r",TRUE,"sink","src");
   pressure_named(in,"ingress2","rtp_ingress_a",TRUE,"sink","src");
+  /* Existing named receiver stages: symmetric counts distinguish RTP input,
+   * AU assembly, parser and decoder delivery before the raw appsink.
+   * Count only; no buffer ownership or admission change. */
+  pressure_named(in,"vd0","depay_l",FALSE,"sink","src");
+  pressure_named(in,"vd1","depay_r",FALSE,"sink","src");
+  pressure_named(in,"vp0","parser_l",FALSE,"sink","src");
+  pressure_named(in,"vp1","parser_r",FALSE,"sink","src");
+  pressure_named(in,"vc0","decoder_l",FALSE,"sink","src");
+  pressure_named(in,"vc1","decoder_r",FALSE,"sink","src");
   const gchar *sinks[3]={"v0","v1","a"},*labels[3]={"appsink_l","appsink_r","appsink_a"};
   for(guint k=0;k<3;k++){
     guint i=pressure.used;
