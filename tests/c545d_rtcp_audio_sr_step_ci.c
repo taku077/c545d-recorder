@@ -165,9 +165,9 @@ static gboolean run(void){
     "appsrc name=c0 is-live=true format=time caps=application/x-rtcp ! rb.recv_rtcp_sink_0 "
     "appsrc name=c1 is-live=true format=time caps=application/x-rtcp ! %s.recv_rtcp_sink_%u "
     "tee name=d0 ! queue max-size-buffers=16 max-size-bytes=0 max-size-time=0 ! appsink name=s0 sync=false async=false "
-    "d0. ! queue max-size-buffers=16 max-size-bytes=0 max-size-time=0 ! decodebin ! audioconvert ! audio/x-raw,format=S16LE,layout=interleaved,rate=8000,channels=1 ! appsink name=a0 sync=false async=false "
+    "d0. ! queue max-size-buffers=16 max-size-bytes=0 max-size-time=0 ! rtppcmadepay ! alawdec ! audioconvert ! audio/x-raw,format=S16LE,layout=interleaved,rate=8000,channels=1 ! appsink name=a0 sync=false async=false "
     "tee name=d1 ! queue max-size-buffers=16 max-size-bytes=0 max-size-time=0 ! appsink name=s1 sync=false async=false "
-    "d1. ! queue max-size-buffers=16 max-size-bytes=0 max-size-time=0 ! decodebin ! audioconvert ! audio/x-raw,format=S16LE,layout=interleaved,rate=8000,channels=1 ! appsink name=a1 sync=false async=false",props,second,right,right_session,right,right_session);
+    "d1. ! queue max-size-buffers=16 max-size-bytes=0 max-size-time=0 ! rtppcmadepay ! alawdec ! audioconvert ! audio/x-raw,format=S16LE,layout=interleaved,rate=8000,channels=1 ! appsink name=a1 sync=false async=false",props,second,right,right_session,right,right_session);
   GstElement *p=gst_parse_launch(desc,&err);g_free(desc);g_free(second);g_free(props);
   if(!p||err){g_clear_error(&err);if(p)gst_object_unref(p);g_mutex_clear(&l.lock);return FALSE;}
   GstElement *rb=gst_bin_get_by_name(GST_BIN(p),"rb"),*r[2]={0},*c[2]={0};
@@ -191,8 +191,11 @@ static gboolean run(void){
   }
   ok=ok&&gst_element_set_state(p,GST_STATE_PLAYING)!=GST_STATE_CHANGE_FAILURE;
   if(ok){
-    GstState state=GST_STATE_NULL;
-    ok=gst_element_get_state(p,&state,NULL,3*GST_SECOND)!=GST_STATE_CHANGE_FAILURE&&state==GST_STATE_PLAYING;
+    GstState state=GST_STATE_NULL,pending=GST_STATE_VOID_PENDING;
+    GstStateChangeReturn result=gst_element_get_state(p,&state,&pending,3*GST_SECOND);
+    ok=result!=GST_STATE_CHANGE_FAILURE&&state==GST_STATE_PLAYING;
+    g_print("C545D_AUDIO_SR_INITIAL_STATE,result=%u,state=%u,pending=%u,playing=%u\n",
+      (guint)result,(guint)state,(guint)pending,(guint)ok);
     GstClock *clock=gst_element_get_clock(p);
     GstClockTime base=gst_element_get_base_time(p);
     guint64 best=G_MAXUINT64;epoch_ns=0;
