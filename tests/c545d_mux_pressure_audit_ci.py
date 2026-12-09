@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 
 ARMS = ("stock", "private", "refusal")
+TOGGLE_ARMS = ("stock", "private", "private-off")
 SUSTAINED_US = 250_000  # Reporting criterion only, never a recorder gate.
 
 
@@ -152,4 +153,16 @@ if __name__ == "__main__":
     if sys.argv[1] == "--selftest":
         selftest()
     else:
-        compare(Path(sys.argv[1]), ("stock",) if sys.argv[2:] == ["--stock-only"] else ARMS)
+        root = Path(sys.argv[1])
+        args = sys.argv[2:]
+        if args == ["--stock-only"]:
+            arms = ("stock",)
+        elif args == ["--rollover-toggle"] or (not args and (root / "private-off.csv").is_file()):
+            arms = TOGGLE_ARMS
+        elif not args:
+            arms = ARMS
+        else:
+            raise ValueError("unknown pressure comparison mode")
+        if {p.stem for p in root.glob("*.csv")} != set(arms):
+            raise ValueError("unexpected or incomplete arm census")
+        compare(root, arms)

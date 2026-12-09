@@ -64,8 +64,14 @@ static GstElement *build_output(void){
       g_object_set_data(G_OBJECT(inner),"c545d-ci-preserve-discont",GINT_TO_POINTER(1));
     }
     if(inject_refusal)g_object_set_data(G_OBJECT(inner),"c545d-ci-inject-prefix-refusal",GINT_TO_POINTER(1));
+    gboolean rollover_on=!!g_object_get_data(G_OBJECT(split),"c545d-ci-rollover-enable");
+    gboolean preserve_on=!!g_object_get_data(G_OBJECT(inner),"c545d-ci-preserve-discont");
+    gboolean refusal_on=!!g_object_get_data(G_OBJECT(inner),"c545d-ci-inject-prefix-refusal");
+    g_print("C545D_MUX_FEATURES,rollover=%u,preserve=%u,refusal=%u,publication=0\n",
+      (guint)rollover_on,(guint)preserve_on,(guint)refusal_on);
+    if(rollover_on!=private_mux||preserve_on!=private_mux||refusal_on!=inject_refusal)ok=FALSE;
     pressure_bind("qtmux_output",inner,FALSE,NULL,"src");
-    ok=gst_pad_add_probe(a,GST_PAD_PROBE_TYPE_BUFFER|GST_PAD_PROBE_TYPE_BUFFER_LIST,
+    ok=ok&&gst_pad_add_probe(a,GST_PAD_PROBE_TYPE_BUFFER|GST_PAD_PROBE_TYPE_BUFFER_LIST,
           wire_probe,GUINT_TO_POINTER(0),NULL)!=0&&
        gst_pad_add_probe(v,GST_PAD_PROBE_TYPE_BUFFER|GST_PAD_PROBE_TYPE_BUFFER_LIST,
           wire_probe,GUINT_TO_POINTER(1),NULL)!=0;
@@ -118,7 +124,7 @@ int main(int argc,char **argv){
   const gchar *arm=g_getenv("C545D_MUX_ARM");
   inject_refusal=!g_strcmp0(arm,"refusal");
   private_mux=inject_refusal||!g_strcmp0(arm,"private");
-  if(!private_mux&&g_strcmp0(arm,"stock"))return 2;
+  if(!private_mux&&g_strcmp0(arm,"stock")&&g_strcmp0(arm,"private-off"))return 2;
   const gchar *tags[]={NULL};
   setvbuf(stdout,NULL,_IONBF,0);setvbuf(stderr,NULL,_IONBF,0);
   gst_init(NULL,NULL);g_mutex_init(&wire_lock);g_mutex_init(&pressure.events_lock);

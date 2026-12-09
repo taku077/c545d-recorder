@@ -67,6 +67,7 @@ jobs:
         shell: pwsh
         env:
           C545D_PRESSURE_STOCK_ONLY: ${{ inputs.pressure_stock_only || (github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-mux-stock-range]')) }}
+          C545D_MUX_ROLLOVER_TOGGLE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-mux-rollover-toggle]') }}
         run: |
           $ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'
           $sdk=Join-Path $env:RUNNER_TEMP 'gst-1.28.9'
@@ -94,6 +95,8 @@ jobs:
           $ff7=(Get-Command (Join-Path $bin7 'ffmpeg.exe') -ErrorAction Stop).Source
           $fp7=(Get-Command (Join-Path $bin7 'ffprobe.exe') -ErrorAction Stop).Source
           $stockOnly=$env:C545D_PRESSURE_STOCK_ONLY -eq 'true'
+          $rolloverToggle=$env:C545D_MUX_ROLLOVER_TOGGLE -eq 'true'
+          if($stockOnly -and $rolloverToggle){throw 'MUX_CONFLICTING_SELECTORS'}
           $pluginRoot=Join-Path $sdk 'lib/gstreamer-1.0'
           $stockPlugin=Join-Path $pluginRoot 'gstisomp4.dll'
           $stockSplit=Join-Path $pluginRoot 'gstmultifile.dll'
@@ -201,7 +204,7 @@ jobs:
           $comparison=Join-Path $env:RUNNER_TEMP 'c545d-mux-comparison'
           New-Item -ItemType Directory -Path $comparison|Out-Null
           $failedArms=@()
-          $arms=if($stockOnly){@('stock')}else{@('stock','private','refusal')}
+          $arms=if($stockOnly){@('stock')}elseif($rolloverToggle){@('stock','private','private-off')}else{@('stock','private','refusal')}
           foreach($arm in $arms){
           $env:C545D_MUX_ARM=$arm
           Write-Output "C545D_MUX_ARM_BEGIN,arm=$arm"
@@ -245,6 +248,12 @@ jobs:
             python tests/c545d_rtp_path_audit_ci.py $stage
             if($LASTEXITCODE -ne 0){throw 'RTP_PATH_EVIDENCE_INCOMPLETE'}
             if($worker.ExitCode -ne 0){throw 'REFUSAL_WORKER_CLOSURE'}
+            $enable=[int]($arm -in @('private','refusal'))
+            $inject=[int]($arm -eq 'refusal')
+            $features="C545D_MUX_FEATURES,rollover=$enable,preserve=$enable,refusal=$inject,publication=0"
+            $featureRows=@(Get-Content -LiteralPath $workerOut|Where-Object {$_ -cmatch '^C545D_MUX_FEATURES,'})
+            if($featureRows.Count -ne 1 -or $featureRows[0] -cne $features){throw 'MUX_FEATURE_READBACK'}
+            Write-Output $featureRows[0]
             if(!$server.HasExited){$server.Kill();$null=$server.WaitForExit(5000)}
             if(!$server.HasExited){throw 'SOURCE_NOT_QUIESCENT'}
             if($arm -ne 'refusal'){
@@ -505,6 +514,7 @@ jobs:
           }
           }
           if($stockOnly){python tests/c545d_mux_pressure_audit_ci.py $comparison --stock-only}
+          elseif($rolloverToggle){python tests/c545d_mux_pressure_audit_ci.py $comparison --rollover-toggle}
           else{python tests/c545d_mux_pressure_audit_ci.py $comparison}
           if($LASTEXITCODE -ne 0){throw 'MUX_PRESSURE_EVIDENCE_INCOMPLETE'}
           if((Get-FileHash -LiteralPath $stockPlugin).Hash -cne $stockHash -or (Get-FileHash -LiteralPath $stockSplit).Hash -cne $stockSplitHash){throw 'STOCK_PLUGIN_CHANGED'}
