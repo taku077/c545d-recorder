@@ -171,6 +171,7 @@ jobs:
           C545D_WORKER_FILE_GUARD: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-file-guard]') }}
           C545D_WORKER_TRANSFER_CONTINUE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer-continue]') }}
           C545D_WORKER_TRANSFER_REJECT: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer-reject]') }}
+          C545D_WORKER_TRANSFER_FRESH: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer-fresh]') }}
           C545D_ORIGINAL_PHASE7: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-original-phase7]') }}
           C545D_PHASE7_SHORT_SPLIT: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-phase7-short-split]') }}
           C545D_PHASE7_TRACK_PROOF: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-phase7-track-proof]') }}
@@ -439,7 +440,10 @@ jobs:
             if($workerTransferContinue -or $workerTransferSplit){throw 'POSTCLAIM_RETRY_SINGLE_OUTPUT'}
             $env:C545D_CI_WORKER_POSTCLAIM_RETRY='1'
           }
-          $workerTransfer=($env:C545D_WORKER_TRANSFER -ceq 'true') -or $workerTransferSplit -or $workerTransferContinue -or $workerFileGuard
+          $workerTransferFresh=$env:C545D_WORKER_TRANSFER_FRESH -ceq 'true'
+          if($workerTransferFresh -and ($workerTransferSplit -or $workerTransferContinue -or $workerFileGuard -or $env:C545D_WORKER_TRANSFER -ceq 'true')){throw 'CHOOSE_FRESH_TRANSFER_ONLY'}
+          $workerTransfer=($env:C545D_WORKER_TRANSFER -ceq 'true') -or $workerTransferSplit -or $workerTransferContinue -or $workerFileGuard -or $workerTransferFresh
+          if($workerTransferFresh){$env:C545D_CI_WORKER_TRANSFER_FRESH='1'}
           if($workerFileGuard){$env:C545D_CI_WORKER_FILE_GUARD='1'}
           if($workerTransferContinue){$env:C545D_CI_WORKER_TRANSFER_CONTINUE='1'}
           if($workerTransferSplit){$env:C545D_CI_WORKER_TRANSFER_SPLIT='1'}
@@ -934,6 +938,7 @@ jobs:
                   }
                   if(@(Get-Content -LiteralPath $phaseErr|Where-Object {$_ -ceq 'C545D_NATIVE_GRAPH_BINDING_PROBE,pass=1,invalid_cases=4,fixture_auth_cleared=1,publication=0'}).Count -ne 1){throw 'GRAPH_BINDING_PROBE'}
                   $transferArgs=@($dir,'--ffprobe',$ffprobe.Source,'--ffmpeg',$ffmpeg.Source)
+                  if($workerTransferFresh){$transferArgs+='--fresh-anchor'}
                   if($workerTransferSplit){$transferArgs+='--after-split'}
                   if($workerTransferContinue){$transferArgs+='--continue-split'}
                   if($workerFileGuard){$transferArgs+='--file-guard'}

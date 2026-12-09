@@ -24,6 +24,7 @@ def main():
     p.add_argument('root', type=Path)
     p.add_argument('--ffprobe', required=True)
     p.add_argument('--ffmpeg', required=True)
+    p.add_argument('--fresh-anchor', action='store_true')
     p.add_argument('--after-split', action='store_true')
     p.add_argument('--continue-split', action='store_true')
     p.add_argument('--file-guard', action='store_true')
@@ -33,6 +34,7 @@ def main():
     need(not a.postclaim_stop or (a.file_guard and not a.after_split and not a.continue_split and not a.postclaim_retry), 'postclaim stop requires guard only')
     need(not a.postclaim_retry or (a.file_guard and not a.after_split and not a.continue_split), 'postclaim retry requires guard only')
     need(not (a.after_split and a.continue_split), 'choose one split mode')
+    need(not a.fresh_anchor or not (a.after_split or a.continue_split or a.file_guard or a.postclaim_retry or a.postclaim_stop), 'fresh anchor isolated')
     target_audio = 125 if a.continue_split else 50
     target_fragments = 2 if a.continue_split else 1
     worker = (a.root / 'worker.stderr').read_text(encoding='utf-8-sig').splitlines()
@@ -61,8 +63,14 @@ def main():
         window = one(worker, r'C545D_WORKER_TRANSFER_SPLIT_WINDOW,opened=2,closed=1,old_audio=(\d+),close_ns=(\d+),last_audio_pts_ns=(\d+),publication=0')
         before, boundary, audio_pts = map(int, window.groups())
         need(count == 2 and before == old_count and boundary > 0 and audio_pts > boundary, 'actual split before injection')
-    take = int(one(worker, r'C545D_WORKER_TRANSFER_TAKE,old=1,new=2,elapsed_us=(\d+),clock_generation=1,publication=0')[1])
-    first = int(one(worker, r'C545D_WORKER_TRANSFER_FIRST_TRIPLET,elapsed_us=(\d+),clock_generation=1,publication=0')[1])
+    clock_generation = 2 if a.fresh_anchor else 1
+    if a.fresh_anchor:
+        marker = 'C545D_WORKER_FRESH_ANCHOR,mask=7,old_cadence=1,old_generation=1,new_generation=2,same_domain_fixture=1,old_clock_unchanged=1,new_admissions=0,publication=0'
+        need(worker.count(marker)==1 and worker.index(marker)<next(i for i,x in enumerate(worker) if x.startswith('C545D_WORKER_TRANSFER_TAKE,')), 'fresh anchor before ownership')
+    else:
+        need(not any(x.startswith('C545D_WORKER_FRESH_ANCHOR,') for x in worker), 'unexpected fresh anchor')
+    take = int(one(worker, rf'C545D_WORKER_TRANSFER_TAKE,old=1,new=2,elapsed_us=(\d+),clock_generation={clock_generation},publication=0')[1])
+    first = int(one(worker, rf'C545D_WORKER_TRANSFER_FIRST_TRIPLET,elapsed_us=(\d+),clock_generation={clock_generation},publication=0')[1])
     need(0 < close_us <= take <= first < 240000, 'hold/ownership/actual admission deadline')
     result_code = 2 if a.postclaim_retry else 1
     one(worker, rf'C545D_WORKER_TRANSFER_RESULT,stage=6,result={result_code},retained=3,new_audio={target_audio},legacy_fallback=0,publication=0')
@@ -171,6 +179,8 @@ def main():
         return
     if a.postclaim_stop:
         print(f'C545D_WORKER_POSTCLAIM_STOP_READBACK_PASS,external_stop=1,new_audio={target_audio},additional_ms=0,input_restarts=0,publication=0')
+    if a.fresh_anchor:
+        print('C545D_WORKER_FRESH_ANCHOR_READBACK_PASS,same_domain_fixture=1,old_cadence=1,input_restarts=0,additional_ms=0,physical_sync_proof=0,publication=0')
     print(f'C545D_WORKER_TRANSFER_CONTENT_PASS,old_audio={old_count},new_audio={target_audio},injected_ms=40,additional_ms=0,old_fragments={count},new_fragments={target_fragments},first_triplet_us={first},input_restarts=0,physical_sync_proof=0,publication=0')
 
 
