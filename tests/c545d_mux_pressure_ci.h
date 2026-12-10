@@ -5,6 +5,7 @@
 #define C545D_MUX_PRESSURE_CI_H
 #include <glib/gstdio.h>
 #include <stdio.h>
+#include <windows.h>
 
 enum { PRESSURE_STAGES=23, PRESSURE_SAMPLES=6400, PRESSURE_INTERVAL_US=25000,
        PRESSURE_REASONS=12 };
@@ -52,6 +53,80 @@ static struct {
   GThread *thread;
   PressureStage *appsink[3];
 } pressure;
+
+/* Serialized owner only. No live output or media operations. CPU time
+ * is the thread's cumulative kernel+user accounting, not a scheduler trace. */
+enum { OWNER_PHASES=30, OWNER_SLOW_CAP=2048, OWNER_SLOW_US=20000 };
+typedef struct {
+  guint phase;
+  guint64 loop,cpu_100ns;
+  gint64 begin,end;
+  gboolean cpu_valid;
+} OwnerSpan;
+static struct {
+  OwnerSpan slow[OWNER_SLOW_CAP];
+  guint used,phase;
+  guint64 loop,count[OWNER_PHASES];
+  gint64 last,max_us[OWNER_PHASES];
+  guint64 cpu;
+  gboolean valid,overflow,clock_bad;
+} owner_trace;
+static gboolean owner_cpu(guint64 *cpu){
+  FILETIME create,exit,kernel,user;
+  if(!GetThreadTimes(GetCurrentThread(),&create,&exit,&kernel,&user))return FALSE;
+  *cpu=(((guint64)kernel.dwHighDateTime<<32)|kernel.dwLowDateTime)+
+       (((guint64)user.dwHighDateTime<<32)|user.dwLowDateTime);
+  return TRUE;
+}
+static void pressure_owner_mark(guint phase){
+  gint64 at=g_get_monotonic_time();
+  guint64 cpu=0;gboolean valid=owner_cpu(&cpu);
+  if(owner_trace.last){
+    if(at<owner_trace.last)owner_trace.clock_bad=TRUE;
+    else{
+      gint64 elapsed=at-owner_trace.last;
+      guint previous=owner_trace.phase;
+      owner_trace.count[previous]++;
+      if(elapsed>owner_trace.max_us[previous])owner_trace.max_us[previous]=elapsed;
+      if(elapsed>=OWNER_SLOW_US){
+        if(owner_trace.used==OWNER_SLOW_CAP)owner_trace.overflow=TRUE;
+        else{
+          gboolean cv=valid&&owner_trace.valid&&cpu>=owner_trace.cpu;
+          owner_trace.slow[owner_trace.used++]=(OwnerSpan){previous,owner_trace.loop,
+            cv?cpu-owner_trace.cpu:0,owner_trace.last,at,cv};
+        }
+      }
+    }
+  }
+  if(phase==0)owner_trace.loop++;
+  owner_trace.last=at;owner_trace.phase=phase;
+  owner_trace.cpu=cpu;owner_trace.valid=valid;
+}
+static void pressure_owner_stop(void){
+  pressure_owner_mark(29);
+  owner_trace.last=0;
+}
+static gboolean owner_finish(const gchar *directory){
+  gchar *path=g_build_filename(directory,"owner.tsv",NULL);
+  FILE *f=g_fopen(path,"wb");g_free(path);
+  if(!f)return FALSE;
+  fprintf(f,"meta\t%lld\t%lld\t%lld\t%llu\t%u\t%u\t%u\n",
+    (long long)pressure.origin,(long long)pressure.event[0],(long long)pressure.event[3],
+    (unsigned long long)owner_trace.loop,owner_trace.used,
+    owner_trace.overflow?1u:0u,owner_trace.clock_bad?1u:0u);
+  for(guint k=0;k<OWNER_PHASES;k++)
+    fprintf(f,"phase\t%u\t%llu\t%lld\n",k,(unsigned long long)owner_trace.count[k],
+      (long long)owner_trace.max_us[k]);
+  for(guint i=0;i<owner_trace.used;i++){
+    const OwnerSpan *r=&owner_trace.slow[i];
+    fprintf(f,"slow\t%u\t%llu\t%lld\t%lld\t%u\t%llu\n",r->phase,
+      (unsigned long long)r->loop,(long long)r->begin,(long long)r->end,
+      r->cpu_valid?1u:0u,(unsigned long long)r->cpu_100ns);
+  }
+  gboolean ok=!ferror(f);
+  if(fclose(f)!=0)ok=FALSE;
+  return ok&&!owner_trace.overflow&&!owner_trace.clock_bad&&owner_trace.loop>0;
+}
 
 static void pressure_event(guint kind){
   gint64 at=g_get_monotonic_time();
@@ -291,6 +366,8 @@ static gboolean pressure_finish(const gchar *directory){
   }
   gboolean ok=!ferror(file);
   if(fclose(file)!=0)ok=FALSE;
-  return encoded_finish(directory)&&ok;
+  gboolean encoded_ok=encoded_finish(directory);
+  gboolean owner_ok=owner_finish(directory);
+  return encoded_ok&&owner_ok&&ok;
 }
 #endif

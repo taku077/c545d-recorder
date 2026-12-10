@@ -502,6 +502,8 @@ jobs:
             if(Test-Path -LiteralPath $trace){Copy-Item -LiteralPath $trace -Destination (Join-Path $comparison "$arm.csv")}
             $encoded=Join-Path $stage 'encoded.tsv'
             if(Test-Path -LiteralPath $encoded){Copy-Item -LiteralPath $encoded -Destination (Join-Path $comparison "$arm-encoded.tsv")}
+            $owner=Join-Path $stage 'owner.tsv'
+            if(Test-Path -LiteralPath $owner){Copy-Item -LiteralPath $owner -Destination (Join-Path $comparison "$arm-owner.tsv")}
             if(Test-Path -LiteralPath $workerOut){
               Get-Content -LiteralPath $workerOut|Where-Object {$_ -match '^C545D_(MUX_ARM_RESULT|REFUSAL_WORKER_|QTMUX_EDIT_INPUT)'}
             }
@@ -574,6 +576,62 @@ jobs:
               raise ValueError("missing encoded trace")
           '@ | python - $comparison
           if($LASTEXITCODE -ne 0){throw 'ENCODED_PRESSURE_EVIDENCE_INCOMPLETE'}
+          @'
+          import csv,json,sys
+          from pathlib import Path
+          root=Path(sys.argv[1])
+          names=("loop_head","queue_level_reads","input_bus_and_control","output_bus",
+                 "startup_observation_and_refusal","census_and_startup_drain","watchdog_and_stop",
+                 "policy_before_track_loop","track_pre_l","track_pre_r","track_pre_a",
+                 "pull_l","pull_r","pull_a","validate_l","validate_r","validate_a",
+                 "admit_l","admit_r","admit_a","post_admit_l","post_admit_r","post_admit_a",
+                 "release_sample","startup_qualification","startup_identity_caps",
+                 "output_play","startup_probe_removal","loop_tail","after_loop")
+          for path in sorted(root.glob("*-owner.tsv")):
+              with path.open(newline="") as f:
+                  reader=csv.reader(f,delimiter="\t")
+                  head=next(reader)
+                  if len(head)!=8 or head[0]!="meta":
+                      raise ValueError("owner header")
+                  origin,drop,cutoff,loops,count,overflow,bad=map(int,head[1:])
+                  if origin<=0 or cutoff<=origin or loops<=0 or not 0<=count<=2048 or overflow or bad:
+                      raise ValueError("owner coverage")
+                  phases,slow={},[]
+                  for row in reader:
+                      if row[0]=="phase" and len(row)==4:
+                          k,n,m=map(int,row[1:])
+                          if k in phases or not 0<=k<len(names) or n<0 or m<0:
+                              raise ValueError("owner phase")
+                          phases[k]=(n,m)
+                      elif row[0]=="slow" and len(row)==7:
+                          k,loop,a,b,valid,cpu=map(int,row[1:])
+                          if not 0<=k<len(names) or not 1<=loop<=loops or a<origin or b-a<20000 or valid not in (0,1) or cpu<0 or (not valid and cpu):
+                              raise ValueError("owner slow row")
+                          if slow and (a<slow[-1][3] or loop<slow[-1][1]):
+                              raise ValueError("owner row order")
+                          slow.append((k,loop,a,b,valid,cpu))
+                      else:
+                          raise ValueError("owner row schema")
+              if set(phases)!=set(range(len(names))) or len(slow)!=count or phases[1][0]==0 or phases[3][0]==0:
+                  raise ValueError("owner census")
+              if any(b-a>phases[k][1] for k,loop,a,b,valid,cpu in slow):
+                  raise ValueError("owner maxima")
+              end=min(drop or cutoff,cutoff)
+              def brief(r):
+                  k,loop,a,b,valid,cpu=r
+                  return dict(phase=names[k],loop=loop,begin_us=a-origin,end_us=b-origin,
+                              elapsed_us=b-a,cpu_100ns=cpu if valid else None,
+                              crosses_cutoff=b>end)
+              prior=[r for r in slow if r[2]<end]
+              top=sorted(prior,key=lambda r:r[3]-r[2],reverse=True)[:12]
+              print("C545D_OWNER_PRESSURE,"+json.dumps(dict(arm=path.name.split("-owner")[0],
+                    loops=loops,slow_rows=count,end_us=end-origin,largest=[brief(r) for r in top],
+                    phases={names[k]:dict(count=n,max_us=m) for k,(n,m) in phases.items()}),
+                    separators=(",",":")),flush=True)
+          if {p.name.removesuffix("-owner.tsv") for p in root.glob("*-owner.tsv")}!={p.stem for p in root.glob("*.csv")}:
+              raise ValueError("missing owner trace")
+          '@ | python - $comparison
+          if($LASTEXITCODE -ne 0){throw 'OWNER_PRESSURE_EVIDENCE_INCOMPLETE'}
           if((Get-FileHash -LiteralPath $stockPlugin).Hash -cne $stockHash -or (Get-FileHash -LiteralPath $stockSplit).Hash -cne $stockSplitHash){throw 'STOCK_PLUGIN_CHANGED'}
           if(!$stockOnly -and ((Get-FileHash -LiteralPath $dll).Hash -cne $candidateHash -or (Get-FileHash -LiteralPath $splitDll).Hash -cne $splitHash)){throw 'PRIVATE_PLUGIN_CHANGED'}
           if($failedArms.Count){throw "MUX_COMPARISON_ARM_FAILURES:$($failedArms -join ',')"}
