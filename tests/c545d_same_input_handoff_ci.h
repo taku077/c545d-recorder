@@ -32,26 +32,38 @@ static bool handoff_begin(Handoff *h, const C545dEpochGate *e,
     h->armed=true; return true;
 }
 
-/* Single-use decision AFTER the old output was closed. A false result must
- * never authorize a new owner; dispose of held media and use normal cleanup.
- * The caller supplies the bounded hold budget from observed track headroom,
- * not from the ordinary output EOS timeout. This does not prove no loss. */
-static bool handoff_take_impl(Handoff *h, const C545dEpochGate *e, const Evidence *v, bool guard_mode) {
-    if (!h || !h->armed || h->consumed) return false;
-    h->armed=false; h->consumed=true;
-    if (!e || !v || e->generation!=h->generation ||
+/* Read-only prospective input checks. This is NOT a reservation,
+ * independent clock proof, or permission to admit. The caller supplies
+ * observed evidence; unknown/missing evidence must remain false.
+ * Output closure checks deliberately remain in the final decision. */
+static bool handoff_preflight(const Handoff *h,const C545dEpochGate *e,
+        const Evidence *v) {
+    if (!h || !h->armed || h->consumed || !e || !v ||
+        e->generation!=h->generation ||
         e->phase!=C545D_E_DRAINING || e->reason!=C545D_E_AUDIO_OWNERSHIP_LOSS ||
         e->stop_latched || v->stop || v->pressure || !v->input_healthy ||
         !v->continuity_proven || v->input_id!=h->input_id || v->domain_id!=h->domain_id ||
         v->next_generation!=h->generation+1 || v->now<h->started ||
         v->now-h->started>=h->budget || v->ready_mask!=7 ||
-        !v->output_empty || !v->output_null ||
-        (guard_mode ? (!v->closed_files_guarded || v->hash_verified) : !v->hash_verified) ||
-        !e->output_eos || e->eos_mask!=C545D_EPOCH_ALL || !e->opened_fragments ||
-        e->opened_fragments!=e->closed_fragments ||
         memcmp(e->accepted,h->accepted,sizeof h->accepted)) return false;
     for (unsigned k=0;k<3;k++)
         if (v->first_ref[k]<h->end_ref[k] || v->first_ref[k]==UINT64_MAX) return false;
+    return true;
+}
+
+/* Single-use decision AFTER the old output was closed. A false result must
+ * never authorize a new owner; dispose of held media and use normal cleanup.
+ * Re-evaluate the prospective checks on current evidence, not a cached pass.
+ * The caller supplies the bounded hold budget from observed track headroom,
+ * not from the ordinary output EOS timeout. This does not prove no loss. */
+static bool handoff_take_impl(Handoff *h, const C545dEpochGate *e, const Evidence *v, bool guard_mode) {
+    if (!h || !h->armed || h->consumed) return false;
+    bool prospective=handoff_preflight(h,e,v);
+    h->armed=false; h->consumed=true;
+    if (!prospective || !v->output_empty || !v->output_null ||
+        (guard_mode ? (!v->closed_files_guarded || v->hash_verified) : !v->hash_verified) ||
+        !e->output_eos || e->eos_mask!=C545D_EPOCH_ALL || !e->opened_fragments ||
+        e->opened_fragments!=e->closed_fragments) return false;
     return true;
 }
 

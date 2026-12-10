@@ -124,7 +124,74 @@ static void fresh_contract_selftest(void) {
     assert(refused==23);
     puts("C545D_FRESH_PROOF_CONTRACT_PASS,positive=1,negative=23,old_cadence_only=1,consumed_reuse=0,actual_rtsp=0,actual_mp4=0,publication=0");
 }
+/* A positive preflight cannot authorize admission or bypass closure.
+ * Re-evaluate all early and late conditions at the only consuming call.
+ * This is a numeric contract test, not an actual RTSP observation. */
+static void preflight_selftest(void) {
+    const uint64_t end[3]={1000,1100,1200};
+    unsigned early=0,late=0;
+    for(unsigned i=0;i<=21;i++){
+        C545dEpochGate e={0};Handoff h={0};
+        seed(&e);
+        assert(handoff_begin(&h,&e,7,9,100,240,end));
+        Evidence v={0};
+        v.input_id=7;v.domain_id=9;v.now=200;v.next_generation=2;
+        memcpy(v.first_ref,end,sizeof end);
+        v.input_healthy=v.continuity_proven=true;v.ready_mask=7;
+        C545dEpochGate before=e;Handoff saved=h;Evidence original=v;
+        assert(handoff_preflight(&h,&e,&v));
+        assert(!memcmp(&before,&e,sizeof e)&&!memcmp(&saved,&h,sizeof h)&&!memcmp(&original,&v,sizeof v));
+        assert(!c545d_epoch_accept(&e,1,2));
+        /* Early failures are observational only; neither old epoch nor
+         * token changes. Restore evidence before testing the final call. */
+        switch(i){
+        case 1:v.domain_id=0;break;
+        case 2:v.input_id=8;break;
+        case 3:v.next_generation=3;break;
+        case 4:v.now=340;break;
+        case 5:v.now=99;break;
+        case 6:v.stop=true;break;
+        case 7:v.pressure=true;break;
+        case 8:v.input_healthy=false;break;
+        case 9:v.continuity_proven=false;break;
+        case 10:v.ready_mask=3;break;
+        case 11:v.first_ref[2]=1199;break;
+        case 12:v.first_ref[2]=UINT64_MAX;break;
+        case 13:++e.accepted[2];break;
+        case 14:e.stop_latched=true;break;
+        }
+        bool input_ok=i==0||i>=15;
+        C545dEpochGate changed=e;Evidence changed_v=v;
+        assert(handoff_preflight(&h,&e,&v)==input_ok);
+        assert(!memcmp(&changed,&e,sizeof e)&&!memcmp(&saved,&h,sizeof h)&&!memcmp(&changed_v,&v,sizeof v));
+        if(!input_ok)early++;
+        /* Freshly evaluate the same changed inputs after closure, unless
+         * the case explicitly exercises premature take. */
+        if(i!=15){
+            e=before;finish_output(&e);
+            if(i==13)++e.accepted[2];
+            if(i==14)e.stop_latched=true;
+        }
+        v.output_empty=v.output_null=v.hash_verified=true;
+        bool guard=i==20||i==21;
+        if(i==16)v.output_empty=false;
+        if(i==17)v.output_null=false;
+        if(i==18)v.hash_verified=false;
+        if(i==19)++e.opened_fragments;
+        if(guard){v.hash_verified=i==21;v.closed_files_guarded=true;}
+        bool expected=i==0||i==20;
+        C545dEpochGate final_before=e;
+        assert(handoff_take_impl(&h,&e,&v,guard)==expected);
+        assert(!memcmp(&final_before,&e,sizeof e));
+        assert(h.consumed&&!h.armed);
+        assert(!handoff_preflight(&h,&e,&v)&&!handoff_take_impl(&h,&e,&v,guard));
+        if(!expected)late++;
+    }
+    assert(early==14&&late==20);
+    puts("C545D_HANDOFF_PREFLIGHT_PASS,cases=22,early_reject=14,final_reject=20,read_only=1,rechecked=1,one_use=1,actual_rtsp=0,actual_mp4=0,publication=0");
+}
 int main(void) {
+    preflight_selftest();
     fresh_contract_selftest();
     fragment_width_selftest();
     const uint64_t end[3]={1000,1100,1200};

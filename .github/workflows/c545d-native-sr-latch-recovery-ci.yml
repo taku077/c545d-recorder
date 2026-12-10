@@ -106,6 +106,7 @@ jobs:
           $rc=$LASTEXITCODE
           $rows
           if($rc -ne 0 -or @($rows|Where-Object {$_ -ceq 'C545D_SAME_INPUT_CONTRACT_PASS,positive=1,negative=22,one_use=1,legacy_seal_unchanged=1,actual_rtsp=0,actual_mp4=0,publication=0'}).Count -ne 1){throw 'HANDOFF_CONTRACT_FAILED'}
+          if(@($rows|Where-Object {$_ -ceq 'C545D_HANDOFF_PREFLIGHT_PASS,cases=22,early_reject=14,final_reject=20,read_only=1,rechecked=1,one_use=1,actual_rtsp=0,actual_mp4=0,publication=0'}).Count -ne 1){throw 'HANDOFF_PREFLIGHT_FAILED'}
   graph:
     if: ${{ github.event_name != 'push' || (!contains(github.event.head_commit.message, '[c545d-track-selftest]') && !contains(github.event.head_commit.message, '[c545d-handoff-selftest]')) }}
     runs-on: windows-2022
