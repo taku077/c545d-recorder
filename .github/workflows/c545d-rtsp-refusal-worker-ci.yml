@@ -500,6 +500,8 @@ jobs:
             }
             $trace=Join-Path $stage 'pressure.csv'
             if(Test-Path -LiteralPath $trace){Copy-Item -LiteralPath $trace -Destination (Join-Path $comparison "$arm.csv")}
+            $encoded=Join-Path $stage 'encoded.tsv'
+            if(Test-Path -LiteralPath $encoded){Copy-Item -LiteralPath $encoded -Destination (Join-Path $comparison "$arm-encoded.tsv")}
             if(Test-Path -LiteralPath $workerOut){
               Get-Content -LiteralPath $workerOut|Where-Object {$_ -match '^C545D_(MUX_ARM_RESULT|REFUSAL_WORKER_|QTMUX_EDIT_INPUT)'}
             }
@@ -517,6 +519,61 @@ jobs:
           elseif($rolloverToggle){python tests/c545d_mux_pressure_audit_ci.py $comparison --rollover-toggle}
           else{python tests/c545d_mux_pressure_audit_ci.py $comparison}
           if($LASTEXITCODE -ne 0){throw 'MUX_PRESSURE_EVIDENCE_INCOMPLETE'}
+          @'
+          import csv,json,sys
+          from pathlib import Path
+          root=Path(sys.argv[1])
+          for path in sorted(root.glob("*-encoded.tsv")):
+              with path.open(newline="") as f:
+                  reader=csv.reader(f,delimiter="\t")
+                  head=next(reader)
+                  if len(head)!=6 or head[0::2]!=["origin","first_drop","cutoff"]:
+                      raise ValueError("encoded origin")
+                  origin,drop,cutoff=map(int,head[1::2])
+                  end=min(drop or cutoff,cutoff)
+                  meta,rows={},{}
+                  for r in reader:
+                      key=(r[1],int(r[2]))
+                      if r[0]=="meta" and len(r)==5 and key not in meta:
+                          meta[key]=tuple(map(int,r[3:]))
+                      elif r[0]=="row" and len(r)==18:
+                          a=tuple(map(int,r[3:]))
+                          v=rows.setdefault(key,[])
+                          if a[0]!=len(v) or (v and a[1]<v[-1][1]):
+                              raise ValueError("encoded ordering")
+                          v.append(a)
+                      else:
+                          raise ValueError("encoded row schema")
+              expected={(n,k) for n in ("h264_encoder","aac_encoder","split_queue_v","split_queue_a") for k in (0,1)}
+              if set(meta)!=expected or not set(rows)<=expected:
+                  raise ValueError("encoded pad census")
+              summary={}
+              for key,(count,overflow) in meta.items():
+                  data=rows.get(key,[])
+                  if count!=len(data) or overflow or not 0<=count<=2048:
+                      raise ValueError("encoded incomplete")
+                  if any(r[4] not in (0,1) or r[8] not in (-1,0,1) or r[10] not in (-1,0,1) for r in data):
+                      raise ValueError("encoded flags or signed mapping")
+                  prefix=[r for r in data if r[1]<=end]
+                  current=[r for r in prefix if r[2]==prefix[-1][2]] if prefix else []
+                  def brief(r):
+                      return dict(row=r[0],at_us=r[1]-origin,segment=r[2],flags=r[3],delta=r[4],
+                                  pts=r[5],dts=r[6],duration=r[7],pts_run=r[8]*r[9] if r[8] else None,
+                                  dts_run=r[10]*r[11] if r[10] else None,start=r[12],base=r[13],offset=r[14])
+                  video=key[0]=="split_queue_v" or key==("h264_encoder",1)
+                  keys=[brief(r) for r in current if not r[4] and r[8]] if video else []
+                  summary[f"{key[0]}:{key[1]}"]=dict(total=count,prefix=len(prefix),
+                      unmapped_pts=sum(not r[8] for r in prefix),unmapped_dts=sum(not r[10] for r in prefix),
+                      last=brief(prefix[-1]) if prefix else None,keyframe_candidates=keys[-4:],
+                      keyframe_count=len(keys) if video else None,
+                      max_pts_run=max((r[8]*r[9] for r in current if r[8]),default=None),
+                      max_dts_run=max((r[10]*r[11] for r in current if r[10]),default=None))
+              print("C545D_ENCODED_PRESSURE,"+json.dumps(dict(arm=path.name.split("-encoded")[0],
+                    end_us=end-origin,pads=summary),separators=(",",":")),flush=True)
+          if len(list(root.glob("*-encoded.tsv")))!=len(list(root.glob("*.csv"))):
+              raise ValueError("missing encoded trace")
+          '@ | python - $comparison
+          if($LASTEXITCODE -ne 0){throw 'ENCODED_PRESSURE_EVIDENCE_INCOMPLETE'}
           if((Get-FileHash -LiteralPath $stockPlugin).Hash -cne $stockHash -or (Get-FileHash -LiteralPath $stockSplit).Hash -cne $stockSplitHash){throw 'STOCK_PLUGIN_CHANGED'}
           if(!$stockOnly -and ((Get-FileHash -LiteralPath $dll).Hash -cne $candidateHash -or (Get-FileHash -LiteralPath $splitDll).Hash -cne $splitHash)){throw 'PRIVATE_PLUGIN_CHANGED'}
           if($failedArms.Count){throw "MUX_COMPARISON_ARM_FAILURES:$($failedArms -join ',')"}
