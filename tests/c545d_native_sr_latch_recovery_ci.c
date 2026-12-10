@@ -1325,6 +1325,8 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   SrState sr[2]={0};Attr attr[2]={0};for(guint k=0;k<2;k++){g_mutex_init(&sr[k].lock);g_mutex_init(&attr[k].lock);attr[k].sr=&sr[k];}
   MetaProbe probes[2][4]={0};gboolean domain_stop=FALSE;guint domain_track=3;
   gboolean domain_trial=domain_phase(stop_phase),domain_injected=FALSE,domain_safe=FALSE;
+  gboolean domain_backlog_trial=stop_phase==DOMAIN_CONFLICT&&!g_strcmp0(g_getenv("C545D_CI_DOMAIN_BACKLOG"),"1");
+  guint domain_remaining[3]={0};gboolean domain_backlog_covered=FALSE;
   gboolean gap_stop=FALSE,range_stop=FALSE;guint64 gap_drain_at=0;
   gboolean live_eos_trial=stop_phase==LIVE_EOS_FAILURE,live_eos_failed=FALSE;
   gboolean startup_reject_trace=live_eos_trial||upstream;
@@ -2199,8 +2201,11 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         if(sent[k]==G_MAXUINT64||life->accepted[k]==G_MAXUINT64)goto done;
         if(c545d_session_stopped(session))break;
         stage=6;RtResult why;GstFlowReturn flow;
-        if(domain_trial&&!domain_injected&&k==0&&!drain.bytes&&
-           sent[0]>startup[0]+10&&sent[1]>startup[1]+10&&sent[2]>startup[2]+10){
+        gboolean backlog_boundary=domain_backlog_trial&&drain.bytes&&
+          drain.cursor[0]==startup[0]&&drain.cursor[1]==startup[1]&&drain.cursor[2]<startup[2];
+        gboolean ordinary_boundary=!drain.bytes&&sent[0]>startup[0]+10&&
+          sent[1]>startup[1]+10&&sent[2]>startup[2]+10;
+        if(domain_trial&&!domain_injected&&k==0&&(backlog_boundary||ordinary_boundary)){
           NtpAudit audit;
           if(audit_ntp(b,&audit)!=RT_OK)goto done;
           if(audit.count){
@@ -2220,6 +2225,16 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
             domain_before=clock;
             memcpy(domain_sent,sent,sizeof domain_sent);
             memcpy(domain_accepted,life->accepted,sizeof domain_accepted);
+            if(domain_backlog_trial){
+              for(guint j=0;j<3;j++){
+                if(drain.cursor[j]>startup[j]||sent[j]>life->accepted[j]||
+                   life->accepted[j]-sent[j]!=startup[j]-drain.cursor[j]){gst_sample_unref(injected);goto done;}
+                domain_remaining[j]=startup[j]-drain.cursor[j];
+              }
+              domain_backlog_covered=backlog_boundary;
+              fprintf(stderr,"C545D_DOMAIN_BACKLOG_BOUNDARY,covered=%u,remaining=%u/%u/%u,publication=0\n",
+                (guint)domain_backlog_covered,domain_remaining[0],domain_remaining[1],domain_remaining[2]);fflush(stderr);
+            }
             gst_sample_unref(pending[k]);pending[k]=injected;
             b=gst_sample_get_buffer(pending[k]);domain_injected=TRUE;
             fprintf(stderr,"C545D_DOMAIN_CONFLICT_INJECTED,track=0,variant=%s,publication=0\n",
@@ -2812,9 +2827,16 @@ done:
     return pass;
   }
   if(domain_trial){
+    gboolean transfer_ok=!memcmp(sent,domain_sent,sizeof domain_sent);
+    if(domain_backlog_trial){
+      transfer_ok=TRUE;
+      for(guint k=0;k<3;k++)if(sent[k]<domain_sent[k]||sent[k]-domain_sent[k]!=domain_remaining[k]||
+         sent[k]!=domain_accepted[k]||drain.cursor[k]!=startup[k])transfer_ok=FALSE;
+      fprintf(stderr,"C545D_DOMAIN_BACKLOG_FINAL,covered=%u,transferred=%u/%u/%u,exact=%u,publication=0\n",
+        (guint)domain_backlog_covered,domain_remaining[0],domain_remaining[1],domain_remaining[2],(guint)transfer_ok);fflush(stderr);
+    }
     gboolean unchanged=domain_injected&&domain_clock_same(&clock,&domain_before)&&
-      !memcmp(sent,domain_sent,sizeof domain_sent)&&
-      !memcmp(life->accepted,domain_accepted,sizeof domain_accepted);
+      transfer_ok&&!memcmp(life->accepted,domain_accepted,sizeof domain_accepted);
     gboolean pass=domain_injected&&domain_stop&&domain_track==0&&domain_safe&&unchanged&&
       gap_stop==(stop_phase==CLOCK_GAP)&&range_stop==(stop_phase==CLOCK_RANGE)&&
       discarded>0&&!clean&&session->state==C545D_SESSION_FAILED&&life->reason==C545D_E_DOMAIN&&

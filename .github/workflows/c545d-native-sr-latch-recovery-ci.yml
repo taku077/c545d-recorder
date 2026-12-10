@@ -183,6 +183,7 @@ jobs:
           C545D_WORKER_SR_STEP: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-sr-step]') }}
           C545D_ORIGINAL_PHASE7: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-original-phase7]') }}
           C545D_TERMINAL_EOS_REGRESSION: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-terminal-eos-regression]') }}
+          C545D_DOMAIN_BACKLOG: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-domain-backlog]') }}
           C545D_PHASE7_SHORT_SPLIT: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-phase7-short-split]') }}
           C545D_PHASE7_TRACK_PROOF: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-phase7-track-proof]') }}
           C545D_AUDIO_SAME_SERVER: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-audio-same-server]') }}
@@ -435,6 +436,8 @@ jobs:
           $shortPhase7=($env:C545D_PHASE7_SHORT_SPLIT -ceq 'true') -or $phase7TrackProof
           $originalPhase7=$env:C545D_ORIGINAL_PHASE7 -ceq 'true'
           $terminalEosRegression=$env:C545D_TERMINAL_EOS_REGRESSION -ceq 'true'
+          $domainBacklog=$env:C545D_DOMAIN_BACKLOG -ceq 'true'
+          if($domainBacklog -and !$terminalEosRegression){throw 'DOMAIN_BACKLOG_SELECTOR'}
           if($shortPhase7 -and $originalPhase7){throw 'CHOOSE_ORIGINAL_OR_SHORT_SPLIT'}
           if($shortPhase7){$originalPhase7=$true;$env:C545D_CI_PHASE7_SHORT_SPLIT='1'}
           $workerTransferSplit=$env:C545D_WORKER_TRANSFER_SPLIT -ceq 'true'
@@ -830,6 +833,7 @@ jobs:
               if($workerHold -or $gapPair -or $retentionOnly -or $originalPhase7){throw 'CHOOSE_TERMINAL_EOS_REGRESSION_ONLY'}
               $phaseCases=@($phaseCases|Where-Object {$_.id -in @(2,16)})
               if($phaseCases.Count -ne 2){throw 'TERMINAL_EOS_SELECTION'}
+              if($domainBacklog){$phaseCases=@($phaseCases|Where-Object {$_.id -eq 16})}
             }
             foreach($case in $phaseCases){
               $phase=$case.id
@@ -908,7 +912,8 @@ jobs:
                   $postclaimDir=Join-Path $dir 'postclaim-restored'
                   New-Item -ItemType Directory -Path $postclaimDir|Out-Null
                 }
-                $phaseWorker=Start-FrozenWorker ('"'+$phaseArgument+'" '+$case.mode) $phaseOut $phaseErr
+                if($domainBacklog -and $phase -eq 16){$env:C545D_CI_DOMAIN_BACKLOG='1'}
+                try{$phaseWorker=Start-FrozenWorker ('"'+$phaseArgument+'" '+$case.mode) $phaseOut $phaseErr}finally{Remove-Item Env:C545D_CI_DOMAIN_BACKLOG -ErrorAction SilentlyContinue}
                 if($postclaimRetry -and $phase -eq 28){
                   $deadline=[DateTime]::UtcNow.AddSeconds(30)
                   while(!$phaseWorker.HasExited -and !$phaseServer.HasExited -and !(Select-String -LiteralPath $phaseErr -SimpleMatch 'C545D_WORKER_POSTCLAIM_READY,' -Quiet)){
@@ -1501,6 +1506,15 @@ jobs:
                   foreach($old in $priorHashes.Keys){if((Get-FileHash -LiteralPath $old).Hash -cne $priorHashes[$old]){throw 'DOMAIN_CONFLICT_OLD_FILE_CHANGED'}}
                   $priorHashes[$files[0].FullName]=(Get-FileHash -LiteralPath $files[0].FullName).Hash
                   Write-Output "C545D_DOMAIN_CONFLICT_DIAGNOSTIC_PASS,phase=$phase,normal_av_pass=0,publication=0"
+                  if($domainBacklog){
+                    $boundary=@($phaseDiag|Where-Object {$_ -cmatch '^C545D_DOMAIN_BACKLOG_BOUNDARY,covered=1,remaining=0/0/([1-9][0-9]*),publication=0$'})
+                    if($boundary.Count -ne 1 -or $boundary[0] -cnotmatch 'remaining=0/0/([1-9][0-9]*),'){throw 'DOMAIN_BACKLOG_NOT_REACHED'}
+                    $remaining=[int]$Matches[1]
+                    $final="C545D_DOMAIN_BACKLOG_FINAL,covered=1,transferred=0/0/$remaining,exact=1,publication=0"
+                    $early=@($phaseDiag|Where-Object {$_ -cmatch '^C545D_RECOVERY_TERMINAL_TRACK_EOS,reason=domain,track=[01],remaining=[1-9][0-9]*,live_admission=0,publication=0$'})
+                    if(@($phaseDiag|Where-Object {$_ -ceq $final}).Count -ne 1 -or $early.Count -ne 2 -or @($early|Where-Object {$_ -cmatch 'track=0,'}).Count -ne 1){throw 'DOMAIN_BACKLOG_CENSUS'}
+                    Write-Output "C545D_DOMAIN_BACKLOG_READBACK_PASS,remaining=$remaining,early=2,publication=0"
+                  }
                   continue
                 }
                 if($phase -in @(14,15)){
@@ -1961,7 +1975,8 @@ jobs:
             }
             if($terminalEosRegression){
               if($phaseFailures.Count){throw "TERMINAL_EOS_REGRESSION_FAILURES:$($phaseFailures -join ',')"}
-              Write-Output 'C545D_TERMINAL_EOS_REGRESSION_PASS,operator_startup=1,domain=1,publication=0'
+              if($domainBacklog){Write-Output 'C545D_DOMAIN_BACKLOG_REGRESSION_PASS,publication=0'}
+              else{Write-Output 'C545D_TERMINAL_EOS_REGRESSION_PASS,operator_startup=1,domain=1,publication=0'}
               return
             }
             # All owned fixture servers have exited. Separate stop trial uses
