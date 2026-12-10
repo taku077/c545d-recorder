@@ -653,6 +653,21 @@ static void clock_settings_prepared(GstRTSPMedia *media,gpointer data){
       g_object_class_find_property(G_OBJECT_GET_CLASS(session),"rtcp-sync-send-time")&&g_object_class_find_property(G_OBJECT_GET_CLASS(session),"ntp-time-source");
     if(ok){
       g_object_get(session,"rtcp-sync-send-time",&session_send,"ntp-time-source",&session_ntp,NULL);
+#ifdef C545D_CI_LATENCY_SR_SCHEDULE
+      /* Dedicated correlation fixture: retain the second-report fault,
+       * improve opportunity for regular reports inside the finite capture.
+       * Not a guarantee of report timing or a receiver setting. */
+      if(track==1&&sr_fault_enabled()&&!sr_recovery_trial()){
+        guint64 old_interval=0,actual_interval=0;
+        if(g_object_class_find_property(G_OBJECT_GET_CLASS(session),"rtcp-min-interval")){
+          g_object_get(session,"rtcp-min-interval",&old_interval,NULL);
+          g_object_set(session,"rtcp-min-interval",(guint64)GST_SECOND,NULL);
+          g_object_get(session,"rtcp-min-interval",&actual_interval,NULL);
+        }
+        g_print("C545D_LATENCY_SR_SCHEDULE,track=1,old_ns=%llu,actual_ns=%llu,valid=%u\n",
+          (unsigned long long)old_interval,(unsigned long long)actual_interval,actual_interval==GST_SECOND?1u:0u);
+      }
+#endif
       if(track==1&&sr_recovery_trial()){
         guint64 old=0,actual=0;
         if(g_object_class_find_property(G_OBJECT_GET_CLASS(session),"rtcp-min-interval")){

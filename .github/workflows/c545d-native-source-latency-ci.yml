@@ -129,7 +129,7 @@ jobs:
           & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_source_clock_series_ci.c "/Fe:$exe" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib gio-2.0.lib psapi.lib
           if($LASTEXITCODE -ne 0){throw 'COMPILE'}
           $serverExe=Join-Path $env:RUNNER_TEMP 'native-rtsp-server.exe'
-          & cl.exe /nologo /W4 /MD /O2 /TC /DC545D_CI_RTSP_SYNC /DC545D_CI_AUDIO_EPOCH_OBSERVE /DC545D_CI_PAY_PROJECTION "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_source_clock_latency_server_ci.c "/Fe:$serverExe" /link "/LIBPATH:$sdk/lib" gstrtspserver-1.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+          & cl.exe /nologo /W4 /MD /O2 /TC /DC545D_CI_RTSP_SYNC /DC545D_CI_AUDIO_EPOCH_OBSERVE /DC545D_CI_PAY_PROJECTION /DC545D_CI_LATENCY_SR_SCHEDULE "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_native_source_clock_latency_server_ci.c "/Fe:$serverExe" /link "/LIBPATH:$sdk/lib" gstrtspserver-1.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
           if($LASTEXITCODE -ne 0){throw 'SERVER_COMPILE'}
           $root=Join-Path $env:RUNNER_TEMP ('native-hour-'+[guid]::NewGuid().ToString('N'))
           New-Item -ItemType Directory -Path $root|Out-Null
@@ -280,6 +280,9 @@ jobs:
             if($joined+$missing -ne $conflicts.Count){throw 'SOURCE_CLOCK_JOIN_CENSUS'}
             Write-Output "C545D_SOURCE_CLOCK_SUMMARY,left=$($counts[0]),right=$($counts[1]),conflicts=$($conflicts.Count),joined=$joined,missing=$missing,certified_bound=0,mutation=0"
             Get-Content -LiteralPath $serverLog|Where-Object {$_.StartsWith('C545D_SOURCE_CLOCK_SETTINGS,') -or $_.StartsWith('C545D_SOURCE_LATENCY_EVENT,') -or $_.StartsWith('C545D_SOURCE_SR,') -or $_.StartsWith('C545D_SOURCE_SR_TAP,') -or $_.StartsWith('C545D_SR_FAULT')}
+            $schedule=@(Get-Content -LiteralPath $serverLog|Where-Object {$_ -cmatch '^C545D_LATENCY_SR_SCHEDULE,'})
+            $schedule
+            if($schedule.Count -ne 1 -or $schedule[0] -cnotmatch '^C545D_LATENCY_SR_SCHEDULE,track=1,old_ns=[0-9]+,actual_ns=1000000000,valid=1$'){throw 'LATENCY_SR_SCHEDULE_UNQUALIFIED'}
             & python tests/c545d_source_latency_correlation_ci.py --expect-sr-fault $serverLog $stderr
             if($LASTEXITCODE -ne 0){throw 'LATENCY_CORRELATION'}
             $files=@(Get-ChildItem -LiteralPath $root -Filter '*.mp4' -File|Sort-Object Name)
