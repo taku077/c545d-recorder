@@ -1,16 +1,22 @@
 /* Three concurrent real streaming branches. One stalls while the other
  * two drain startup, then all resume active retime and finish EOS. */
-#include "c545d_native_drain_eos_ci.h"
+#include "c545d_native_terminal_track_eos_ci.h"
 #include "c545d_native_retime_admission_ci.h"
 #include <stdio.h>
 #define STEP (20*GST_MSECOND)
 #define REF0 (100*GST_SECOND)
 #define RUN0 (2*GST_SECOND)
-typedef struct { guint k;gboolean stall;gint seen,bad,entered,release; } Audit;
+typedef struct { guint k;gboolean stall;gint seen,bad,entered,release,eos_seen; } Audit;
 static guint64 offset(guint k){return k*5*GST_MSECOND;}
 static guint64 bias(guint k){return k*17*GST_MSECOND;}
 static GstPadProbeReturn probe(GstPad *pad,GstPadProbeInfo *info,gpointer data){
-  Audit *a=data;GstBuffer *b=GST_PAD_PROBE_INFO_BUFFER(info);
+  Audit *a=data;
+  if(GST_PAD_PROBE_INFO_TYPE(info)&GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM){
+    GstEvent *event=GST_PAD_PROBE_INFO_EVENT(info);
+    if(event&&GST_EVENT_TYPE(event)==GST_EVENT_EOS)g_atomic_int_inc(&a->eos_seen);
+    return GST_PAD_PROBE_OK;
+  }
+  GstBuffer *b=GST_PAD_PROBE_INFO_BUFFER(info);
   gint seq=g_atomic_int_add(&a->seen,1);guint64 pts=offset(a->k)+(guint64)seq*STEP;
   NtpAudit n;(void)pad;
   if(!b||GST_BUFFER_PTS(b)!=pts||GST_BUFFER_DTS(b)!=pts||GST_BUFFER_DURATION(b)!=STEP||
@@ -33,7 +39,7 @@ static GstBuffer *make(guint k,guint i,GstCaps *caps){
   }
   return b;
 }
-static gboolean run(gboolean reject){
+static gboolean run(gboolean reject,gboolean early_eos){
   GError *err=NULL;GstElement *p=NULL,*elem[3]={0},*sink[3]={0};GstAppSrc *src[3]={0};
   GstPad *pad[3]={0};GstBus *bus=NULL;GstMessage *msg=NULL;GstCaps *caps=NULL;GstBuffer *b=NULL;
   Audit a[3]={{0}};StartGate gate={0};StartBatch batch={0};RtClock clock={0};C545dDrain d={0};
@@ -61,7 +67,7 @@ static gboolean run(gboolean reject){
     elem[k]=gst_bin_get_by_name(GST_BIN(p),sn);sink[k]=gst_bin_get_by_name(GST_BIN(p),fn);
     if(!elem[k]||!sink[k])goto done;
     src[k]=GST_APP_SRC(elem[k]);pad[k]=gst_element_get_static_pad(sink[k],"sink");if(!pad[k])goto done;
-    a[k].k=k;a[k].stall=k==stalled;gst_pad_add_probe(pad[k],GST_PAD_PROBE_TYPE_BUFFER,probe,&a[k],NULL);
+    a[k].k=k;a[k].stall=k==stalled;gst_pad_add_probe(pad[k],GST_PAD_PROBE_TYPE_BUFFER|GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,probe,&a[k],NULL);
   }
   bus=gst_element_get_bus(p);
   if(!bus||gst_element_set_state(p,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;
@@ -107,6 +113,21 @@ static gboolean run(gboolean reject){
     /* Simulate the worker's admission freeze: only the approved startup
      * batch can be drained below; no further active row is supplied. */
   }
+  if(early_eos){
+    if(!reject||stalled!=2||d.bytes!=384)goto done;
+    pending[1]=gst_sample_new(NULL,NULL,NULL,NULL);if(!pending[1])goto done;
+    C545dDrainResult blocked=c545d_terminal_track_eos(&d,&batch,src,pending,eos);
+    gst_sample_unref(pending[1]);pending[1]=NULL;
+    if(blocked!=C545D_DRAIN_ERROR||eos[0]||eos[1]||eos[2])goto done;
+    if(c545d_terminal_track_eos(&d,&batch,src,pending,eos)!=C545D_DRAIN_WAIT||
+       !eos[0]||!eos[1]||eos[2]||d.bytes!=384)goto done;
+    if(c545d_terminal_track_eos(&d,&batch,src,pending,eos)!=C545D_DRAIN_WAIT)goto done;
+    end=g_get_monotonic_time()+3*G_TIME_SPAN_SECOND;
+    while((!g_atomic_int_get(&a[0].eos_seen)||!g_atomic_int_get(&a[1].eos_seen))&&g_get_monotonic_time()<end)g_usleep(1000);
+    if(g_atomic_int_get(&a[0].eos_seen)!=1||g_atomic_int_get(&a[1].eos_seen)!=1||
+       g_atomic_int_get(&a[2].eos_seen)||g_atomic_int_get(&a[2].release)||
+       d.cursor[2]!=3||gst_app_src_get_current_level_buffers(src[2])!=2)goto done;
+  }
   stage=4;g_atomic_int_set(&a[stalled].release,1);
   end=g_get_monotonic_time()+3*G_TIME_SPAN_SECOND;
   C545dDrainResult dr=C545D_DRAIN_WAIT;
@@ -134,6 +155,7 @@ static gboolean run(gboolean reject){
   if(!msg||GST_MESSAGE_TYPE(msg)!=GST_MESSAGE_EOS)goto done;
   for(guint k=0;k<3;k++)if(g_atomic_int_get(&a[k].seen)!=(gint)expected[k]||g_atomic_int_get(&a[k].bad)||
     gst_app_src_get_current_level_buffers(src[k])||gst_app_src_get_current_level_bytes(src[k]))goto done;
+  if(early_eos)for(guint k=0;k<3;k++)if(g_atomic_int_get(&a[k].eos_seen)!=1)goto done;
   ok=TRUE;
 done:
   g_atomic_int_set(&a[stalled].release,1);
@@ -148,8 +170,9 @@ done:
 int main(void){
   if(g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||g_strcmp0(g_getenv("RUNNER_OS"),"Windows")||
      g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted"))return 2;
-  gst_init(NULL,NULL);gboolean normal=run(FALSE),reject=run(TRUE);gst_deinit();if(!normal||!reject)return 3;
+  gst_init(NULL,NULL);gboolean normal=run(FALSE,FALSE),reject=run(TRUE,FALSE),early=run(TRUE,TRUE);gst_deinit();if(!normal||!reject||!early)return 3;
   puts("C545D_NATIVE_START_DRAIN_PASS,tracks=3,startup=18,active=3,stalled=1,other_tracks_drained=2,eos=1,real_camera=0,production_integrated=0");
   puts("C545D_NATIVE_DOMAIN_DRAIN_FIXTURE_PASS,stalled_audio=1,remaining_rows=3,remaining_bytes=384,active_accepted=1,active_rejected=1,delivered=7/6/6,clock_unchanged=1,eos_wait=1,pending_rejected=1,eos_idempotent=1,eos=1,publication=0");
+  puts("C545D_TERMINAL_TRACK_EOS_FIXTURE_PASS,peer_eos_before_release=2,audio_remaining=3,delivered=7/6/6,pending_rejected=1,eos_once=3,publication=0");
   return 0;
 }

@@ -5,6 +5,7 @@ on:
     paths:
       - 'tests/c545d_native_source_clock_series_ci.c'
       - 'tests/c545d_native_drain_eos_ci.h'
+      - 'tests/c545d_native_terminal_track_eos_ci.h'
       - 'tests/c545d_native_source_clock_latency_ci.h'
       - 'tests/c545d_native_sr_observe_ci.h'
       - 'tests/c545d_native_source_clock_latency_server_ci.c'

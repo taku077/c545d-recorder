@@ -8,7 +8,7 @@
  * Common origin is fixed and the clock's last_ref/last_run are per track.
  * Short output; actual hour rollover not qualified. */
 #include "c545d_native_graph_v2_ci.h"
-#include "c545d_native_drain_eos_ci.h"
+#include "c545d_native_terminal_track_eos_ci.h"
 #include "c545d_native_retime_admission_ci.h"
 #include <gst/app/gstappsink.h>
 #include <stdio.h>
@@ -308,20 +308,13 @@ static gboolean run(const gchar *path,gboolean fault_mode){
      * Freeze all live admission; drain only the already qualified batch.
      * Never enqueue the rejected sample or any later receiver samples. */
     if(domain_stop){
-      C545dDrainResult finish=c545d_drain_finish_eos(&drain,&batch,src,pending,eos);
+      for(guint k=0;k<3;k++)if(startup[k]!=batch.n[k])goto done;
+      gboolean before_eos[3]={eos[0],eos[1],eos[2]};
+      C545dDrainResult finish=c545d_terminal_track_eos(&drain,&batch,src,pending,eos);
       if(finish==C545D_DRAIN_ERROR)goto done;
-      /* The shared helper has checked all remaining rows, byte census,
-       * pending slots and EOS consistency. On this terminal domain path
-       * only, close completed tracks while unfinished qualified rows drain.
-       * appsrc serializes EOS after its existing queue; never reopen a track.
-       * This can unblock a mux waiting for a completed peer's next buffer.
-       * Actual final fragment/EOS/empty queues still required below. */
       if(finish==C545D_DRAIN_WAIT){
-        for(guint k=0;k<3;k++)if(!eos[k]&&drain.cursor[k]==startup[k]){
-          if(startup[k]!=batch.n[k]||pending[k]||gst_app_src_end_of_stream(src[k])!=GST_FLOW_OK){
-            drain.failed=TRUE;goto done;
-          }
-          eos[k]=TRUE;progress=TRUE;
+        for(guint k=0;k<3;k++)if(!before_eos[k]&&eos[k]){
+          progress=TRUE;
           fprintf(stderr,"C545D_SERIES_DOMAIN_TRACK_EOS,track=%u,cursor=%u,sent=%u,other_bytes=%llu,live_admission=0,publication=0\n",
             k,drain.cursor[k],sent[k],(unsigned long long)drain.bytes);fflush(stderr);
         }
