@@ -466,7 +466,7 @@ jobs:
           $workerTransferReject=$env:C545D_WORKER_TRANSFER_REJECT -ceq 'true'
           $prospectiveEos=$env:C545D_PROSPECTIVE_EOS -ceq 'true'
           if($prospectiveEos){
-            if($env:C545D_WORKER_TRANSFER -cne 'true' -or $workerTransferReject -or $workerTransferCadence -or $workerTransferFresh -or $workerFileGuard -or $workerTransferSplit -or $workerTransferContinue){throw 'PROSPECTIVE_PLAIN_TRANSFER_ONLY'}
+            if((!$workerTransfer -and !$workerTransferReject) -or ($workerTransferReject -and $env:C545D_FAST_REJECT -cne 'true') -or $workerTransferCadence -or $workerTransferFresh -or $workerFileGuard -or $workerTransferSplit -or $workerTransferContinue){throw 'PROSPECTIVE_PLAIN_OR_FAST_REJECT_ONLY'}
             $env:C545D_CI_PROSPECTIVE_EOS='1'
           }
           if($workerTransferReject -and $workerTransfer){throw 'CHOOSE_ONE_TRANSFER_MODE'}
@@ -1051,6 +1051,22 @@ jobs:
                       $rejections=@($oldDiag|Where-Object {$_ -ceq 'C545D_WORKER_TRANSFER_REJECT,domain_mismatch=1,otherwise_eligible=1,consumed=1,old_owner_unchanged=1,new_output_null=1,new_admissions=0,publication=0'})
                       $declines=@($oldDiag|Where-Object {$_ -ceq 'C545D_WORKER_TRANSFER_RESULT,stage=4,result=0,retained=3,new_audio=0,legacy_fallback=1,publication=0'})
                       if($entryEligible -ne 1 -or $rejections.Count -ne 1 -or $declines.Count -ne 1){throw 'WORKER_TRANSFER_REJECT_EVIDENCE'}
+                      if($prospectiveEos){
+                        $ordered=@(
+                          'C545D_PROSPECTIVE_BEFORE_EOS,pass=1,mask=7,before_eos_observed=1,fixture_only=1,new_admissions=0,publication=0',
+                          'C545D_PROSPECTIVE_RECHECK,pass=1,fixture_only=1,new_admissions=0,publication=0',
+                          'C545D_WORKER_TRANSFER_REJECT,domain_mismatch=1,otherwise_eligible=1,consumed=1,old_owner_unchanged=1,new_output_null=1,new_admissions=0,publication=0',
+                          'C545D_WORKER_TRANSFER_RESULT,stage=4,result=0,retained=3,new_audio=0,legacy_fallback=1,publication=0',
+                          'C545D_PROSPECTIVE_CENSUS,mask=7,pass=1,publication=0'
+                        )
+                        $lastIndex=-1
+                        foreach($required in $ordered){
+                          $index=[array]::IndexOf($oldDiag,$required)
+                          if($index -le $lastIndex -or @($oldDiag|Where-Object {$_ -ceq $required}).Count -ne 1){throw 'PROSPECTIVE_LATE_REJECT_ORDER'}
+                          $lastIndex=$index
+                        }
+                        Write-Output 'C545D_PROSPECTIVE_LATE_REJECT_PASS,early_pass=1,rechecked=1,consumed=1,new_admissions=0,fixture_only=1,publication=0'
+                      }
                       if($fastReject){
                         if(@($oldDiag|Where-Object {$_ -ceq 'C545D_FAST_REJECT_FALLBACK,consumed=1,extra_pulls=0,new_admissions=0,publication=0'}).Count -ne 1 -or
                            @($oldDiag|Where-Object {$_ -cmatch '^C545D_REJECT_FRESH_(PREFLIGHT|WINDOW),'}).Count){throw 'FAST_REJECT_SCOPE'}

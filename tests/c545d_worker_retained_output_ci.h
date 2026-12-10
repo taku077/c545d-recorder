@@ -436,9 +436,10 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   while(collected<3){
     if(gst_util_get_timestamp()>=deadline||retained_stop(session,stop_path)||!retained_input_ok(ib,sink,TRUE))goto done;
     for(guint k=0;k<3;k++)if(!(processed&(1u<<k))){
-      if(!held[k])held[k]=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),0);
+      gboolean newly_pulled=!held[k];
+      if(newly_pulled)held[k]=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),0);
       if(held[k]){
-        if((reject_trial||cadence_trial)&&k==2)audio_ingress_row(ingress,1,gst_sample_get_buffer(held[k]));
+        if(newly_pulled&&(reject_trial||cadence_trial)&&k==2)audio_ingress_row(ingress,1,gst_sample_get_buffer(held[k]));
         gboolean cadence_only=FALSE;
         guint64 expected=dur[k]+(k==2?40*GST_MSECOND:0);
         gboolean valid=retained_validate(held[k],k,caps,segs,clock,expected,&ref[k],&run[k],

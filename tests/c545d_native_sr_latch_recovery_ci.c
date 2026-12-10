@@ -2400,7 +2400,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         if(dropped||gst_app_sink_is_eos(GST_APP_SINK(sink[k]))||
            gst_app_sink_get_current_level_buffers(GST_APP_SINK(sink[k]))>=8)hold_reject=4;
       }
-      /* Only the plain positive fixture. One owned raw sample per track
+      /* Only the plain transfer or late-rejection fixture. One raw sample per track
        * at most, no added sleep, no admission, same deadline and old EOS bus.
        * The marker is relative to observed EOS, not physical completion. */
       if(!hold_reject&&prospective_trial&&prospective_mask!=7){
