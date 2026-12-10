@@ -164,6 +164,16 @@ jobs:
             $rows
             if($rc -ne 0){throw 'HOUR_WORKER_FAILED'}
             if(@($rows|Where-Object {$_ -ceq 'C545D_NATIVE_SOURCE_CLOCK_WORKER_PASS,tracks=3,rtsp=1,eos=1,real_camera=0,production_integrated=0'}).Count -ne 1){throw 'HOUR_MARKER'}
+            # Independent decode before the duration and correlation gates: an early
+            # sealed domain refusal is still not a normal 90-second trial.
+            $files=@(Get-ChildItem -LiteralPath $root -Filter '*.mp4' -File|Sort-Object Name)
+            if($files.Count -ne 1){throw 'HOUR_FILE_COUNT'}
+            foreach($f in $files){
+              if($f.Length -lt 1024){throw 'HOUR_FILE_SIZE'}
+              & "$sdk/bin/gst-launch-1.0.exe" -q filesrc "location=$($f.FullName.Replace('\','/'))" '!' qtdemux name=d d.video_0 '!' queue '!' h264parse '!' avdec_h264 '!' 'video/x-raw,width=2560,height=720,framerate=15/1' '!' fakesink sync=false d.audio_0 '!' queue '!' aacparse '!' avdec_aac '!' 'audio/x-raw,rate=48000,channels=1' '!' fakesink sync=false
+              if($LASTEXITCODE -ne 0){throw 'HOUR_MP4_DECODE'}
+              Write-Output "C545D_NATIVE_HOUR_DECODE,bytes=$($f.Length),caps=1"
+            }
             foreach($n in @(0,1)){
               if(@($diag|Where-Object {$_ -ceq "C545D_NATIVE_FROZEN_MODULES,epoch=$n,loaded_paths=2"}).Count -ne 1){throw 'HOUR_MODULE_PATH'}
             }
@@ -285,14 +295,6 @@ jobs:
             if($schedule.Count -ne 1 -or $schedule[0] -cnotmatch '^C545D_LATENCY_SR_SCHEDULE,track=1,old_ns=[0-9]+,actual_ns=1000000000,valid=1$'){throw 'LATENCY_SR_SCHEDULE_UNQUALIFIED'}
             & python tests/c545d_source_latency_correlation_ci.py --expect-sr-fault $serverLog $stderr
             if($LASTEXITCODE -ne 0){throw 'LATENCY_CORRELATION'}
-            $files=@(Get-ChildItem -LiteralPath $root -Filter '*.mp4' -File|Sort-Object Name)
-            if($files.Count -ne 1){throw 'HOUR_FILE_COUNT'}
-            foreach($f in $files){
-              if($f.Length -lt 1024){throw 'HOUR_FILE_SIZE'}
-              & "$sdk/bin/gst-launch-1.0.exe" -q filesrc "location=$($f.FullName.Replace('\','/'))" '!' qtdemux name=d d.video_0 '!' queue '!' h264parse '!' avdec_h264 '!' 'video/x-raw,width=2560,height=720,framerate=15/1' '!' fakesink sync=false d.audio_0 '!' queue '!' aacparse '!' avdec_aac '!' 'audio/x-raw,rate=48000,channels=1' '!' fakesink sync=false
-              if($LASTEXITCODE -ne 0){throw 'HOUR_MP4_DECODE'}
-              Write-Output "C545D_NATIVE_HOUR_DECODE,bytes=$($f.Length),caps=1"
-            }
             foreach($entry in $frozenIdentity.files.PSObject.Properties){
               if((Get-FileHash -LiteralPath (Join-Path $workerDir $entry.Name)).Hash -cne $entry.Value){throw 'STAGED_DLL_CHANGED'}
             }
@@ -305,5 +307,8 @@ jobs:
             if($server){if(!$server.HasExited){$server.Kill();$null=$server.WaitForExit(5000)};$server.Dispose()}
             if(Test-Path -LiteralPath $stdout){Get-Content -LiteralPath $stdout}
             if(Test-Path -LiteralPath $stderr){Get-Content -LiteralPath $stderr}
+            if(Test-Path -LiteralPath $serverLog){
+              Get-Content -LiteralPath $serverLog|Where-Object {$_ -cmatch '^C545D_(LATENCY_SR_SCHEDULE|SOURCE_SR|SOURCE_SR_TAP|SR_FAULT|SR_FAULT_ERROR|SOURCE_CLOCK_SETTINGS|SOURCE_LATENCY_EVENT),'}
+            }
             if(Test-Path -LiteralPath $root){Remove-Item -LiteralPath $root -Recurse -Force}
           }

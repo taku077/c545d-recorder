@@ -310,6 +310,22 @@ static gboolean run(const gchar *path,gboolean fault_mode){
     if(domain_stop){
       C545dDrainResult finish=c545d_drain_finish_eos(&drain,&batch,src,pending,eos);
       if(finish==C545D_DRAIN_ERROR)goto done;
+      /* The shared helper has checked all remaining rows, byte census,
+       * pending slots and EOS consistency. On this terminal domain path
+       * only, close completed tracks while unfinished qualified rows drain.
+       * appsrc serializes EOS after its existing queue; never reopen a track.
+       * This can unblock a mux waiting for a completed peer's next buffer.
+       * Actual final fragment/EOS/empty queues still required below. */
+      if(finish==C545D_DRAIN_WAIT){
+        for(guint k=0;k<3;k++)if(!eos[k]&&drain.cursor[k]==startup[k]){
+          if(startup[k]!=batch.n[k]||pending[k]||gst_app_src_end_of_stream(src[k])!=GST_FLOW_OK){
+            drain.failed=TRUE;goto done;
+          }
+          eos[k]=TRUE;progress=TRUE;
+          fprintf(stderr,"C545D_SERIES_DOMAIN_TRACK_EOS,track=%u,cursor=%u,sent=%u,other_bytes=%llu,live_admission=0,publication=0\n",
+            k,drain.cursor[k],sent[k],(unsigned long long)drain.bytes);fflush(stderr);
+        }
+      }
       if(finish==C545D_DRAIN_DONE){
         for(guint k=0;k<3;k++)if(drain.cursor[k]!=startup[k])goto done;
         fprintf(stderr,"C545D_NATIVE_DOMAIN_DRAIN_DONE,remaining=0,live_admission=0,publication=0\n");fflush(stderr);
