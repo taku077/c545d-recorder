@@ -1498,8 +1498,18 @@ jobs:
                   if($phase -eq 21 -and (@($phaseDiag|Where-Object {$_ -ceq 'C545D_DOMAIN_CONFLICT_INJECTED,track=0,variant=range,publication=0'}).Count -ne 1 -or @($phaseDiag|Where-Object {$_ -ceq 'C545D_NATIVE_CLOCK_RANGE_REJECT,generation=1,track=0,reason=4,publication=0'}).Count -ne 1 -or @($phaseDiag|Where-Object {$_ -ceq 'C545D_NATIVE_CLOCK_RANGE_DRAIN,closed=1,closure=1,normal_av_pass=0,publication=0'}).Count -ne 1)){throw 'CLOCK_RANGE_CLOSURE'}
                   $files=@(Get-ChildItem -LiteralPath $dir -Filter '*.mp4' -File)
                   if($files.Count -ne 1 -or $files[0].Name -cne 'segment-0000000000.mp4' -or (Get-StallInventoryStatus $files[0]) -cne 'av'){throw 'DOMAIN_CONFLICT_INVENTORY'}
-                  python tests/c545d_audio_admitted_readback_ci.py --generation 1 --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $dir
-                  $domainAudioRC=$LASTEXITCODE
+                  if($domainBacklog){
+                    # This specific fixture stops while the audio startup cursor
+                    # is incomplete; no live audio can have been admitted.
+                    $audioQueue=@($phaseDiag|Where-Object {$_ -cmatch '^C545D_NATIVE_LIVE_QUEUE,track=2,startup=([1-9][0-9]*),cursor=\1,sent=\1,eos=1,level=0,bytes=0,pending=0$'})
+                    if($audioQueue.Count -ne 1){throw 'DOMAIN_BACKLOG_STARTUP_AUDIO_SCOPE'}
+                    if(@($phaseDiag|Where-Object {$_ -cmatch '^C545D_DOMAIN_BACKLOG_BOUNDARY,covered=1,remaining=0/0/[1-9][0-9]*,publication=0$'}).Count -ne 1){throw 'DOMAIN_BACKLOG_NOT_REACHED'}
+                    python tests/c545d_audio_admitted_readback_ci.py --startup-only --generation 1 --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $dir
+                    $domainAudioRC=$LASTEXITCODE
+                  }else{
+                    python tests/c545d_audio_admitted_readback_ci.py --generation 1 --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $dir
+                    $domainAudioRC=$LASTEXITCODE
+                  }
                   python tests/c545d_video_fault_readback_ci.py --generation 1 --exact-admission --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $dir
                   $domainVideoRC=$LASTEXITCODE
                   if($domainAudioRC -ne 0 -or $domainVideoRC -ne 0){throw "DOMAIN_CONFLICT_READBACK:audio=$domainAudioRC,video=$domainVideoRC"}
