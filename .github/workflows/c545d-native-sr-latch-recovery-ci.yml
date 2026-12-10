@@ -172,6 +172,7 @@ jobs:
           C545D_WORKER_TRANSFER_CONTINUE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer-continue]') }}
           C545D_WORKER_TRANSFER_REJECT: ${{ github.event_name == 'push' && (contains(github.event.head_commit.message, '[c545d-worker-transfer-reject]') || contains(github.event.head_commit.message, '[c545d-fast-reject]')) }}
           C545D_FAST_REJECT: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-fast-reject]') }}
+          C545D_BUFFER_REJECT_LOGS: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-buffer-reject-logs]') }}
           C545D_WORKER_TRANSFER_FRESH: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer-fresh]') }}
           C545D_WORKER_TRANSFER_CADENCE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer-cadence]') }}
           C545D_WORKER_CADENCE_CONTROL: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-cadence-control]') }}
@@ -466,6 +467,11 @@ jobs:
           if($workerTransferReject){$env:C545D_CI_WORKER_TRANSFER_REJECT='1'}
           $fastReject=$workerTransferReject -and $env:C545D_FAST_REJECT -ceq 'true'
           if($fastReject){$env:C545D_CI_FAST_REJECT='1'}
+          $bufferRejectLogs=$env:C545D_BUFFER_REJECT_LOGS -ceq 'true'
+          if($bufferRejectLogs){
+            if(!$fastReject){throw 'BUFFER_REJECT_REQUIRES_FAST_REJECT'}
+            $env:C545D_CI_BUFFER_REJECT_LOGS='1'
+          }
           if($workerHold){$env:C545D_CI_WORKER_HOLD='1'}
           $retentionOnly=$env:C545D_AUDIO_RETENTION_ONLY -ceq 'true'
           $gapPair=$env:C545D_AUDIO_GAP_PAIR -ceq 'true'
@@ -1274,6 +1280,10 @@ jobs:
                     if($rejectAtEntry){
                       Write-Output "C545D_WORKER_TRANSFER_ENTRY_FALLBACK_PASS,old_immutable=1,additional_ms=$(($skipped-1)*40),domain_case_covered=0,publication=0"
                       throw 'WORKER_TRANSFER_DOMAIN_CASE_NOT_REACHED'
+                    }
+                    if($bufferRejectLogs){
+                      if(@($phaseDiag|Where-Object {$_ -ceq 'C545D_REJECT_LOG_BUFFER,enabled=1,bytes=131072,explicit_flush=1,publication=0'}).Count -ne 1 -or
+                         @($phaseDiag|Where-Object {$_ -ceq 'C545D_REJECT_LOG_BUFFER_END,write_ok=1,publication=0'}).Count -ne 1){throw 'BUFFER_REJECT_LOG_CENSUS'}
                     }
                     Write-Output "C545D_WORKER_TRANSFER_DOMAIN_FALLBACK_READBACK_PASS,additional_ms=$(($skipped-1)*40),publication=0"
                     if($fastReject){

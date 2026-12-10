@@ -2589,7 +2589,10 @@ done:
   gboolean input_stopped=in&&gst_element_set_state(in,GST_STATE_NULL)!=GST_STATE_CHANGE_FAILURE&&
     gst_element_get_state(in,NULL,NULL,10*GST_SECOND)==GST_STATE_CHANGE_SUCCESS;
   checkpoint("cleanup_input_end");
+  gint64 ingress_log_start=g_get_monotonic_time();
   audio_ingress_finish(audio_ingress,audio_ingress_pad,audio_ingress_token,generation,input_stopped);
+  if(trace_rejection)fprintf(stderr,"C545D_REJECT_INGRESS_FINISH,generation=%llu,elapsed_us=%lld,publication=0\n",
+    (unsigned long long)generation,(long long)(g_get_monotonic_time()-ingress_log_start));
   c545d_manager_close(startup_manager,w);
   for(guint k=0;k<3;k++)c545d_rtp_tap_detach(&upstream_taps[k]);
   checkpoint("cleanup_output_begin");
@@ -3079,11 +3082,28 @@ int main(int argc,char **argv){
   if(argc==3){
     if(!g_strcmp0(argv[2],"--audio-auto-recovery")||!g_strcmp0(argv[2],"--audio-startup-recovery")||
        !g_strcmp0(argv[2],"--audio-startup-repeat")||!g_strcmp0(argv[2],"--audio-ownership-recovery")){
+      /* Hosted comparison only; configure before this process's first
+       * stderr operation. All existing explicit flushes stay in place. */
+      static char recovery_stderr[128*1024];
+      gboolean buffered=!g_strcmp0(g_getenv("C545D_CI_BUFFER_REJECT_LOGS"),"1");
+      if(buffered){
+        if(g_strcmp0(argv[2],"--audio-ownership-recovery")||
+           g_strcmp0(g_getenv("C545D_CI_FAST_REJECT"),"1")||
+           setvbuf(stderr,recovery_stderr,_IOFBF,sizeof recovery_stderr)!=0)return 8;
+        fprintf(stderr,"C545D_REJECT_LOG_BUFFER,enabled=1,bytes=%u,explicit_flush=1,publication=0\n",(guint)sizeof recovery_stderr);
+        if(fflush(stderr)!=0)return 8;
+      }
       gst_init(NULL,NULL);
       gboolean repeat=!g_strcmp0(argv[2],"--audio-startup-repeat");
       gboolean ok=audio_recovery_trial(argv[1],repeat||!g_strcmp0(argv[2],"--audio-startup-recovery"),repeat,
         !g_strcmp0(argv[2],"--audio-ownership-recovery"));
-      gst_deinit();return ok?0:8;
+      gst_deinit();
+      if(buffered){
+        gboolean flushed=fflush(stderr)==0&&!ferror(stderr);
+        fprintf(stderr,"C545D_REJECT_LOG_BUFFER_END,write_ok=%u,publication=0\n",flushed?1u:0u);
+        ok=ok&&flushed&&fflush(stderr)==0&&!ferror(stderr);
+      }
+      return ok?0:8;
     }
     if(!g_strcmp0(argv[2],"--stop-retry-ready")){
       gst_init(NULL,NULL);
