@@ -24,6 +24,10 @@ on:
         description: Run only the stock worker startup comparison probe
         type: boolean
         default: false
+      synchronous_worker_logs:
+        description: Use original synchronous worker stderr as a diagnostic control
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
@@ -68,7 +72,7 @@ jobs:
         env:
           C545D_PRESSURE_STOCK_ONLY: ${{ inputs.pressure_stock_only || (github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-mux-stock-range]')) }}
           C545D_MUX_ROLLOVER_TOGGLE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-mux-rollover-toggle]') }}
-          C545D_DEFER_WORKER_LOGS: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-defer-worker-logs]') }}
+          C545D_DEFER_WORKER_LOGS: ${{ !(inputs.synchronous_worker_logs || (github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-sync-worker-logs]'))) }}
         run: |
           $ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'
           $sdk=Join-Path $env:RUNNER_TEMP 'gst-1.28.9'
