@@ -334,6 +334,35 @@ finish:
   start_batch_clear(&batch);start_clear(&gate);fflush(stderr);
   return reason==0&&rc==RT_OK&&rows==6&&!inferred;
 }
+/* Fixture-only prospective source evidence. Exact old/new packet-SR joins
+ * and old cadence are necessary, not proof of physical sender clock truth.
+ * No sample is admitted; no output state, clock or token is changed. */
+static gboolean retained_prospective(GstSample *held[3],const Handoff *h,
+    C545dSession *session,GstBus *ib,GstElement *sink[3],const gchar *stop_path,
+    GstCaps *caps[3],GstSegment segs[3],const RtClock *clock,const guint64 dur[3],
+    gint injected,Attr attr[2],RejectRtpTrace *audio,const guint64 last_raw[3]){
+  Evidence v={0};
+  unsigned same=0;
+  for(guint k=0;k<3;k++){
+    guint64 run=GST_CLOCK_TIME_NONE;
+    if(!held[k]||!retained_validate(held[k],k,caps,segs,clock,
+       dur[k]+(k==2?40*GST_MSECOND:0),&v.first_ref[k],&run,NULL))return FALSE;
+    if(k==2&&retained_audio_id(held[k])!=injected+1)return FALSE;
+    RejectSource prev=k<2?reject_video_key(&attr[k],last_raw[k],clock->last_ref[k]):
+      reject_rtp_key(audio,last_raw[k],clock->last_ref[k]);
+    RejectSource next=k<2?reject_video_source(&attr[k],held[k]):reject_rtp_held(audio,held[k]);
+    if(!prev.valid||!next.valid||prev.session!=next.session||prev.ssrc!=next.ssrc||prev.rate!=next.rate)return FALSE;
+    same|=1u<<k;
+  }
+  v.input_id=1;v.domain_id=clock->generation;v.next_generation=h->generation+1;
+  v.ready_mask=same;v.continuity_proven=same==7;
+  v.input_healthy=retained_input_ok(ib,sink,TRUE)&&!retained_stop(session,stop_path);
+  g_mutex_lock(&session->lock);
+  v.now=gst_util_get_timestamp();v.stop=session->stopped;
+  gboolean ok=session->state==C545D_SESSION_GRAPH_OWNED&&handoff_preflight(h,&session->epoch,&v);
+  g_mutex_unlock(&session->lock);
+  return ok;
+}
 /* Return 0: declined before ownership change (legacy fallback);
  * 1: new owner, actual AV output EOS/NULL and exact finite coverage;
  * guarded content audit remains mandatory in the outer cleanup;
@@ -343,9 +372,10 @@ finish:
 static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
     C545dSession *session,Handoff *handoff,GstBus *ib,GstElement *w,GstElement *t,GstElement *sink[3],
     GstCaps *caps[3],GstSegment segs[3],RtClock *clock,const guint64 old_dur[3],
-    gint injected,C545dEpochGate *old_epoch,RetainedGuardAudit *deferred,AudioIngressTrace *ingress,RejectRtpTrace *reject_rtp,Attr attr[2],const guint64 last_committed_raw[3]){
+    gint injected,C545dEpochGate *old_epoch,RetainedGuardAudit *deferred,AudioIngressTrace *ingress,RejectRtpTrace *reject_rtp,Attr attr[2],const guint64 last_committed_raw[3],GstSample *prospective[3]){
   GstElement *out=NULL,*mux=NULL;GstBus *ob=NULL;GstAppSrc *src[3]={0};
   GstSample *held[3]={0},*second_held[3]={0};gchar *hashes[4]={0};
+  if(prospective)for(guint k=0;k<3;k++){held[k]=prospective[k];prospective[k]=NULL;}
   HANDLE guards[4]={INVALID_HANDLE_VALUE,INVALID_HANDLE_VALUE,INVALID_HANDLE_VALUE,INVALID_HANDLE_VALUE};
   BY_HANDLE_FILE_INFORMATION guard_info[4]={{0}};
   gboolean guard_trial=!g_strcmp0(g_getenv("C545D_CI_WORKER_FILE_GUARD"),"1");
@@ -402,11 +432,11 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   }
   gst_app_src_set_caps(src[2],caps[2]);
   stage=3;
-  guint collected=0,cadence_mask=0;
+  guint collected=0,cadence_mask=0,processed=0;
   while(collected<3){
     if(gst_util_get_timestamp()>=deadline||retained_stop(session,stop_path)||!retained_input_ok(ib,sink,TRUE))goto done;
-    for(guint k=0;k<3;k++)if(!held[k]){
-      held[k]=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),0);
+    for(guint k=0;k<3;k++)if(!(processed&(1u<<k))){
+      if(!held[k])held[k]=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),0);
       if(held[k]){
         if((reject_trial||cadence_trial)&&k==2)audio_ingress_row(ingress,1,gst_sample_get_buffer(held[k]));
         gboolean cadence_only=FALSE;
@@ -443,7 +473,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
           if(!nonoverlap)goto done;
           cadence_mask|=1u<<k;
         }else{retained++;origin=MIN(origin,run[k]);}
-        collected++;
+        collected++;processed|=1u<<k;
       }
     }
     if(collected<3)g_usleep(1000);
@@ -493,6 +523,12 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   }else if(cadence_trial){
     fprintf(stderr,"C545D_WORKER_CADENCE_NOT_REACHED,old_cadence_mask=0,publication=0\n");fflush(stderr);
     goto done;
+  }
+  if(prospective){
+    gboolean rechecked=retained_prospective(held,handoff,session,ib,sink,stop_path,caps,segs,clock,dur,
+      injected,attr,reject_rtp,last_committed_raw);
+    fprintf(stderr,"C545D_PROSPECTIVE_RECHECK,pass=%u,fixture_only=1,new_admissions=0,publication=0\n",(guint)rechecked);fflush(stderr);
+    if(!rechecked)goto done;
   }
   stage=4;
   if(!retained_input_ok(ib,sink,TRUE)||retained_stop(session,stop_path)||

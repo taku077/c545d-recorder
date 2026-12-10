@@ -166,6 +166,7 @@ jobs:
           C545D_SAME_INPUT_CLAIM_PAIR: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-handoff-claim-pair]') }}
           C545D_WORKER_HOLD: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-hold]') }}
           C545D_WORKER_TRANSFER: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer]') }}
+          C545D_PROSPECTIVE_EOS: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-prospective-eos]') }}
           C545D_WORKER_TRANSFER_SPLIT: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer-split]') }}
           C545D_WORKER_POSTCLAIM_STOP: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-postclaim-stop]') }}
           C545D_WORKER_POSTCLAIM_RETRY: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-postclaim-retry]') }}
@@ -463,6 +464,11 @@ jobs:
           if($workerTransferContinue){$env:C545D_CI_WORKER_TRANSFER_CONTINUE='1'}
           if($workerTransferSplit){$env:C545D_CI_WORKER_TRANSFER_SPLIT='1'}
           $workerTransferReject=$env:C545D_WORKER_TRANSFER_REJECT -ceq 'true'
+          $prospectiveEos=$env:C545D_PROSPECTIVE_EOS -ceq 'true'
+          if($prospectiveEos){
+            if($env:C545D_WORKER_TRANSFER -cne 'true' -or $workerTransferReject -or $workerTransferCadence -or $workerTransferFresh -or $workerFileGuard -or $workerTransferSplit -or $workerTransferContinue){throw 'PROSPECTIVE_PLAIN_TRANSFER_ONLY'}
+            $env:C545D_CI_PROSPECTIVE_EOS='1'
+          }
           if($workerTransferReject -and $workerTransfer){throw 'CHOOSE_ONE_TRANSFER_MODE'}
           $workerHold=($env:C545D_WORKER_HOLD -ceq 'true') -or $workerTransfer -or $workerTransferReject
           if($workerTransfer -or $workerTransferReject){$env:C545D_CI_WORKER_TRANSFER='1'}
@@ -976,6 +982,12 @@ jobs:
                   if($postclaimStop){$transferArgs+='--postclaim-stop'}
                   python tests/c545d_worker_retained_readback_ci.py @transferArgs
                   if($LASTEXITCODE -ne 0){throw 'WORKER_TRANSFER_CONTENT'}
+                  if($prospectiveEos){
+                    $prospectiveRows=@(Get-Content -LiteralPath $phaseErr)
+                    foreach($required in @('C545D_PROSPECTIVE_BEFORE_EOS,pass=1,mask=7,before_eos_observed=1,fixture_only=1,new_admissions=0,publication=0','C545D_PROSPECTIVE_RECHECK,pass=1,fixture_only=1,new_admissions=0,publication=0','C545D_PROSPECTIVE_CENSUS,mask=7,pass=1,publication=0')){
+                      if(@($prospectiveRows|Where-Object {$_ -ceq $required}).Count -ne 1){throw 'PROSPECTIVE_EOS_NOT_QUALIFIED'}
+                    }
+                  }
                   continue
                 }
                 if($phase -in @(27,28,30)){
