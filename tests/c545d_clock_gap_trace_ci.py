@@ -173,6 +173,18 @@ EDITS.extend([
     (WORKER, "  pressure_event(3);", "  pressure_owner_stop();\n  pressure_event(3);"),
 ])
 
+# Disaggregate actual output-bus calls and startup probe removal.
+EDITS.extend([
+    (WORKER, "    pressure_owner_mark(3);\n    while((msg=gst_bus_pop(ob))!=NULL){\n      gboolean good=output_trial_message(msg,&split,life,&busgate,&output_trial);gst_message_unref(msg);msg=NULL;\n      if(!good||split.eos)goto done;\n    }", "    pressure_owner_mark(3);\n    for(;;){\n      pressure_owner_mark(30);\n      msg=gst_bus_pop(ob);\n      if(!msg)break;\n      pressure_owner_mark(31);\n      gboolean good=output_trial_message(msg,&split,life,&busgate,&output_trial);\n      pressure_owner_mark(32);\n      gst_message_unref(msg);msg=NULL;\n      pressure_owner_mark(33);\n      if(!good||split.eos)goto done;\n    }"),
+    (WORKER, "      if(!c545d_bus_event(busgate,life,gen,GST_MESSAGE_SRC(m),opened?C545D_BUS_OPEN:C545D_BUS_CLOSE,id,location,t))return FALSE;", "      pressure_owner_subphase(34);\n      if(!c545d_bus_event(busgate,life,gen,GST_MESSAGE_SRC(m),opened?C545D_BUS_OPEN:C545D_BUS_CLOSE,id,location,t))return FALSE;\n      pressure_owner_subphase(35);"),
+    (WORKER, "      if(opened)a->opened++;", "      pressure_owner_subphase(36);\n      if(opened)a->opened++;"),
+    (WORKER, "        fprintf(stderr,\"C545D_NATIVE_FRAGMENT_TIMING,", "        pressure_owner_subphase(37);\n        fprintf(stderr,\"C545D_NATIVE_FRAGMENT_TIMING,"),
+    (WORKER, "      fprintf(stderr,\"C545D_NATIVE_HOUR_SPLIT,opened=%u,closed=%u,running_ns=%llu\\n\",a->opened,a->closed,(unsigned long long)t);fflush(stderr);", "      pressure_owner_subphase(38);\n      fprintf(stderr,\"C545D_NATIVE_HOUR_SPLIT,opened=%u,closed=%u,running_ns=%llu\\n\",a->opened,a->closed,(unsigned long long)t);fflush(stderr);\n      pressure_owner_subphase(39);"),
+    (WORKER, "          if(tr[k].token){gst_pad_remove_probe(tr[k].pad,tr[k].token);tr[k].token=0;}", "          pressure_owner_mark(40);\n          if(tr[k].token){gst_pad_remove_probe(tr[k].pad,tr[k].token);tr[k].token=0;}"),
+    (WORKER, "          if(au[k].token){gst_pad_remove_probe(au[k].pad,au[k].token);au[k].token=0;}", "          pressure_owner_mark(41);\n          if(au[k].token){gst_pad_remove_probe(au[k].pad,au[k].token);au[k].token=0;}"),
+    (WORKER, "        pressure_event(11);\n        checkpoint(\"startup_probes_removed\");", "        pressure_owner_mark(42);\n        pressure_event(11);\n        checkpoint(\"startup_probes_removed\");"),
+])
+
 def main():
     if (os.environ.get("GITHUB_ACTIONS") != "true"
             or os.environ.get("RUNNER_OS") != "Windows"

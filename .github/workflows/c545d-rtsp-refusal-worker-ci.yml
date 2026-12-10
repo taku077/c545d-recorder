@@ -586,7 +586,11 @@ jobs:
                  "pull_l","pull_r","pull_a","validate_l","validate_r","validate_a",
                  "admit_l","admit_r","admit_a","post_admit_l","post_admit_r","post_admit_a",
                  "release_sample","startup_qualification","startup_identity_caps",
-                 "output_play","startup_probe_removal","loop_tail","after_loop")
+                 "output_play","startup_probe_removal","loop_tail","after_loop",
+                 "bus_pop","bus_handle","bus_unref","bus_result","fragment_gate",
+                 "fragment_gate_log","fragment_bookkeeping","fragment_timing_log",
+                 "fragment_split_log_flush","fragment_after_log","rtp_probe_remove",
+                 "au_probe_remove","startup_checkpoint_log")
           for path in sorted(root.glob("*-owner.tsv")):
               with path.open(newline="") as f:
                   reader=csv.reader(f,delimiter="\t")
@@ -612,7 +616,7 @@ jobs:
                           slow.append((k,loop,a,b,valid,cpu))
                       else:
                           raise ValueError("owner row schema")
-              if set(phases)!=set(range(len(names))) or len(slow)!=count or phases[1][0]==0 or phases[3][0]==0:
+              if set(phases)!=set(range(len(names))) or len(slow)!=count or phases[1][0]==0 or phases[30][0]==0:
                   raise ValueError("owner census")
               if any(b-a>phases[k][1] for k,loop,a,b,valid,cpu in slow):
                   raise ValueError("owner maxima")

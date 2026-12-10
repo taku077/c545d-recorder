@@ -56,7 +56,7 @@ static struct {
 
 /* Serialized owner only. No live output or media operations. CPU time
  * is the thread's cumulative kernel+user accounting, not a scheduler trace. */
-enum { OWNER_PHASES=30, OWNER_SLOW_CAP=2048, OWNER_SLOW_US=20000 };
+enum { OWNER_PHASES=43, OWNER_SLOW_CAP=2048, OWNER_SLOW_US=20000 };
 typedef struct {
   guint phase;
   guint64 loop,cpu_100ns;
@@ -101,6 +101,11 @@ static void pressure_owner_mark(guint phase){
   if(phase==0)owner_trace.loop++;
   owner_trace.last=at;owner_trace.phase=phase;
   owner_trace.cpu=cpu;owner_trace.valid=valid;
+}
+/* Called only within the hosted owner's active trace. Unit bus controls
+ * and terminal message processing outside that trace remain unobserved. */
+static void pressure_owner_subphase(guint phase){
+  if(owner_trace.last)pressure_owner_mark(phase);
 }
 static void pressure_owner_stop(void){
   pressure_owner_mark(29);
