@@ -949,6 +949,24 @@ finish:
   healthy_fresh_finish(slot,finished,reason,rc,n0,n1,n2,dd,cd,rows,inferred);
 }
 
+/* Hosted recovery comparator: select streams by declared media, never
+ * by guessed SDP index. Unknown caps retain the original selection and
+ * invalidate coverage. Callback owns no media and changes no state. */
+typedef struct {gint video,audio,other;} TeleSelect;
+static gboolean tele_select(GstElement *src,guint num,GstCaps *caps,gpointer data){
+  (void)src;(void)num;TeleSelect *a=data;
+  gboolean audio=FALSE,video=FALSE,valid=caps&&!gst_caps_is_any(caps)&&!gst_caps_is_empty(caps);
+  if(valid)for(guint i=0;i<gst_caps_get_size(caps);i++){
+    const GstStructure *s=gst_caps_get_structure(caps,i);
+    const gchar *media=gst_structure_get_string(s,"media");
+    if(!g_strcmp0(media,"audio"))audio=TRUE;
+    else if(!g_strcmp0(media,"video"))video=TRUE;
+    else valid=FALSE;
+  }
+  if(valid&&audio&&!video){g_atomic_int_inc(&a->audio);return FALSE;}
+  if(valid&&video&&!audio){g_atomic_int_inc(&a->video);return TRUE;}
+  g_atomic_int_inc(&a->other);return TRUE;
+}
 static void checkpoint(const gchar *phase){fprintf(stderr,"C545D_NATIVE_LIVE_CHECKPOINT,%s\n",phase);fflush(stderr);}
 /* Numeric-only snapshot of currently queued input. These reads are not
  * atomic across streaming threads, and do not prove the buffers qualified. */
@@ -1205,6 +1223,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   checkpoint("construct_begin");
   GstElement *in=build_input(),*out=receive_first?NULL:build_output(),*w=NULL,*t=NULL,*mux=NULL,*sink[3]={0},*elem[3]={0};
   GstAppSrc *src[3]={0};GstBus *ib=NULL,*ob=NULL;GstMessage *msg=NULL;
+  TeleSelect *tele_choice=NULL;
   GstSample *sample=NULL;GstBuffer *normalized=NULL;
   GstCaps *caps[3]={0};GstSegment segs[3],zero;gboolean have[3]={0};
   StartGate gate={0};StartBatch batch={0};RtClock clock={0};C545dDrain drain={0};Audit a[3]={{0}};
@@ -1336,6 +1355,11 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   checkpoint("construct_end");if(!in||(!receive_first&&!out))goto done;
   w=gst_bin_get_by_name(GST_BIN(in),"w");t=gst_bin_get_by_name(GST_BIN(in),"t");
   if(!w||!t)goto done;
+  if(audio_restored&&generation==2&&!g_strcmp0(g_getenv("C545D_CI_SKIP_TELE_AUDIO"),"1")){
+    tele_choice=g_new0(TeleSelect,1);
+    g_object_set_data_full(G_OBJECT(t),"c545d-ci-tele-selection",tele_choice,g_free);
+    if(!g_signal_connect(t,"select-stream",G_CALLBACK(tele_select),tele_choice))goto done;
+  }
   if(startup_manager_required){
     startup_manager=c545d_manager_watch(w);
     c545d_rx_begin(&startup_absence.history,generation);
@@ -2589,6 +2613,13 @@ done:
   gboolean input_stopped=in&&gst_element_set_state(in,GST_STATE_NULL)!=GST_STATE_CHANGE_FAILURE&&
     gst_element_get_state(in,NULL,NULL,10*GST_SECOND)==GST_STATE_CHANGE_SUCCESS;
   checkpoint("cleanup_input_end");
+  if(tele_choice){
+    gint v=g_atomic_int_get(&tele_choice->video),a=g_atomic_int_get(&tele_choice->audio),o=g_atomic_int_get(&tele_choice->other);
+    gboolean selected=input_stopped&&v==1&&a==1&&!o;
+    fprintf(stderr,"C545D_TELE_SELECTION,generation=%llu,video_selected=%d,audio_skipped=%d,other=%d,quiesced=%u,pass=%u,publication=0\n",
+      (unsigned long long)generation,v,a,o,(guint)input_stopped,(guint)selected);
+    ok=ok&&selected;
+  }
   gint64 ingress_log_start=g_get_monotonic_time();
   audio_ingress_finish(audio_ingress,audio_ingress_pad,audio_ingress_token,generation,input_stopped);
   if(trace_rejection)fprintf(stderr,"C545D_REJECT_INGRESS_FINISH,generation=%llu,elapsed_us=%lld,publication=0\n",
