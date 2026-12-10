@@ -10,7 +10,7 @@
  * Short output; actual hour rollover not qualified. */
 #include "c545d_native_graph_v2_ci.h"
 #include "../native/recorder/c545d_graph_bindings.h"
-#include "c545d_native_drain_eos_ci.h"
+#include "c545d_native_terminal_track_eos_ci.h"
 #include "c545d_native_retime_admission_ci.h"
 #include "c545d_native_tail_observer_ci.h"
 
@@ -1635,8 +1635,18 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
       g_usleep(1000);continue;
     }
     if(operator_stop){
-      C545dDrainResult finish=c545d_drain_finish_eos(&drain,&batch,src,pending,eos);
+      /* Admission is frozen. Validate the accepted prefix before closing
+       * any peer; completed tracks need not wait for a blocked audio tail. */
+      for(guint k=0;k<3;k++)if(startup[k]!=batch.n[k]||sent[k]>life->accepted[k]||
+         life->accepted[k]-sent[k]!=startup[k]-drain.cursor[k]||drain.cursor[k]>startup[k])goto done;
+      gboolean prior_eos[3]={eos[0],eos[1],eos[2]};
+      C545dDrainResult finish=c545d_terminal_track_eos(&drain,&batch,src,pending,eos);
       if(finish==C545D_DRAIN_ERROR)goto done;
+      if(finish==C545D_DRAIN_WAIT)for(guint k=0;k<3;k++)if(!prior_eos[k]&&eos[k]){
+        progress=TRUE;
+        fprintf(stderr,"C545D_RECOVERY_TERMINAL_TRACK_EOS,reason=operator,track=%u,remaining=%llu,live_admission=0,publication=0\n",
+          k,(unsigned long long)drain.bytes);fflush(stderr);
+      }
       if(finish==C545D_DRAIN_DONE)break;
       if(progress)stop_progress_at=gst_util_get_timestamp();
       else if(gst_util_get_timestamp()-stop_progress_at>5*GST_SECOND){
@@ -1803,8 +1813,18 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
       break;
     }
     if(domain_stop){
-      C545dDrainResult finish=c545d_drain_finish_eos(&drain,&batch,src,pending,eos);
+      /* Admission is frozen. Validate the accepted prefix before closing
+       * any peer; completed tracks need not wait for a blocked audio tail. */
+      for(guint k=0;k<3;k++)if(startup[k]!=batch.n[k]||sent[k]>life->accepted[k]||
+         life->accepted[k]-sent[k]!=startup[k]-drain.cursor[k]||drain.cursor[k]>startup[k])goto done;
+      gboolean prior_eos[3]={eos[0],eos[1],eos[2]};
+      C545dDrainResult finish=c545d_terminal_track_eos(&drain,&batch,src,pending,eos);
       if(finish==C545D_DRAIN_ERROR)goto done;
+      if(finish==C545D_DRAIN_WAIT)for(guint k=0;k<3;k++)if(!prior_eos[k]&&eos[k]){
+        progress=TRUE;
+        fprintf(stderr,"C545D_RECOVERY_TERMINAL_TRACK_EOS,reason=domain,track=%u,remaining=%llu,live_admission=0,publication=0\n",
+          k,(unsigned long long)drain.bytes);fflush(stderr);
+      }
       if(finish==C545D_DRAIN_DONE){
         for(guint k=0;k<3;k++)if(drain.cursor[k]!=startup[k])goto done;
         fprintf(stderr,"C545D_RECOVERY_DOMAIN_DRAIN_DONE,remaining=0,live_admission=0,publication=0\n");fflush(stderr);

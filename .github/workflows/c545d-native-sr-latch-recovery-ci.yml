@@ -19,6 +19,7 @@ on:
       - 'tests/c545d_native_tail_observer_ci.h'
       - 'tests/c545d_videorate_gap_windows_ci.c'
       - 'tests/c545d_native_drain_eos_ci.h'
+      - 'tests/c545d_native_terminal_track_eos_ci.h'
       - 'tests/c545d_native_short_content_ci.c'
       - 'tests/c545d_audio_identity_ci.h'
       - 'tests/c545d_audio_identity_ci.c'
@@ -181,6 +182,7 @@ jobs:
           C545D_WORKER_CADENCE_CONTROL: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-cadence-control]') }}
           C545D_WORKER_SR_STEP: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-sr-step]') }}
           C545D_ORIGINAL_PHASE7: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-original-phase7]') }}
+          C545D_TERMINAL_EOS_REGRESSION: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-terminal-eos-regression]') }}
           C545D_PHASE7_SHORT_SPLIT: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-phase7-short-split]') }}
           C545D_PHASE7_TRACK_PROOF: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-phase7-track-proof]') }}
           C545D_AUDIO_SAME_SERVER: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-audio-same-server]') }}
@@ -432,6 +434,7 @@ jobs:
           if($phase7TrackProof -and $env:C545D_PHASE7_SHORT_SPLIT -ceq 'true'){throw 'CHOOSE_STRICT_OR_TRACK_PROOF'}
           $shortPhase7=($env:C545D_PHASE7_SHORT_SPLIT -ceq 'true') -or $phase7TrackProof
           $originalPhase7=$env:C545D_ORIGINAL_PHASE7 -ceq 'true'
+          $terminalEosRegression=$env:C545D_TERMINAL_EOS_REGRESSION -ceq 'true'
           if($shortPhase7 -and $originalPhase7){throw 'CHOOSE_ORIGINAL_OR_SHORT_SPLIT'}
           if($shortPhase7){$originalPhase7=$true;$env:C545D_CI_PHASE7_SHORT_SPLIT='1'}
           $workerTransferSplit=$env:C545D_WORKER_TRANSFER_SPLIT -ceq 'true'
@@ -524,7 +527,7 @@ jobs:
           $armRoots=@()
           try{
             $priorHashes=@{}
-            if(!$retentionOnly -and !$gapPair -and !$workerHold -and !$originalPhase7){
+            if(!$retentionOnly -and !$gapPair -and !$workerHold -and !$originalPhase7 -and !$terminalEosRegression){
             $firstRows=0;$firstDiag=0;$epoch=0;$fileTotal=0
             foreach($mode in @('fault','fault2','normal')){
               $epoch++;$faultMode=$epoch -lt 3
@@ -822,6 +825,11 @@ jobs:
               if($workerHold -or $gapPair -or $retentionOnly){throw 'CHOOSE_ONE_PHASE7_MODE'}
               $phaseCases=@($phaseCases|Where-Object {$_.id -eq 7})
               if($phaseCases.Count -ne 1){throw 'ORIGINAL_PHASE7_SELECTION'}
+            }
+            if($terminalEosRegression){
+              if($workerHold -or $gapPair -or $retentionOnly -or $originalPhase7){throw 'CHOOSE_TERMINAL_EOS_REGRESSION_ONLY'}
+              $phaseCases=@($phaseCases|Where-Object {$_.id -in @(2,16)})
+              if($phaseCases.Count -ne 2){throw 'TERMINAL_EOS_SELECTION'}
             }
             foreach($case in $phaseCases){
               $phase=$case.id
@@ -1855,6 +1863,11 @@ jobs:
                     python tests/c545d_video_fault_readback_ci.py --exact-admission --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source $dir
                     if($LASTEXITCODE -ne 0){throw 'STARTUP_VIDEO_ADMITTED_READBACK'}
                     Write-Output 'C545D_STARTUP_ID_DIAGNOSTIC_PASS,phase=2,normal_av_pass=0,publication=0'
+                    if($terminalEosRegression){
+                      $early=@($phaseDiag|Where-Object {$_ -cmatch '^C545D_RECOVERY_TERMINAL_TRACK_EOS,reason=operator,track=[0-2],remaining=[1-9][0-9]*,live_admission=0,publication=0$'})
+                      Write-Output "C545D_TERMINAL_EOS_OPERATOR_COVERAGE,early=$($early.Count),publication=0"
+                      if(!$early.Count){throw 'TERMINAL_EOS_OPERATOR_NOT_REACHED'}
+                    }
                   }else{
                   $phaseReadback=Join-Path $dir 'readback.txt'
                   $marks=@(& $decoder $phaseFiles[0].FullName ids)
@@ -1944,6 +1957,11 @@ jobs:
             if($retentionOnly){
               if($phaseFailures.Count){throw "AUDIO_RETENTION_PHASE_FAILURES:$($phaseFailures -join ',')"}
               Write-Output 'C545D_AUDIO_RETENTION_INTEGRATION_PASS,source_loss=1,ownership_loss=1,phase7_waiver=0,publication=0'
+              return
+            }
+            if($terminalEosRegression){
+              if($phaseFailures.Count){throw "TERMINAL_EOS_REGRESSION_FAILURES:$($phaseFailures -join ',')"}
+              Write-Output 'C545D_TERMINAL_EOS_REGRESSION_PASS,operator_startup=1,domain=1,publication=0'
               return
             }
             # All owned fixture servers have exited. Separate stop trial uses
