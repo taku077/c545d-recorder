@@ -31,14 +31,19 @@ static gboolean c545d_drain_init(C545dDrain *d,StartBatch *batch){
   }
   next.initialized=TRUE;*d=next;return TRUE;
 }
-static C545dDrainResult c545d_drain_step(C545dDrain *d,StartBatch *batch,
-    GstAppSrc *src[RT_TRACKS],const guint64 limits[RT_TRACKS],const guint64 bytes[RT_TRACKS]){
+/* Nonzero reserve is only for the hosted partial-domain fault fixture.
+ * Keep the actual accepted tail in the batch and its byte/cursor census.
+ * Caller removes the reserve at terminal admission freeze. */
+static C545dDrainResult c545d_drain_step_reserved(C545dDrain *d,StartBatch *batch,
+    GstAppSrc *src[RT_TRACKS],const guint64 limits[RT_TRACKS],const guint64 bytes[RT_TRACKS],
+    guint reserve_audio){
   if(!d||!batch||!src||!limits||!bytes||!d->initialized||d->failed)return C545D_DRAIN_ERROR;
   gboolean pending=FALSE;
   for(guint k=0;k<RT_TRACKS;k++){
     guint i=d->cursor[k];
     if(i==batch->n[k])continue;
     if(i>batch->n[k]||batch->n[k]>START_ROWS||!batch->buf[k][i]||!src[k])goto fail;
+    if(k==2&&reserve_audio&&batch->n[k]-i<=reserve_audio){pending=TRUE;continue;}
     GstBuffer *b=batch->buf[k][i],*copy;
     guint64 size=gst_buffer_get_size(b);GstFlowReturn flow=GST_FLOW_ERROR;
     if(size>d->bytes||GST_BUFFER_PTS(b)<d->origin)goto fail;
@@ -56,5 +61,9 @@ static C545dDrainResult c545d_drain_step(C545dDrain *d,StartBatch *batch,
   return pending?C545D_DRAIN_WAIT:C545D_DRAIN_DONE;
 fail:
   d->failed=TRUE;return C545D_DRAIN_ERROR;
+}
+static inline C545dDrainResult c545d_drain_step(C545dDrain *d,StartBatch *batch,
+    GstAppSrc *src[RT_TRACKS],const guint64 limits[RT_TRACKS],const guint64 bytes[RT_TRACKS]){
+  return c545d_drain_step_reserved(d,batch,src,limits,bytes,0);
 }
 #endif

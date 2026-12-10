@@ -1605,7 +1605,11 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     if(active&&started_output&&drain.bytes){
       stage=5;
       guint before[3]={drain.cursor[0],drain.cursor[1],drain.cursor[2]};
-      C545dDrainResult dr=c545d_drain_step(&drain,&batch,src,limits,bytes);
+      /* Fault fixture only: hold back the last three approved audio rows
+       * until actual live video rejects. No bytes/identities are altered;
+       * original no-progress/deadline checks remain in force. */
+      guint reserve=(domain_backlog_trial&&!domain_stop&&!operator_stop&&!split.refusal&&!watchdog_stop)?3u:0u;
+      C545dDrainResult dr=c545d_drain_step_reserved(&drain,&batch,src,limits,bytes,reserve);
       if(dr==C545D_DRAIN_ERROR)goto done;
       for(guint k=0;k<3;k++){
         guint advanced=drain.cursor[k]-before[k];
