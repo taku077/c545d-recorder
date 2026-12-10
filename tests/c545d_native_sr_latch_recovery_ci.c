@@ -340,8 +340,25 @@ static void video_identity_admitted(GstBuffer *b,GstCaps *caps,guint k,
  * Exact decoded PTS + NTP matching is an observation, not proof that
  * separate senders share a clock or that all intervening media survived. */
 #define REJECT_RTP_CAP 256u
-typedef struct {guint64 pts,ref,arrival;guint32 ssrc,tick;guint rate;gboolean valid;} RejectRtpRow;
-typedef struct {GMutex lock;RejectRtpRow row[REJECT_RTP_CAP];guint n,overflow,lists;SrState *sr;} RejectRtpTrace;
+typedef struct {guint64 pts,ref,arrival;guint32 ssrc,tick;guint rate;gboolean valid;guint seq,bytes;gint fixture_id;} RejectRtpRow;
+typedef struct {GMutex lock;RejectRtpRow row[REJECT_RTP_CAP];guint n,overflow,lists;SrState *sr;gboolean identity_trace;} RejectRtpTrace;
+/* Diagnostic only: G.711 A-law expansion using the existing synthetic
+ * 40 ms marker reader. No media retained, no new admission authority. */
+static gint reject_pcma_fixture_id(GstRTPBuffer *r){
+  if(gst_rtp_buffer_get_payload_len(r)!=320)return -1;
+  const guint8 *p=gst_rtp_buffer_get_payload(r);
+  if(!p)return -1;
+  guint8 pcm[C545D_AUDIO_ID_BYTES];
+  for(guint i=0;i<320;i++){
+    guint a=p[i]^0x55u,seg=(a>>4)&7u;
+    gint v=(gint)((a&15u)<<4);
+    v+=seg?264:8;
+    if(seg>1)v<<=seg-1;
+    guint16 u=(guint16)((a&128u)?v:-v);
+    pcm[2*i]=(guint8)u;pcm[2*i+1]=(guint8)(u>>8);
+  }
+  return c545d_audio_id_read(pcm,sizeof pcm);
+}
 static void reject_rtp_free(gpointer data){
   RejectRtpTrace *t=data;g_mutex_clear(&t->lock);g_free(t);
 }
@@ -350,13 +367,19 @@ static GstPadProbeReturn reject_rtp_probe(GstPad *pad,GstPadProbeInfo *info,gpoi
   if(GST_PAD_PROBE_INFO_TYPE(info)&GST_PAD_PROBE_TYPE_BUFFER){
     GstBuffer *b=GST_PAD_PROBE_INFO_BUFFER(info);RejectRtpRow row={0};GstRTPBuffer r=GST_RTP_BUFFER_INIT;
     GstCaps *caps=gst_pad_get_current_caps(pad);gint rate=0;
-    row.arrival=gst_util_get_timestamp();
+    row.arrival=gst_util_get_timestamp();row.fixture_id=-1;
     if(b&&caps&&gst_caps_is_fixed(caps)&&gst_caps_get_size(caps)==1){
       const GstStructure *s=gst_caps_get_structure(caps,0);
       if(gst_structure_has_name(s,"application/x-rtp")&&!g_strcmp0(gst_structure_get_string(s,"media"),"audio")&&
          gst_structure_get_int(s,"clock-rate",&rate)&&rate>0&&gst_rtp_buffer_map(b,GST_MAP_READ,&r)){
         row.rate=(guint)rate;row.ssrc=gst_rtp_buffer_get_ssrc(&r);row.tick=gst_rtp_buffer_get_timestamp(&r);
-        row.pts=GST_BUFFER_PTS(b);gst_rtp_buffer_unmap(&r);
+        row.pts=GST_BUFFER_PTS(b);
+        if(t->identity_trace){
+          row.seq=gst_rtp_buffer_get_seq(&r);row.bytes=gst_rtp_buffer_get_payload_len(&r);
+          if(row.rate==8000&&!g_strcmp0(gst_structure_get_string(s,"encoding-name"),"PCMA"))
+            row.fixture_id=reject_pcma_fixture_id(&r);
+        }
+        gst_rtp_buffer_unmap(&r);
         row.valid=GST_CLOCK_TIME_IS_VALID(row.pts)&&start_ref(b,&row.ref)==RT_OK&&GST_CLOCK_TIME_IS_VALID(row.ref)&&
           !GST_BUFFER_FLAG_IS_SET(b,GST_BUFFER_FLAG_GAP)&&!GST_BUFFER_FLAG_IS_SET(b,GST_BUFFER_FLAG_CORRUPTED)&&
           !GST_BUFFER_FLAG_IS_SET(b,GST_BUFFER_FLAG_DISCONT);
@@ -376,6 +399,8 @@ static RejectRtpTrace *reject_rtp_attach(GstElement *in,SrState *sr,GstPad **pad
   if(queue){*pad=gst_element_get_static_pad(queue,"sink");gst_object_unref(queue);}
   if(!*pad)return NULL;
   RejectRtpTrace *t=g_new0(RejectRtpTrace,1);g_mutex_init(&t->lock);t->sr=sr;
+  t->identity_trace=!g_strcmp0(g_getenv("C545D_CI_FAST_REJECT"),"1")&&
+    !g_strcmp0(g_getenv("C545D_CI_AUDIO_IDENTITY"),"1");
   g_object_set_data_full(G_OBJECT(*pad),"c545d-reject-rtp-trace",t,reject_rtp_free);
   *token=gst_pad_add_probe(*pad,GST_PAD_PROBE_TYPE_BUFFER|GST_PAD_PROBE_TYPE_BUFFER_LIST,reject_rtp_probe,t,NULL);
   return *token?t:NULL;
@@ -2736,6 +2761,21 @@ done:
     fprintf(stderr,"C545D_NATIVE_META_STAGE,track=%u,stage=%u,seen=%llu,missing=%llu,duplicate=%llu,conflict=%llu\n",k,j,(unsigned long long)p->seen,(unsigned long long)p->missing,(unsigned long long)p->duplicate,(unsigned long long)p->conflict);
   }
   if(reject_rtp_pad&&reject_rtp_token)gst_pad_remove_probe(reject_rtp_pad,reject_rtp_token);
+  if(reject_rtp&&reject_rtp->identity_trace){
+    g_mutex_lock(&reject_rtp->lock);
+    guint unknown=0;
+    for(guint j=0;j<reject_rtp->n;j++)if(reject_rtp->row[j].fixture_id<0)unknown++;
+    fprintf(stderr,"C545D_REJECT_RTP_ID_SUMMARY,generation=%llu,quiesced=%u,rows=%u,unknown=%u,overflow=%u,lists=%u,publication=0\n",
+      (unsigned long long)generation,(guint)input_stopped,reject_rtp->n,unknown,reject_rtp->overflow,reject_rtp->lists);
+    if(input_stopped&&!reject_rtp->overflow&&!reject_rtp->lists)
+      for(guint j=0;j<reject_rtp->n;j++){
+        RejectRtpRow *r=&reject_rtp->row[j];
+        fprintf(stderr,"C545D_REJECT_RTP_ID_ROW,generation=%llu,row=%u,id=%d,seq=%u,rtp=%u,ssrc=%u,bytes=%u,pts_ns=%llu,ref_valid=%u,ref_ns=%llu,publication=0\n",
+          (unsigned long long)generation,j,r->fixture_id,r->seq,r->tick,r->ssrc,r->bytes,
+          (unsigned long long)r->pts,(guint)r->valid,(unsigned long long)r->ref);
+      }
+    g_mutex_unlock(&reject_rtp->lock);fflush(stderr);
+  }
   if(reject_rtp_pad)gst_object_unref(reject_rtp_pad);
   sr_close(&sr[0],w,0);sr_close(&sr[1],t,1);
   for(guint k=0;k<2;k++){
