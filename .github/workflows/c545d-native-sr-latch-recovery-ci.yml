@@ -170,7 +170,8 @@ jobs:
           C545D_WORKER_POSTCLAIM_RETRY: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-postclaim-retry]') }}
           C545D_WORKER_FILE_GUARD: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-file-guard]') }}
           C545D_WORKER_TRANSFER_CONTINUE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer-continue]') }}
-          C545D_WORKER_TRANSFER_REJECT: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer-reject]') }}
+          C545D_WORKER_TRANSFER_REJECT: ${{ github.event_name == 'push' && (contains(github.event.head_commit.message, '[c545d-worker-transfer-reject]') || contains(github.event.head_commit.message, '[c545d-fast-reject]')) }}
+          C545D_FAST_REJECT: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-fast-reject]') }}
           C545D_WORKER_TRANSFER_FRESH: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer-fresh]') }}
           C545D_WORKER_TRANSFER_CADENCE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer-cadence]') }}
           C545D_WORKER_CADENCE_CONTROL: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-cadence-control]') }}
@@ -463,6 +464,8 @@ jobs:
           $workerHold=($env:C545D_WORKER_HOLD -ceq 'true') -or $workerTransfer -or $workerTransferReject
           if($workerTransfer -or $workerTransferReject){$env:C545D_CI_WORKER_TRANSFER='1'}
           if($workerTransferReject){$env:C545D_CI_WORKER_TRANSFER_REJECT='1'}
+          $fastReject=$workerTransferReject -and $env:C545D_FAST_REJECT -ceq 'true'
+          if($fastReject){$env:C545D_CI_FAST_REJECT='1'}
           if($workerHold){$env:C545D_CI_WORKER_HOLD='1'}
           $retentionOnly=$env:C545D_AUDIO_RETENTION_ONLY -ceq 'true'
           $gapPair=$env:C545D_AUDIO_GAP_PAIR -ceq 'true'
@@ -1023,9 +1026,14 @@ jobs:
                       $rejections=@($oldDiag|Where-Object {$_ -ceq 'C545D_WORKER_TRANSFER_REJECT,domain_mismatch=1,otherwise_eligible=1,consumed=1,old_owner_unchanged=1,new_output_null=1,new_admissions=0,publication=0'})
                       $declines=@($oldDiag|Where-Object {$_ -ceq 'C545D_WORKER_TRANSFER_RESULT,stage=4,result=0,retained=3,new_audio=0,legacy_fallback=1,publication=0'})
                       if($entryEligible -ne 1 -or $rejections.Count -ne 1 -or $declines.Count -ne 1){throw 'WORKER_TRANSFER_REJECT_EVIDENCE'}
-                      $freshProof=@($oldDiag|Where-Object {$_ -cmatch '^C545D_REJECT_FRESH_PREFLIGHT,'})
-                      if($freshProof.Count -ne 1 -or $freshProof[0] -cnotmatch '^C545D_REJECT_FRESH_PREFLIGHT,mask=7,domain_denied=1,continuity_denied=1,arithmetic_rc=([0-8]),rows=([03]),inferred=0,independent_domain=0,continuity_proof=0,new_admissions=0,publication=0$'){throw 'REJECT_FRESH_PREFLIGHT_SCOPE'}
-                      if(([int]$Matches[1] -eq 0) -ne ([int]$Matches[2] -eq 3)){throw 'REJECT_FRESH_PREFLIGHT_CENSUS'}
+                      if($fastReject){
+                        if(@($oldDiag|Where-Object {$_ -ceq 'C545D_FAST_REJECT_FALLBACK,consumed=1,extra_pulls=0,new_admissions=0,publication=0'}).Count -ne 1 -or
+                           @($oldDiag|Where-Object {$_ -cmatch '^C545D_REJECT_FRESH_(PREFLIGHT|WINDOW),'}).Count){throw 'FAST_REJECT_SCOPE'}
+                      }else{
+                        $freshProof=@($oldDiag|Where-Object {$_ -cmatch '^C545D_REJECT_FRESH_PREFLIGHT,'})
+                        if($freshProof.Count -ne 1 -or $freshProof[0] -cnotmatch '^C545D_REJECT_FRESH_PREFLIGHT,mask=7,domain_denied=1,continuity_denied=1,arithmetic_rc=([0-8]),rows=([03]),inferred=0,independent_domain=0,continuity_proof=0,new_admissions=0,publication=0$'){throw 'REJECT_FRESH_PREFLIGHT_SCOPE'}
+                        if(([int]$Matches[1] -eq 0) -ne ([int]$Matches[2] -eq 3)){throw 'REJECT_FRESH_PREFLIGHT_CENSUS'}
+                      }
                       $heldHashes=@($oldDiag|Where-Object {$_ -cmatch '^C545D_WORKER_TRANSFER_OLD_HASH,'})
                       if($heldHashes.Count -ne $count){throw 'WORKER_TRANSFER_REJECT_HASH_CENSUS'}
                       for($i=0;$i -lt $count;$i++){
@@ -1268,6 +1276,11 @@ jobs:
                       throw 'WORKER_TRANSFER_DOMAIN_CASE_NOT_REACHED'
                     }
                     Write-Output "C545D_WORKER_TRANSFER_DOMAIN_FALLBACK_READBACK_PASS,additional_ms=$(($skipped-1)*40),publication=0"
+                    if($fastReject){
+                      $gapMs=($skipped-1)*40
+                      Write-Output "C545D_FAST_REJECT_GAP,additional_ms=$gapMs,target_ms=100,publication=0"
+                      if($gapMs -gt 100){throw 'FAST_REJECT_AUDIO_GAP_ACCEPTANCE'}
+                    }
                   }
                   continue
                 }

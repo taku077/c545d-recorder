@@ -353,6 +353,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   const guint64 limits[3]={8,8,64},bytes[3]={16777216,16777216,262144};
   guint64 n=session->epoch.closed_fragments,deadline=handoff->started+handoff->budget;
   gboolean reject_trial=!g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_REJECT"),"1");
+  gboolean fast_reject=reject_trial&&!g_strcmp0(g_getenv("C545D_CI_FAST_REJECT"),"1");
   gboolean fresh_trial=!g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_FRESH"),"1");
   gboolean cadence_trial=!g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_CADENCE"),"1"),six_complete=FALSE;
   FreshProof proof={0};
@@ -559,9 +560,15 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
       fprintf(stderr,"C545D_WORKER_TRANSFER_REJECT,domain_mismatch=1,otherwise_eligible=1,consumed=1,old_owner_unchanged=1,new_output_null=1,new_admissions=0,publication=0\n");
       fprintf(stderr,"C545D_WORKER_REJECT_HELD_AUDIO,generation=%llu,id=%d,validated=1,admitted=0,tick_ms=%llu,publication=0\n",
         (unsigned long long)session->epoch.generation,retained_audio_id(held[2]),(unsigned long long)GetTickCount64());
-      retained_fresh_preflight(held,next.generation);
-      RejectSource ids[3]={0};reject_triplet_cname(attr,reject_rtp,held,ids);
-      retained_fresh_window(held,ids,attr,reject_rtp,ingress,session,stop_path,ib,sink,caps,segs,next.generation,deadline,NULL,NULL,NULL,NULL);
+      if(fast_reject){
+        /* The proposal has already been denied and consumed. No extra
+         * pulls or clock dry runs before the existing sealed reconnect. */
+        fprintf(stderr,"C545D_FAST_REJECT_FALLBACK,consumed=1,extra_pulls=0,new_admissions=0,publication=0\n");
+      }else{
+        retained_fresh_preflight(held,next.generation);
+        RejectSource ids[3]={0};reject_triplet_cname(attr,reject_rtp,held,ids);
+        retained_fresh_window(held,ids,attr,reject_rtp,ingress,session,stop_path,ib,sink,caps,segs,next.generation,deadline,NULL,NULL,NULL,NULL);
+      }
       fflush(stderr);
     }
     goto done;
