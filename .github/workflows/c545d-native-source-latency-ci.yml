@@ -241,6 +241,15 @@ jobs:
               }else{throw 'PAY_PROJECTION_SHAPE'}
             }
             if($early.Count -ne 12 -or $late.Count -ne 12){throw 'PAY_PROJECTION_COVERAGE'}
+            $sourceRows=@(Get-Content -LiteralPath $serverLog)
+            $ready=@($sourceRows|Where-Object {$_ -cmatch '^C545D_LATENCY_SR_AFTER_PROJECTION,ordinal=[0-9]+,paired=12,publication=0$'})
+            $faultRows=@($sourceRows|Where-Object {$_ -cmatch '^C545D_SR_FAULT,'})
+            if($ready.Count -ne 1 -or $faultRows.Count -ne 1 -or $ready[0] -cnotmatch '^C545D_LATENCY_SR_AFTER_PROJECTION,ordinal=([0-9]+),paired=12,publication=0$'){throw 'LATENCY_SR_BASELINE_CENSUS'}
+            if([int]$Matches[1] -lt 2){throw 'LATENCY_SR_BASELINE_ORDINAL'}
+            $readyIndex=[array]::IndexOf($sourceRows,$ready[0])
+            if($readyIndex -ge [array]::IndexOf($sourceRows,$faultRows[0])){throw 'LATENCY_SR_BASELINE_ORDER'}
+            if(@($sourceRows[0..($readyIndex-1)]|Where-Object {$_ -cmatch '^C545D_PAY_PROJECTION,.*pass=1,publication=0$'}).Count -ne 12){throw 'LATENCY_SR_BASELINE_ORDER'}
+            $ready[0]
             Write-Output 'C545D_PAY_PROJECTION_PASS,paired=12,tracks=3,bound_ns=500000,rtsp=1,real_camera=0,publication=0'
             # Sender rows are numeric, finite and never uploaded. The measured
             # bracket alone is not a certified sender-clock uncertainty bound.
@@ -309,7 +318,7 @@ jobs:
             if(Test-Path -LiteralPath $stdout){Get-Content -LiteralPath $stdout}
             if(Test-Path -LiteralPath $stderr){Get-Content -LiteralPath $stderr}
             if(Test-Path -LiteralPath $serverLog){
-              Get-Content -LiteralPath $serverLog|Where-Object {$_ -cmatch '^C545D_(LATENCY_SR_SCHEDULE|SOURCE_SR|SOURCE_SR_TAP|SR_FAULT|SR_FAULT_ERROR|SOURCE_CLOCK_SETTINGS|SOURCE_LATENCY_EVENT),'}
+              Get-Content -LiteralPath $serverLog|Where-Object {$_ -cmatch '^C545D_(LATENCY_SR_SCHEDULE|LATENCY_SR_AFTER_PROJECTION|SOURCE_SR|SOURCE_SR_TAP|SR_FAULT|SR_FAULT_ERROR|SOURCE_CLOCK_SETTINGS|SOURCE_LATENCY_EVENT),'}
             }
             if(Test-Path -LiteralPath $root){Remove-Item -LiteralPath $root -Recurse -Force}
           }

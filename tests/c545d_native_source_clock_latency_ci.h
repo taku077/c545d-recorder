@@ -170,7 +170,7 @@ static GstPadProbeReturn latency_event(GstPad *pad,GstPadProbeInfo *info,gpointe
  * session pad. This does NOT measure the private generation-time state. */
 static gint sr_wire_count[2];
 /* CI-only controlled fault, opt-in on the owned loopback sender.
- * Modify only right-video second SR NTP field, not RTP/media/PTS.
+ * Modify only selected right-video SR NTP field, not RTP/media/PTS.
  * Do not change the real recording pipeline or system clock. */
 static gint fault_sr_count;
 static gboolean sr_fault_enabled(void){
@@ -184,6 +184,17 @@ static gboolean sr_recovery_trial(void){
   return sr_fault_enabled()&&!g_strcmp0(g_getenv("C545D_CI_SR_RECOVERY"),"window-60-90");
 }
 static gint window_injected;
+#if defined(C545D_CI_LATENCY_SR_SCHEDULE) && defined(C545D_CI_PAY_PROJECTION)
+static gint latency_projection_passes;
+#endif
+static gboolean sr_fault_pending(void){
+  if(sr_recovery_trial())return g_atomic_int_get(&window_injected)==0;
+#if defined(C545D_CI_LATENCY_SR_SCHEDULE) && defined(C545D_CI_PAY_PROJECTION)
+  return g_atomic_int_get(&window_injected)==0;
+#else
+  return g_atomic_int_get(&fault_sr_count)<2;
+#endif
+}
 static void source_sr_fault(GstBuffer *buf){
   GstRTCPBuffer r=GST_RTCP_BUFFER_INIT;GstRTCPPacket p;
   if(!buf||!gst_rtcp_buffer_validate(buf)||!gst_rtcp_buffer_map(buf,GST_MAP_READWRITE,&r)){
@@ -200,7 +211,17 @@ static void source_sr_fault(GstBuffer *buf){
       if(ordinal<1||frames<60||frames>90||
          !g_atomic_int_compare_and_exchange(&window_injected,0,1))continue;
       g_print("C545D_SR_RECOVERY_WINDOW,ordinal=%d,source_markers=%d\n",ordinal+1,frames);
-    }else if(ordinal!=1)continue;
+    }else{
+#if defined(C545D_CI_LATENCY_SR_SCHEDULE) && defined(C545D_CI_PAY_PROJECTION)
+      /* Separate correlation fixture: establish all original independent
+       * projection controls before choosing a regular SR to perturb. */
+      if(ordinal<1||g_atomic_int_get(&latency_projection_passes)!=12||
+         !g_atomic_int_compare_and_exchange(&window_injected,0,1))continue;
+      g_print("C545D_LATENCY_SR_AFTER_PROJECTION,ordinal=%d,paired=12,publication=0\n",ordinal+1);
+#else
+      if(ordinal!=1)continue;
+#endif
+    }
     const guint64 shift=G_GUINT64_CONSTANT(5969532);
     if(ntp>G_MAXUINT64-shift){g_print("C545D_SR_FAULT_ERROR,overflow=1\n");break;}
     gst_rtcp_packet_sr_set_sender_info(&p,ssrc,ntp+shift,tick,packets,octets);
@@ -235,7 +256,7 @@ static void source_sr_packet(GstBuffer *buf,guint track){
 }
 static GstPadProbeReturn source_sr_probe(GstPad *pad,GstPadProbeInfo *info,gpointer data){
   (void)pad;guint track=GPOINTER_TO_UINT(data);
-  gboolean fault=track==1&&sr_fault_enabled()&&(sr_recovery_trial()?g_atomic_int_get(&window_injected)==0:g_atomic_int_get(&fault_sr_count)<2);
+  gboolean fault=track==1&&sr_fault_enabled()&&sr_fault_pending();
   if(GST_PAD_PROBE_INFO_TYPE(info)&GST_PAD_PROBE_TYPE_BUFFER){
     GstBuffer *b=GST_PAD_PROBE_INFO_BUFFER(info);
     if(fault&&b){
@@ -248,7 +269,7 @@ static GstPadProbeReturn source_sr_probe(GstPad *pad,GstPadProbeInfo *info,gpoin
     if(fault&&l){l=gst_buffer_list_make_writable(l);GST_PAD_PROBE_INFO_DATA(info)=l;}
     if(l)for(guint i=0;i<gst_buffer_list_length(l);i++){
       GstBuffer *b=fault?gst_buffer_list_get_writable(l,i):gst_buffer_list_get(l,i);
-      if(fault&&(sr_recovery_trial()?g_atomic_int_get(&window_injected)==0:g_atomic_int_get(&fault_sr_count)<2))source_sr_fault(b);
+      if(fault&&sr_fault_pending())source_sr_fault(b);
       source_sr_packet(b,track);
     }
   }
@@ -298,6 +319,9 @@ static void pay_projection(GstClock *clock,guint track,guint64 media,guint64 bas
       track,j,r->ssrc,r->tick,(guint)r->seq,(unsigned long long)(before>=r->media?before-r->media:0),
       (unsigned long long)worst,pass?1u:0u);
     fflush(stdout);
+#if defined(C545D_CI_LATENCY_SR_SCHEDULE) && defined(C545D_CI_PAY_PROJECTION)
+    if(pass)g_atomic_int_inc(&latency_projection_passes);
+#endif
   }
   guint j=projection_n[track];
   if(j<4&&media<=before&&after-media<=GST_SECOND&&utc>after-media+100&&
@@ -654,8 +678,8 @@ static void clock_settings_prepared(GstRTSPMedia *media,gpointer data){
     if(ok){
       g_object_get(session,"rtcp-sync-send-time",&session_send,"ntp-time-source",&session_ntp,NULL);
 #ifdef C545D_CI_LATENCY_SR_SCHEDULE
-      /* Dedicated correlation fixture: retain the second-report fault,
-       * improve opportunity for regular reports inside the finite capture.
+      /* Dedicated correlation fixture: retain the exact NTP perturbation,
+       * improve opportunity for regular reports after baseline projection.
        * Not a guarantee of report timing or a receiver setting. */
       if(track==1&&sr_fault_enabled()&&!sr_recovery_trial()){
         guint64 old_interval=0,actual_interval=0;
