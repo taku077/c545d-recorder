@@ -405,6 +405,112 @@ static RejectRtpTrace *reject_rtp_attach(GstElement *in,SrState *sr,GstPad **pad
   *token=gst_pad_add_probe(*pad,GST_PAD_PROBE_TYPE_BUFFER|GST_PAD_PROBE_TYPE_BUFFER_LIST,reject_rtp_probe,t,NULL);
   return *token?t:NULL;
 }
+/* Pre-jitter diagnostic for the owned PCMA fixture only. Each signal
+ * closure and probe owns a reference; closing forbids new attachments and
+ * rows even if input NULL fails. Never keep a borrowed worker pointer. */
+typedef struct {
+  gint refs;GMutex lock;gboolean closed;
+  GstElement *manager;GstPad *pad;gulong manager_handler,pad_handler,token;
+  guint n,overflow,lists,failed;RejectRtpRow row[REJECT_RTP_CAP];
+} RejectPreTap;
+static RejectPreTap *reject_pre_ref(RejectPreTap *p){
+  g_atomic_int_inc(&p->refs);return p;
+}
+static void reject_pre_unref(gpointer data){
+  RejectPreTap *p=data;
+  if(g_atomic_int_dec_and_test(&p->refs)){g_mutex_clear(&p->lock);g_free(p);}
+}
+static void reject_pre_closure(gpointer data,GClosure *closure){
+  (void)closure;reject_pre_unref(data);
+}
+static GstPadProbeReturn reject_pre_probe(GstPad *pad,GstPadProbeInfo *info,gpointer data){
+  (void)pad;RejectPreTap *p=data;
+  gboolean buffer=(GST_PAD_PROBE_INFO_TYPE(info)&GST_PAD_PROBE_TYPE_BUFFER)!=0;
+  gboolean list=(GST_PAD_PROBE_INFO_TYPE(info)&GST_PAD_PROBE_TYPE_BUFFER_LIST)!=0;
+  RejectRtpRow row={0};row.fixture_id=-1;
+  if(buffer){
+    GstBuffer *b=GST_PAD_PROBE_INFO_BUFFER(info);GstRTPBuffer r=GST_RTP_BUFFER_INIT;
+    if(b&&gst_rtp_buffer_map(b,GST_MAP_READ,&r)){
+      row.seq=gst_rtp_buffer_get_seq(&r);row.bytes=gst_rtp_buffer_get_payload_len(&r);
+      row.ssrc=gst_rtp_buffer_get_ssrc(&r);row.tick=gst_rtp_buffer_get_timestamp(&r);
+      if(gst_rtp_buffer_get_payload_type(&r)==8)row.fixture_id=reject_pcma_fixture_id(&r);
+      gst_rtp_buffer_unmap(&r);
+    }
+  }
+  g_mutex_lock(&p->lock);
+  if(!p->closed){
+    if(buffer){if(p->n<REJECT_RTP_CAP)p->row[p->n++]=row;else if(p->overflow<G_MAXUINT)p->overflow++;}
+    else if(list&&p->lists<G_MAXUINT)p->lists++;
+  }
+  g_mutex_unlock(&p->lock);return GST_PAD_PROBE_OK;
+}
+static void reject_pre_pad(GstElement *m,GstPad *pad,gpointer data){
+  (void)m;RejectPreTap *p=data;
+  if(g_strcmp0(GST_PAD_NAME(pad),"recv_rtp_sink_1"))return;
+  g_mutex_lock(&p->lock);
+  if(!p->closed){
+    if(p->pad){if(p->pad!=pad)p->failed++;}
+    else{
+      p->pad=gst_object_ref(pad);
+      p->token=gst_pad_add_probe(pad,GST_PAD_PROBE_TYPE_BUFFER|GST_PAD_PROBE_TYPE_BUFFER_LIST,
+        reject_pre_probe,reject_pre_ref(p),reject_pre_unref);
+      if(!p->token)p->failed++;
+    }
+  }
+  g_mutex_unlock(&p->lock);
+}
+static gboolean reject_pre_existing(GstElement *m,GstPad *pad,gpointer data){
+  reject_pre_pad(m,pad,data);return TRUE;
+}
+static void reject_pre_manager(GstElement *src,GstElement *m,gpointer data){
+  (void)src;RejectPreTap *p=data;gboolean enumerate=FALSE;
+  g_mutex_lock(&p->lock);
+  if(!p->closed){
+    if(p->manager)p->failed++;
+    else{
+      p->manager=gst_object_ref(m);
+      p->pad_handler=g_signal_connect_data(m,"pad-added",G_CALLBACK(reject_pre_pad),
+        reject_pre_ref(p),reject_pre_closure,0);
+      if(!p->pad_handler)p->failed++;else enumerate=TRUE;
+    }
+  }
+  g_mutex_unlock(&p->lock);
+  if(enumerate)gst_element_foreach_sink_pad(m,reject_pre_existing,p);
+}
+static RejectPreTap *reject_pre_start(GstElement *w){
+  RejectPreTap *p=g_new0(RejectPreTap,1);p->refs=1;g_mutex_init(&p->lock);
+  p->manager_handler=g_signal_connect_data(w,"new-manager",G_CALLBACK(reject_pre_manager),
+    reject_pre_ref(p),reject_pre_closure,0);
+  if(!p->manager_handler)p->failed++;
+  return p;
+}
+static void reject_pre_finish(RejectPreTap *p,GstElement *w,gboolean stopped){
+  if(!p)return;
+  /* Move the object refs and registration IDs out under the lock;
+   * disconnect/remove outside it to avoid waiting on our own callback. */
+  g_mutex_lock(&p->lock);p->closed=TRUE;
+  GstElement *m=p->manager;GstPad *pad=p->pad;
+  gulong mh=p->manager_handler,ph=p->pad_handler,token=p->token;
+  p->manager=NULL;p->pad=NULL;p->manager_handler=p->pad_handler=p->token=0;
+  guint unknown=0;
+  for(guint j=0;j<p->n;j++)if(p->row[j].fixture_id<0)unknown++;
+  g_mutex_unlock(&p->lock);
+  if(w&&mh)g_signal_handler_disconnect(w,mh);
+  if(m&&ph)g_signal_handler_disconnect(m,ph);
+  if(pad&&token)gst_pad_remove_probe(pad,token);
+  /* Closed freezes the numeric census. Owner reference still held. */
+  fprintf(stderr,"C545D_REJECT_PRE_RTP_SUMMARY,session=1,attached=%u,quiesced=%u,rows=%u,unknown=%u,overflow=%u,lists=%u,failed=%u,publication=0\n",
+    (guint)(token!=0),(guint)stopped,p->n,unknown,p->overflow,p->lists,p->failed);
+  if(stopped&&token&&!p->failed&&!p->overflow&&!p->lists)
+    for(guint j=0;j<p->n;j++){
+      RejectRtpRow *r=&p->row[j];
+      fprintf(stderr,"C545D_REJECT_PRE_RTP_ROW,row=%u,id=%d,seq=%u,rtp=%u,ssrc=%u,bytes=%u,publication=0\n",
+        j,r->fixture_id,r->seq,r->tick,r->ssrc,r->bytes);
+    }
+  if(pad)gst_object_unref(pad);
+  if(m)gst_object_unref(m);
+  fflush(stderr);reject_pre_unref(p);
+}
 typedef struct {gboolean valid;guint session;guint32 ssrc;guint rate;} RejectSource;
 static RejectSource reject_rtp_key(RejectRtpTrace *t,guint64 pts,guint64 ref){
   RejectSource source={0};
@@ -1295,6 +1401,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   GstPad *audio_ingress_pad=NULL;gulong audio_ingress_token=0;
   AudioIngressTrace *audio_ingress=NULL;
   GstPad *reject_rtp_pad=NULL;gulong reject_rtp_token=0;RejectRtpTrace *reject_rtp=NULL;
+  RejectPreTap *reject_pre=NULL;
   gboolean trace_rejection=(ownership_recovery||audio_restored)&&
     (!g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_REJECT"),"1")||!g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_CADENCE"),"1")||prospective_trial);
   guint64 last_committed_raw[3]={GST_CLOCK_TIME_NONE,GST_CLOCK_TIME_NONE,GST_CLOCK_TIME_NONE};
@@ -1420,8 +1527,10 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     audio_ingress=audio_ingress_attach(in,&audio_ingress_pad,&audio_ingress_token);
     if(!audio_ingress)fprintf(stderr,"C545D_AUDIO_INGRESS_UNAVAILABLE,generation=%llu,publication=0\n",(unsigned long long)generation);
   }
-  if(trace_rejection&&ownership_recovery&&generation==1)
+  if(trace_rejection&&ownership_recovery&&generation==1){
     reject_rtp=reject_rtp_attach(in,&sr[0],&reject_rtp_pad,&reject_rtp_token);
+    if(reject_rtp&&reject_rtp->identity_trace)reject_pre=reject_pre_start(w);
+  }
   ib=gst_element_get_bus(in);
   if(!ib)goto done;
   if(receive_first){
@@ -2777,6 +2886,7 @@ done:
     g_mutex_unlock(&reject_rtp->lock);fflush(stderr);
   }
   if(reject_rtp_pad)gst_object_unref(reject_rtp_pad);
+  reject_pre_finish(reject_pre,w,input_stopped);
   sr_close(&sr[0],w,0);sr_close(&sr[1],t,1);
   for(guint k=0;k<2;k++){
     fprintf(stderr,"C545D_NATIVE_SR_LATCH_CENSUS,track=%u,attempted=%u,fixed=%u,rejected=%u\n",k,attr[k].attempted,attr[k].fixed,attr[k].rejected);
