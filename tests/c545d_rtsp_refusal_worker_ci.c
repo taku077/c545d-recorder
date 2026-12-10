@@ -3,6 +3,7 @@
  * Compare original encoded input against closed files independently.
  * This is NOT an oracle for every raw admitted sample. */
 #include <string.h>
+#include <stdarg.h>
 #define build_output stock_build_output
 #include "c545d_native_graph_v2_ci.h"
 #include "c545d_mux_pressure_ci.h"
@@ -113,9 +114,67 @@ static void write_identities(void){
   }
   fprintf(stderr,"C545D_IDENTITY_WRITE,rows=%u,overflow=%u\n",identity_count,identity_overflow?1u:0u);
 }
+/* Hosted diagnostic comparator only. Keep the worker's fprintf/fflush
+ * evidence in call order, without file I/O during the finite graph run.
+ * Other libraries' logging and stdout are not intercepted. */
+enum { WORKER_LOG_CAP=1024*1024 };
+static char worker_log[WORKER_LOG_CAP];
+static GMutex worker_log_lock;
+static gboolean worker_log_active,worker_log_bad;
+static gsize worker_log_used;
+static guint worker_log_calls,worker_log_flushes;
+static int worker_log_fprintf(FILE *file,const char *format,...){
+  va_list args;va_start(args,format);
+  if(file!=stderr){
+    int n=vfprintf(file,format,args);va_end(args);return n;
+  }
+  g_mutex_lock(&worker_log_lock);
+  if(!worker_log_active){
+    g_mutex_unlock(&worker_log_lock);
+    int n=vfprintf(file,format,args);va_end(args);return n;
+  }
+  worker_log_calls++;
+  gsize remaining=sizeof worker_log-worker_log_used;
+  int n=vsnprintf(worker_log+worker_log_used,remaining,format,args);
+  va_end(args);
+  if(n<0||(gsize)n>=remaining){worker_log_bad=TRUE;n=-1;}
+  else worker_log_used+=(gsize)n;
+  g_mutex_unlock(&worker_log_lock);return n;
+}
+static int worker_log_fflush(FILE *file){
+  if(file==stderr){
+    g_mutex_lock(&worker_log_lock);
+    if(worker_log_active){
+      worker_log_flushes++;
+      g_mutex_unlock(&worker_log_lock);return 0;
+    }
+    g_mutex_unlock(&worker_log_lock);
+  }
+  return fflush(file);
+}
+static gboolean worker_log_finish(gboolean enabled){
+  g_mutex_lock(&worker_log_lock);
+  worker_log_active=FALSE;
+  gsize bytes=worker_log_used;
+  guint calls=worker_log_calls,flushes=worker_log_flushes;
+  gboolean bad=worker_log_bad;
+  g_mutex_unlock(&worker_log_lock);
+  gboolean ok=!bad;
+  if(enabled){
+    ok=fwrite(worker_log,1,bytes,stderr)==bytes&&fflush(stderr)==0&&
+      !ferror(stderr)&&ok&&calls>0&&flushes>0&&bytes>0;
+  }
+  g_print("C545D_WORKER_LOG_COMPARE,enabled=%u,calls=%u,flushes=%u,bytes=%llu,overflow=%u,write_ok=%u,publication=0\n",
+    enabled?1u:0u,calls,flushes,(unsigned long long)bytes,bad?1u:0u,ok?1u:0u);
+  return ok;
+}
+#define fprintf(...) worker_log_fprintf(__VA_ARGS__)
+#define fflush(file) worker_log_fflush(file)
 #define main c545d_existing_worker_main
 #include "c545d_native_sr_latch_recovery_ci.c"
 #undef main
+#undef fflush
+#undef fprintf
 
 int main(int argc,char **argv){
   if(argc!=2||g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||
@@ -132,7 +191,10 @@ int main(int argc,char **argv){
   C545dSession session={0};c545d_session_init(&session);
   gboolean ready=gst_meta_register_custom("C545dAACPrerollMeta",tags,NULL,NULL,NULL)&&
     proof_selftest()&&au_proof_selftest()&&census(0)&&c545d_epoch_begin(&session.epoch,3);
+  gboolean deferred=!g_strcmp0(g_getenv("C545D_DEFER_WORKER_LOGS"),"true");
+  g_mutex_lock(&worker_log_lock);worker_log_active=deferred;g_mutex_unlock(&worker_log_lock);
   gboolean ordinary=ready&&run(path,FALSE,3,&session,TRUE,NULL,STOP_AFTER_SPLIT);
+  gboolean log_ok=worker_log_finish(deferred);
   gboolean trace_written=pressure_finish(argv[1]);
   write_identities();
   /* Emit the same ordered per-track evidence after graph cleanup. Do not
@@ -161,5 +223,5 @@ int main(int argc,char **argv){
     (unsigned long long)session.epoch.closed_fragments);
   c545d_session_clear(&session);g_free(path);gst_deinit();g_mutex_clear(&wire_lock);
   g_mutex_clear(&pressure.events_lock);
-  return trace_written&&!identity_overflow&&(inject_refusal?pass:normal)?0:1;
+  return log_ok&&trace_written&&!identity_overflow&&(inject_refusal?pass:normal)?0:1;
 }

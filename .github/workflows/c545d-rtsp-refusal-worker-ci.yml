@@ -68,6 +68,7 @@ jobs:
         env:
           C545D_PRESSURE_STOCK_ONLY: ${{ inputs.pressure_stock_only || (github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-mux-stock-range]')) }}
           C545D_MUX_ROLLOVER_TOGGLE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-mux-rollover-toggle]') }}
+          C545D_DEFER_WORKER_LOGS: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-defer-worker-logs]') }}
         run: |
           $ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'
           $sdk=Join-Path $env:RUNNER_TEMP 'gst-1.28.9'
@@ -237,6 +238,14 @@ jobs:
             $env:C545D_NATIVE_FROZEN_WORKER_DIR=Join-Path $sdk 'bin'
             $worker=Start-Process -FilePath $workerExe -ArgumentList ('"'+$stage+'"') -PassThru -RedirectStandardOutput $workerOut -RedirectStandardError $workerErr
             if(!$worker.WaitForExit(180000)){throw 'REFUSAL_WORKER_TIMEOUT'}
+            $logRows=@(Get-Content -LiteralPath $workerOut|Where-Object {$_ -cmatch '^C545D_WORKER_LOG_COMPARE,'})
+            if($logRows.Count -ne 1){throw 'WORKER_LOG_COMPARE_CENSUS'}
+            $defer=[int]($env:C545D_DEFER_WORKER_LOGS -eq 'true')
+            $logPattern="^C545D_WORKER_LOG_COMPARE,enabled=$defer,calls=(\d+),flushes=(\d+),bytes=(\d+),overflow=0,write_ok=1,publication=0$"
+            if($logRows[0] -cnotmatch $logPattern){throw 'WORKER_LOG_COMPARE_READBACK'}
+            if($defer -eq 1 -and ([long]$Matches[1] -le 0 -or [long]$Matches[2] -le 0 -or [long]$Matches[3] -le 0 -or [long]$Matches[3] -ge 1048576)){throw 'WORKER_LOG_COMPARE_EMPTY'}
+            if($defer -eq 0 -and ([long]$Matches[1] -ne 0 -or [long]$Matches[2] -ne 0 -or [long]$Matches[3] -ne 0)){throw 'WORKER_LOG_COMPARE_UNEXPECTED'}
+            Write-Output $logRows[0]
             # Flush finite sender evidence even if worker closure fails.
             New-Item -ItemType File -Path $env:C545D_CI_GAP_PAY_FLUSH|Out-Null
             $flushDeadline=[DateTime]::UtcNow.AddSeconds(15)
@@ -505,7 +514,7 @@ jobs:
             $owner=Join-Path $stage 'owner.tsv'
             if(Test-Path -LiteralPath $owner){Copy-Item -LiteralPath $owner -Destination (Join-Path $comparison "$arm-owner.tsv")}
             if(Test-Path -LiteralPath $workerOut){
-              Get-Content -LiteralPath $workerOut|Where-Object {$_ -match '^C545D_(MUX_ARM_RESULT|REFUSAL_WORKER_|QTMUX_EDIT_INPUT)'}
+              Get-Content -LiteralPath $workerOut|Where-Object {$_ -match '^C545D_(MUX_ARM_RESULT|REFUSAL_WORKER_|QTMUX_EDIT_INPUT|WORKER_LOG_COMPARE)'}
             }
             if(Test-Path -LiteralPath $workerErr){
               # Existing bounded numerical fixture evidence; no new live
