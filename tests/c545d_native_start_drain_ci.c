@@ -3,6 +3,8 @@
 #include "c545d_native_terminal_track_eos_ci.h"
 #include "c545d_native_retime_admission_ci.h"
 #include <stdio.h>
+#include <gst/app/gstappsink.h>
+#include "c545d_retained_audio_fifo_ci.h"
 #define STEP (20*GST_MSECOND)
 #define REF0 (100*GST_SECOND)
 #define RUN0 (2*GST_SECOND)
@@ -167,12 +169,153 @@ done:
   if(!ok)printf("C545D_NATIVE_START_DRAIN_FAIL,stage=%u,cursor0=%u,cursor1=%u,cursor2=%u,seen0=%d,seen1=%d,seen2=%d\n",stage,d.cursor[0],d.cursor[1],d.cursor[2],g_atomic_int_get(&a[0].seen),g_atomic_int_get(&a[1].seen),g_atomic_int_get(&a[2].seen));
   return ok;
 }
+/* Real appsink and appsrc, deterministic queue pressure. The staged
+ * arrival count represents five queued rows plus six nominal arrivals,
+ * not a wall-time guarantee or a simulated successful handoff. */
+typedef struct {gint seen,bad,entered,release;} FifoAudit;
+static GstPadProbeReturn fifo_probe(GstPad *pad,GstPadProbeInfo *info,gpointer data){
+  (void)pad;FifoAudit *a=data;
+  GstBuffer *b=GST_PAD_PROBE_INFO_BUFFER(info);GstMapInfo map;NtpAudit n;
+  guint i=(guint)g_atomic_int_add(&a->seen,1);
+  if(!b||GST_BUFFER_PTS(b)!=(guint64)i*40*GST_MSECOND||
+     GST_BUFFER_DURATION(b)!=40*GST_MSECOND||audit_ntp(b,&n)!=RT_OK||n.count!=1||
+     !gst_buffer_map(b,&map,GST_MAP_READ))g_atomic_int_set(&a->bad,1);
+  else{
+    if(map.size!=640)g_atomic_int_set(&a->bad,1);
+    for(gsize j=0;j<map.size;j++)if(map.data[j]!=(guint8)(i+1))g_atomic_int_set(&a->bad,1);
+    gst_buffer_unmap(b,&map);
+  }
+  if(!i){
+    g_atomic_int_set(&a->entered,1);
+    gint64 end=g_get_monotonic_time()+5*G_TIME_SPAN_SECOND;
+    while(!g_atomic_int_get(&a->release)&&g_get_monotonic_time()<end)g_usleep(1000);
+    if(!g_atomic_int_get(&a->release))g_atomic_int_set(&a->bad,1);
+  }
+  return GST_PAD_PROBE_OK;
+}
+static gboolean fifo_feed(GstAppSrc *src,GstCaps *ntp,guint i){
+  GstBuffer *b=gst_buffer_new_allocate(NULL,640,NULL);if(!b)return FALSE;
+  GST_BUFFER_PTS(b)=RUN0+(guint64)i*40*GST_MSECOND;
+  GST_BUFFER_DURATION(b)=40*GST_MSECOND;
+  if(gst_buffer_memset(b,0,(guint8)i,640)!=640||
+     !gst_buffer_add_reference_timestamp_meta(b,ntp,REF0+(guint64)i*40*GST_MSECOND,GST_CLOCK_TIME_NONE)){
+    gst_buffer_unref(b);return FALSE;
+  }
+  return gst_app_src_push_buffer(src,b)==GST_FLOW_OK;
+}
+static gboolean fifo_level(GstAppSink *sink,guint64 want){
+  gint64 end=g_get_monotonic_time()+3*G_TIME_SPAN_SECOND;
+  while(gst_app_sink_get_current_level_buffers(sink)!=want&&g_get_monotonic_time()<end)g_usleep(1000);
+  return gst_app_sink_get_current_level_buffers(sink)==want;
+}
+static gboolean fifo_fixture(void){
+  GError *err=NULL;GstElement *in=NULL,*out=NULL,*input=NULL,*sink=NULL,*output=NULL,*f=NULL;
+  GstPad *pad=NULL;GstBus *bus=NULL;GstMessage *msg=NULL;GstCaps *ntp=NULL;
+  GstSample *sample=NULL;RetainedAudioFifo q={0};FifoAudit a={0};RtClock clock={0};
+  gboolean ok=FALSE;guint stage=1;
+  in=gst_parse_launch("appsrc name=i is-live=true format=time block=false max-buffers=8 max-bytes=0 max-time=0 caps=audio/x-raw,format=S16LE,layout=interleaved,rate=8000,channels=1 ! appsink name=s sync=false async=false max-buffers=8 drop=false",&err);
+  if(!in||err)goto done;
+  out=gst_parse_launch("appsrc name=o is-live=true format=time block=false max-buffers=2 max-bytes=1280 max-time=0 caps=audio/x-raw,format=S16LE,layout=interleaved,rate=8000,channels=1 ! fakesink name=f sync=false async=false",&err);
+  if(!out||err)goto done;
+  input=gst_bin_get_by_name(GST_BIN(in),"i");sink=gst_bin_get_by_name(GST_BIN(in),"s");
+  output=gst_bin_get_by_name(GST_BIN(out),"o");f=gst_bin_get_by_name(GST_BIN(out),"f");
+  ntp=gst_caps_new_empty_simple("timestamp/x-ntp");
+  if(!input||!sink||!output||!f||!ntp)goto done;
+  GstAppSrc *src=GST_APP_SRC(output);GstAppSink *rx=GST_APP_SINK(sink);
+  pad=gst_element_get_static_pad(f,"sink");bus=gst_element_get_bus(out);
+  if(!pad||!bus||!gst_pad_add_probe(pad,GST_PAD_PROBE_TYPE_BUFFER,fifo_probe,&a,NULL)||
+     gst_element_set_state(in,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;
+  /* Warmup only: first appsrc buffer may carry DISCONT. It is not one
+   * of the twelve test samples and is never counted as retained. */
+  if(!fifo_feed(GST_APP_SRC(input),ntp,0))goto done;
+  sample=gst_app_sink_try_pull_sample(rx,3*GST_SECOND);if(!sample)goto done;
+  gst_sample_unref(sample);sample=NULL;
+  for(guint i=1;i<=6;i++)if(!fifo_feed(GST_APP_SRC(input),ntp,i))goto done;
+  if(!fifo_level(rx,6))goto done;
+  sample=gst_app_sink_try_pull_sample(rx,0);GstSample *original=sample;
+  if(!sample||!retained_audio_append(&q,&sample)||sample||!fifo_level(rx,5))goto done;
+  for(guint i=0;i<5;i++){
+    sample=gst_app_sink_try_pull_sample(rx,0);
+    if(!sample||!retained_audio_append(&q,&sample)||sample)goto done;
+  }
+  for(guint i=7;i<=12;i++)if(!fifo_feed(GST_APP_SRC(input),ntp,i))goto done;
+  if(!fifo_level(rx,6))goto done;
+  for(guint i=0;i<2;i++){
+    sample=gst_app_sink_try_pull_sample(rx,0);
+    if(!sample||!retained_audio_append(&q,&sample)||sample)goto done;
+  }
+  if(q.n!=8||q.bytes!=5120||retained_audio_head(&q)!=original||!fifo_level(rx,4))goto done;
+  /* Full queue refuses ownership, without dropping or substituting the
+   * caller's ninth sample. It will follow the first eight in order. */
+  sample=gst_app_sink_try_pull_sample(rx,0);GstSample *ninth=sample;
+  if(!sample||retained_audio_append(&q,&sample)||sample!=ninth||q.received!=8)goto done;
+  stage=2;
+  guint64 refs[3]={REF0+40*GST_MSECOND,REF0+40*GST_MSECOND,REF0+40*GST_MSECOND};
+  guint64 runs[3]={RUN0+40*GST_MSECOND,RUN0+40*GST_MSECOND,RUN0+40*GST_MSECOND};
+  if(rt_begin(&clock,2,refs,runs,TRUE)!=RT_OK||gst_element_set_state(out,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;
+  RtResult why;GstFlowReturn flow;RtClock prior=clock;
+  GstSample *head=retained_audio_head(&q);
+  C545dRtAdmission ar=c545d_retime_admit(&clock,2,1,gst_sample_get_segment(head),gst_sample_get_buffer(head),runs[0],src,2,1280,&why,&flow);
+  if(ar!=C545D_RT_REJECT||memcmp(&prior,&clock,sizeof clock)||
+     retained_audio_retire(&q,head,ar)||retained_audio_head(&q)!=original||q.retired)goto done;
+  for(guint i=0;i<3;i++){
+    head=retained_audio_head(&q);
+    ar=c545d_retime_admit(&clock,2,2,gst_sample_get_segment(head),gst_sample_get_buffer(head),runs[0],src,2,1280,&why,&flow);
+    if(ar!=C545D_RT_PUSHED||!retained_audio_retire(&q,head,ar))goto done;
+    if(!i){
+      gint64 end=g_get_monotonic_time()+3*G_TIME_SPAN_SECOND;
+      while(!g_atomic_int_get(&a.entered)&&g_get_monotonic_time()<end)g_usleep(1000);
+      if(!g_atomic_int_get(&a.entered))goto done;
+    }
+  }
+  prior=clock;head=retained_audio_head(&q);
+  ar=c545d_retime_admit(&clock,2,2,gst_sample_get_segment(head),gst_sample_get_buffer(head),runs[0],src,2,1280,&why,&flow);
+  if(ar!=C545D_RT_FULL||memcmp(&prior,&clock,sizeof clock)||retained_audio_retire(&q,head,ar)||
+     retained_audio_head(&q)!=head||q.retired!=3||q.n!=5||q.bytes!=3200)goto done;
+  if(!retained_audio_append(&q,&sample)||sample||q.n!=6)goto done;
+  for(guint i=0;i<2;i++){
+    sample=gst_app_sink_try_pull_sample(rx,0);
+    if(!sample||!retained_audio_append(&q,&sample)||sample)goto done;
+  }
+  if(q.n!=8||!fifo_level(rx,1))goto done;
+  stage=3;g_atomic_int_set(&a.release,1);
+  gint64 end=g_get_monotonic_time()+3*G_TIME_SPAN_SECOND;
+  while(q.retired<12&&g_get_monotonic_time()<end){
+    if(q.n<RETAIN_AUDIO_SLOTS&&q.received<12){
+      sample=gst_app_sink_try_pull_sample(rx,0);
+      if(sample&&(!retained_audio_append(&q,&sample)||sample))goto done;
+    }
+    head=retained_audio_head(&q);if(!head){g_usleep(1000);continue;}
+    ar=c545d_retime_admit(&clock,2,2,gst_sample_get_segment(head),gst_sample_get_buffer(head),runs[0],src,2,1280,&why,&flow);
+    if(ar==C545D_RT_FULL){g_usleep(1000);continue;}
+    if(ar!=C545D_RT_PUSHED||!retained_audio_retire(&q,head,ar))goto done;
+  }
+  if(q.received!=12||q.retired!=12||q.n||q.bytes||q.discarded||!fifo_level(rx,0)||
+     gst_app_src_end_of_stream(src)!=GST_FLOW_OK)goto done;
+  msg=gst_bus_timed_pop_filtered(bus,3*GST_SECOND,GST_MESSAGE_EOS|GST_MESSAGE_ERROR);
+  if(!msg||GST_MESSAGE_TYPE(msg)!=GST_MESSAGE_EOS||g_atomic_int_get(&a.seen)!=12||g_atomic_int_get(&a.bad))goto done;
+  /* No slot survives a successful drain. Explicit cleanup is distinct
+   * from admission; a second cleanup must be idempotent. */
+  retained_audio_clear(&q);retained_audio_clear(&q);
+  if(q.discarded||q.received!=q.retired)goto done;
+  ok=TRUE;
+done:
+  g_atomic_int_set(&a.release,1);
+  if(in)gst_element_set_state(in,GST_STATE_NULL);if(out)gst_element_set_state(out,GST_STATE_NULL);
+  if(sample)gst_sample_unref(sample);retained_audio_clear(&q);
+  if(msg)gst_message_unref(msg);if(bus)gst_object_unref(bus);if(pad)gst_object_unref(pad);
+  if(input)gst_object_unref(input);if(sink)gst_object_unref(sink);if(output)gst_object_unref(output);if(f)gst_object_unref(f);
+  if(ntp)gst_caps_unref(ntp);if(in)gst_object_unref(in);if(out)gst_object_unref(out);if(err)g_error_free(err);
+  if(!ok)printf("C545D_RETAINED_AUDIO_FIFO_FAIL,stage=%u,received=%u,retired=%u,discarded=%u,seen=%d\n",stage,q.received,q.retired,q.discarded,g_atomic_int_get(&a.seen));
+  return ok;
+}
 int main(void){
   if(g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||g_strcmp0(g_getenv("RUNNER_OS"),"Windows")||
      g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted"))return 2;
-  gst_init(NULL,NULL);gboolean normal=run(FALSE,FALSE),reject=run(TRUE,FALSE),early=run(TRUE,TRUE);gst_deinit();if(!normal||!reject||!early)return 3;
+  gst_init(NULL,NULL);gboolean normal=run(FALSE,FALSE),reject=run(TRUE,FALSE),early=run(TRUE,TRUE),fifo=fifo_fixture();gst_deinit();if(!normal||!reject||!early||!fifo)return 3;
   puts("C545D_NATIVE_START_DRAIN_PASS,tracks=3,startup=18,active=3,stalled=1,other_tracks_drained=2,eos=1,real_camera=0,production_integrated=0");
   puts("C545D_NATIVE_DOMAIN_DRAIN_FIXTURE_PASS,stalled_audio=1,remaining_rows=3,remaining_bytes=384,active_accepted=1,active_rejected=1,delivered=7/6/6,clock_unchanged=1,eos_wait=1,pending_rejected=1,eos_idempotent=1,eos=1,publication=0");
   puts("C545D_TERMINAL_TRACK_EOS_FIXTURE_PASS,peer_eos_before_release=2,audio_remaining=3,delivered=7/6/6,pending_rejected=1,eos_once=3,publication=0");
+  puts("C545D_RETAINED_AUDIO_FIFO_PASS,rows=12,backlog=5,subsequent=6,slots=8,bytes=5120,full_kept=1,reject_kept=1,exact_payload=12,eos=1,actual_rtsp=0,actual_mp4=0,publication=0");
   return 0;
 }
