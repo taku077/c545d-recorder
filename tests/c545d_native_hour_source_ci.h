@@ -515,6 +515,7 @@ static gboolean attach_pay(GstElement *bin,guint track){
 /* Opt-in hosted sender SR step, not ordinary source or recorder policy. */
 static GMutex source_step_lock;
 static guint source_step_packets,source_step_reports,source_step_prepared;
+static gint source_step_arm_id=-1;
 static gboolean source_step_enabled(void){
   return !g_strcmp0(g_getenv("C545D_CI_SOURCE_SR_STEP"),"1")&&
     !g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")&&
@@ -564,9 +565,24 @@ static gboolean source_step_report(GObject *session,GstBuffer *b,gboolean early,
     guint32 ss,tick,pc,oc;guint64 ntp;
     gst_rtcp_packet_sr_get_sender_info(&p,&ss,&ntp,&tick,&pc,&oc);
     guint index=source_step_reports++;
-    guint64 shift=index&&source_step_packets>=90?
-      gst_util_uint64_scale(G_GUINT64_CONSTANT(12111000),G_GUINT64_CONSTANT(1)<<32,GST_SECOND):0;
     gboolean forward=!g_strcmp0(g_getenv("C545D_CI_SOURCE_SR_FORWARD"),"1");
+    /* Forward fixture only: latch a one-shot receiver readiness request.
+     * This is not domain proof, and never changes recorder admission. */
+    if(forward&&index&&source_step_packets>=90&&source_step_arm_id<0){
+      const gchar *path=g_getenv("C545D_CI_SR_FORWARD_ARM_FILE");
+      if(!path||!*path){g_print("C545D_SOURCE_AUDIO_SR_ERROR,arm_path=0\n");continue;}
+      if(g_file_test(path,G_FILE_TEST_EXISTS)){
+        gchar *value=NULL;gsize n=0;guint64 id=0;
+        gboolean valid=g_file_get_contents(path,&value,&n,NULL)&&n>0&&n<=3&&strlen(value)==n&&
+          g_ascii_string_to_unsigned(value,10,89,C545D_AUDIO_ID_LIMIT-2,&id,NULL)&&id<source_step_packets;
+        g_free(value);
+        if(!valid){g_print("C545D_SOURCE_AUDIO_SR_ERROR,arm_read=0\n");continue;}
+        source_step_arm_id=(gint)id;
+        g_print("C545D_SOURCE_AUDIO_SR_ARM,id=%d,index=%u,packets=%u\n",source_step_arm_id,index,source_step_packets);
+      }
+    }
+    guint64 shift=index&&source_step_packets>=90&&(!forward||source_step_arm_id>=0)?
+      gst_util_uint64_scale(G_GUINT64_CONSTANT(12111000),G_GUINT64_CONSTANT(1)<<32,GST_SECOND):0;
     if(index>=32||ntp<=shift||(forward&&shift>G_MAXUINT64-ntp)){g_print("C545D_SOURCE_AUDIO_SR_ERROR,report=%u\n",index);continue;}
     guint64 wire=forward?ntp+shift:ntp-shift;
     if(shift)gst_rtcp_packet_sr_set_sender_info(&p,ss,wire,tick,pc,oc);

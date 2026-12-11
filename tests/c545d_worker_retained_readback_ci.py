@@ -30,7 +30,16 @@ def verify_wire_step(source, worker, injected, forward=False):
     reports = audio.rows(source, re.compile(r'C545D_SOURCE_AUDIO_SR_REPORT,index=(\d+),packets=(\d+),ssrc=(\d+),tick=(\d+),original=(\d+),wire=(\d+)'), 'C545D_SOURCE_AUDIO_SR_REPORT,')
     need(2 <= len(reports) <= 32 and [x[0] for x in reports] == list(range(len(reports))), 'SR report census')
     fixed = 12111000 * 2**32 // 1000000000
-    need(all(x[2] == packets[0][1] and (x[5]-x[4] if forward else x[4]-x[5]) == (fixed if x[0] and x[1] >= 90 else 0) for x in reports), 'exact source SR alteration')
+    if forward:
+        arm = one(worker, r'C545D_WORKER_FORWARD_SR_ARM,id=(\d+),low_us=(\d+),publication=0')
+        applied = one(source, r'C545D_SOURCE_AUDIO_SR_ARM,id=(\d+),index=(\d+),packets=(\d+)')
+        arm_id, low_us = map(int, arm.groups())
+        applied_id, first_shift, packet_count = map(int, applied.groups())
+        need(89 <= arm_id < injected and low_us >= 240000 and applied_id == arm_id, 'one-shot receiver readiness request')
+        need(0 < first_shift < len(reports) and packet_count == reports[first_shift][1] and arm_id < packet_count <= len(packets), 'source readiness request packet census')
+        need(all(x[2] == packets[0][1] and x[5]-x[4] == (fixed if x[0] >= first_shift else 0) for x in reports), 'exact armed forward SR alteration')
+    else:
+        need(all(x[2] == packets[0][1] and x[4]-x[5] == (fixed if x[0] and x[1] >= 90 else 0) for x in reports), 'exact source SR alteration')
     received = [tuple(map(int,m.groups())) for line in worker if (m := re.fullmatch(r'C545D_RECEIVER_SR,track=0,ssrc=(\d+),tick=(\d+),ntp=(\d+),session=1',line))]
     joined = [x for x in reports if received.count((x[2],x[3],x[5])) == 1]
     need(any(x[4]==x[5] for x in joined) and any(x[4]!=x[5] for x in joined), 'old and shifted SR received')

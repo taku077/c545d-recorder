@@ -876,7 +876,10 @@ jobs:
               $savedIsolated=[Environment]::GetEnvironmentVariable('C545D_CI_ISOLATED_OWNERSHIP','Process')
               $savedDump=[Environment]::GetEnvironmentVariable('C545D_CI_CONTINUOUS_DUMP','Process')
               $savedSocket=[Environment]::GetEnvironmentVariable('C545D_CI_PERSISTENT_UDP','Process')
+              $savedForwardArm=[Environment]::GetEnvironmentVariable('C545D_CI_SR_FORWARD_ARM_FILE','Process')
               try{
+                $forwardArm=if($forwardPending -and $phase -eq 28){Join-Path $dir 'sr-forward.arm'}else{$null}
+                [Environment]::SetEnvironmentVariable('C545D_CI_SR_FORWARD_ARM_FILE',$forwardArm,'Process')
                 $continuous=if($phase -in @(28,29,30)){'1'}else{$null}
                 [Environment]::SetEnvironmentVariable('C545D_CI_CONTINUOUS_AUDIO',$continuous,'Process')
                 $dumpRequest=if($phase -in @(28,29,30)){Join-Path $dir 'continuous.dump'}else{$null}
@@ -1942,6 +1945,7 @@ jobs:
                 [Environment]::SetEnvironmentVariable('C545D_CI_ISOLATED_OWNERSHIP',$savedIsolated,'Process')
                 [Environment]::SetEnvironmentVariable('C545D_CI_CONTINUOUS_DUMP',$savedDump,'Process')
                 [Environment]::SetEnvironmentVariable('C545D_CI_PERSISTENT_UDP',$savedSocket,'Process')
+                [Environment]::SetEnvironmentVariable('C545D_CI_SR_FORWARD_ARM_FILE',$savedForwardArm,'Process')
                 if($phaseWorker){if(!$phaseWorker.HasExited){$phaseWorker.Kill();$null=$phaseWorker.WaitForExit(5000)};$phaseWorker.Dispose()}
                 if($phaseServer){if(!$phaseServer.HasExited){$phaseServer.Kill();if(!$phaseServer.WaitForExit(5000)){throw 'STOP_PHASE_SERVER_CLEANUP'}};$phaseServer.Dispose()}
                 if(Test-Path -LiteralPath $phaseErr){Get-Content -LiteralPath $phaseErr}
