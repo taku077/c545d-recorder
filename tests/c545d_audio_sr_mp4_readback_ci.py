@@ -22,7 +22,10 @@ def main():
     for direction, root in (('backward', a.negative), ('forward', a.positive)):
         lines = (root / 'worker.txt').read_text(encoding='utf-8-sig').splitlines()
         control = None
-        for track, name in enumerate(('control', 'fault')):
+        names = ('control', 'fault', 'fault-discont') if direction == 'forward' else ('control', 'fault')
+        if direction == 'forward' and sum(bool(re.fullmatch(r'C545D_SR_MP4_FORWARD_DISCONT,id=118,ref_delta_ns=(5211099[7-9]|5211100[0-3]),payload_unchanged=1,pts_unchanged=1,publication=0',x)) for x in lines)!=1:
+            raise ValueError('positive discontinuity flag evidence')
+        for track, name in enumerate(names):
             rows = [tuple(map(int, m.groups())) for line in lines
                     if (m := re.fullmatch(r'C545D_SR_MP4_INPUT,track=(\d+),id=(\d+),pts_ns=(\d+),duration_ns=(\d+),publication=0', line))
                     and int(m[1]) == track]
@@ -80,7 +83,7 @@ def main():
                 same_frames = len(base_frames)==len(frame_times)
                 pts_delta = [b[0]-x[0] for x,b in zip(base_frames,frame_times)]
                 lengths_equal = same_frames and all(x[1]==b[1] for x,b in zip(base_frames,frame_times))
-                print('C545D_SR_MP4_CONTROL_COMPARISON,'+json.dumps(dict(direction=direction,
+                print('C545D_SR_MP4_CONTROL_COMPARISON,'+json.dumps(dict(direction=direction,track=name,
                     compared_pcm_samples=common,pcm_different=differences,
                     pcm_count_delta=len(pcm)-len(baseline),decoded_outputs_exact=int(identical),
                     frame_count_equal=int(same_frames),frame_lengths_equal=int(lengths_equal),
@@ -88,6 +91,25 @@ def main():
                     pts_changed_frames=sum(d!=0 for d in pts_delta),
                     frame_timeline_equal=int(base_frames==frame_times),
                     physical_sync_proof=0,publication=0)),flush=True)
+                if track == 2:
+                    # The positive input reference gap is intentional and
+                    # is NOT a missing audio block. This separate strict
+                    # experimental gate does not change existing gates.
+                    # Require preservation of both content and mapped
+                    # marker windows, no overlap, exact count and a gap
+                    # and final extent matching the input step to one tick.
+                    expected = audio.index(edge)
+                    extent_delta = max(samples) - max(p+n-1 for p,n in base_frames)
+                    candidate = (content_ok and timing['matched']==len(rows)
+                        and overlaps==0 and len(pcm)==len(baseline)
+                        and abs(holes-expected)<=1 and abs(extent_delta-expected)<=1)
+                    print('C545D_SR_MP4_FORWARD_DISCONT_RESULT,'+json.dumps(dict(
+                        pass_candidate=int(candidate),expected_gap_samples=expected,
+                        measured_gap_samples=holes,extent_delta_samples=extent_delta,
+                        marker_content_pass=int(content_ok),mapped_markers=timing['matched'],
+                        pcm_count_delta=len(pcm)-len(baseline),
+                        physical_sync_proof=0,publication=0)),flush=True)
+                    valid = valid and candidate
     # Fault timing result is a separate observation, not waived acceptance.
     if not valid:
         return 3

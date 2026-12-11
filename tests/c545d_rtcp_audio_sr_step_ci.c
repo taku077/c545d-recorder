@@ -335,7 +335,16 @@ static gboolean run(void){
 /* Separate audio-only output experiment: use the observed reference
  * intervals with the existing marker waveform and recorder audio chain.
  * Not the original PCMA payload, not a full AV graph or recovery claim. */
-static gboolean marker_mp4(const gchar *root,guint t){
+static gboolean marker_mp4(const gchar *root,guint t,gboolean discont_trial){
+  /* Positive, verified nonoverlap edge only; this is a separate test
+   * graph. Do not reinterpret an overlapping or unknown-domain sample. */
+  if(discont_trial&&(!forward_step||t!=1||
+      !GST_CLOCK_TIME_IS_VALID(ref_time[117][t])||
+      !GST_CLOCK_TIME_IS_VALID(ref_time[118][t])||
+      ref_time[118][t]<=ref_time[117][t]||
+      ref_time[118][t]-ref_time[117][t]<52110997u||
+      ref_time[118][t]-ref_time[117][t]>52111003u))return FALSE;
+  guint variant=discont_trial?2:t;
   GError *err=NULL;
   GstElement *p=gst_parse_launch(
     "appsrc name=input format=time block=false caps=\"audio/x-raw,format=S16LE,layout=interleaved,rate=8000,channels=1\" ! "
@@ -345,13 +354,13 @@ static gboolean marker_mp4(const gchar *root,guint t){
   GstElement *src=gst_bin_get_by_name(GST_BIN(p),"input"),*aac=gst_bin_get_by_name(GST_BIN(p),"aac"),
     *sink=gst_bin_get_by_name(GST_BIN(p),"file");
   GstBus *bus=gst_element_get_bus(p);
-  gchar *path=g_build_filename(root,t?"fault":"control","segment-0000000000.mp4",NULL);
+  gchar *path=g_build_filename(root,discont_trial?"fault-discont":t?"fault":"control","segment-0000000000.mp4",NULL);
   gboolean ok=src&&aac&&sink&&bus&&GST_CLOCK_TIME_IS_VALID(ref_time[45][t]);
   if(ok){
     gboolean perfect=FALSE,hard=FALSE;gint64 tolerance=0;
     g_object_get(aac,"perfect-timestamp",&perfect,"hard-resync",&hard,"tolerance",&tolerance,NULL);
     g_print("C545D_SR_MP4_ENCODER,track=%u,perfect=%u,hard=%u,tolerance_ns=%lld,publication=0\n",
-      t,(guint)perfect,(guint)hard,(long long)tolerance);
+      variant,(guint)perfect,(guint)hard,(long long)tolerance);
     g_object_set(sink,"location",path,NULL);
     ok=gst_element_set_state(p,GST_STATE_PLAYING)!=GST_STATE_CHANGE_FAILURE;
   }
@@ -364,9 +373,14 @@ static gboolean marker_mp4(const gchar *root,guint t){
     if(!ok){gst_buffer_unref(b);break;}
     guint64 pts=ref-ref_time[45][t];
     GST_BUFFER_PTS(b)=pts;GST_BUFFER_DURATION(b)=40*GST_MSECOND;
+    if(discont_trial&&i==118){
+      GST_BUFFER_FLAG_SET(b,GST_BUFFER_FLAG_DISCONT);
+      g_print("C545D_SR_MP4_FORWARD_DISCONT,id=118,ref_delta_ns=%llu,payload_unchanged=1,pts_unchanged=1,publication=0\n",
+        (unsigned long long)(ref-ref_time[117][t]));
+    }
     ok=gst_app_src_push_buffer(GST_APP_SRC(src),b)==GST_FLOW_OK;
     if(ok)g_print("C545D_SR_MP4_INPUT,track=%u,id=%u,pts_ns=%llu,duration_ns=40000000,publication=0\n",
-      t,i,(unsigned long long)pts);
+      variant,i,(unsigned long long)pts);
   }
   if(ok)ok=gst_app_src_end_of_stream(GST_APP_SRC(src))==GST_FLOW_OK;
   if(ok){
@@ -377,7 +391,7 @@ static gboolean marker_mp4(const gchar *root,guint t){
   if(gst_element_set_state(p,GST_STATE_NULL)==GST_STATE_CHANGE_FAILURE)ok=FALSE;
   GstState terminal=GST_STATE_VOID_PENDING;
   if(gst_element_get_state(p,&terminal,NULL,3*GST_SECOND)!=GST_STATE_CHANGE_SUCCESS||terminal!=GST_STATE_NULL)ok=FALSE;
-  g_print("C545D_SR_MP4_CLOSED,track=%u,pass=%u,publication=0\n",t,(guint)ok);
+  g_print("C545D_SR_MP4_CLOSED,track=%u,pass=%u,publication=0\n",variant,(guint)ok);
   if(src)gst_object_unref(src);if(aac)gst_object_unref(aac);if(sink)gst_object_unref(sink);
   if(bus)gst_object_unref(bus);gst_object_unref(p);g_free(path);return ok;
 }
@@ -390,6 +404,10 @@ int main(int argc,char **argv){
   if(ok&&!forward_step)puts("C545D_AUDIO_SR_REPLAY_PASS,tracks=2,packets_each=125,sr_each=2,rtp_delta=23880,ntp_delta_ns=2972889000,shift_ns=-12111000,payload_identity=1,actual_rtcp=1,actual_rtsp=0,actual_mp4=0,publication=0");
   if(ok&&forward_step)puts("C545D_AUDIO_SR_FORWARD_PASS,tracks=2,packets_each=125,sr_each=2,rtp_delta=23880,ntp_delta_ns=2997111000,shift_ns=12111000,payload_identity=1,actual_rtcp=1,actual_rtsp=0,actual_mp4=0,publication=0");
   if(ok)puts("C545D_AUDIO_SR_DECODE_PASS,blocks=250,pcm_samples=80000,pcm_exact=1,ref_exact=1,pts_exact_from_rtp=1,actual_rtsp=0,actual_mp4=0,publication=0");
-  if(ok&&argc==3){gboolean a=marker_mp4(argv[2],0),b=marker_mp4(argv[2],1);ok=a&&b;}
+  if(ok&&argc==3){
+    gboolean a=marker_mp4(argv[2],0,FALSE),b=marker_mp4(argv[2],1,FALSE);
+    gboolean d=TRUE;if(forward_step&&a&&b)d=marker_mp4(argv[2],1,TRUE);
+    ok=a&&b&&d;
+  }
   gst_deinit();return ok?0:3;
 }

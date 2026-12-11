@@ -51,6 +51,7 @@ jobs:
           foreach($dir in @($negativeRoot,$positiveRoot)){
             New-Item -ItemType Directory -Path (Join-Path $dir 'control'),(Join-Path $dir 'fault') -Force|Out-Null
           }
+          New-Item -ItemType Directory -Path (Join-Path $positiveRoot 'fault-discont') -Force|Out-Null
           $rows=@(& $exe --backward $negativeRoot)
           $rc=$LASTEXITCODE
           $rows|Set-Content -Encoding utf8 (Join-Path $negativeRoot 'worker.txt')
