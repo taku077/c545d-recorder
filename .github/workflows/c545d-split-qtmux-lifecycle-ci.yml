@@ -8,6 +8,11 @@ on:
       - 'tests/c545d_split_qtmux_lifecycle_ci.py'
       - 'tests/patch_c545d_split_qtmux_handoff_ci.py'
   workflow_dispatch:
+    inputs:
+      upstream_mux_source:
+        description: CI only - private paired 1.28.10 source on pinned 1.28.9 SDK
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -26,6 +31,8 @@ jobs:
           python-version: '3.12'
       - name: Build unchanged paired plugins and verify reset/restart and discontinuity refusal
         shell: pwsh
+        env:
+          C545D_UPSTREAM_MUX_SOURCE: ${{ inputs.upstream_mux_source || (github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-upstream-mux-regression]')) }}
         run: |
           $ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'
           $sdk=Join-Path $env:RUNNER_TEMP 'gst-1.28.9'
@@ -63,26 +70,35 @@ jobs:
             $ff9=Get-Command $matching[0].FullName -ErrorAction Stop
             $fp9=Get-Command (Join-Path $matching[0].DirectoryName 'ffprobe.exe') -ErrorAction Stop
           }
+          $sourceVersion='1.28.9'
+          $sourceCommit='3ced45da096032bdac8e0922faa492a079c3180e'
+          if($env:C545D_UPSTREAM_MUX_SOURCE -ceq 'true'){
+            $sourceVersion='1.28.10'
+            $sourceCommit='fea5694389465beb0db27ded66e40c9be4e705bf'
+          }
           $upstream=Join-Path $env:RUNNER_TEMP 'gst-upstream'
-          & git -c core.autocrlf=false clone --depth 1 --filter=blob:none --sparse --branch 1.28.9 https://github.com/GStreamer/gstreamer.git $upstream
+          & git -c core.autocrlf=false clone --depth 1 --filter=blob:none --sparse --branch $sourceVersion https://github.com/GStreamer/gstreamer.git $upstream
           if($LASTEXITCODE -ne 0){throw 'UPSTREAM_CLONE'}
+          if((& git -C $upstream rev-parse HEAD) -cne $sourceCommit){throw 'UPSTREAM_COMMIT'}
+          Write-Output "C545D_PRIVATE_MUX_SOURCE,source=$sourceVersion,sdk=1.28.9,commit=$sourceCommit,publication=0"
           & git -C $upstream -c core.autocrlf=false sparse-checkout set subprojects/gst-plugins-good/gst/isomp4 subprojects/gst-plugins-good/gst/multifile
           if($LASTEXITCODE -ne 0){throw 'UPSTREAM_SOURCE'}
           $source=Join-Path $upstream 'subprojects/gst-plugins-good/gst/isomp4'
           $splitSource=Join-Path $upstream 'subprojects/gst-plugins-good/gst/multifile'
-          python tests/patch_c545d_split_qtmux_handoff_ci.py $source $splitSource
+          $env:PYTHONPATH=(Resolve-Path tests).Path
+          python -c 'import sys; from pathlib import Path; from patch_c545d_split_qtmux_handoff_ci import patch; patch(Path(sys.argv[1]),Path(sys.argv[2]),sys.argv[3])' $source $splitSource $sourceVersion
           if($LASTEXITCODE -ne 0){throw 'EXACT_SOURCE_PATCH'}
           & git -C $upstream diff --check
           if($LASTEXITCODE -ne 0){throw 'SOURCE_DIFF_CHECK'}
-          @'
-          #define VERSION "1.28.9"
+          @"
+          #define VERSION "$sourceVersion"
           #define PACKAGE "c545d-qtmux-ci"
-          #define PACKAGE_VERSION "1.28.9"
+          #define PACKAGE_VERSION "$sourceVersion"
           #define GETTEXT_PACKAGE "gst-plugins-good-1.0"
           #define GST_LICENSE "LGPL"
           #define GST_PACKAGE_NAME "C545D private qtmux CI only"
           #define GST_PACKAGE_ORIGIN "https://github.com/GStreamer/gstreamer"
-          '@ | Set-Content -LiteralPath (Join-Path $source 'config.h') -Encoding ascii
+          "@ | Set-Content -LiteralPath (Join-Path $source 'config.h') -Encoding ascii
           $pluginRoot=Join-Path $sdk 'lib/gstreamer-1.0'
           $stockPlugin=Join-Path $pluginRoot 'gstisomp4.dll'
           $stockHash=(Get-FileHash -LiteralPath $stockPlugin).Hash

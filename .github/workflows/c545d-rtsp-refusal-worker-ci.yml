@@ -17,6 +17,10 @@ on:
       - 'tests/patch_c545d_actual_encoder_split_ci.py'
   workflow_dispatch:
     inputs:
+      upstream_mux_source:
+        description: CI only - private paired 1.28.10 source on pinned 1.28.9 SDK
+        type: boolean
+        default: false
       pressure_replay_run:
         description: Existing run ID for offline pressure trace analysis
         type: string
@@ -71,6 +75,7 @@ jobs:
       - name: Exercise existing RTSP worker with actual private mux refusal
         shell: pwsh
         env:
+          C545D_UPSTREAM_MUX_SOURCE: ${{ inputs.upstream_mux_source || (github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-upstream-mux-regression]')) }}
           C545D_PRESSURE_STOCK_ONLY: ${{ inputs.pressure_stock_only || (github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-mux-stock-range]')) }}
           C545D_MUX_CALL_TRACE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-mux-call-trace]') }}
           C545D_MUX_REFUSAL_CALL_TRACE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-mux-refusal-call-trace]') }}
@@ -109,6 +114,7 @@ jobs:
           if($callTrace -and (!$stockOnly -or $rolloverToggle)){throw 'CALL_TRACE_REQUIRES_STOCK_ONLY'}
           $refusalCallTrace=$env:C545D_MUX_REFUSAL_CALL_TRACE -ceq 'true'
           if($refusalCallTrace -and ($stockOnly -or $rolloverToggle -or $callTrace)){throw 'REFUSAL_CALL_TRACE_REQUIRES_STANDARD_COMPARISON'}
+          if($env:C545D_UPSTREAM_MUX_SOURCE -ceq 'true' -and ($stockOnly -or $rolloverToggle -or $callTrace -or $refusalCallTrace)){throw 'UPSTREAM_MUX_REQUIRES_STANDARD_COMPARISON'}
           $pluginRoot=Join-Path $sdk 'lib/gstreamer-1.0'
           $stockPlugin=Join-Path $pluginRoot 'gstisomp4.dll'
           $stockSplit=Join-Path $pluginRoot 'gstmultifile.dll'
@@ -116,14 +122,23 @@ jobs:
           $stockSplitHash=(Get-FileHash -LiteralPath $stockSplit).Hash
           $inc=@("/I$sdk/include","/I$sdk/include/gstreamer-1.0","/I$sdk/include/glib-2.0","/I$sdk/lib/glib-2.0/include")
           if(!$stockOnly){
+          $sourceVersion='1.28.9'
+          $sourceCommit='3ced45da096032bdac8e0922faa492a079c3180e'
+          if($env:C545D_UPSTREAM_MUX_SOURCE -ceq 'true'){
+            $sourceVersion='1.28.10'
+            $sourceCommit='fea5694389465beb0db27ded66e40c9be4e705bf'
+          }
           $upstream=Join-Path $env:RUNNER_TEMP 'gst-upstream'
-          & git -c core.autocrlf=false clone --depth 1 --filter=blob:none --sparse --branch 1.28.9 https://github.com/GStreamer/gstreamer.git $upstream
+          & git -c core.autocrlf=false clone --depth 1 --filter=blob:none --sparse --branch $sourceVersion https://github.com/GStreamer/gstreamer.git $upstream
           if($LASTEXITCODE -ne 0){throw 'UPSTREAM_CLONE'}
+          if((& git -C $upstream rev-parse HEAD) -cne $sourceCommit){throw 'UPSTREAM_COMMIT'}
+          Write-Output "C545D_PRIVATE_MUX_SOURCE,source=$sourceVersion,sdk=1.28.9,commit=$sourceCommit,publication=0"
           & git -C $upstream -c core.autocrlf=false sparse-checkout set subprojects/gst-plugins-good/gst/isomp4 subprojects/gst-plugins-good/gst/multifile
           if($LASTEXITCODE -ne 0){throw 'UPSTREAM_SOURCE'}
           $source=Join-Path $upstream 'subprojects/gst-plugins-good/gst/isomp4'
           $splitSource=Join-Path $upstream 'subprojects/gst-plugins-good/gst/multifile'
-          python tests/patch_c545d_actual_encoder_split_ci.py $source $splitSource
+          $env:PYTHONPATH=(Resolve-Path tests).Path
+          python -c 'import sys; from pathlib import Path; from patch_c545d_actual_encoder_split_ci import apply; apply(Path(sys.argv[1]),Path(sys.argv[2]),sys.argv[3])' $source $splitSource $sourceVersion
           if($LASTEXITCODE -ne 0){throw 'EXACT_SOURCE_PATCH'}
           # Inject only the already validated refusal decision; do not change
           # a buffer, timestamps, input contents, or the normal worker code.
@@ -163,15 +178,15 @@ jobs:
           if($LASTEXITCODE -ne 0){throw 'REFUSAL_INJECTION_PATCH'}
           & git -C $upstream diff --check
           if($LASTEXITCODE -ne 0){throw 'SOURCE_DIFF_CHECK'}
-          @'
-          #define VERSION "1.28.9"
+          @"
+          #define VERSION "$sourceVersion"
           #define PACKAGE "c545d-qtmux-ci"
-          #define PACKAGE_VERSION "1.28.9"
+          #define PACKAGE_VERSION "$sourceVersion"
           #define GETTEXT_PACKAGE "gst-plugins-good-1.0"
           #define GST_LICENSE "LGPL"
           #define GST_PACKAGE_NAME "C545D private qtmux CI only"
           #define GST_PACKAGE_ORIGIN "https://github.com/GStreamer/gstreamer"
-          '@ | Set-Content -LiteralPath (Join-Path $source 'config.h') -Encoding ascii
+          "@ | Set-Content -LiteralPath (Join-Path $source 'config.h') -Encoding ascii
           $pluginRoot=Join-Path $sdk 'lib/gstreamer-1.0'
           $stockPlugin=Join-Path $pluginRoot 'gstisomp4.dll'
           $stockHash=(Get-FileHash -LiteralPath $stockPlugin).Hash
