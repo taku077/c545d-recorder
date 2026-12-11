@@ -1370,6 +1370,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   guint64 backlog_level=0,backlog_us=0;guint backlog_after_eos=0;
   guint early_mask=0,early_second_mask=0;
   RetainedGuardAudit deferred_guard={0};
+  gboolean guard_refusal_audited=FALSE;
   gboolean audio_restored=stop_phase==AUDIO_LOSS_RESTORED&&(generation==2||generation==3);
   gboolean startup_retry=stop_phase==AUDIO_STARTUP_RETRY&&(generation==1||session->audio_episode),startup_retry_deadline=FALSE;
   if((audio_recovery||ownership_recovery||audio_restored||startup_retry)&&stop_path&&g_file_test(stop_path,G_FILE_TEST_EXISTS))
@@ -3094,7 +3095,11 @@ done:
   for(guint k=0;k<TAIL_TAPS;k++)tail_finish(&tail[k],tail_quiesced);
   checkpoint("cleanup_output_end");
   if(deferred_guard.count){
-    gboolean audited=retained_guard_finish(&deferred_guard,input_stopped&&tail_quiesced&&transfer_result>0);
+    gboolean refused=deferred_guard.refused;
+    gboolean disposition=refused?(forward_cut&&transfer_result==0&&
+      !forward_ticket.hold.armed&&forward_ticket.hold.consumed):transfer_result>0;
+    gboolean audited=retained_guard_finish(&deferred_guard,input_stopped&&tail_quiesced&&disposition);
+    guard_refusal_audited=refused&&audited;
     ok=ok&&audited;
   }
   if(startup_reject_trace){
@@ -3234,6 +3239,10 @@ done:
       !c545d_epoch_recoverable(life)&&!forward_ticket.hold.armed&&forward_ticket.hold.consumed;
     gboolean released=empty&&forward_extra.received>0&&forward_extra.retired==0&&
       forward_extra.discarded==forward_extra.received;
+    if(!g_strcmp0(g_getenv("C545D_CI_FORWARD_GUARD"),"1")){
+      fprintf(stderr,"C545D_FORWARD_GUARD_REFUSED_AUDIT,pass=%u,recovery_pass=0,publication=0\n",(guint)guard_refusal_audited);fflush(stderr);
+      prefix=prefix&&guard_refusal_audited;
+    }
     fprintf(stderr,"C545D_FORWARD_PREFLIGHT_NEGATIVE_TERMINAL,denied=%u,prefix=%u,graphs_null=%u,closed=%u,fifo_released=%u,pass=%u,recovery_pass=0,publication=0\n",
       (guint)denied,(guint)prefix,(guint)(input_stopped&&tail_quiesced),split.closed,(guint)released,
       (guint)(denied&&prefix&&input_stopped&&tail_quiesced&&released));fflush(stderr);

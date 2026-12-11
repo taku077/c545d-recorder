@@ -505,7 +505,7 @@ jobs:
           if($preflightReject){$env:C545D_CI_FORWARD_PREFLIGHT_REJECT='1'}
           $forwardGuard=$env:C545D_FORWARD_GUARD -ceq 'true'
           if($forwardGuard){
-            if(!$forwardCapacity -or $forwardUnpaced -or $capacityReject -or $capacityLimit -or $preflightReject -or $postclaimRetry -or $postclaimStop -or $workerFileGuard){throw 'FORWARD_GUARD_REQUIRES_ISOLATED_PRETICKET'}
+            if(!$forwardCapacity -or $forwardUnpaced -or $capacityReject -or $capacityLimit -or $postclaimRetry -or $postclaimStop -or $workerFileGuard){throw 'FORWARD_GUARD_REQUIRES_ISOLATED_PRETICKET'}
             $workerFileGuard=$true
             $env:C545D_CI_FORWARD_GUARD='1'
           }
@@ -1051,7 +1051,9 @@ jobs:
                   }
                   if($preflightReject){
                     if($transferExit -eq 0){throw 'PREFLIGHT_NEGATIVE_UNEXPECTED_RECOVERY'}
-                    python tests/c545d_worker_retained_readback_ci.py $dir --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source --cadence-fresh --sr-step --forward-pending --forward-unarmed --forward-capacity --preflight-reject
+                    $preflightArgs=@($dir,'--ffprobe',$ffprobe.Source,'--ffmpeg',$ffmpeg.Source,'--cadence-fresh','--sr-step','--forward-pending','--forward-unarmed','--forward-capacity','--preflight-reject')
+                    if($forwardGuard){$preflightArgs+=@('--file-guard','--forward-guard')}
+                    python tests/c545d_worker_retained_readback_ci.py @preflightArgs
                     if($LASTEXITCODE -ne 0){throw 'PREFLIGHT_NEGATIVE_READBACK'}
                     Write-Output 'C545D_FORWARD_PREFLIGHT_NEGATIVE_INTEGRATION_PASS,recovery_pass=0,publication=0'
                     continue

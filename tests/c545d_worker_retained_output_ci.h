@@ -55,6 +55,7 @@ static gchar *retained_guard_digest(HANDLE h,const BY_HANDLE_FILE_INFORMATION *b
  * EOS/NULL. It verifies content after its actual input/old output NULL. */
 typedef struct {
   guint count;
+  gboolean refused;
   HANDLE handles[4];
   BY_HANDLE_FILE_INFORMATION info[4];
 } RetainedGuardAudit;
@@ -392,6 +393,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   BY_HANDLE_FILE_INFORMATION guard_info[4]={{0}};
   gboolean guard_trial=!g_strcmp0(g_getenv("C545D_CI_WORKER_FILE_GUARD"),"1");
   gboolean forward_guard_trial=!g_strcmp0(g_getenv("C545D_CI_FORWARD_GUARD"),"1");
+  gboolean guard_preflight_refused=FALSE;
   guint64 sent[3]={0},dur[3],ref[3],run[3],origin=GST_CLOCK_TIME_NONE;
   const guint64 limits[3]={8,8,64},bytes[3]={16777216,16777216,262144};
   guint64 n=session->epoch.closed_fragments,deadline=handoff->started+handoff->budget;
@@ -603,6 +605,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
     fprintf(stderr,"C545D_FORWARD_EXTRA_PREFLIGHT,rows=%u,verified=%u,pass=%u,new_admissions=0,publication=0\n",
       forward_extra->n,verified,(guint)valid);fflush(stderr);
     if(!valid){
+      guard_preflight_refused=forward_guard_trial;
       g_mutex_lock(&session->lock);
       handoff->armed=FALSE;handoff->consumed=TRUE;
       g_mutex_unlock(&session->lock);
@@ -864,6 +867,22 @@ drain:
     fprintf(stderr,"C545D_WORKER_NEXT_QUEUE,track=%u,startup=1,cursor=1,sent=%llu,eos=1,level=0,bytes=0,pending=0\n",k,(unsigned long long)sent[k]);
 done:
   if(out)gst_element_set_state(out,GST_STATE_NULL);
+  /* Keep the old closed-file guards through terminal audit even when the
+   * final FIFO preflight refuses. This is not a new owner or a retry.
+   * Candidate output has never played; verify its actual NULL state. */
+  if(guard_preflight_refused&&!reserved&&!playing&&out&&deferred&&!deferred->count&&n>=1&&n<=4){
+    GstState state=GST_STATE_VOID_PENDING;
+    gboolean all=gst_element_get_state(out,&state,NULL,0)==GST_STATE_CHANGE_SUCCESS&&state==GST_STATE_NULL;
+    for(guint i=0;i<n;i++)if(guards[i]==INVALID_HANDLE_VALUE)all=FALSE;
+    if(all){
+      for(guint i=0;i<n;i++){
+        deferred->handles[i]=guards[i];deferred->info[i]=guard_info[i];
+        guards[i]=INVALID_HANDLE_VALUE;deferred->count++;
+      }
+      deferred->refused=TRUE;
+      fprintf(stderr,"C545D_FORWARD_GUARD_REFUSED_CUSTODY,count=%u,candidate_null=1,reserved=0,publication=0\n",deferred->count);fflush(stderr);
+    }
+  }
   guint cleanup_held=0;
   for(guint k=0;k<3;k++){if(held[k]){gst_sample_unref(held[k]);cleanup_held++;}if(second_held[k]){gst_sample_unref(second_held[k]);cleanup_held++;}if(src[k])gst_object_unref(src[k]);}
   if(cadence_trial)fprintf(stderr,"C545D_WORKER_CADENCE_CLEANUP,unadmitted_held=%u,reserved=%u,publication=0\n",cleanup_held,(guint)reserved);

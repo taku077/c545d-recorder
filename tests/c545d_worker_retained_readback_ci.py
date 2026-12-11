@@ -219,10 +219,29 @@ def audit_preflight_reject(a,worker,source):
     one(worker,r'C545D_WORKER_FORWARD_DECLINED,old_eos=1,legacy_reconnect=0,publication=0')
     seal=one(worker,rf'C545D_FORWARD_PREFLIGHT_NEGATIVE_TERMINAL,denied=1,prefix=1,graphs_null=1,closed={close[2]},fifo_released=1,pass=1,recovery_pass=0,publication=0')
     audit_capacity_prefix(a,worker,source,cut,int(close[2]),False,preflight=True)
-    for j in range(int(close[2])):
-        digest=one(worker,rf'C545D_WORKER_TRANSFER_OLD_HASH,id={j},sha256=([0-9a-f]{{64}}),publication=0')[1]
-        path=a.root/'old'/f'segment-{j:010d}.mp4'
-        need(hashlib.sha256(path.read_bytes()).hexdigest()==digest,'old MP4 unchanged since closure')
+    if a.forward_guard:
+        custody=f'C545D_FORWARD_GUARD_REFUSED_CUSTODY,count={close[2]},candidate_null=1,reserved=0,publication=0'
+        begin=f'C545D_WORKER_FILE_GUARD_AUDIT_BEGIN,graphs_null=1,count={close[2]},publication=0'
+        end='C545D_WORKER_FILE_GUARD_AUDIT_END,pass=1,handles_retained=0,publication=0'
+        audited='C545D_FORWARD_GUARD_REFUSED_AUDIT,pass=1,recovery_pass=0,publication=0'
+        need(all(worker.count(x)==1 for x in (custody,begin,end,audited)), 'guarded refusal audit lifecycle')
+        result_index=next(i for i,x in enumerate(worker) if x.startswith('C545D_WORKER_TRANSFER_RESULT,'))
+        terminal_index=next(i for i,x in enumerate(worker) if x.startswith('C545D_FORWARD_PREFLIGHT_NEGATIVE_TERMINAL,'))
+        need(worker.index(marker)<worker.index(custody)<result_index<worker.index(begin)<worker.index(end)<worker.index(audited)<terminal_index,'guarded refusal audit ordering')
+        need(not any(x.startswith('C545D_WORKER_TRANSFER_OLD_HASH,') for x in worker),'no prehold content hash')
+        for j in range(int(close[2])):
+            guard=f'C545D_WORKER_FILE_GUARD,id={j},write_denied=1,delete_denied=1,content_read=0,publication=0'
+            need(worker.count(guard)==1 and worker.index(guard)<worker.index(marker),'real guard before refusal')
+            match=one(worker,rf'C545D_WORKER_FILE_GUARD_HASH,id={j},sha256=([0-9a-f]{{64}}),identity_unchanged=1,publication=0')
+            need(worker.index(begin)<worker.index(match[0])<worker.index(end),'protected digest before handle release')
+            path=a.root/'old'/f'segment-{j:010d}.mp4'
+            need(hashlib.sha256(path.read_bytes()).hexdigest()==match[1],'independent digest after guarded refusal')
+        print(f'C545D_FORWARD_GUARD_NEGATIVE_READBACK_PASS,guarded={close[2]},recovery_pass=0,publication=0',flush=True)
+    else:
+        for j in range(int(close[2])):
+            digest=one(worker,rf'C545D_WORKER_TRANSFER_OLD_HASH,id={j},sha256=([0-9a-f]{{64}}),publication=0')[1]
+            path=a.root/'old'/f'segment-{j:010d}.mp4'
+            need(hashlib.sha256(path.read_bytes()).hexdigest()==digest,'old MP4 unchanged since closure')
     print(f'C545D_FORWARD_PREFLIGHT_NEGATIVE_READBACK_PASS,rows={count},recovery_pass=0,publication=0',flush=True)
 
 
@@ -288,7 +307,7 @@ def main():
     need(not a.postclaim_retry or (a.file_guard and not a.after_split and not a.continue_split), 'postclaim retry requires guard only')
     need(not (a.after_split and a.continue_split), 'choose one split mode')
     need(not a.fresh_anchor or not (a.after_split or a.continue_split or a.file_guard or a.postclaim_retry or a.postclaim_stop), 'fresh anchor isolated')
-    need(not a.forward_guard or (a.file_guard and a.cadence_fresh and a.sr_step and a.forward_pending and a.forward_unarmed and a.forward_capacity and not (a.capacity_limit or a.capacity_reject or a.preflight_reject or a.unpaced or a.missed_forward or a.forward_backlog or a.cadence_control or a.postclaim_retry or a.postclaim_stop)), 'guarded forward arm isolated')
+    need(not a.forward_guard or (a.file_guard and a.cadence_fresh and a.sr_step and a.forward_pending and a.forward_unarmed and a.forward_capacity and not (a.capacity_limit or a.capacity_reject or a.unpaced or a.missed_forward or a.forward_backlog or a.cadence_control or a.postclaim_retry or a.postclaim_stop)), 'guarded forward arm isolated')
     need(not a.cadence_fresh or not (a.fresh_anchor or a.after_split or a.continue_split or (a.file_guard and not a.forward_guard) or a.postclaim_retry or a.postclaim_stop), 'cadence fresh isolated')
     need(not a.cadence_control or a.cadence_fresh, 'control requires cadence-fresh')
     need(not a.sr_step or (a.cadence_fresh and not a.cadence_control), 'wire SR trial isolated')
