@@ -3222,6 +3222,23 @@ done:
       (guint)(denied&&prefix&&input_stopped&&tail_quiesced));fflush(stderr);
     return FALSE;
   }
+  if(forward_cut&&!g_strcmp0(g_getenv("C545D_CI_FORWARD_PREFLIGHT_REJECT"),"1")){
+    gboolean empty=forward_extra.n==0&&forward_extra.bytes==0;
+    for(guint i=0;i<RETAIN_AUDIO_SLOTS;i++)if(forward_extra.slot[i])empty=FALSE;
+    gboolean prefix=split.eos&&life->output_eos&&life->eos_mask==7&&split.closed>0&&
+      split.closed==split.opened&&life->closed_fragments==split.closed&&
+      life->opened_fragments==split.opened&&!drain.bytes&&
+      !memcmp(life->accepted,forward_ticket.hold.accepted,sizeof life->accepted)&&
+      !memcmp(life->accepted,sent,sizeof capacity_prefix);
+    gboolean denied=!clean&&session->state==C545D_SESSION_FAILED&&life->generation==1&&
+      !c545d_epoch_recoverable(life)&&!forward_ticket.hold.armed&&forward_ticket.hold.consumed;
+    gboolean released=empty&&forward_extra.received>0&&forward_extra.retired==0&&
+      forward_extra.discarded==forward_extra.received;
+    fprintf(stderr,"C545D_FORWARD_PREFLIGHT_NEGATIVE_TERMINAL,denied=%u,prefix=%u,graphs_null=%u,closed=%u,fifo_released=%u,pass=%u,recovery_pass=0,publication=0\n",
+      (guint)denied,(guint)prefix,(guint)(input_stopped&&tail_quiesced),split.closed,(guint)released,
+      (guint)(denied&&prefix&&input_stopped&&tail_quiesced&&released));fflush(stderr);
+    return FALSE;
+  }
   if(capacity_reject_trial){
     gboolean empty=forward_extra.n==0&&forward_extra.bytes==0;
     for(guint i=0;i<RETAIN_AUDIO_SLOTS;i++)if(forward_extra.slot[i])empty=FALSE;

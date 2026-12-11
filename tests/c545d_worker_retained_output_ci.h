@@ -579,6 +579,25 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
     }
     valid=valid&&verified==forward_extra->n&&gst_util_get_timestamp()<deadline&&
       !retained_stop(session,stop_path)&&retained_input_ok(ib,sink,TRUE);
+    if(valid&&!g_strcmp0(g_getenv("C545D_CI_FORWARD_PREFLIGHT_REJECT"),"1")){
+      /* Hosted negative: all actual rows must first pass the real preflight.
+       * Invalidate a COPY of the first extra's source proof, not its media.
+       * The same source comparator must then refuse the transaction. */
+      GstSample *head=retained_audio_head(forward_extra);
+      GstState state=GST_STATE_VOID_PENDING;
+      gboolean empty=gst_element_get_state(out,&state,NULL,0)==GST_STATE_CHANGE_SUCCESS&&state==GST_STATE_NULL;
+      for(guint k=0;k<3;k++)if(sent[k]||gst_app_src_get_current_level_buffers(src[k])||
+         gst_app_src_get_current_level_bytes(src[k]))empty=FALSE;
+      if(head&&empty){
+        RejectSource actual=reject_rtp_held(reject_rtp,head);
+        RejectSource proposed=actual;proposed.valid=FALSE;
+        if(staged_source_same(actual,forward_source)&&!staged_source_same(proposed,forward_source)){
+          fprintf(stderr,"C545D_FORWARD_PREFLIGHT_NEGATIVE,id=%d,actual_valid=1,proposed_valid=0,output_null=1,new_admissions=0,publication=0\n",retained_audio_id(head));fflush(stderr);
+        }
+      }
+      /* No positive transfer in the negative arm, even if coverage missed. */
+      valid=FALSE;
+    }
     fprintf(stderr,"C545D_FORWARD_EXTRA_PREFLIGHT,rows=%u,verified=%u,pass=%u,new_admissions=0,publication=0\n",
       forward_extra->n,verified,(guint)valid);fflush(stderr);
     if(!valid){

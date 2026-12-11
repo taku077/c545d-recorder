@@ -199,9 +199,39 @@ def audit_capacity_limit(a,worker,source):
     need(a.capacity_census or pressure=='audio_only','isolated audio pressure coverage absent')
 
 
-def audit_capacity_prefix(a,worker,source,cut,closed,limit):
+def audit_preflight_reject(a,worker,source):
+    cut=int(one(worker,r'C545D_WORKER_FORWARD_PENDING,id=(\d+),previous=\d+,ref_ns=\d+,old_end_ns=\d+,held=1,admitted=0,discarded=0,publication=0')[1])
+    verify_wire_step(source,worker,cut,forward=True,unarmed=True,capacity=True,staged_reject=True)
+    entry=one(worker,r'C545D_FORWARD_CAPACITY_ENTRY,old_audio=(\d+),levels=[01]/[01]/([2-5]),low_us=\d+,capacity=8,publication=0')
+    need(int(entry[1])==cut,'exact accepted prefix')
+    capture=one(worker,rf'C545D_FORWARD_CAPACITY_CAPTURE,expected={entry[2]},captured={entry[2]},extra=(\d+),pass=1,elapsed_us=(\d+),publication=0')
+    need(int(capture[1])==int(entry[2])-1 and 0<int(capture[2])<240000,'initial staged capture complete')
+    close=one(worker,r'C545D_WORKER_HOLD_CLOSE,pass=1,elapsed_us=(\d+),fragments=([1-4]),output_only=1,publication=0')
+    need(0<int(close[1])<240000,'old close within original hold budget')
+    pre=one(worker,r'C545D_FORWARD_EXTRA_PREFLIGHT,rows=([1-6]),verified=([1-6]),pass=0,new_admissions=0,publication=0')
+    count=int(pre[1])
+    need(count==int(pre[2]) and count>=int(capture[1]),'all actual extra rows passed before negative')
+    marker=f'C545D_FORWARD_PREFLIGHT_NEGATIVE,id={cut+2},actual_valid=1,proposed_valid=0,output_null=1,new_admissions=0,publication=0'
+    need(worker.count(marker)==1 and worker.index(marker)<next(i for i,x in enumerate(worker) if x.startswith('C545D_FORWARD_EXTRA_PREFLIGHT,')),'actual copied proof rejection before claim')
+    one(worker,rf'C545D_FORWARD_EXTRA_FIFO,received={count},retired=0,discarded={count},remaining_before_cleanup={count},extra_slots=6,total_audio_slots=8,publication=0')
+    one(worker,r'C545D_WORKER_CADENCE_CLEANUP,unadmitted_held=6,reserved=0,publication=0')
+    one(worker,r'C545D_WORKER_TRANSFER_RESULT,stage=3,result=0,retained=3,new_audio=0,legacy_fallback=1,publication=0')
+    one(worker,r'C545D_WORKER_FORWARD_DECLINED,old_eos=1,legacy_reconnect=0,publication=0')
+    seal=one(worker,rf'C545D_FORWARD_PREFLIGHT_NEGATIVE_TERMINAL,denied=1,prefix=1,graphs_null=1,closed={close[2]},fifo_released=1,pass=1,recovery_pass=0,publication=0')
+    audit_capacity_prefix(a,worker,source,cut,int(close[2]),False,preflight=True)
+    for j in range(int(close[2])):
+        digest=one(worker,rf'C545D_WORKER_TRANSFER_OLD_HASH,id={j},sha256=([0-9a-f]{{64}}),publication=0')[1]
+        path=a.root/'old'/f'segment-{j:010d}.mp4'
+        need(hashlib.sha256(path.read_bytes()).hexdigest()==digest,'old MP4 unchanged since closure')
+    print(f'C545D_FORWARD_PREFLIGHT_NEGATIVE_READBACK_PASS,rows={count},recovery_pass=0,publication=0',flush=True)
+
+
+def audit_capacity_prefix(a,worker,source,cut,closed,limit,preflight=False):
     one(worker,r'C545D_AUDIO_RECOVERY_TERMINAL,pid=\d+,graphs=1,pass=0')
-    need(not any(x.startswith(('C545D_WORKER_TRANSFER_TAKE,','C545D_WORKER_TRANSFER_RESULT,','C545D_NATIVE_RECONNECT_ATTEMPT,','C545D_AUDIO_ID_ADMITTED,generation=2,','C545D_VIDEO_ID_ADMITTED,generation=2,')) for x in worker),'no new owner or retry')
+    forbidden=('C545D_WORKER_TRANSFER_TAKE,','C545D_NATIVE_RECONNECT_ATTEMPT,','C545D_AUDIO_ID_ADMITTED,generation=2,','C545D_VIDEO_ID_ADMITTED,generation=2,')
+    if not preflight:
+        forbidden+=('C545D_WORKER_TRANSFER_RESULT,',)
+    need(not any(x.startswith(forbidden) for x in worker),'no new owner or retry')
     need(not list((a.root/'restored').glob('*.mp4')), 'no new MP4')
     src, admitted, fragments=audio.evidence(source,worker,generation=1)
     ids=[x[3] for x in admitted]
@@ -223,7 +253,7 @@ def audit_capacity_prefix(a,worker,source,cut,closed,limit):
     for k,n in enumerate((len(actual[0]),len(actual[1]),len(ids))):
         q=one(worker,rf'C545D_NATIVE_LIVE_QUEUE,track={k},startup=(\d+),cursor=(\d+),sent={n},eos=1,level=0,bytes=0,pending=0')
         need(q[1]==q[2],'all old queues retired')
-    label='LIMIT' if limit else 'NEGATIVE'
+    label='PREFLIGHT_PREFIX' if preflight else 'LIMIT' if limit else 'NEGATIVE'
     print(f'C545D_FORWARD_CAPACITY_{label}_READBACK_PASS,old_audio={cut},video0={len(actual[0])},video1={len(actual[1])},fragments={len(fragments)},recovery_pass=0,publication=0')
 
 
@@ -243,6 +273,7 @@ def main():
     p.add_argument('--unpaced', action='store_true')
     p.add_argument('--unpaced-refusal', action='store_true')
     p.add_argument('--capacity-reject', action='store_true')
+    p.add_argument('--preflight-reject', action='store_true')
     p.add_argument('--capacity-limit', action='store_true')
     p.add_argument('--capacity-census', action='store_true')
     p.add_argument('--missed-forward', action='store_true')
@@ -282,6 +313,10 @@ def main():
     if a.capacity_limit:
         need(a.forward_capacity and not a.capacity_reject and not a.missed_forward,'isolated limit arm')
         audit_capacity_limit(a,worker,source)
+        return
+    if a.preflight_reject:
+        need(a.forward_capacity and not (a.capacity_limit or a.capacity_reject or a.unpaced or a.missed_forward),'isolated preflight negative')
+        audit_preflight_reject(a,worker,source)
         return
     if a.capacity_reject:
         need(a.forward_capacity and not a.missed_forward,'staged negative requires isolated capacity arm')
