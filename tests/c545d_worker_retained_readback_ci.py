@@ -21,12 +21,12 @@ def one(lines, pattern):
     return m[0]
 
 
-def verify_wire_step(source, worker, injected, forward=False, unarmed=False, missed=False, capacity=False, staged_reject=False, limit_reject=False, limit_levels=None):
+def verify_wire_step(source, worker, injected, forward=False, unarmed=False, missed=False, capacity=False, staged_reject=False, limit_reject=False, limit_levels=None, unpaced=False):
     """Join decoded references to actual sender RTP and received wire SR."""
     one(source, r'C545D_SOURCE_AUDIO_SR_ATTACH,session=1,attached=1,interval_ns=1000000000')
     need(not any(x.startswith('C545D_SOURCE_AUDIO_SR_ERROR,') for x in source), 'source SR errors')
     packets = audio.rows(source, re.compile(r'C545D_SOURCE_AUDIO_SR_RTP,id=(\d+),ssrc=(\d+),tick=(\d+),seq=(\d+)'), 'C545D_SOURCE_AUDIO_SR_RTP,')
-    need((89 if capacity or limit_reject else 90) <= injected and injected+2 < len(packets) <= 256, 'source RTP coverage')
+    need((89 if capacity or limit_reject or unpaced else 90) <= injected and injected+2 < len(packets) <= 256, 'source RTP coverage')
     need([x[0] for x in packets] == list(range(len(packets))), 'source RTP IDs')
     need(all(y[1] == x[1] and (y[2]-x[2]) % 2**32 == 320 and (y[3]-x[3]) % 2**16 == 1 for x,y in zip(packets,packets[1:])), 'source RTP continuity')
     reports = audio.rows(source, re.compile(r'C545D_SOURCE_AUDIO_SR_REPORT,index=(\d+),packets=(\d+),ssrc=(\d+),tick=(\d+),original=(\d+),wire=(\d+)'), 'C545D_SOURCE_AUDIO_SR_REPORT,')
@@ -75,7 +75,7 @@ def verify_wire_step(source, worker, injected, forward=False, unarmed=False, mis
         if capacity:
             need(max(l,r)<=1 and 2<=audio_level<=5, 'actual bounded pre-ticket backlog')
         if limit_reject:
-            need(limit_levels==(l,r,audio_level) and 0<=l<=8 and 0<=r<=8 and audio_level in (6,7), 'actual above-envelope backlog census')
+            need(limit_levels==(l,r,audio_level) and 0<=l<=8 and 0<=r<=8 and (0<=audio_level<=8 if unpaced else audio_level in (6,7)), 'actual refusal backlog census')
         print(f'C545D_FORWARD_UNARMED_HEADROOM,cut={injected},low_us={low},levels={l}/{r}/{audio_level},ready={ready},publication=0',flush=True)
     if limit_reject:
         need(forward and unarmed and refs[1]-refs[0]>45000000, 'actual forward boundary before refusal')
@@ -163,6 +163,27 @@ def audit_capacity_reject(a, worker, source):
     audit_capacity_prefix(a,worker,source,cut,int(seal[1]),False)
 
 
+def unpaced_decision(worker):
+    m=one(worker,r'C545D_FORWARD_UNPACED_DECISION,id=(\d+),low_us=(\d+),levels=([0-8])/([0-8])/([0-8]),ready=([01]),capacity=([01]),output_full=([01]),pacing=0,publication=0')
+    cut,low,l,r,level,ready,capacity,full=map(int,m.groups())
+    need(ready==int(low>=240000 and max(l,r,level)<=1),'unpaced ordinary readiness')
+    need(capacity==int(not ready and max(l,r)<=1 and 2<=level<=5 and not full),'unpaced capacity eligibility')
+    h=one(worker,rf'C545D_WORKER_FORWARD_UNARMED_HEADROOM,id={cut},low_us={low},levels={l}/{r}/{level},ready={ready},publication=0')
+    need(not any(x.startswith('C545D_FORWARD_PRETICKET_PACING_TIMEOUT,') for x in worker),'no artificial pacing timeout')
+    return cut,low,l,r,level,ready,capacity,full
+
+
+def audit_unpaced_refusal(a,worker,source):
+    cut,low,l,r,level,ready,capacity,full=unpaced_decision(worker)
+    need(not ready and not capacity,'outside both unchanged entry envelopes')
+    one(worker,rf'C545D_FORWARD_CAPACITY_LIMIT_DECLINE,id={cut},levels={l}/{r}/{level},old_audio={cut},pending_released=1,ticket=0,publication=0')
+    need(not any(x.startswith(('C545D_WORKER_FORWARD_PENDING,','C545D_FORWARD_CAPACITY_ENTRY,','C545D_FORWARD_CAPACITY_NEGATIVE,')) for x in worker),'no ticket')
+    verify_wire_step(source,worker,cut,forward=True,unarmed=True,limit_reject=True,limit_levels=(l,r,level),unpaced=True)
+    seal=one(worker,r'C545D_FORWARD_CAPACITY_LIMIT_TERMINAL,denied=1,prefix=1,graphs_null=1,closed=([1-4]),pass=1,recovery_pass=0,publication=0')
+    audit_capacity_prefix(a,worker,source,cut,int(seal[1]),True)
+    print(f'C545D_FORWARD_UNPACED_REFUSAL_READBACK,low_dwell={int(low<240000)},peer_pressure={int(max(l,r)>1)},audio_high={int(level>5)},audio_low={int(level<2)},output_full={full},old_prefix_pass=1,recovery_pass=0,publication=0',flush=True)
+
+
 def audit_capacity_limit(a,worker,source):
     decline=one(worker,r'C545D_FORWARD_CAPACITY_LIMIT_DECLINE,id=(\d+),levels=([0-8])/([0-8])/([67]),old_audio=(\d+),pending_released=1,ticket=0,publication=0')
     cut,l,r,level,old=map(int,decline.groups())
@@ -219,6 +240,8 @@ def main():
     p.add_argument('--forward-unarmed', action='store_true')
     p.add_argument('--forward-backlog', action='store_true')
     p.add_argument('--forward-capacity', action='store_true')
+    p.add_argument('--unpaced', action='store_true')
+    p.add_argument('--unpaced-refusal', action='store_true')
     p.add_argument('--capacity-reject', action='store_true')
     p.add_argument('--capacity-limit', action='store_true')
     p.add_argument('--capacity-census', action='store_true')
@@ -245,6 +268,14 @@ def main():
     target_fragments = 2 if a.continue_split else 1
     worker = (a.root / 'worker.stderr').read_text(encoding='utf-8-sig').splitlines()
     source = (a.root / 'server.stdout').read_text(encoding='utf-8-sig').splitlines()
+    need(not a.unpaced or (a.forward_unarmed and not (a.forward_backlog or a.capacity_limit or a.capacity_reject or a.missed_forward)), 'unpaced selection isolated')
+    need(not a.unpaced_refusal or (a.unpaced and not a.forward_capacity), 'unpaced refusal isolated')
+    if a.unpaced_refusal:
+        audit_unpaced_refusal(a,worker,source)
+        return
+    if a.unpaced:
+        cut,low,l,r,level,ready,capacity,full=unpaced_decision(worker)
+        need((ready or capacity) and bool(capacity)==a.forward_capacity, 'actual selected unpaced positive arm')
     if a.forward_capacity and not a.missed_forward:
         need(not any(x.startswith('C545D_FORWARD_PRETICKET_PACING_TIMEOUT,') for x in worker),'pacing window failed')
     need(not a.capacity_census or a.capacity_limit,'census requires capacity limit refusal')
@@ -351,7 +382,10 @@ def main():
     else:
         injected = int(one(worker, r'C545D_AUDIO_OWNERSHIP_INJECTED,generation=1,local_id=(\d+),duration_ns=40000000,publication=0')[1])
     if a.sr_step:
-        verify_wire_step(source, worker, injected, a.forward_pending, a.forward_unarmed, capacity=a.forward_capacity)
+        verify_wire_step(source, worker, injected, a.forward_pending, a.forward_unarmed, capacity=a.forward_capacity, unpaced=a.unpaced)
+        if a.unpaced:
+            need(injected==cut, "same unpaced decision and transferred sample")
+            print(f"C545D_FORWARD_UNPACED_POSITIVE,capacity={capacity},level={level},publication=0",flush=True)
     need(not any(x.startswith(('C545D_AUDIO_ID_ADMITTED_OVERFLOW,','C545D_VIDEO_ID_ADMITTED_OVERFLOW,')) for x in worker), 'admission overflow')
     for stream in ('stream1','stream6'):
         one(source, rf'C545D_FINITE_RTSP_MEDIA_CONFIGURED,stream={stream},real_camera=0')

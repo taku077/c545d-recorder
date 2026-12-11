@@ -187,6 +187,7 @@ jobs:
           C545D_SR_FORWARD_UNARMED: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-sr-forward-unarmed]') }}
           C545D_FORWARD_BACKLOG: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-forward-backlog]') }}
           C545D_FORWARD_PRETICKET: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-forward-preticket]') }}
+          C545D_FORWARD_UNPACED: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-forward-unpaced]') }}
           C545D_FORWARD_CAPACITY_REJECT: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-forward-capacity-reject]') }}
           C545D_FORWARD_CAPACITY_LIMIT: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-forward-capacity-limit]') }}
           C545D_FORWARD_CAPACITY_CENSUS: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-forward-capacity-census]') }}
@@ -493,6 +494,9 @@ jobs:
           if($capacityLimit){$env:C545D_CI_FORWARD_CAPACITY_LIMIT='1'}
           $capacityCensus=$env:C545D_FORWARD_CAPACITY_CENSUS -ceq 'true'
           if($capacityCensus -and !$capacityLimit){throw 'CAPACITY_CENSUS_REQUIRES_LIMIT'}
+          $forwardUnpaced=$env:C545D_FORWARD_UNPACED -ceq 'true'
+          if($forwardUnpaced -and (!$forwardCapacity -or $capacityReject -or $capacityLimit -or $capacityCensus)){throw 'UNPACED_REQUIRES_ISOLATED_PRETICKET'}
+          if($forwardUnpaced){$env:C545D_CI_FORWARD_UNPACED='1'}
           $workerTransferCadence=($env:C545D_WORKER_TRANSFER_CADENCE -ceq 'true') -or $workerCadenceControl -or $workerSrStep
           if($workerCadenceControl){$env:C545D_CI_WORKER_CADENCE_CONTROL='1'}
           $workerTransferFresh=$env:C545D_WORKER_TRANSFER_FRESH -ceq 'true'
@@ -1040,6 +1044,11 @@ jobs:
                     Write-Output 'C545D_FORWARD_CAPACITY_NEGATIVE_INTEGRATION_PASS,recovery_pass=0,publication=0'
                     continue
                   }
+                  if($forwardUnpaced -and $transferExit -ne 0 -and (Select-String -LiteralPath $phaseErr -SimpleMatch 'C545D_FORWARD_CAPACITY_LIMIT_DECLINE,' -Quiet)){
+                    python tests/c545d_worker_retained_readback_ci.py $dir --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source --cadence-fresh --sr-step --forward-pending --forward-unarmed --unpaced --unpaced-refusal
+                    if($LASTEXITCODE -ne 0){throw 'UNPACED_REFUSAL_READBACK'}
+                    throw 'UNPACED_RECOVERY_REFUSED'
+                  }
                   if($transferExit -ne 0){
                     # Only inspect a closed old prefix with a real missed cut.
                     # This diagnostic is never a successful recovery result.
@@ -1060,7 +1069,10 @@ jobs:
                   if($forwardPending){$transferArgs+='--forward-pending'}
                   if($forwardUnarmed){$transferArgs+='--forward-unarmed'}
                   if($forwardBacklog){$transferArgs+='--forward-backlog'}
-                  if($forwardCapacity){$transferArgs+='--forward-capacity'}
+                  if($forwardUnpaced){
+                    $transferArgs+='--unpaced'
+                    if(Select-String -LiteralPath $phaseErr -SimpleMatch 'C545D_FORWARD_CAPACITY_ENTRY,' -Quiet){$transferArgs+='--forward-capacity'}
+                  }elseif($forwardCapacity){$transferArgs+='--forward-capacity'}
                   if($workerTransferSplit){$transferArgs+='--after-split'}
                   if($workerTransferContinue){$transferArgs+='--continue-split'}
                   if($workerFileGuard){$transferArgs+='--file-guard'}

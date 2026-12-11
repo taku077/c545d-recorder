@@ -1358,6 +1358,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
    * sender coordination or modifying the original entry/hold gates. */
   gboolean forward_backlog_trial=forward_unarmed&&!g_strcmp0(g_getenv("C545D_CI_FORWARD_BACKLOG"),"1");
   gboolean pre_ticket_trial=forward_unarmed&&!forward_backlog_trial&&!g_strcmp0(g_getenv("C545D_CI_FORWARD_PRETICKET"),"1");
+  gboolean unpaced_capacity=pre_ticket_trial&&!g_strcmp0(g_getenv("C545D_CI_FORWARD_UNPACED"),"1");
   guint64 pre_ticket_wait=0;
   gboolean capacity_reject_trial=pre_ticket_trial&&!g_strcmp0(g_getenv("C545D_CI_FORWARD_CAPACITY_REJECT"),"1");
   gboolean capacity_reject_injected=FALSE;
@@ -2211,7 +2212,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         /* Stress fixture only. Keep three or more actual queued audio rows
          * around an autonomous SR cut; no source arm or PTS modification.
          * Bound each deferral, retain ordinary peer service and watchdogs. */
-        if(pre_ticket_trial&&!pre_ticket_pacing_failed&&k==2&&active&&!drain.bytes&&!forward_cut&&last_live_audio_id>=79){
+        if(pre_ticket_trial&&!unpaced_capacity&&!pre_ticket_pacing_failed&&k==2&&active&&!drain.bytes&&!forward_cut&&last_live_audio_id>=79){
           guint64 level=gst_app_sink_get_current_level_buffers(GST_APP_SINK(sink[k]));
           /* Ramp the fixture target across successive pulls instead of
            * waiting 280ms for seven rows in a single 200ms pacing window.
@@ -2310,9 +2311,16 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
            * original pending-source proof and actual clean closure. */
           gboolean capacity_ready=pre_ticket_trial&&source_step_ready&&!hold_ready&&
             levels[0]<=1&&levels[1]<=1&&levels[2]>=2&&levels[2]<=5;
-          if(capacity_ready)for(guint z=0;z<3;z++)
+          gboolean capacity_output_full=FALSE;
+          if(capacity_ready||(unpaced_capacity&&source_step_ready&&!hold_ready))for(guint z=0;z<3;z++)
             if(gst_app_src_get_current_level_buffers(src[z])>=limits[z]||
-               gst_app_src_get_current_level_bytes(src[z])>=bytes[z])capacity_ready=FALSE;
+               gst_app_src_get_current_level_bytes(src[z])>=bytes[z])capacity_output_full=TRUE;
+          if(capacity_output_full)capacity_ready=FALSE;
+          if(unpaced_capacity&&source_step_ready) {
+            fprintf(stderr,"C545D_FORWARD_UNPACED_DECISION,id=%d,low_us=%llu,levels=%llu/%llu/%llu,ready=%u,capacity=%u,output_full=%u,pacing=0,publication=0\n",
+              id,(unsigned long long)low_us,(unsigned long long)levels[0],(unsigned long long)levels[1],
+              (unsigned long long)levels[2],(guint)hold_ready,(guint)capacity_ready,(guint)capacity_output_full);fflush(stderr);
+          }
           if(pre_ticket_trial&&source_step_ready&&!hold_ready&&!capacity_ready){
             /* Outside the proven envelope: terminal pressure refusal,
              * not source-domain failure or transport retry. No ticket. */
