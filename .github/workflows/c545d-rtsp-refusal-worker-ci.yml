@@ -11,6 +11,7 @@ on:
       - 'tests/c545d_rtp_path_audit_ci.py'
       - 'tests/c545d_mux_pressure_ci.h'
       - 'tests/c545d_mux_pressure_audit_ci.py'
+      - 'tests/c545d_mux_call_trace_ci.py'
       - 'tests/c545d_refusal_boundary_ci.py'
       - 'tests/c545d_audio_editlist_evidence_ci.py'
       - 'tests/patch_c545d_actual_encoder_split_ci.py'
@@ -71,6 +72,7 @@ jobs:
         shell: pwsh
         env:
           C545D_PRESSURE_STOCK_ONLY: ${{ inputs.pressure_stock_only || (github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-mux-stock-range]')) }}
+          C545D_MUX_CALL_TRACE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-mux-call-trace]') }}
           C545D_MUX_ROLLOVER_TOGGLE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-mux-rollover-toggle]') }}
           C545D_DEFER_WORKER_LOGS: ${{ !(inputs.synchronous_worker_logs || (github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-sync-worker-logs]'))) }}
         run: |
@@ -102,6 +104,8 @@ jobs:
           $stockOnly=$env:C545D_PRESSURE_STOCK_ONLY -eq 'true'
           $rolloverToggle=$env:C545D_MUX_ROLLOVER_TOGGLE -eq 'true'
           if($stockOnly -and $rolloverToggle){throw 'MUX_CONFLICTING_SELECTORS'}
+          $callTrace=$env:C545D_MUX_CALL_TRACE -ceq 'true'
+          if($callTrace -and (!$stockOnly -or $rolloverToggle)){throw 'CALL_TRACE_REQUIRES_STOCK_ONLY'}
           $pluginRoot=Join-Path $sdk 'lib/gstreamer-1.0'
           $stockPlugin=Join-Path $pluginRoot 'gstisomp4.dll'
           $stockSplit=Join-Path $pluginRoot 'gstmultifile.dll'
@@ -240,7 +244,21 @@ jobs:
             $env:GST_REGISTRY=Join-Path $env:RUNNER_TEMP "comparison-$arm-registry.bin"
             # Stock verified core for this scoped integration, no GIO experiment.
             $env:C545D_NATIVE_FROZEN_WORKER_DIR=Join-Path $sdk 'bin'
-            $worker=Start-Process -FilePath $workerExe -ArgumentList ('"'+$stage+'"') -PassThru -RedirectStandardOutput $workerOut -RedirectStandardError $workerErr
+            # Use the pinned SDK's standard log tracer, only in the worker.
+            # Raw diagnostic file stays in the disposable runner stage.
+            try{
+              if($callTrace){
+                $env:GST_TRACERS='log'
+                $env:GST_DEBUG='GST_BUFFER:TRACE,GST_BUFFER_LIST:TRACE,GST_EVENT:TRACE'
+                $env:GST_DEBUG_NO_COLOR='1'
+                $env:GST_DEBUG_FILE=Join-Path $stage 'call-trace.raw'
+              }
+              $worker=Start-Process -FilePath $workerExe -ArgumentList ('"'+$stage+'"') -PassThru -RedirectStandardOutput $workerOut -RedirectStandardError $workerErr
+            }finally{
+              if($callTrace){
+                foreach($key in @('GST_TRACERS','GST_DEBUG','GST_DEBUG_NO_COLOR','GST_DEBUG_FILE')){Remove-Item "Env:$key" -ErrorAction SilentlyContinue}
+              }
+            }
             if(!$worker.WaitForExit(180000)){throw 'REFUSAL_WORKER_TIMEOUT'}
             $logRows=@(Get-Content -LiteralPath $workerOut|Where-Object {$_ -cmatch '^C545D_WORKER_LOG_COMPARE,'})
             if($logRows.Count -ne 1){throw 'WORKER_LOG_COMPARE_CENSUS'}
@@ -510,6 +528,13 @@ jobs:
             if($server){
               if(!$server.HasExited){$server.Kill();$null=$server.WaitForExit(5000)}
               $server.Dispose()
+            }
+            if($callTrace){
+              python tests/c545d_mux_call_trace_ci.py (Join-Path $stage 'call-trace.raw') (Join-Path $comparison "$arm-call-summary.json")
+              if($LASTEXITCODE -ne 0){
+                Write-Output 'C545D_MUX_CALL_TRACE_COVERAGE_FAIL,publication=0'
+                if($arm -notin $failedArms){$failedArms+=$arm}
+              }
             }
             $trace=Join-Path $stage 'pressure.csv'
             if(Test-Path -LiteralPath $trace){Copy-Item -LiteralPath $trace -Destination (Join-Path $comparison "$arm.csv")}
