@@ -15,9 +15,16 @@ def once(s, old, new):
         raise ValueError("nonunique anchor: "+old[:100])
     return s.replace(old,new,1)
 
-def apply(root):
+def apply(root, source_version="1.28.9"):
+    # 1.28.10 is source-preflight only until the official Windows SDK is qualified.
+    if source_version == "1.28.9":
+        pins = PIN
+    elif source_version == "1.28.10":
+        pins = dict(PIN, **{"gstqtmux.c": "9edbba9fe9a83346cb5579c83586945c3d85bdd6"})
+    else:
+        raise ValueError("unsupported source version")
     files={}
-    for name, expected in PIN.items():
+    for name, expected in pins.items():
         b=(root/name).read_bytes()
         digest=hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()
         if digest!=expected:

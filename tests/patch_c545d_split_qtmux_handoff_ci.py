@@ -12,9 +12,9 @@ def checked(path, expected):
         raise ValueError("unexpected upstream blob "+path.name)
     return data.decode("utf-8")
 
-def patch(isomp4, multifile):
+def patch(isomp4, multifile, source_version="1.28.9"):
     # Existing tested mux-side serialization; keep its strict validations.
-    apply(isomp4)
+    apply(isomp4, source_version)
     q=isomp4/"gstqtmux.c"
     c=q.read_text(encoding="utf-8")
     anchor="static GstFlowReturn\ngst_qt_mux_add_buffer (GstQTMux * qtmux, GstQTMuxPad * pad, GstBuffer * buf)"
@@ -151,13 +151,19 @@ c545d_copy_last_au (GstQTMux *qtmux, GstQTMuxPad *pad, GstBuffer *last)
     q.write_bytes(c.encode("utf-8"))
 
     p=multifile/"gstsplitmuxsink.c"
-    c=checked(p,"5050afa4c425e62b614e9d578ae5ce184c4cf9b6")
+    c=checked(p,{"1.28.9":"5050afa4c425e62b614e9d578ae5ce184c4cf9b6",
+                 "1.28.10":"b3943e52551265e4385eed649b2e09580bd9089d"}[source_version])
+    if source_version == "1.28.10":
+        checked(multifile/"gstsplitmuxsink.h","6610287ec7348a4cd9cce4bd6ac016096dff8d84")
+    # Upstream 1.28.10 already resets the entire stream context.
+    # Preserve the original scoped correction only for the pinned 1.28.9 baseline.
+    if source_version == "1.28.9":
     # On a full outer reset, the upstream context reset clears segments and
     # queues but leaves in_eos from the preceding epoch. check_completed_gop
     # then substitutes G_MAXINT64 for the next GOP's output boundary.
     # Limit the candidate correction to the explicitly enabled CI path.
-    c=once(c, "  gst_segment_init (&ctx->in_segment, GST_FORMAT_UNDEFINED);\n  gst_segment_init (&ctx->out_segment, GST_FORMAT_UNDEFINED);",
-        """  if (g_object_get_data (G_OBJECT (ctx->splitmux), "c545d-ci-rollover-enable"))
+        c=once(c, "  gst_segment_init (&ctx->in_segment, GST_FORMAT_UNDEFINED);\n  gst_segment_init (&ctx->out_segment, GST_FORMAT_UNDEFINED);",
+            """  if (g_object_get_data (G_OBJECT (ctx->splitmux), "c545d-ci-rollover-enable"))
     ctx->in_eos = FALSE;
   gst_segment_init (&ctx->in_segment, GST_FORMAT_UNDEFINED);
   gst_segment_init (&ctx->out_segment, GST_FORMAT_UNDEFINED);""")

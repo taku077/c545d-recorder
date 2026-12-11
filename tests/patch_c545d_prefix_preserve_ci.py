@@ -4,8 +4,8 @@ from pathlib import Path
 import sys
 from patch_c545d_split_qtmux_handoff_ci import patch, once
 
-def apply(isomp4,multifile):
-    patch(isomp4,multifile)
+def apply(isomp4,multifile,source_version="1.28.9"):
+    patch(isomp4,multifile,source_version)
     q=isomp4/"gstqtmux.c"
     c=q.read_text(encoding="utf-8")
     old="""          !GST_BUFFER_FLAG_IS_SET (buf, GST_BUFFER_FLAG_DISCONT) &&

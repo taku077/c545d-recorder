@@ -4,8 +4,8 @@ import sys
 from patch_c545d_prefix_preserve_ci import apply as previous
 from patch_c545d_qtmux_preroll_ci import once
 
-def apply(isomp4,multifile):
-    previous(isomp4,multifile)
+def apply(isomp4,multifile,source_version="1.28.9"):
+    previous(isomp4,multifile,source_version)
     q=isomp4/"gstqtmux.c"
     c=q.read_text(encoding="utf-8")
     h=isomp4/"gstqtmux.h"

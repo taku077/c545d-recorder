@@ -1,0 +1,63 @@
+name: C545D mux upstream source preflight (CI ONLY)
+on:
+  push:
+    branches: ['investigate/c545d-status-only-monitor-20261120']
+    paths:
+      - '.github/workflows/c545d-mux-upstream-source-preflight-ci.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  source-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Exact upstream source application and unchanged 1.28.9 baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=bb3d991bcb2f88e99868300dccb1a2dfe1f03d89
+          old="$RUNNER_TEMP/c545d-original-patch"
+          mkdir "$old"
+          for name in patch_c545d_qtmux_preroll_ci.py patch_c545d_split_qtmux_handoff_ci.py patch_c545d_prefix_preserve_ci.py patch_c545d_actual_encoder_split_ci.py; do
+            git show "$base:tests/$name" > "$old/$name"
+          done
+          for version in 1.28.9 1.28.10; do
+            root="$RUNNER_TEMP/gst-source-$version"
+            git -c core.autocrlf=false clone --quiet --depth 1 --filter=blob:none --sparse --branch "$version" https://github.com/GStreamer/gstreamer.git "$root"
+            expected=3ced45da096032bdac8e0922faa492a079c3180e
+            if [ "$version" = 1.28.10 ]; then expected=fea5694389465beb0db27ded66e40c9be4e705bf; fi
+            test "$(git -C "$root" rev-parse HEAD)" = "$expected"
+            gst="$root/subprojects/gst-plugins-good/gst"
+            git -C "$root" sparse-checkout set subprojects/gst-plugins-good/gst/isomp4 subprojects/gst-plugins-good/gst/multifile
+            if [ "$version" = 1.28.9 ]; then
+              mkdir "$old/source"
+              cp -a "$gst/isomp4" "$gst/multifile" "$old/source/"
+              python "$old/patch_c545d_actual_encoder_split_ci.py" "$old/source/isomp4" "$old/source/multifile"
+            fi
+            PYTHONPATH=tests python -c 'import sys; from pathlib import Path; from patch_c545d_actual_encoder_split_ci import apply; apply(Path(sys.argv[1]),Path(sys.argv[2]),sys.argv[3])' "$gst/isomp4" "$gst/multifile" "$version"
+            git -C "$root" diff --check
+            if [ "$version" = 1.28.9 ]; then
+              diff -qr "$old/source/isomp4" "$gst/isomp4"
+              diff -qr "$old/source/multifile" "$gst/multifile"
+              echo C545D_OLD_PATCH_BYTE_IDENTICAL,pass=1,publication=0
+            else
+              git -C "$root" show HEAD:subprojects/gst-plugins-good/gst/multifile/gstsplitmuxsink.c > "$RUNNER_TEMP/split-upstream.c"
+              python - "$RUNNER_TEMP/split-upstream.c" "$gst/multifile/gstsplitmuxsink.c" <<'PY'
+          import sys
+          from pathlib import Path
+          def reset(path):
+              s=Path(path).read_text(encoding="utf-8")
+              i=s.index("static void\nmq_stream_ctx_reset (")
+              return s[i:s.index("\n}",i)+2]
+          before,after=map(reset,sys.argv[1:])
+          assert before==after and "ctx->in_eos = FALSE;" in after and "ctx->out_eos = FALSE;" in after
+          print("C545D_UPSTREAM_RESET_UNCHANGED,pass=1,publication=0")
+          PY
+            fi
+            echo "C545D_MUX_SOURCE_PREFLIGHT,version=$version,source_only=1,compile=0,runtime=0,publication=0"
+          done
