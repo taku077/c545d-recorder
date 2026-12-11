@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/c545d-rtcp-audio-sr-step-ci.yml'
       - 'tests/c545d_rtcp_audio_sr_step_ci.c'
+      - 'tests/c545d_audio_sr_mp4_readback_ci.py'
   workflow_dispatch:
 permissions:
   contents: read
@@ -45,15 +46,36 @@ jobs:
           $exe=Join-Path $root ('jitter-calibration-'+[guid]::NewGuid().ToString('N')+'.exe')
           & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" tests/c545d_rtcp_audio_sr_step_ci.c "/Fe:$exe" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstrtp-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
           if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $exe)){throw 'Calibration build'}
-          $rows=@(& $exe)
+          $negativeRoot=Join-Path $root 'sr-negative-mp4'
+          $positiveRoot=Join-Path $root 'sr-positive-mp4'
+          foreach($dir in @($negativeRoot,$positiveRoot)){
+            New-Item -ItemType Directory -Path (Join-Path $dir 'control'),(Join-Path $dir 'fault') -Force|Out-Null
+          }
+          $rows=@(& $exe --backward $negativeRoot)
           $rc=$LASTEXITCODE
+          $rows|Set-Content -Encoding utf8 (Join-Path $negativeRoot 'worker.txt')
           $rows|Write-Output
           if($rc -ne 0 -or @($rows|Where-Object {$_ -ceq 'C545D_AUDIO_SR_REPLAY_PASS,tracks=2,packets_each=125,sr_each=2,rtp_delta=23880,ntp_delta_ns=2972889000,shift_ns=-12111000,payload_identity=1,actual_rtcp=1,actual_rtsp=0,actual_mp4=0,publication=0'}).Count -ne 1){throw 'AUDIO_SR_REPLAY_INCOMPLETE'}
           if(@($rows|Where-Object {$_ -ceq 'C545D_AUDIO_SR_DECODE_PASS,blocks=250,pcm_samples=80000,pcm_exact=1,ref_exact=1,pts_exact_from_rtp=1,actual_rtsp=0,actual_mp4=0,publication=0'}).Count -ne 1){throw 'AUDIO_SR_DECODE_INCOMPLETE'}
           if(@($rows|Where-Object {$_ -cmatch '^C545D_AUDIO_SR_BOUNDARY,forward=0,delta_ns=(2788899[7-9]|2788900[0-3]),overlap=1,cadence_refused=1,content_missing=0,publication=0$'}).Count -ne 1){throw 'NEGATIVE_SR_BOUNDARY'}
-          $forward=@(& $exe --forward)
+          $forward=@(& $exe --forward $positiveRoot)
           $rc=$LASTEXITCODE
           $forward|Write-Output
           if($rc -ne 0 -or @($forward|Where-Object {$_ -ceq 'C545D_AUDIO_SR_FORWARD_PASS,tracks=2,packets_each=125,sr_each=2,rtp_delta=23880,ntp_delta_ns=2997111000,shift_ns=12111000,payload_identity=1,actual_rtcp=1,actual_rtsp=0,actual_mp4=0,publication=0'}).Count -ne 1){throw 'FORWARD_SR_REPLAY_INCOMPLETE'}
           if(@($forward|Where-Object {$_ -ceq 'C545D_AUDIO_SR_DECODE_PASS,blocks=250,pcm_samples=80000,pcm_exact=1,ref_exact=1,pts_exact_from_rtp=1,actual_rtsp=0,actual_mp4=0,publication=0'}).Count -ne 1){throw 'FORWARD_SR_DECODE_INCOMPLETE'}
           if(@($forward|Where-Object {$_ -cmatch '^C545D_AUDIO_SR_BOUNDARY,forward=1,delta_ns=(5211099[7-9]|5211100[0-3]),overlap=0,cadence_refused=1,content_missing=0,publication=0$'}).Count -ne 1){throw 'POSITIVE_SR_BOUNDARY'}
+          $forward|Set-Content -Encoding utf8 (Join-Path $positiveRoot 'worker.txt')
+          $ffmpeg=Get-Command ffmpeg.exe -ErrorAction SilentlyContinue
+          $ffprobe=Get-Command ffprobe.exe -ErrorAction SilentlyContinue
+          if(!$ffmpeg -or !$ffprobe){
+            $archive=Join-Path $env:RUNNER_TEMP 'c545d-ffmpeg-7.1.1.zip'
+            $toolsDir=Join-Path $env:RUNNER_TEMP 'c545d-ffmpeg-7.1.1'
+            & curl.exe --fail --location --retry 2 --retry-delay 2 --max-time 180 --output $archive 'https://github.com/GyanD/codexffmpeg/releases/download/7.1.1/ffmpeg-7.1.1-full_build.zip'
+            if($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne 'D760E1B3574402ED18B4865851F87D87E73965A982E6453212DF8621FED1C508'){throw 'PINNED_FFMPEG_PROVENANCE'}
+            Expand-Archive -LiteralPath $archive -DestinationPath $toolsDir
+            $bin=Join-Path $toolsDir 'ffmpeg-7.1.1-full_build\bin'
+            $ffmpeg=Get-Command (Join-Path $bin 'ffmpeg.exe') -ErrorAction Stop
+            $ffprobe=Get-Command (Join-Path $bin 'ffprobe.exe') -ErrorAction Stop
+          }
+          python tests/c545d_audio_sr_mp4_readback_ci.py $negativeRoot $positiveRoot --ffmpeg $ffmpeg.Source --ffprobe $ffprobe.Source
+          if($LASTEXITCODE -ne 0){throw 'SR_MP4_READBACK'}
