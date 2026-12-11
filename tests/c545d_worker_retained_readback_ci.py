@@ -21,7 +21,7 @@ def one(lines, pattern):
     return m[0]
 
 
-def verify_wire_step(source, worker, injected, forward=False, unarmed=False, missed=False, capacity=False, staged_reject=False, limit_reject=False):
+def verify_wire_step(source, worker, injected, forward=False, unarmed=False, missed=False, capacity=False, staged_reject=False, limit_reject=False, limit_levels=None):
     """Join decoded references to actual sender RTP and received wire SR."""
     one(source, r'C545D_SOURCE_AUDIO_SR_ATTACH,session=1,attached=1,interval_ns=1000000000')
     need(not any(x.startswith('C545D_SOURCE_AUDIO_SR_ERROR,') for x in source), 'source SR errors')
@@ -75,7 +75,7 @@ def verify_wire_step(source, worker, injected, forward=False, unarmed=False, mis
         if capacity:
             need(max(l,r)<=1 and 2<=audio_level<=5, 'actual bounded pre-ticket backlog')
         if limit_reject:
-            need(max(l,r)<=1 and audio_level in (6,7), 'actual above-envelope audio backlog')
+            need(limit_levels==(l,r,audio_level) and 0<=l<=8 and 0<=r<=8 and audio_level in (6,7), 'actual above-envelope backlog census')
         print(f'C545D_FORWARD_UNARMED_HEADROOM,cut={injected},low_us={low},levels={l}/{r}/{audio_level},ready={ready},publication=0',flush=True)
     if limit_reject:
         need(forward and unarmed and refs[1]-refs[0]>45000000, 'actual forward boundary before refusal')
@@ -164,13 +164,18 @@ def audit_capacity_reject(a, worker, source):
 
 
 def audit_capacity_limit(a,worker,source):
-    decline=one(worker,r'C545D_FORWARD_CAPACITY_LIMIT_DECLINE,id=(\d+),levels=[01]/[01]/([67]),old_audio=(\d+),pending_released=1,ticket=0,publication=0')
-    cut,level,old=map(int,decline.groups())
+    decline=one(worker,r'C545D_FORWARD_CAPACITY_LIMIT_DECLINE,id=(\d+),levels=([0-8])/([0-8])/([67]),old_audio=(\d+),pending_released=1,ticket=0,publication=0')
+    cut,l,r,level,old=map(int,decline.groups())
+    pressure='mixed' if max(l,r)>1 else 'audio_only'
     need(cut==old,'exact accepted prefix')
     need(not any(x.startswith(('C545D_WORKER_FORWARD_PENDING,','C545D_FORWARD_CAPACITY_ENTRY,','C545D_FORWARD_CAPACITY_NEGATIVE,','C545D_FORWARD_PRETICKET_PACING_TIMEOUT,')) for x in worker),'no ticket or missed pacing window')
-    verify_wire_step(source,worker,cut,forward=True,unarmed=True,limit_reject=True)
+    verify_wire_step(source,worker,cut,forward=True,unarmed=True,limit_reject=True,limit_levels=(l,r,level))
     seal=one(worker,r'C545D_FORWARD_CAPACITY_LIMIT_TERMINAL,denied=1,prefix=1,graphs_null=1,closed=([1-4]),pass=1,recovery_pass=0,publication=0')
     audit_capacity_prefix(a,worker,source,cut,int(seal[1]),True)
+    # Always decode the actual accepted prefix before classifying coverage.
+    # Mixed pressure must NOT satisfy the isolated-audio test.
+    print(f'C545D_FORWARD_CAPACITY_REFUSAL_CENSUS,levels={l}/{r}/{level},pressure={pressure},old_prefix_pass=1,isolated_audio_coverage={int(pressure=="audio_only")},recovery_pass=0,publication=0',flush=True)
+    need(a.capacity_census or pressure=='audio_only','isolated audio pressure coverage absent')
 
 
 def audit_capacity_prefix(a,worker,source,cut,closed,limit):
@@ -216,6 +221,7 @@ def main():
     p.add_argument('--forward-capacity', action='store_true')
     p.add_argument('--capacity-reject', action='store_true')
     p.add_argument('--capacity-limit', action='store_true')
+    p.add_argument('--capacity-census', action='store_true')
     p.add_argument('--missed-forward', action='store_true')
     p.add_argument('--after-split', action='store_true')
     p.add_argument('--continue-split', action='store_true')
@@ -241,6 +247,7 @@ def main():
     source = (a.root / 'server.stdout').read_text(encoding='utf-8-sig').splitlines()
     if a.forward_capacity and not a.missed_forward:
         need(not any(x.startswith('C545D_FORWARD_PRETICKET_PACING_TIMEOUT,') for x in worker),'pacing window failed')
+    need(not a.capacity_census or a.capacity_limit,'census requires capacity limit refusal')
     if a.capacity_limit:
         need(a.forward_capacity and not a.capacity_reject and not a.missed_forward,'isolated limit arm')
         audit_capacity_limit(a,worker,source)
