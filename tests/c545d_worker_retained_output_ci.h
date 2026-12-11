@@ -5,6 +5,7 @@
 #ifndef C545D_WORKER_RETAINED_OUTPUT_CI_H
 #define C545D_WORKER_RETAINED_OUTPUT_CI_H
 #include "c545d_same_input_handoff_ci.h"
+#include "c545d_retained_audio_fifo_ci.h"
 #include <windows.h>
 
 /* Windows hosted-only alternative to full-file reads in the hold window.
@@ -374,7 +375,7 @@ static gboolean retained_prospective(GstSample *held[3],const Handoff *h,
 static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
     C545dSession *session,Handoff *handoff,GstBus *ib,GstElement *w,GstElement *t,GstElement *sink[3],
     GstCaps *caps[3],GstSegment segs[3],RtClock *clock,const guint64 old_dur[3],
-    gint injected,C545dEpochGate *old_epoch,RetainedGuardAudit *deferred,AudioIngressTrace *ingress,RejectRtpTrace *reject_rtp,Attr attr[2],const guint64 last_committed_raw[3],GstSample *prospective[3],GstSample *early_first[3],GstSample *early_second[3],PendingForwardHandoff *forward_ticket){
+    gint injected,C545dEpochGate *old_epoch,RetainedGuardAudit *deferred,AudioIngressTrace *ingress,RejectRtpTrace *reject_rtp,Attr attr[2],const guint64 last_committed_raw[3],GstSample *prospective[3],GstSample *early_first[3],GstSample *early_second[3],PendingForwardHandoff *forward_ticket,RetainedAudioFifo *forward_extra){
   GstElement *out=NULL,*mux=NULL;GstBus *ob=NULL;GstAppSrc *src[3]={0};
   GstSample *held[3]={0},*second_held[3]={0};gchar *hashes[4]={0};
   if(prospective)for(guint k=0;k<3;k++){held[k]=prospective[k];prospective[k]=NULL;}
@@ -385,6 +386,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   /* This borrowed identity is valid only while held[2] owns the sample.
    * No alternate pull can substitute the original pending audio. */
   GstSample *forward_original=forward_ticket?held[2]:NULL;
+  RejectSource forward_source={0};
   gint first_audio_id=injected+(forward_ticket?0:1);
   HANDLE guards[4]={INVALID_HANDLE_VALUE,INVALID_HANDLE_VALUE,INVALID_HANDLE_VALUE,INVALID_HANDLE_VALUE};
   BY_HANDLE_FILE_INFORMATION guard_info[4]={{0}};
@@ -415,7 +417,8 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   memcpy(dur,old_dur,sizeof dur);
   if(!handoff->armed||injected<0||n<1||n>4||(forward_ticket&&
        (handoff!=&forward_ticket->hold||!cadence_trial||cadence_control||!forward_original||
-        prospective||!early_first||!early_second))||(guard_trial&&(reject_trial||!deferred||deferred->count))||
+        prospective||!early_first||!early_second||!forward_extra||forward_extra->n>RETAIN_AUDIO_SLOTS-2||
+        (forward_extra->n&&!second_held[2])))||(!forward_ticket&&forward_extra)||(guard_trial&&(reject_trial||!deferred||deferred->count))||
      ((retry_trial||stop_trial)&&(!guard_trial||continue_trial||reject_trial))||
      ((early_first||early_second)&&(!early_first||!early_second||!cadence_trial||prospective))||
      (retry_trial&&stop_trial)||((fresh_trial||cadence_trial)&&(reject_trial||guard_trial||continue_trial||retry_trial||stop_trial))||(fresh_trial&&cadence_trial)||retained_stop(session,stop_path))goto done;
@@ -529,6 +532,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
         if(!retained_fresh_window(held,ids,attr,reject_rtp,ingress,session,stop_path,ib,sink,caps,segs,proof.generation,deadline,
             &proof,second_held,&fresh_clock,&origin))goto done;
         if(retained_audio_id(second_held[2])!=first_audio_id+1)goto done;
+        if(forward_ticket)forward_source=ids[2];
         retained=3; /* complete first triplet; second separately accounted */
         fprintf(stderr,"C545D_WORKER_CADENCE_PREPARED,old_cadence_mask=4,rows=6,source_same=7,inferred=0,fixture_only=1,new_admissions=0,publication=0\n");fflush(stderr);
       }else retained_fresh_window(held,ids,attr,reject_rtp,ingress,session,stop_path,ib,sink,caps,segs,handoff->generation+1,deadline,NULL,NULL,NULL,NULL);
@@ -658,8 +662,9 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   guint64 live_deadline=gst_util_get_timestamp()+8*GST_SECOND;
   while(sent[2]<target_audio){
     if(retained_stop(session,stop_path)){operator_cut=first_triplet;goto drain;}
-    if(gst_util_get_timestamp()>=live_deadline||((!first_triplet||(cadence_trial&&!six_complete))&&gst_util_get_timestamp()>=deadline)||
-       ((!retry_trial||!first_triplet)&&!retained_input_ok(ib,sink,!first_triplet||(cadence_trial&&!six_complete))))goto drain;
+    gboolean holding_rows=!first_triplet||(cadence_trial&&!six_complete)||(forward_extra&&forward_extra->n);
+    if(gst_util_get_timestamp()>=live_deadline||(holding_rows&&gst_util_get_timestamp()>=deadline)||
+       ((!retry_trial||!first_triplet)&&!retained_input_ok(ib,sink,holding_rows)))goto drain;
     GstMessage *m;
     while((m=gst_bus_pop(ob))){
       gboolean ok=output_message(m,&audit,&session->epoch,&busgate);
@@ -694,16 +699,26 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
       if(k==2&&sent[2]>=target_audio)continue;
       if(cadence_trial&&!six_complete&&sent[k]>=2)continue;
       if(cadence_trial&&sent[k]==1&&!held[k]&&second_held[k]){held[k]=second_held[k];second_held[k]=NULL;}
-      if(!held[k]){
+      /* Extra FIFO owns its samples until successful enqueue AND epoch accounting.
+       * First/second proof rows retain their existing ownership and ordering. */
+      GstSample *extra_head=k==2&&sent[k]>=2&&!held[k]&&forward_extra?retained_audio_head(forward_extra):NULL;
+      if(!held[k]&&!extra_head){
         if(gst_app_src_get_current_level_buffers(src[k])>=limits[k])continue;
         held[k]=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),0);if(!held[k])continue;
       }
+      GstSample *sample=extra_head?extra_head:held[k];
       if(retained_stop(session,stop_path)){operator_cut=first_triplet;goto drain;}
       /* The first held rows already passed old cadence and fresh mapping. */
-      if(((!(fresh_trial||cadence_trial)||sent[k])&&!retained_validate(held[k],k,caps,segs,live_clock,dur[k]+(k==2&&!sent[k]?40*GST_MSECOND:0),&ref[k],&run[k],NULL))||
-         (k==2&&retained_audio_id(held[k])!=first_audio_id+(gint)sent[k])){drain_reason=C545D_E_DOMAIN;goto drain;}
-      if((!first_triplet||(cadence_trial&&!six_complete))&&gst_util_get_timestamp()>=deadline)goto drain;
-      GstBuffer *buf=gst_sample_get_buffer(held[k]);RtResult why;GstFlowReturn flow;
+      if(((!(fresh_trial||cadence_trial)||sent[k])&&!retained_validate(sample,k,caps,segs,live_clock,dur[k]+(k==2&&!sent[k]?40*GST_MSECOND:0),&ref[k],&run[k],NULL))||
+         (k==2&&retained_audio_id(sample)!=first_audio_id+(gint)sent[k])){drain_reason=C545D_E_DOMAIN;goto drain;}
+      if(extra_head){
+        RejectSource id=reject_rtp_held(reject_rtp,sample);
+        if(!forward_source.valid||!id.valid||id.ssrc!=forward_source.ssrc||id.session!=forward_source.session||id.rate!=forward_source.rate){
+          drain_reason=C545D_E_DOMAIN;goto drain;
+        }
+      }
+      if((!first_triplet||(cadence_trial&&!six_complete)||(forward_extra&&forward_extra->n))&&gst_util_get_timestamp()>=deadline)goto drain;
+      GstBuffer *buf=gst_sample_get_buffer(sample);RtResult why;GstFlowReturn flow;
       C545dRtAdmission ar=c545d_retime_admit(live_clock,k,live_clock->generation,&segs[k],buf,origin,src[k],limits[k],bytes[k],&why,&flow);
       if(ar==C545D_RT_FULL)continue;
       if(ar!=C545D_RT_PUSHED||!c545d_epoch_accept(&session->epoch,next.generation,k)){
@@ -712,7 +727,12 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
       }
       if(k==2)audio_identity_admitted(buf,next.generation,sent[k],sent[k]?1:0,live_clock->last_run[k]-origin,GST_BUFFER_DURATION(buf));
       else video_identity_admitted(buf,caps[k],k,next.generation,sent[k],sent[k]?1:0,live_clock->last_run[k]-origin);
-      dur[k]=GST_BUFFER_DURATION(buf);sent[k]++;gst_sample_unref(held[k]);held[k]=NULL;progress=TRUE;
+      dur[k]=GST_BUFFER_DURATION(buf);sent[k]++;
+      if(extra_head){
+        if(!retained_audio_retire(forward_extra,extra_head,ar))goto drain;
+        if(gst_util_get_timestamp()>=deadline)goto drain;
+      }else{gst_sample_unref(held[k]);held[k]=NULL;}
+      progress=TRUE;
       if(cadence_trial&&!six_complete&&sent[0]==2&&sent[1]==2&&sent[2]==2){
         guint64 now=gst_util_get_timestamp();if(now>=deadline)goto drain;
         six_complete=TRUE;
@@ -728,7 +748,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
     }
     if(!progress)g_usleep(1000);
   }
-  covered=!retry_trial&&!stop_trial&&first_triplet&&(!cadence_trial||six_complete)&&sent[0]>=20&&sent[1]>=20&&sent[2]==target_audio&&!held[0]&&!held[1]&&!held[2];
+  covered=!retry_trial&&!stop_trial&&first_triplet&&(!cadence_trial||six_complete)&&sent[0]>=20&&sent[1]>=20&&sent[2]==target_audio&&!held[0]&&!held[1]&&!held[2]&&(!forward_extra||(!forward_extra->n&&forward_extra->received==forward_extra->retired));
 drain:
   stage=6;
   /* A test reaching its intended coverage requests a finite fixture stop.
@@ -748,6 +768,7 @@ drain:
     if(held[k]){gst_sample_unref(held[k]);held[k]=NULL;unadmitted++;}
     if(second_held[k]){gst_sample_unref(second_held[k]);second_held[k]=NULL;unadmitted++;}
   }
+  if(forward_extra){unadmitted+=forward_extra->n;retained_audio_clear(forward_extra);}
   fprintf(stderr,"C545D_WORKER_POSTCLAIM_DRAIN,reason=%u,operator_latched=%u,target_reached=%u,unadmitted=%u,publication=0\n",
     (guint)drain_reason,(guint)stopped,(guint)covered,unadmitted);fflush(stderr);
   if(!c545d_epoch_request(&session->epoch,drain_reason))goto done;

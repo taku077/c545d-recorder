@@ -238,6 +238,10 @@ def main():
     if a.forward_pending:
         injected = int(one(worker,r'C545D_WORKER_FORWARD_PENDING,id=(\d+),previous=\d+,ref_ns=\d+,old_end_ns=\d+,held=1,admitted=0,discarded=0,publication=0')[1])
         need(not any(x.startswith(('C545D_AUDIO_OWNERSHIP_INJECTED,','C545D_NATIVE_STALL_INJECTED,','C545D_WORKER_FORWARD_DECLINED,')) for x in worker), 'no deliberate discard or failed transfer')
+        fifo = one(worker, r'C545D_FORWARD_EXTRA_FIFO,received=(\d+),retired=(\d+),discarded=0,remaining_before_cleanup=0,extra_slots=6,total_audio_slots=8,publication=0')
+        received, retired = map(int, fifo.groups())
+        need(0 <= received == retired <= 6, 'all extra retained audio admitted in bounded FIFO')
+        print(f'C545D_FORWARD_EXTRA_FIFO_READBACK,received={received},retired={retired},exercised={int(received>0)},publication=0')
     else:
         injected = int(one(worker, r'C545D_AUDIO_OWNERSHIP_INJECTED,generation=1,local_id=(\d+),duration_ns=40000000,publication=0')[1])
     if a.sr_step:

@@ -1348,6 +1348,8 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
    * Capturing is not admission or validation, and never waits for a sample. */
   gboolean early_sr_window=source_sr_trial&&!g_strcmp0(g_getenv("C545D_CI_SR_EARLY_WINDOW"),"1");
   GstSample *early_first[3]={0},*early_second[3]={0};
+  /* Two proof slots + six extra FIFO slots = eight total retained audio rows. */
+  RetainedAudioFifo forward_extra={0};
   guint early_mask=0,early_second_mask=0;
   RetainedGuardAudit deferred_guard={0};
   gboolean audio_restored=stop_phase==AUDIO_LOSS_RESTORED&&(generation==2||generation==3);
@@ -2656,11 +2658,16 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
        * The marker is relative to observed EOS, not physical completion. */
       if(!hold_reject&&early_sr_window){
         for(guint k=0;k<3;k++){
-          if(early_first[k]&&early_second[k])continue;
+          gboolean extra=early_first[k]&&early_second[k];
+          if(extra&&(!forward_cut||k!=2||forward_extra.n>=RETAIN_AUDIO_SLOTS-2))continue;
           GstSample *sample=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),0);
           if(!sample)continue;
           if(k==2)audio_ingress_row(audio_ingress,1,gst_sample_get_buffer(sample));
-          if(!early_first[k]){early_first[k]=sample;early_mask|=1u<<k;}
+          if(extra){
+            if(!retained_audio_append(&forward_extra,&sample)){
+              gst_sample_unref(sample);hold_reject=6;break;
+            }
+          }else if(!early_first[k]){early_first[k]=sample;early_mask|=1u<<k;}
           else{early_second[k]=sample;early_second_mask|=1u<<k;}
         }
       }
@@ -2716,7 +2723,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
       (guint)hold_closed,(unsigned long long)(took/GST_USECOND),split.closed);fflush(stderr);
     if(hold_closed&&transfer_trial&&(!prospective_trial||prospective_pass)){
       transfer_result=worker_retained_output(path,stop_path,session,forward_cut?&forward_ticket.hold:&retained_handoff,ib,w,t,sink,caps,segs,&clock,last_dur,transfer_injected,&retained_old,&deferred_guard,audio_ingress,reject_rtp,attr,last_committed_raw,prospective_trial?prospective:NULL,
-         early_sr_window?early_first:NULL,early_sr_window?early_second:NULL,forward_cut?&forward_ticket:NULL);
+         early_sr_window?early_first:NULL,early_sr_window?early_second:NULL,forward_cut?&forward_ticket:NULL,forward_cut?&forward_extra:NULL);
       if(transfer_result){
         /* Keep old ledger intact for original cleanup/readback. New owner
          * is finalized only after actual input and both outputs are NULL. */
@@ -2836,6 +2843,12 @@ done:
     if(prospective[k]){gst_sample_unref(prospective[k]);prospective[k]=NULL;}
     if(early_first[k]){gst_sample_unref(early_first[k]);early_first[k]=NULL;}
     if(early_second[k]){gst_sample_unref(early_second[k]);early_second[k]=NULL;}
+  }
+  if(forward_cut){
+    guint remaining=forward_extra.n;
+    retained_audio_clear(&forward_extra);
+    fprintf(stderr,"C545D_FORWARD_EXTRA_FIFO,received=%u,retired=%u,discarded=%u,remaining_before_cleanup=%u,extra_slots=6,total_audio_slots=8,publication=0\n",
+      forward_extra.received,forward_extra.retired,forward_extra.discarded,remaining);fflush(stderr);
   }
   if(early_sr_window)fprintf(stderr,"C545D_SR_EARLY_WINDOW,first=%u,second=%u,pre_eos_observed=1,admission=0,publication=0\n",early_mask,early_second_mask);
   if(prospective_trial)fprintf(stderr,"C545D_PROSPECTIVE_CENSUS,mask=%u,pass=%u,publication=0\n",prospective_mask,(guint)prospective_pass);
