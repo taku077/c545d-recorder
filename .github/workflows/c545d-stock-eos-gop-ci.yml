@@ -6,6 +6,11 @@ on:
       - '.github/workflows/c545d-stock-eos-gop-ci.yml'
       - 'tests/c545d_stock_eos_gop_ci.py'
   workflow_dispatch:
+    inputs:
+      upstream_split_source:
+        description: Isolated 1.28.10 splitmux source on pinned 1.28.9 SDK
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -16,11 +21,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Measure stock 1.28.9 final GOP at EOS with independent readback
+      - name: Compare actual encoder final GOP with independent readback
         shell: pwsh
+        env:
+          C545D_UPSTREAM_SPLIT_SOURCE: ${{ inputs.upstream_split_source || (github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-upstream-split-source]')) }}
         run: |
           $ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'
           $sdk=Join-Path $env:RUNNER_TEMP 'gst-1.28.9'
@@ -47,12 +57,72 @@ jobs:
           $bin7=Join-Path $toolsDir 'ffmpeg-7.1.1-full_build\bin'
           $ff7=(Get-Command (Join-Path $bin7 'ffmpeg.exe') -ErrorAction Stop).Source
           $fp7=(Get-Command (Join-Path $bin7 'ffprobe.exe') -ErrorAction Stop).Source
+          $candidateArgs=@()
+          $stockSplit=Join-Path $sdk 'lib/gstreamer-1.0/gstmultifile.dll'
+          $stockHash=(Get-FileHash -LiteralPath $stockSplit).Hash
+          if($env:C545D_UPSTREAM_SPLIT_SOURCE -ceq 'true'){
+            $upstream=Join-Path $env:RUNNER_TEMP 'gst-eos-upstream'
+            & git -c core.autocrlf=false clone --depth 1 --filter=blob:none --sparse --branch 1.28.10 https://github.com/GStreamer/gstreamer.git $upstream
+            if($LASTEXITCODE -ne 0){throw 'UPSTREAM_CLONE'}
+            if((& git -C $upstream rev-parse HEAD) -cne 'fea5694389465beb0db27ded66e40c9be4e705bf'){throw 'UPSTREAM_COMMIT'}
+            & git -C $upstream -c core.autocrlf=false sparse-checkout set subprojects/gst-plugins-good/gst/multifile
+            if($LASTEXITCODE -ne 0){throw 'UPSTREAM_SOURCE'}
+            $splitSource=Join-Path $upstream 'subprojects/gst-plugins-good/gst/multifile'
+            @'
+          import hashlib,sys
+          from pathlib import Path
+          root=Path(sys.argv[1])
+          pins={"gstmultifile.c":"d8fcb978fece28e53131c19251c417457868c405",
+                "gstsplitmuxsink.c":"b3943e52551265e4385eed649b2e09580bd9089d",
+                "gstsplitmuxsink.h":"6610287ec7348a4cd9cce4bd6ac016096dff8d84",
+                "location-utils.c":"3835cada1144a81c393b19e67b11e937e684438f",
+                "location-utils.h":"b7ef3d8820125deccd4977841ce028691d8732bb"}
+          for name,pin in pins.items():
+              b=(root/name).read_bytes()
+              if hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()!=pin:
+                  raise ValueError("source identity")
+          # Same narrowly scoped plugin registration as existing CI; no
+          # changes to upstream splitmuxsink.c/h or location-utils.
+          p=root/"gstmultifile.c"
+          s=p.read_text(encoding="utf-8")
+          for name in ("multifilesrc","multifilesink","splitfilesrc","imagesequencesrc","splitmuxsrc"):
+              anchor=f"  ret |= GST_ELEMENT_REGISTER ({name}, plugin);\n"
+              if s.count(anchor)!=1:
+                  raise ValueError("registration anchor")
+              s=s.replace(anchor,"")
+          p.write_bytes(s.encode("utf-8"))
+          print("C545D_UPSTREAM_SPLIT_INPUT,source=1.28.10,registration_only=1,publication=0")
+          '@ | python - $splitSource
+            if($LASTEXITCODE -ne 0){throw 'UPSTREAM_IDENTITY'}
+            @'
+          #define VERSION "1.28.10"
+          #define PACKAGE "c545d-upstream-split-ci"
+          #define PACKAGE_VERSION "1.28.10"
+          #define GETTEXT_PACKAGE "gst-plugins-good-1.0"
+          #define GST_LICENSE "LGPL"
+          #define GST_PACKAGE_NAME "C545D upstream split source CI only"
+          #define GST_PACKAGE_ORIGIN "https://github.com/GStreamer/gstreamer"
+          '@ | Set-Content -LiteralPath (Join-Path $splitSource 'config.h') -Encoding ascii
+            $candidate=Join-Path $env:RUNNER_TEMP 'c545d-upstream-split-plugin'
+            New-Item -ItemType Directory -Path $candidate|Out-Null
+            $dll=Join-Path $candidate 'gstmultifile.dll'
+            $inc=@("/I$sdk/include","/I$sdk/include/gstreamer-1.0","/I$sdk/include/glib-2.0","/I$sdk/lib/glib-2.0/include")
+            $splitSources=@('gstmultifile.c','gstsplitmuxsink.c','location-utils.c')|ForEach-Object {Join-Path $splitSource $_}
+            $intlLib=Join-Path $sdk 'lib/intl.lib'
+            if(!(Test-Path -LiteralPath $intlLib -PathType Leaf)){throw 'SDK_INTL_IMPORT_LIB_MISSING'}
+            & cl.exe /nologo /W4 /MD /O2 /TC /LD /DHAVE_CONFIG_H @inc @splitSources /link "/LIBPATH:$sdk/lib" "/OUT:$dll" gstvideo-1.0.lib gstbase-1.0.lib gstpbutils-1.0.lib gio-2.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib $intlLib
+            if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $dll)){throw 'UPSTREAM_SPLIT_COMPILE'}
+            Write-Output "C545D_UPSTREAM_SPLIT_BUILD,source=1.28.10,sdk=1.28.9,sha256=$((Get-FileHash -LiteralPath $dll).Hash),publication=0"
+            $env:GST_PLUGIN_PATH_1_0=$candidate
+            $candidateArgs=@('--split-plugin',$dll)
+          }
           $launch=Join-Path $sdk 'bin/gst-launch-1.0.exe'
           $inspect=Join-Path $sdk 'bin/gst-inspect-1.0.exe'
           $stage=Join-Path $env:RUNNER_TEMP ('c545d-stock-eos-'+[guid]::NewGuid().ToString('N'))
           try{
-            python tests/c545d_stock_eos_gop_ci.py --launch $launch --inspect $inspect --ff $ff7 --fp $fp7 --sdk $sdk --version 1.28.9 --root $stage
+            python tests/c545d_stock_eos_gop_ci.py --launch $launch --inspect $inspect --ff $ff7 --fp $fp7 --sdk $sdk --version 1.28.9 --root $stage @candidateArgs
             if($LASTEXITCODE -ne 0){throw 'STOCK_EOS_GOP_GATE'}
           }finally{
             if(Test-Path -LiteralPath $stage){Remove-Item -LiteralPath $stage -Recurse -Force}
+            if((Get-FileHash -LiteralPath $stockSplit).Hash -cne $stockHash){throw 'STOCK_SPLIT_CHANGED'}
           }

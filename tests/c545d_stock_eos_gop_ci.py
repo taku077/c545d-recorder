@@ -1,5 +1,5 @@
-"""Hosted stock-only finite actual H264/AAC EOS comparator.
-No media from the user's camera, no private plugin, no product approval.
+"""Hosted finite actual H264/AAC EOS comparator.
+Stock or isolated upstream splitmux source only; no private AAC patch or product approval.
 """
 import argparse
 from fractions import Fraction
@@ -93,19 +93,31 @@ def case(a, root, label, n, audio):
         m = re.search(r"reference-duration=\(guint64\)(\d+)", l)
         refs.append(int(m[1]) if m else None)
     expected = counts == [60, n - 60] and len(closed) == 2
+    reference_pass = None
+    if a.split_plugin:
+        durations = []
+        for l in closed:
+            m = re.search(r"(?:^|, )fragment-duration=\(guint64\)(\d+)", l)
+            durations.append(int(m[1]) if m else None)
+        wants = [Fraction(4_000_000_000), Fraction((n-60)*1_000_000_000,15)]
+        reference_pass = (len(refs) == 2 and
+                          all(v is not None and d is not None and abs(v-want)<=1 and d>=v
+                              for v,d,want in zip(refs,durations,wants)))
     print("C545D_STOCK_EOS_GOP," + json.dumps(dict(
-        version=a.version, case=label, expected_video=[60,n-60],
+        version=a.version, split_source="1.28.10" if a.split_plugin else a.version,
+        case=label, expected_video=[60,n-60],
         actual_video=counts, audio_packets=acounts,
         video_identity=int(same_v), audio_identity=same_a,
         independent_decode=1, final_keyframe_coverage=1, closed=len(closed),
-        reference_duration_ns=refs, split_pass=int(expected),
+        reference_duration_ns=refs, reference_duration_pass=reference_pass, split_pass=int(expected),
         normal_av_pass=0, publication=0)), flush=True)
-    return expected and same_v and same_a is not False
+    return expected and same_v and same_a is not False and reference_pass is not False
 
 def main():
     p = argparse.ArgumentParser()
     for k in ("launch","inspect","ff","fp","sdk","version","root"):
         p.add_argument("--"+k, required=True)
+    p.add_argument("--split-plugin", help="CI-only rebuilt upstream splitmux plugin")
     a = p.parse_args()
     if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted" or os.environ.get("RUNNER_OS") != "Windows":
         return 2
@@ -117,9 +129,16 @@ def main():
         out = run([a.inspect, name])
         filename = re.search(r"^\s*Filename\s+(.+)$", out, re.M)
         version = re.search(r"^\s*Version\s+(\S+)", out, re.M)
-        if not filename or not version or version[1] != a.version or Path(filename[1].strip()).resolve() != (Path(a.sdk)/"lib/gstreamer-1.0"/dll).resolve():
-            raise ValueError("stock_plugin_identity")
-    print("C545D_STOCK_EOS_IDENTITY,version="+a.version+",stock=1,publication=0", flush=True)
+        candidate = name == "splitmuxsink" and a.split_plugin
+        expected_path = Path(a.split_plugin) if candidate else Path(a.sdk)/"lib/gstreamer-1.0"/dll
+        expected_version = "1.28.10" if candidate else a.version
+        if candidate and (expected_path.resolve().parent.parent != Path(os.environ["RUNNER_TEMP"]).resolve() or expected_path.name != dll):
+            raise ValueError("candidate_path")
+        if not filename or not version or version[1] != expected_version or Path(filename[1].strip()).resolve() != expected_path.resolve():
+            raise ValueError("selected_plugin_identity")
+    print("C545D_STOCK_EOS_IDENTITY,version="+a.version+
+          ",split_source="+("1.28.10" if a.split_plugin else a.version)+
+          ",stock="+str(int(not a.split_plugin))+",publication=0", flush=True)
     ok = True
     for label, n, audio in (("single-final-gop",61,False),("av-final-gop",63,True)):
         try:
