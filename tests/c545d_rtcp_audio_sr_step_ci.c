@@ -14,6 +14,8 @@
 #define SHIFT_NS G_GUINT64_CONSTANT(12111000)
 static guint64 epoch_ns,ref_time[N][2],pts_time[N][2];
 static guint decoded_count[2];
+static gboolean forward_step;
+static guint64 shift_reference(guint64 ns){return forward_step?ns+SHIFT_NS:ns-SHIFT_NS;}
 static guint64 slew(guint arm){(void)arm;return 1000000;}
 typedef struct { GstElement *sink[2],*raw[2],*tee[2]; GstElement *jb[2]; GstElement *rb[2]; GMutex lock; gboolean failed; guint arm; gint received[2][REPORTS],handled[2][REPORTS]; } Link;
 static GstClockTime input_ts(guint i){return 100*GST_MSECOND+(guint64)i*40*GST_MSECOND;}
@@ -25,7 +27,7 @@ static guint32 report_tick(guint j){return j==0?stamp(44)-520u:stamp(117);}
 static guint64 report_ns(guint t,guint j){
   guint64 ns=epoch_ns+input_ts(report_packet(j)-1);
   if(j==0)ns-=65*GST_MSECOND;
-  if(t==1&&j==1)ns-=SHIFT_NS;
+  if(t==1&&j==1)ns=shift_reference(ns);
   return ns;
 }
 static guint64 report_ntp(guint t,guint j){
@@ -283,7 +285,8 @@ static gboolean run(void){
         guint64 ts=ref_time[i][t];
         if(i<45){if(GST_CLOCK_TIME_IS_VALID(ts))early++;continue;}
         if(!GST_CLOCK_TIME_IS_VALID(ts)){missing++;continue;}
-        guint64 expected=epoch_ns+input_ts(i)-(t==1&&i>=118?SHIFT_NS:0);
+        guint64 expected=epoch_ns+input_ts(i);
+        if(t==1&&i>=118)expected=shift_reference(expected);
         guint64 error=ts>=expected?ts-expected:expected-ts;
         peak=MAX(peak,error);valid++;
       }
@@ -299,10 +302,19 @@ static gboolean run(void){
          ref_time[i][0]<ref_time[i-1][0]||ref_time[i][1]<ref_time[i-1][1]){ok=FALSE;break;}
       gint64 control=(gint64)(ref_time[i][0]-ref_time[i-1][0]);
       gint64 shifted=(gint64)(ref_time[i][1]-ref_time[i-1][1]);
-      gint64 want=i==118?27889000:40000000;
+      gint64 want=i==118?(forward_step?52111000:27889000):40000000;
       g_print("C545D_AUDIO_SR_REPLAY_EDGE,id=%u,control_ref_delta_ns=%lld,fault_ref_delta_ns=%lld,control_pts_delta_ns=%lld,fault_pts_delta_ns=%lld\n",
         i,(long long)control,(long long)shifted,(long long)(pts_time[i][0]-pts_time[i-1][0]),(long long)(pts_time[i][1]-pts_time[i-1][1]));
       if(ABS(control-40000000)>3||ABS(shifted-want)>3)ok=FALSE;
+      if(i==118){
+        /* Same 320-sample content and RTP cadence, distinct reference intervals.
+         * No recording authority and no timestamp/payload edits in receiver. */
+        gboolean overlap=shifted<40000000;
+        gboolean cadence_refused=ABS(shifted-40000000)>5000000;
+        if(overlap==forward_step||!cadence_refused)ok=FALSE;
+        g_print("C545D_AUDIO_SR_BOUNDARY,forward=%u,delta_ns=%lld,overlap=%u,cadence_refused=%u,content_missing=0,publication=0\n",
+          (guint)forward_step,(long long)shifted,(guint)overlap,(guint)cadence_refused);
+      }
     }
   }
   for(guint t=0;t<2;t++){
@@ -319,11 +331,14 @@ static gboolean run(void){
   if(rb)gst_object_unref(rb);gst_object_unref(p);g_mutex_clear(&l.lock);
   return ok;
 }
-int main(void){
+int main(int argc,char **argv){
   if(g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")||g_strcmp0(g_getenv("RUNNER_OS"),"Windows")||g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted"))return 2;
+  if(argc>2||(argc==2&&strcmp(argv[1],"--forward")))return 2;
+  forward_step=argc==2;
   gst_init(NULL,NULL);
   gboolean ok=run();
-  if(ok)puts("C545D_AUDIO_SR_REPLAY_PASS,tracks=2,packets_each=125,sr_each=2,rtp_delta=23880,ntp_delta_ns=2972889000,shift_ns=-12111000,payload_identity=1,actual_rtcp=1,actual_rtsp=0,actual_mp4=0,publication=0");
+  if(ok&&!forward_step)puts("C545D_AUDIO_SR_REPLAY_PASS,tracks=2,packets_each=125,sr_each=2,rtp_delta=23880,ntp_delta_ns=2972889000,shift_ns=-12111000,payload_identity=1,actual_rtcp=1,actual_rtsp=0,actual_mp4=0,publication=0");
+  if(ok&&forward_step)puts("C545D_AUDIO_SR_FORWARD_PASS,tracks=2,packets_each=125,sr_each=2,rtp_delta=23880,ntp_delta_ns=2997111000,shift_ns=12111000,payload_identity=1,actual_rtcp=1,actual_rtsp=0,actual_mp4=0,publication=0");
   if(ok)puts("C545D_AUDIO_SR_DECODE_PASS,blocks=250,pcm_samples=80000,pcm_exact=1,ref_exact=1,pts_exact_from_rtp=1,actual_rtsp=0,actual_mp4=0,publication=0");
   gst_deinit();return ok?0:3;
 }

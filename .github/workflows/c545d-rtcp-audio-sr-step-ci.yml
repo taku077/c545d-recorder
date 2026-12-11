@@ -50,3 +50,10 @@ jobs:
           $rows|Write-Output
           if($rc -ne 0 -or @($rows|Where-Object {$_ -ceq 'C545D_AUDIO_SR_REPLAY_PASS,tracks=2,packets_each=125,sr_each=2,rtp_delta=23880,ntp_delta_ns=2972889000,shift_ns=-12111000,payload_identity=1,actual_rtcp=1,actual_rtsp=0,actual_mp4=0,publication=0'}).Count -ne 1){throw 'AUDIO_SR_REPLAY_INCOMPLETE'}
           if(@($rows|Where-Object {$_ -ceq 'C545D_AUDIO_SR_DECODE_PASS,blocks=250,pcm_samples=80000,pcm_exact=1,ref_exact=1,pts_exact_from_rtp=1,actual_rtsp=0,actual_mp4=0,publication=0'}).Count -ne 1){throw 'AUDIO_SR_DECODE_INCOMPLETE'}
+          if(@($rows|Where-Object {$_ -cmatch '^C545D_AUDIO_SR_BOUNDARY,forward=0,delta_ns=(2788899[7-9]|2788900[0-3]),overlap=1,cadence_refused=1,content_missing=0,publication=0$'}).Count -ne 1){throw 'NEGATIVE_SR_BOUNDARY'}
+          $forward=@(& $exe --forward)
+          $rc=$LASTEXITCODE
+          $forward|Write-Output
+          if($rc -ne 0 -or @($forward|Where-Object {$_ -ceq 'C545D_AUDIO_SR_FORWARD_PASS,tracks=2,packets_each=125,sr_each=2,rtp_delta=23880,ntp_delta_ns=2997111000,shift_ns=12111000,payload_identity=1,actual_rtcp=1,actual_rtsp=0,actual_mp4=0,publication=0'}).Count -ne 1){throw 'FORWARD_SR_REPLAY_INCOMPLETE'}
+          if(@($forward|Where-Object {$_ -ceq 'C545D_AUDIO_SR_DECODE_PASS,blocks=250,pcm_samples=80000,pcm_exact=1,ref_exact=1,pts_exact_from_rtp=1,actual_rtsp=0,actual_mp4=0,publication=0'}).Count -ne 1){throw 'FORWARD_SR_DECODE_INCOMPLETE'}
+          if(@($forward|Where-Object {$_ -cmatch '^C545D_AUDIO_SR_BOUNDARY,forward=1,delta_ns=(5211099[7-9]|5211100[0-3]),overlap=0,cadence_refused=1,content_missing=0,publication=0$'}).Count -ne 1){throw 'POSITIVE_SR_BOUNDARY'}
