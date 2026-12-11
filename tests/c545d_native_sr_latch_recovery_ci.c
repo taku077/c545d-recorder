@@ -512,6 +512,10 @@ static void reject_pre_finish(RejectPreTap *p,GstElement *w,gboolean stopped){
   fflush(stderr);reject_pre_unref(p);
 }
 typedef struct {gboolean valid;guint session;guint32 ssrc;guint rate;} RejectSource;
+static gboolean staged_source_same(RejectSource key,RejectSource expected){
+  return key.valid&&expected.valid&&key.ssrc==expected.ssrc&&
+    key.session==expected.session&&key.rate==expected.rate;
+}
 static RejectSource reject_rtp_key(RejectRtpTrace *t,guint64 pts,guint64 ref){
   RejectSource source={0};
   guint rows=0,matches=0,exact=0,session_conflict=0,rate=0,overflow=0,lists=0,sr_invalid=0,sr_failed=0;
@@ -1357,7 +1361,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   guint64 pre_ticket_wait=0;
   gboolean capacity_reject_trial=pre_ticket_trial&&!g_strcmp0(g_getenv("C545D_CI_FORWARD_CAPACITY_REJECT"),"1");
   gboolean capacity_reject_injected=FALSE;
-  guint capacity_reject_released=0,capacity_proof_released=0;
+  guint capacity_proof_released=0;
   gboolean capacity_limit_trial=pre_ticket_trial&&!capacity_reject_trial&&!g_strcmp0(g_getenv("C545D_CI_FORWARD_CAPACITY_LIMIT"),"1");
   gboolean capacity_declined=FALSE,pre_ticket_pacing_failed=FALSE;
   guint64 capacity_prefix[3]={0};
@@ -2212,7 +2216,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
           /* Ramp the fixture target across successive pulls instead of
            * waiting 280ms for seven rows in a single 200ms pacing window.
            * This is test scheduling only, not a capacity policy change. */
-          guint target=capacity_limit_trial?4u+(guint)MIN(3,last_live_audio_id-79):4u;
+          guint target=capacity_limit_trial?4u+(guint)MIN(3,last_live_audio_id-79):(capacity_reject_trial?3u:4u);
           if(level<target){
             guint64 tick=gst_util_get_timestamp();
             if(!pre_ticket_wait)pre_ticket_wait=tick;
@@ -2394,23 +2398,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
                      retained_audio_id(s)!=id+(gint)i+1){
                     gst_sample_unref(s);hold_reject=7;break;
                   }
-                  /* Negative control only: deny source evidence on the
-                   * third captured row, after one extra FIFO row is owned.
-                   * Actual media and live clock remain untouched. Require
-                   * the real source comparator to be otherwise eligible. */
-                  gboolean actual_source=key.valid&&key.ssrc==new_key.ssrc&&
-                    key.session==new_key.session&&key.rate==new_key.rate;
-                  gboolean control=capacity_reject_trial&&i==2&&forward_extra.n==1&&actual_source;
-                  RejectSource proposed=key;
-                  if(control)proposed.valid=FALSE;
-                  if(!proposed.valid||proposed.ssrc!=new_key.ssrc||
-                     proposed.session!=new_key.session||proposed.rate!=new_key.rate){
-                    if(control){
-                      capacity_reject_injected=TRUE;
-                      fprintf(stderr,"C545D_FORWARD_CAPACITY_NEGATIVE,id=%d,actual_source_valid=1,proposed_source_valid=0,captured=%u,extra=%u,media_unchanged=1,publication=0\n",
-                        retained_audio_id(s),captured,forward_extra.n);fflush(stderr);
-                      capacity_reject_released++;
-                    }
+                  if(!staged_source_same(key,new_key)){
                     gst_sample_unref(s);hold_reject=7;break;
                   }
                   if(!early_second[2]){early_second[2]=s;early_second_mask|=4;}
@@ -2418,6 +2406,22 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
                     gst_sample_unref(s);hold_reject=7;break;
                   }
                   check.last_ref[2]=next_ref;check.last_run[2]=next_run;captured++;
+                  /* Negative recheck only, immediately after the first extra
+                   * enters the FIFO. No third subsequent arrival required.
+                   * Borrow the actual owned sample; never unref it here. */
+                  if(capacity_reject_trial&&captured==2&&forward_extra.n==1){
+                    GstSample *head=retained_audio_head(&forward_extra);
+                    RejectSource actual=reject_rtp_held(reject_rtp,head);
+                    if(!head||retained_audio_id(head)!=id+2||
+                       !staged_source_same(actual,new_key)){hold_reject=7;break;}
+                    RejectSource proposed=actual;proposed.valid=FALSE;
+                    if(!staged_source_same(proposed,new_key)){
+                      capacity_reject_injected=TRUE;hold_reject=7;
+                      fprintf(stderr,"C545D_FORWARD_CAPACITY_NEGATIVE_RECHECK,id=%d,actual_source_valid=1,proposed_source_valid=0,captured=%u,extra=%u,media_unchanged=1,publication=0\n",
+                        retained_audio_id(head),captured,forward_extra.n);fflush(stderr);
+                      break;
+                    }
+                  }
                 }
                 if(captured!=levels[2]||gst_util_get_timestamp()-hold_at>=240*GST_MSECOND||
                    retained_stop(session,stop_path)||!retained_input_ok(ib,sink,TRUE))hold_reject=7;
@@ -3220,11 +3224,11 @@ done:
     gboolean denied=capacity_reject_injected&&hold_reject==7&&forward_cut&&!transfer_result&&
       !clean&&session->state==C545D_SESSION_FAILED&&life->generation==1&&
       !c545d_epoch_recoverable(life)&&!forward_ticket.hold.armed&&forward_ticket.hold.consumed;
-    gboolean released=empty&&capacity_reject_released==1&&capacity_proof_released==2&&
+    gboolean released=empty&&capacity_proof_released==2&&
       forward_extra.received==1&&forward_extra.retired==0&&forward_extra.discarded==1;
-    fprintf(stderr,"C545D_FORWARD_CAPACITY_NEGATIVE_TERMINAL,denied=%u,prefix=%u,graphs_null=%u,closed=%u,proof_released=%u,rejected_released=%u,fifo_empty=%u,released=%u,pass=%u,recovery_pass=0,publication=0\n",
+    fprintf(stderr,"C545D_FORWARD_CAPACITY_NEGATIVE_TERMINAL,denied=%u,prefix=%u,graphs_null=%u,closed=%u,proof_released=%u,fifo_empty=%u,released=%u,pass=%u,recovery_pass=0,publication=0\n",
       (guint)denied,(guint)prefix,(guint)(input_stopped&&tail_quiesced),split.closed,
-      capacity_proof_released,capacity_reject_released,(guint)empty,(guint)released,
+      capacity_proof_released,(guint)empty,(guint)released,
       (guint)(denied&&prefix&&input_stopped&&tail_quiesced&&released));fflush(stderr);
     /* This fixture is expected to exit as a failed recording session.
      * Only independent host readback may qualify the negative test. */

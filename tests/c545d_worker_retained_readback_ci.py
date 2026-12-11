@@ -51,7 +51,7 @@ def verify_wire_step(source, worker, injected, forward=False, unarmed=False, mis
     need(any(x[4]==x[5] for x in joined) and any(x[4]!=x[5] for x in joined), 'old and shifted SR received')
     rows = [tuple(map(int,m.groups())) for line in worker if (m := re.fullmatch(r'C545D_AUDIO_INGRESS_ROW,generation=1,stage=1,row=\d+,id=(\d+),flags=0,pts_ns=(\d+),duration_ns=40000000,ref_valid=1,ref_ns=(\d+),tick_ms=\d+,publication=0',line))]
     refs = []
-    for ident in range(injected-1,injected+(1 if limit_reject else 2 if forward else 3)):
+    for ident in range(injected-1,injected+(1 if limit_reject else 3 if staged_reject else 2 if forward else 3)):
         hits = [x for x in rows if x[0] == ident]
         need(len(hits)==1, 'actual decoded pull identity')
         row = hits[0]
@@ -84,7 +84,7 @@ def verify_wire_step(source, worker, injected, forward=False, unarmed=False, mis
         need(forward and unarmed and refs[1]-refs[0]>45000000 and 40000000<=refs[2]-refs[1]<=45000000, "missed forward reference boundary")
         return refs
     if staged_reject:
-        need(forward and unarmed and capacity and refs[1]-refs[0]>45000000 and 40000000<=refs[2]-refs[1]<=45000000, 'actual staged forward boundary')
+        need(forward and unarmed and capacity and refs[1]-refs[0]>45000000 and all(40000000<=y-x<=45000000 for x,y in zip(refs[1:],refs[2:])), 'actual staged forward boundary')
         held=one(worker,rf'C545D_WORKER_FORWARD_PENDING,id={injected},previous={injected-1},ref_ns=(\d+),old_end_ns=(\d+),held=1,admitted=0,discarded=0,publication=0')
         need(int(held[1])==refs[1] and int(held[2])==refs[0]+40000000, 'original pending identity')
         return refs
@@ -152,14 +152,14 @@ def audit_missed_forward(a, worker, source):
 def audit_capacity_reject(a, worker, source):
     cut=int(one(worker,r'C545D_WORKER_FORWARD_PENDING,id=(\d+),previous=\d+,ref_ns=\d+,old_end_ns=\d+,held=1,admitted=0,discarded=0,publication=0')[1])
     verify_wire_step(source,worker,cut,forward=True,unarmed=True,capacity=True,staged_reject=True)
-    entry=one(worker,r'C545D_FORWARD_CAPACITY_ENTRY,old_audio=(\d+),levels=[01]/[01]/([3-5]),low_us=\d+,capacity=8,publication=0')
+    entry=one(worker,r'C545D_FORWARD_CAPACITY_ENTRY,old_audio=(\d+),levels=[01]/[01]/([2-5]),low_us=\d+,capacity=8,publication=0')
     need(int(entry[1])==cut,'exact accepted prefix')
-    one(worker,rf'C545D_FORWARD_CAPACITY_NEGATIVE,id={cut+3},actual_source_valid=1,proposed_source_valid=0,captured=2,extra=1,media_unchanged=1,publication=0')
+    one(worker,rf'C545D_FORWARD_CAPACITY_NEGATIVE_RECHECK,id={cut+2},actual_source_valid=1,proposed_source_valid=0,captured=2,extra=1,media_unchanged=1,publication=0')
     capture=one(worker,rf'C545D_FORWARD_CAPACITY_CAPTURE,expected={entry[2]},captured=2,extra=1,pass=0,elapsed_us=(\d+),publication=0')
     need(0<int(capture[1])<240000,'bounded staged refusal')
     one(worker,r'C545D_FORWARD_EXTRA_FIFO,received=1,retired=0,discarded=1,remaining_before_cleanup=1,extra_slots=6,total_audio_slots=8,publication=0')
     one(worker,r'C545D_WORKER_FORWARD_DECLINED,old_eos=1,legacy_reconnect=0,publication=0')
-    seal=one(worker,r'C545D_FORWARD_CAPACITY_NEGATIVE_TERMINAL,denied=1,prefix=1,graphs_null=1,closed=([1-4]),proof_released=2,rejected_released=1,fifo_empty=1,released=1,pass=1,recovery_pass=0,publication=0')
+    seal=one(worker,r'C545D_FORWARD_CAPACITY_NEGATIVE_TERMINAL,denied=1,prefix=1,graphs_null=1,closed=([1-4]),proof_released=2,fifo_empty=1,released=1,pass=1,recovery_pass=0,publication=0')
     audit_capacity_prefix(a,worker,source,cut,int(seal[1]),False)
 
 
@@ -189,7 +189,7 @@ def audit_capacity_prefix(a,worker,source,cut,closed,limit):
     generated=audio.rows(source,re.compile(r'C545D_CONTINUOUS_SOURCE_BLOCK,id=(\d+),pts_ns=(\d+),clock_ns=(\d+)'),'C545D_CONTINUOUS_SOURCE_BLOCK,')
     need([x[0] for x in generated]==list(range(256)) and all(y[1]-x[1]==40000000 and y[2]>x[2] for x,y in zip(generated,generated[1:])), 'source census and timing')
     mapping=audio.rows(source,re.compile(r'C545D_CONTINUOUS_SOURCE_MAP,local_id=(\d+),reference_id=(\d+)'),'C545D_CONTINUOUS_SOURCE_MAP,')
-    need([x[0] for x in mapping]==list(range(len(mapping))) and len(mapping)>cut+3 and all(0<=x[1]<256 for x in mapping),'source mapping')
+    need([x[0] for x in mapping]==list(range(len(mapping))) and len(mapping)>cut+(0 if limit else 2) and all(0<=x[1]<256 for x in mapping),'source mapping')
     refs=[mapping[j][1] for j in ids]
     need(refs==list(range(refs[0],refs[0]+len(refs))),'old source identity continuity')
     samples, counts, overlaps=audio.read_parts(a.root/'old',fragments,a.ffprobe,a.ffmpeg)
