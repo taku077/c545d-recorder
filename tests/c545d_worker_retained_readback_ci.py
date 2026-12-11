@@ -21,7 +21,7 @@ def one(lines, pattern):
     return m[0]
 
 
-def verify_wire_step(source, worker, injected, forward=False, unarmed=False, missed=False):
+def verify_wire_step(source, worker, injected, forward=False, unarmed=False, missed=False, capacity=False):
     """Join decoded references to actual sender RTP and received wire SR."""
     one(source, r'C545D_SOURCE_AUDIO_SR_ATTACH,session=1,attached=1,interval_ns=1000000000')
     need(not any(x.startswith('C545D_SOURCE_AUDIO_SR_ERROR,') for x in source), 'source SR errors')
@@ -66,12 +66,14 @@ def verify_wire_step(source, worker, injected, forward=False, unarmed=False, mis
                 classes.add(int(report[4]!=report[5]))
         need(classes==({0} if ident==injected-1 else {1}), 'unambiguous actual wire SR provenance')
         refs.append(row[2])
-    candidate = one(worker, rf'C545D_WORKER_SR_STEP_CANDIDATE,id={injected},old_ref=(\d+),cut_ref=(\d+),ready={int(not missed)},publication=0')
+    candidate = one(worker, rf'C545D_WORKER_SR_STEP_CANDIDATE,id={injected},old_ref=(\d+),cut_ref=(\d+),ready={int(not missed and not capacity)},publication=0')
     need([int(candidate[1]),int(candidate[2])]==refs[:2], 'old anchor and actual cut ref')
     if unarmed:
         headroom=one(worker,rf'C545D_WORKER_FORWARD_UNARMED_HEADROOM,id={injected},low_us=(\d+),levels=(\d+)/(\d+)/(\d+),ready=([01]),publication=0')
         low,l,r,audio_level,ready=map(int,headroom.groups())
-        need(ready==int(not missed)==int(low>=240000 and max(l,r,audio_level)<=1), 'actual unchanged readiness gate')
+        need(ready==int(not missed and not capacity)==int(low>=240000 and max(l,r,audio_level)<=1), 'actual unchanged readiness gate')
+        if capacity:
+            need(max(l,r)<=1 and 2<=audio_level<=5, 'actual bounded pre-ticket backlog')
         print(f'C545D_FORWARD_UNARMED_HEADROOM,cut={injected},low_us={low},levels={l}/{r}/{audio_level},ready={ready},publication=0',flush=True)
     if missed:
         need(forward and unarmed and refs[1]-refs[0]>45000000 and 40000000<=refs[2]-refs[1]<=45000000, "missed forward reference boundary")
@@ -149,6 +151,7 @@ def main():
     p.add_argument('--forward-pending', action='store_true')
     p.add_argument('--forward-unarmed', action='store_true')
     p.add_argument('--forward-backlog', action='store_true')
+    p.add_argument('--forward-capacity', action='store_true')
     p.add_argument('--missed-forward', action='store_true')
     p.add_argument('--after-split', action='store_true')
     p.add_argument('--continue-split', action='store_true')
@@ -166,6 +169,7 @@ def main():
     need(not a.forward_pending or a.sr_step, 'forward pending requires wire SR')
     need(not a.forward_unarmed or a.forward_pending, 'unarmed requires forward pending')
     need(not a.forward_backlog or (a.forward_unarmed and not a.missed_forward), 'backlog requires autonomous positive forward fixture')
+    need(not a.forward_capacity or (a.forward_unarmed and not a.forward_backlog and not a.missed_forward), 'capacity arm isolated')
     need(not a.missed_forward or a.forward_unarmed, 'missed audit requires unarmed forward')
     target_audio = 125 if a.continue_split else 50
     target_fragments = 2 if a.continue_split else 1
@@ -189,9 +193,16 @@ def main():
         need(50 <= int(stop_ready[1]) <= target_audio < 125, 'actual external stop before finite target')
         one(worker, r'C545D_WORKER_POSTCLAIM_DRAIN,reason=4,operator_latched=1,target_reached=0,unadmitted=[0-3],publication=0')
         need(not any(x.startswith(('C545D_NATIVE_RECONNECT_ATTEMPT,','C545D_WORKER_POSTCLAIM_FAILED,','C545D_WORKER_TRANSFER_RETRY_SEALED,','C545D_AUDIO_RECOVERY_GRAPH,generation=3,')) for x in worker), 'operator stop must not restart')
-    ready = one(worker, r'C545D_WORKER_HOLD_READY,old_audio=(\d+),levels=[01]/[01]/[01],low_us=(\d+),publication=0')
-    old_count, low = map(int, ready.groups())
-    need(low >= 240000, 'precut readiness')
+    if a.forward_capacity:
+        ready = one(worker, r'C545D_FORWARD_CAPACITY_ENTRY,old_audio=(\d+),levels=([01])/([01])/([2-5]),low_us=(\d+),capacity=8,publication=0')
+        old_count, l, r, entry_level, low = map(int, ready.groups())
+        need(not any(x.startswith('C545D_WORKER_HOLD_READY,') for x in worker), 'separate capacity arm, not ordinary readiness')
+        captured = one(worker, rf'C545D_FORWARD_CAPACITY_CAPTURE,expected={entry_level},captured={entry_level},extra=(\d+),pass=1,elapsed_us=(\d+),publication=0')
+        need(int(captured[1]) == entry_level-1 and 0 < int(captured[2]) < 240000, 'exact staged backlog custody')
+    else:
+        ready = one(worker, r'C545D_WORKER_HOLD_READY,old_audio=(\d+),levels=[01]/[01]/[01],low_us=(\d+),publication=0')
+        old_count, low = map(int, ready.groups())
+        need(low >= 240000, 'precut readiness')
     close = one(worker, r'C545D_WORKER_HOLD_CLOSE,pass=1,elapsed_us=(\d+),fragments=([1-4]),output_only=1,publication=0')
     close_us, count = map(int, close.groups())
     if a.after_split:
@@ -244,6 +255,9 @@ def main():
         received, retired = map(int, fifo.groups())
         need(0 <= received == retired <= 6, 'all extra retained audio admitted in bounded FIFO')
         print(f'C545D_FORWARD_EXTRA_FIFO_READBACK,received={received},retired={retired},exercised={int(received>0)},publication=0')
+        if a.forward_capacity:
+            need(entry_level-1 <= received <= 6 and int(captured[2]) <= close_us, 'all staged extras retired before original deadline')
+            print(f'C545D_FORWARD_CAPACITY_COVERAGE,level={entry_level},captured={entry_level},extra={received},capture_us={captured[2]},publication=0')
         if a.forward_backlog:
             release = one(worker, r'C545D_FORWARD_BACKLOG_RELEASE,level=([4-7]),elapsed_us=(\d+),old_eos_observed=([01]),publication=0')
             level, release_us, eos_seen = map(int, release.groups())
@@ -256,7 +270,7 @@ def main():
     else:
         injected = int(one(worker, r'C545D_AUDIO_OWNERSHIP_INJECTED,generation=1,local_id=(\d+),duration_ns=40000000,publication=0')[1])
     if a.sr_step:
-        verify_wire_step(source, worker, injected, a.forward_pending, a.forward_unarmed)
+        verify_wire_step(source, worker, injected, a.forward_pending, a.forward_unarmed, capacity=a.forward_capacity)
     need(not any(x.startswith(('C545D_AUDIO_ID_ADMITTED_OVERFLOW,','C545D_VIDEO_ID_ADMITTED_OVERFLOW,')) for x in worker), 'admission overflow')
     for stream in ('stream1','stream6'):
         one(source, rf'C545D_FINITE_RTSP_MEDIA_CONFIGURED,stream={stream},real_camera=0')

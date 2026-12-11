@@ -1353,6 +1353,8 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   /* Hosted stress only: create measured post-ticket input backlog, without
    * sender coordination or modifying the original entry/hold gates. */
   gboolean forward_backlog_trial=forward_unarmed&&!g_strcmp0(g_getenv("C545D_CI_FORWARD_BACKLOG"),"1");
+  gboolean pre_ticket_trial=forward_unarmed&&!forward_backlog_trial&&!g_strcmp0(g_getenv("C545D_CI_FORWARD_PRETICKET"),"1");
+  guint64 pre_ticket_wait=0;
   gboolean backlog_released=FALSE;
   guint64 backlog_level=0,backlog_us=0;guint backlog_after_eos=0;
   guint early_mask=0,early_second_mask=0;
@@ -2196,6 +2198,21 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         }
       }
       if(!pending[k]){
+        /* Stress fixture only. Keep three or more actual queued audio rows
+         * around an autonomous SR cut; no source arm or PTS modification.
+         * Bound each deferral, retain ordinary peer service and watchdogs. */
+        if(pre_ticket_trial&&k==2&&active&&!drain.bytes&&!forward_cut&&last_live_audio_id>=79){
+          guint64 level=gst_app_sink_get_current_level_buffers(GST_APP_SINK(sink[k]));
+          if(level<4){
+            guint64 tick=gst_util_get_timestamp();
+            if(!pre_ticket_wait)pre_ticket_wait=tick;
+            if(tick-pre_ticket_wait>=200*GST_MSECOND){
+              fprintf(stderr,"C545D_FORWARD_PRETICKET_PACING_TIMEOUT,level=%llu,publication=0\n",(unsigned long long)level);fflush(stderr);
+              goto done;
+            }
+            continue;
+          }
+        }
         gboolean audio_waiting=audio_priority&&!approaching_fence&&active&&!drain.bytes&&k<2&&!pending[2]&&!full_since[2]&&
           gst_app_sink_get_current_level_buffers(GST_APP_SINK(sink[2]))>0;
         /* During hosted live catchup do not spend 5ms per empty track
@@ -2204,7 +2221,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         sample=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),
           (extra_audio||audio_waiting||(hold_trial&&active&&!drain.bytes&&!stall_injected))?0:5*GST_MSECOND);
         if(!sample)continue;
-        if(k==2)audio_ingress_row(audio_ingress,1,gst_sample_get_buffer(sample));
+        if(k==2){pre_ticket_wait=0;audio_ingress_row(audio_ingress,1,gst_sample_get_buffer(sample));}
         if(upstream)c545d_rx_count_add(&upstream_pulled[k],1);
         if(startup_manager_required&&!active)c545d_rx_count_add(&startup_absence.pulled[k],1);
         GstBuffer *b=gst_sample_get_buffer(sample);GstCaps *cap=gst_sample_get_caps(sample);
@@ -2269,8 +2286,16 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
                 (unsigned long long)levels[2],(guint)hold_ready);fflush(stderr);
             }
           }
-          if(hold_ready&&source_step_ready&&(!matched_cut||(target_path?(fence&&id==(gint)target_local):id>=90))){
-            if(hold_trial){
+          /* A separate bounded experimental drain candidate, NOT a change
+           * to the ordinary readiness rule. The new epoch still requires
+           * original pending-source proof and actual clean closure. */
+          gboolean capacity_ready=pre_ticket_trial&&source_step_ready&&!hold_ready&&
+            levels[0]<=1&&levels[1]<=1&&levels[2]>=2&&levels[2]<=5;
+          if(capacity_ready)for(guint z=0;z<3;z++)
+            if(gst_app_src_get_current_level_buffers(src[z])>=limits[z]||
+               gst_app_src_get_current_level_bytes(src[z])>=bytes[z])capacity_ready=FALSE;
+          if((hold_ready||capacity_ready)&&source_step_ready&&(!matched_cut||(target_path?(fence&&id==(gint)target_local):id>=90))){
+            if(hold_trial&&hold_ready){
               fprintf(stderr,"C545D_WORKER_HOLD_READY,old_audio=%llu,levels=%llu/%llu/%llu,low_us=%llu,publication=0\n",
                 (unsigned long long)sent[2],(unsigned long long)levels[0],(unsigned long long)levels[1],
                 (unsigned long long)levels[2],(unsigned long long)low_us);fflush(stderr);
@@ -2320,6 +2345,45 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
               if(!armed)goto done;
               early_first[2]=pending[k];pending[k]=NULL;early_mask|=4;
               forward_cut=TRUE;holding=TRUE;
+              if(capacity_ready){
+                /* The ticket only freezes the old epoch, not grants new
+                 * ownership. Immediately move the sampled backlog into the
+                 * existing proof/FIFO slots under the SAME hold deadline. */
+                guint captured=0;RtClock check=clock;
+                check.last_ref[2]=ref;check.last_run[2]=run;
+                fprintf(stderr,"C545D_FORWARD_CAPACITY_ENTRY,old_audio=%llu,levels=%llu/%llu/%llu,low_us=%llu,capacity=8,publication=0\n",
+                  (unsigned long long)sent[2],(unsigned long long)levels[0],(unsigned long long)levels[1],(unsigned long long)levels[2],(unsigned long long)low_us);fflush(stderr);
+                for(guint i=0;i<levels[2];i++){
+                  if(gst_util_get_timestamp()-hold_at>=240*GST_MSECOND||
+                     retained_stop(session,stop_path)||!retained_input_ok(ib,sink,TRUE)){hold_reject=7;break;}
+                  GstSample *s=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[2]),0);
+                  if(!s){hold_reject=7;break;}
+                  GstBuffer *raw=gst_sample_get_buffer(s);
+                  audio_ingress_row(audio_ingress,1,raw);
+                  guint64 next_ref=0,next_run=0;
+                  RejectSource key=reject_rtp_held(reject_rtp,s);
+                  if(!raw||gst_buffer_get_size(raw)!=640||
+                     !retained_validate(s,2,caps,segs,&check,40*GST_MSECOND,&next_ref,&next_run,NULL)||
+                     next_ref-check.last_ref[2]<40*GST_MSECOND||
+                     retained_audio_id(s)!=id+(gint)i+1||!key.valid||key.ssrc!=new_key.ssrc||
+                     key.session!=new_key.session||key.rate!=new_key.rate){
+                    gst_sample_unref(s);hold_reject=7;break;
+                  }
+                  if(!early_second[2]){early_second[2]=s;early_second_mask|=4;}
+                  else if(!retained_audio_append(&forward_extra,&s)){
+                    gst_sample_unref(s);hold_reject=7;break;
+                  }
+                  check.last_ref[2]=next_ref;check.last_run[2]=next_run;captured++;
+                }
+                if(captured!=levels[2]||gst_util_get_timestamp()-hold_at>=240*GST_MSECOND||
+                   retained_stop(session,stop_path)||!retained_input_ok(ib,sink,TRUE))hold_reject=7;
+                fprintf(stderr,"C545D_FORWARD_CAPACITY_CAPTURE,expected=%llu,captured=%u,extra=%u,pass=%u,elapsed_us=%llu,publication=0\n",
+                  (unsigned long long)levels[2],captured,forward_extra.n,(guint)!hold_reject,
+                  (unsigned long long)((gst_util_get_timestamp()-hold_at)/GST_USECOND));fflush(stderr);
+                /* No fallback into another owner after a failed staged
+                 * capture: drain the accepted prefix using existing EOS. */
+                if(hold_reject)holding=FALSE;
+              }
               fprintf(stderr,"C545D_WORKER_FORWARD_PENDING,id=%d,previous=%d,ref_ns=%llu,old_end_ns=%llu,held=1,admitted=0,discarded=0,publication=0\n",
                 id,last_live_audio_id,(unsigned long long)ref,(unsigned long long)ends[2]);
               fprintf(stderr,"C545D_WORKER_HOLD_ENTRY,eligible=1,levels=%llu/%llu/%llu,publication=0\n",

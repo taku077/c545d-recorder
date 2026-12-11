@@ -186,6 +186,7 @@ jobs:
           C545D_SR_FORWARD_PENDING: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-sr-forward-pending]') }}
           C545D_SR_FORWARD_UNARMED: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-sr-forward-unarmed]') }}
           C545D_FORWARD_BACKLOG: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-forward-backlog]') }}
+          C545D_FORWARD_PRETICKET: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-forward-preticket]') }}
           C545D_ORIGINAL_PHASE7: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-original-phase7]') }}
           C545D_TERMINAL_EOS_REGRESSION: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-terminal-eos-regression]') }}
           C545D_DOMAIN_BACKLOG: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-domain-backlog]') }}
@@ -478,6 +479,9 @@ jobs:
           $forwardBacklog=$env:C545D_FORWARD_BACKLOG -ceq 'true'
           if($forwardBacklog -and !$forwardUnarmed){throw 'BACKLOG_REQUIRES_UNARMED'}
           if($forwardBacklog){$env:C545D_CI_FORWARD_BACKLOG='1'}
+          $forwardCapacity=$env:C545D_FORWARD_PRETICKET -ceq 'true'
+          if($forwardCapacity -and (!$forwardUnarmed -or $forwardBacklog)){throw 'PRETICKET_REQUIRES_ISOLATED_UNARMED'}
+          if($forwardCapacity){$env:C545D_CI_FORWARD_PRETICKET='1'}
           $workerTransferCadence=($env:C545D_WORKER_TRANSFER_CADENCE -ceq 'true') -or $workerCadenceControl -or $workerSrStep
           if($workerCadenceControl){$env:C545D_CI_WORKER_CADENCE_CONTROL='1'}
           $workerTransferFresh=$env:C545D_WORKER_TRANSFER_FRESH -ceq 'true'
@@ -1028,6 +1032,7 @@ jobs:
                   if($forwardPending){$transferArgs+='--forward-pending'}
                   if($forwardUnarmed){$transferArgs+='--forward-unarmed'}
                   if($forwardBacklog){$transferArgs+='--forward-backlog'}
+                  if($forwardCapacity){$transferArgs+='--forward-capacity'}
                   if($workerTransferSplit){$transferArgs+='--after-split'}
                   if($workerTransferContinue){$transferArgs+='--continue-split'}
                   if($workerFileGuard){$transferArgs+='--file-guard'}
