@@ -1358,6 +1358,9 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   gboolean capacity_reject_trial=pre_ticket_trial&&!g_strcmp0(g_getenv("C545D_CI_FORWARD_CAPACITY_REJECT"),"1");
   gboolean capacity_reject_injected=FALSE;
   guint capacity_reject_released=0,capacity_proof_released=0;
+  gboolean capacity_limit_trial=pre_ticket_trial&&!capacity_reject_trial&&!g_strcmp0(g_getenv("C545D_CI_FORWARD_CAPACITY_LIMIT"),"1");
+  gboolean capacity_declined=FALSE,pre_ticket_pacing_failed=FALSE;
+  guint64 capacity_prefix[3]={0};
   gboolean backlog_released=FALSE;
   guint64 backlog_level=0,backlog_us=0;guint backlog_after_eos=0;
   guint early_mask=0,early_second_mask=0;
@@ -2204,16 +2207,21 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         /* Stress fixture only. Keep three or more actual queued audio rows
          * around an autonomous SR cut; no source arm or PTS modification.
          * Bound each deferral, retain ordinary peer service and watchdogs. */
-        if(pre_ticket_trial&&k==2&&active&&!drain.bytes&&!forward_cut&&last_live_audio_id>=79){
+        if(pre_ticket_trial&&!pre_ticket_pacing_failed&&k==2&&active&&!drain.bytes&&!forward_cut&&last_live_audio_id>=79){
           guint64 level=gst_app_sink_get_current_level_buffers(GST_APP_SINK(sink[k]));
-          if(level<4){
+          /* Ramp the fixture target across successive pulls instead of
+           * waiting 280ms for seven rows in a single 200ms pacing window.
+           * This is test scheduling only, not a capacity policy change. */
+          guint target=capacity_limit_trial?4u+(guint)MIN(3,last_live_audio_id-79):4u;
+          if(level<target){
             guint64 tick=gst_util_get_timestamp();
             if(!pre_ticket_wait)pre_ticket_wait=tick;
             if(tick-pre_ticket_wait>=200*GST_MSECOND){
               fprintf(stderr,"C545D_FORWARD_PRETICKET_PACING_TIMEOUT,level=%llu,publication=0\n",(unsigned long long)level);fflush(stderr);
-              goto done;
-            }
-            continue;
+              /* Do not abandon accepted output on fixture timeout.
+               * Resume ordinary service; the requested coverage has failed. */
+              pre_ticket_pacing_failed=TRUE;
+            }else continue;
           }
         }
         gboolean audio_waiting=audio_priority&&!approaching_fence&&active&&!drain.bytes&&k<2&&!pending[2]&&!full_since[2]&&
@@ -2297,6 +2305,17 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
           if(capacity_ready)for(guint z=0;z<3;z++)
             if(gst_app_src_get_current_level_buffers(src[z])>=limits[z]||
                gst_app_src_get_current_level_bytes(src[z])>=bytes[z])capacity_ready=FALSE;
+          if(pre_ticket_trial&&source_step_ready&&!hold_ready&&!capacity_ready){
+            /* Outside the proven envelope: terminal pressure refusal,
+             * not source-domain failure or transport retry. No ticket. */
+            if(!c545d_epoch_request(life,C545D_E_STALL))goto done;
+            memcpy(capacity_prefix,life->accepted,sizeof capacity_prefix);
+            capacity_declined=TRUE;
+            gst_sample_unref(pending[k]);pending[k]=NULL;
+            fprintf(stderr,"C545D_FORWARD_CAPACITY_LIMIT_DECLINE,id=%d,levels=%llu/%llu/%llu,old_audio=%llu,pending_released=1,ticket=0,publication=0\n",
+              id,(unsigned long long)levels[0],(unsigned long long)levels[1],(unsigned long long)levels[2],(unsigned long long)sent[2]);fflush(stderr);
+            break;
+          }
           if((hold_ready||capacity_ready)&&source_step_ready&&(!matched_cut||(target_path?(fence&&id==(gint)target_local):id>=90))){
             if(hold_trial&&hold_ready){
               fprintf(stderr,"C545D_WORKER_HOLD_READY,old_audio=%llu,levels=%llu/%llu/%llu,low_us=%llu,publication=0\n",
@@ -2634,7 +2653,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
       }
       gst_sample_unref(pending[k]);pending[k]=NULL;progress=TRUE;
     }
-    if(forward_cut){
+    if(forward_cut||capacity_declined){
       C545dDrainResult finish=c545d_drain_finish_eos(&drain,&batch,src,pending,eos);
       if(finish!=C545D_DRAIN_DONE)goto done;
       break;
@@ -2723,13 +2742,13 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     }
   }
   track=3;
-  if(!active||drain.bytes||!eos[0]||!eos[1]||!eos[2]||(stop_path&&!operator_stop&&!watchdog_stop&&!forward_cut&&!split.refusal&&!gap_stop&&!range_stop)||(fault_mode&&!fault&&!domain_stop&&!watchdog_stop&&!forward_cut&&!split.refusal)){
+  if(!active||drain.bytes||!eos[0]||!eos[1]||!eos[2]||(stop_path&&!operator_stop&&!watchdog_stop&&!forward_cut&&!capacity_declined&&!split.refusal&&!gap_stop&&!range_stop)||(fault_mode&&!fault&&!domain_stop&&!watchdog_stop&&!forward_cut&&!capacity_declined&&!split.refusal)){
     stage=active?(drain.bytes?5:6):4;reason=RT_WAIT;goto done;
   }
   stage=7;
   /* A finite normal trial may close one track while others still admit.
    * Reflect the common drain boundary only after all actual EOS calls. */
-  if(!domain_stop&&!fault&&!watchdog_stop&&!forward_cut&&!split.refusal&&!c545d_epoch_request(life,C545D_E_OPERATOR))goto done;
+  if(!domain_stop&&!fault&&!watchdog_stop&&!forward_cut&&!capacity_declined&&!split.refusal&&!c545d_epoch_request(life,C545D_E_OPERATOR))goto done;
   for(guint k=0;k<3;k++){
     if(pending[k]||drain.cursor[k]!=startup[k]||life->accepted[k]!=sent[k]||
        !c545d_epoch_track_eos(life,generation,k))goto done;
@@ -2850,6 +2869,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         fprintf(stderr,"C545D_OWNERSHIP_TIMING,generation=%llu,stage=input_null_return,tick_ms=%llu,publication=0\n",
           (unsigned long long)generation,(unsigned long long)GetTickCount64());fflush(stderr);
   }
+  if(capacity_declined)goto done;
   if(forward_cut){
     /* Never turn a declined forward ticket into ownership-loss reconnect.
      * Old accepted prefix was drained; report failure, retain no authority. */
@@ -3172,6 +3192,20 @@ done:
     return transferred;
   }
   gboolean clean=retry_clean||c545d_session_finish_graph(session,ok);
+  if(capacity_declined){
+    gboolean prefix=split.eos&&life->output_eos&&life->eos_mask==7&&split.closed>0&&
+      split.closed==split.opened&&life->closed_fragments==split.closed&&
+      life->opened_fragments==split.opened&&!drain.bytes&&
+      !memcmp(life->accepted,capacity_prefix,sizeof capacity_prefix)&&
+      !memcmp(life->accepted,sent,sizeof capacity_prefix);
+    gboolean denied=!clean&&session->state==C545D_SESSION_FAILED&&life->generation==1&&
+      life->reason==C545D_E_STALL&&!c545d_epoch_recoverable(life)&&
+      !forward_ticket.hold.armed&&!forward_cut&&!transfer_result;
+    fprintf(stderr,"C545D_FORWARD_CAPACITY_LIMIT_TERMINAL,denied=%u,prefix=%u,graphs_null=%u,closed=%u,pass=%u,recovery_pass=0,publication=0\n",
+      (guint)denied,(guint)prefix,(guint)(input_stopped&&tail_quiesced),split.closed,
+      (guint)(denied&&prefix&&input_stopped&&tail_quiesced));fflush(stderr);
+    return FALSE;
+  }
   if(capacity_reject_trial){
     gboolean empty=forward_extra.n==0&&forward_extra.bytes==0;
     for(guint i=0;i<RETAIN_AUDIO_SLOTS;i++)if(forward_extra.slot[i])empty=FALSE;

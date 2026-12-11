@@ -188,6 +188,7 @@ jobs:
           C545D_FORWARD_BACKLOG: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-forward-backlog]') }}
           C545D_FORWARD_PRETICKET: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-forward-preticket]') }}
           C545D_FORWARD_CAPACITY_REJECT: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-forward-capacity-reject]') }}
+          C545D_FORWARD_CAPACITY_LIMIT: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-forward-capacity-limit]') }}
           C545D_ORIGINAL_PHASE7: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-original-phase7]') }}
           C545D_TERMINAL_EOS_REGRESSION: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-terminal-eos-regression]') }}
           C545D_DOMAIN_BACKLOG: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-domain-backlog]') }}
@@ -486,6 +487,9 @@ jobs:
           $capacityReject=$env:C545D_FORWARD_CAPACITY_REJECT -ceq 'true'
           if($capacityReject -and !$forwardCapacity){throw 'CAPACITY_REJECT_REQUIRES_PRETICKET'}
           if($capacityReject){$env:C545D_CI_FORWARD_CAPACITY_REJECT='1'}
+          $capacityLimit=$env:C545D_FORWARD_CAPACITY_LIMIT -ceq 'true'
+          if($capacityLimit -and (!$forwardCapacity -or $capacityReject)){throw 'CAPACITY_LIMIT_REQUIRES_ISOLATED_PRETICKET'}
+          if($capacityLimit){$env:C545D_CI_FORWARD_CAPACITY_LIMIT='1'}
           $workerTransferCadence=($env:C545D_WORKER_TRANSFER_CADENCE -ceq 'true') -or $workerCadenceControl -or $workerSrStep
           if($workerCadenceControl){$env:C545D_CI_WORKER_CADENCE_CONTROL='1'}
           $workerTransferFresh=$env:C545D_WORKER_TRANSFER_FRESH -ceq 'true'
@@ -1015,6 +1019,13 @@ jobs:
                   while(!(Select-String -LiteralPath $phaseSource -SimpleMatch 'C545D_CONTINUOUS_DUMP_DONE,rows=256,publication=0' -Quiet)){
                     if($phaseServer.HasExited -or [DateTime]::UtcNow -ge $dumpDeadline){throw 'WORKER_TRANSFER_DUMP'}
                     Start-Sleep -Milliseconds 50
+                  }
+                  if($capacityLimit){
+                    if($transferExit -eq 0){throw 'CAPACITY_LIMIT_UNEXPECTED_RECOVERY'}
+                    python tests/c545d_worker_retained_readback_ci.py $dir --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source --cadence-fresh --sr-step --forward-pending --forward-unarmed --forward-capacity --capacity-limit
+                    if($LASTEXITCODE -ne 0){throw 'CAPACITY_LIMIT_READBACK'}
+                    Write-Output 'C545D_FORWARD_CAPACITY_LIMIT_INTEGRATION_PASS,recovery_pass=0,publication=0'
+                    continue
                   }
                   if($capacityReject){
                     if($transferExit -eq 0){throw 'CAPACITY_NEGATIVE_UNEXPECTED_RECOVERY'}
@@ -2035,7 +2046,8 @@ jobs:
             if($workerHold){
               if($phaseFailures.Count){throw "WORKER_HOLD_PHASE_FAILURES:$($phaseFailures -join ',')"}
               if($workerTransferReject){Write-Output 'C545D_WORKER_TRANSFER_REJECT_FALLBACK_PASS,domain_mismatch_fixture=1,legacy_reconnect=1,publication=0'}
-              elseif($workerTransfer -and !$capacityReject){Write-Output 'C545D_WORKER_TRANSFER_INTEGRATION_PASS,publication=0'}
+              elseif($capacityReject -or $capacityLimit){Write-Output 'C545D_FORWARD_CAPACITY_REFUSAL_ONLY,recovery_pass=0,publication=0'}
+              elseif($workerTransfer){Write-Output 'C545D_WORKER_TRANSFER_INTEGRATION_PASS,publication=0'}
               else{Write-Output 'C545D_WORKER_HOLD_INTEGRATION_PASS,output_only=1,legacy_reconnect=1,publication=0'}
               return
             }

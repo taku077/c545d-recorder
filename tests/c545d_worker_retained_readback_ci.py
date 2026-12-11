@@ -21,7 +21,7 @@ def one(lines, pattern):
     return m[0]
 
 
-def verify_wire_step(source, worker, injected, forward=False, unarmed=False, missed=False, capacity=False, staged_reject=False):
+def verify_wire_step(source, worker, injected, forward=False, unarmed=False, missed=False, capacity=False, staged_reject=False, limit_reject=False):
     """Join decoded references to actual sender RTP and received wire SR."""
     one(source, r'C545D_SOURCE_AUDIO_SR_ATTACH,session=1,attached=1,interval_ns=1000000000')
     need(not any(x.startswith('C545D_SOURCE_AUDIO_SR_ERROR,') for x in source), 'source SR errors')
@@ -51,7 +51,7 @@ def verify_wire_step(source, worker, injected, forward=False, unarmed=False, mis
     need(any(x[4]==x[5] for x in joined) and any(x[4]!=x[5] for x in joined), 'old and shifted SR received')
     rows = [tuple(map(int,m.groups())) for line in worker if (m := re.fullmatch(r'C545D_AUDIO_INGRESS_ROW,generation=1,stage=1,row=\d+,id=(\d+),flags=0,pts_ns=(\d+),duration_ns=40000000,ref_valid=1,ref_ns=(\d+),tick_ms=\d+,publication=0',line))]
     refs = []
-    for ident in range(injected-1,injected+(2 if forward else 3)):
+    for ident in range(injected-1,injected+(1 if limit_reject else 2 if forward else 3)):
         hits = [x for x in rows if x[0] == ident]
         need(len(hits)==1, 'actual decoded pull identity')
         row = hits[0]
@@ -66,15 +66,20 @@ def verify_wire_step(source, worker, injected, forward=False, unarmed=False, mis
                 classes.add(int(report[4]!=report[5]))
         need(classes==({0} if ident==injected-1 else {1}), 'unambiguous actual wire SR provenance')
         refs.append(row[2])
-    candidate = one(worker, rf'C545D_WORKER_SR_STEP_CANDIDATE,id={injected},old_ref=(\d+),cut_ref=(\d+),ready={int(not missed and not capacity)},publication=0')
+    candidate = one(worker, rf'C545D_WORKER_SR_STEP_CANDIDATE,id={injected},old_ref=(\d+),cut_ref=(\d+),ready={int(not missed and not capacity and not limit_reject)},publication=0')
     need([int(candidate[1]),int(candidate[2])]==refs[:2], 'old anchor and actual cut ref')
     if unarmed:
         headroom=one(worker,rf'C545D_WORKER_FORWARD_UNARMED_HEADROOM,id={injected},low_us=(\d+),levels=(\d+)/(\d+)/(\d+),ready=([01]),publication=0')
         low,l,r,audio_level,ready=map(int,headroom.groups())
-        need(ready==int(not missed and not capacity)==int(low>=240000 and max(l,r,audio_level)<=1), 'actual unchanged readiness gate')
+        need(ready==int(not missed and not capacity and not limit_reject)==int(low>=240000 and max(l,r,audio_level)<=1), 'actual unchanged readiness gate')
         if capacity:
             need(max(l,r)<=1 and 2<=audio_level<=5, 'actual bounded pre-ticket backlog')
+        if limit_reject:
+            need(max(l,r)<=1 and audio_level in (6,7), 'actual above-envelope audio backlog')
         print(f'C545D_FORWARD_UNARMED_HEADROOM,cut={injected},low_us={low},levels={l}/{r}/{audio_level},ready={ready},publication=0',flush=True)
+    if limit_reject:
+        need(forward and unarmed and refs[1]-refs[0]>45000000, 'actual forward boundary before refusal')
+        return refs
     if missed:
         need(forward and unarmed and refs[1]-refs[0]>45000000 and 40000000<=refs[2]-refs[1]<=45000000, "missed forward reference boundary")
         return refs
@@ -155,12 +160,26 @@ def audit_capacity_reject(a, worker, source):
     one(worker,r'C545D_FORWARD_EXTRA_FIFO,received=1,retired=0,discarded=1,remaining_before_cleanup=1,extra_slots=6,total_audio_slots=8,publication=0')
     one(worker,r'C545D_WORKER_FORWARD_DECLINED,old_eos=1,legacy_reconnect=0,publication=0')
     seal=one(worker,r'C545D_FORWARD_CAPACITY_NEGATIVE_TERMINAL,denied=1,prefix=1,graphs_null=1,closed=([1-4]),proof_released=2,rejected_released=1,fifo_empty=1,released=1,pass=1,recovery_pass=0,publication=0')
+    audit_capacity_prefix(a,worker,source,cut,int(seal[1]),False)
+
+
+def audit_capacity_limit(a,worker,source):
+    decline=one(worker,r'C545D_FORWARD_CAPACITY_LIMIT_DECLINE,id=(\d+),levels=[01]/[01]/([67]),old_audio=(\d+),pending_released=1,ticket=0,publication=0')
+    cut,level,old=map(int,decline.groups())
+    need(cut==old,'exact accepted prefix')
+    need(not any(x.startswith(('C545D_WORKER_FORWARD_PENDING,','C545D_FORWARD_CAPACITY_ENTRY,','C545D_FORWARD_CAPACITY_NEGATIVE,','C545D_FORWARD_PRETICKET_PACING_TIMEOUT,')) for x in worker),'no ticket or missed pacing window')
+    verify_wire_step(source,worker,cut,forward=True,unarmed=True,limit_reject=True)
+    seal=one(worker,r'C545D_FORWARD_CAPACITY_LIMIT_TERMINAL,denied=1,prefix=1,graphs_null=1,closed=([1-4]),pass=1,recovery_pass=0,publication=0')
+    audit_capacity_prefix(a,worker,source,cut,int(seal[1]),True)
+
+
+def audit_capacity_prefix(a,worker,source,cut,closed,limit):
     one(worker,r'C545D_AUDIO_RECOVERY_TERMINAL,pid=\d+,graphs=1,pass=0')
     need(not any(x.startswith(('C545D_WORKER_TRANSFER_TAKE,','C545D_WORKER_TRANSFER_RESULT,','C545D_NATIVE_RECONNECT_ATTEMPT,','C545D_AUDIO_ID_ADMITTED,generation=2,','C545D_VIDEO_ID_ADMITTED,generation=2,')) for x in worker),'no new owner or retry')
     need(not list((a.root/'restored').glob('*.mp4')), 'no new MP4')
     src, admitted, fragments=audio.evidence(source,worker,generation=1)
     ids=[x[3] for x in admitted]
-    need(len(ids)==cut and ids==list(range(cut)) and len(fragments)==int(seal[1]) and all(x[2]==1 for x in src),'complete old accepted prefix')
+    need(len(ids)==cut and ids==list(range(cut)) and len(fragments)==closed and all(x[2]==1 for x in src),'complete old accepted prefix')
     one(source,r'C545D_CONTINUOUS_DUMP_DONE,rows=256,publication=0')
     generated=audio.rows(source,re.compile(r'C545D_CONTINUOUS_SOURCE_BLOCK,id=(\d+),pts_ns=(\d+),clock_ns=(\d+)'),'C545D_CONTINUOUS_SOURCE_BLOCK,')
     need([x[0] for x in generated]==list(range(256)) and all(y[1]-x[1]==40000000 and y[2]>x[2] for x,y in zip(generated,generated[1:])), 'source census and timing')
@@ -178,7 +197,8 @@ def audit_capacity_reject(a, worker, source):
     for k,n in enumerate((len(actual[0]),len(actual[1]),len(ids))):
         q=one(worker,rf'C545D_NATIVE_LIVE_QUEUE,track={k},startup=(\d+),cursor=(\d+),sent={n},eos=1,level=0,bytes=0,pending=0')
         need(q[1]==q[2],'all old queues retired')
-    print(f'C545D_FORWARD_CAPACITY_NEGATIVE_READBACK_PASS,old_audio={cut},video0={len(actual[0])},video1={len(actual[1])},fragments={len(fragments)},released_audio=4,recovery_pass=0,publication=0')
+    label='LIMIT' if limit else 'NEGATIVE'
+    print(f'C545D_FORWARD_CAPACITY_{label}_READBACK_PASS,old_audio={cut},video0={len(actual[0])},video1={len(actual[1])},fragments={len(fragments)},recovery_pass=0,publication=0')
 
 
 def main():
@@ -195,6 +215,7 @@ def main():
     p.add_argument('--forward-backlog', action='store_true')
     p.add_argument('--forward-capacity', action='store_true')
     p.add_argument('--capacity-reject', action='store_true')
+    p.add_argument('--capacity-limit', action='store_true')
     p.add_argument('--missed-forward', action='store_true')
     p.add_argument('--after-split', action='store_true')
     p.add_argument('--continue-split', action='store_true')
@@ -218,6 +239,12 @@ def main():
     target_fragments = 2 if a.continue_split else 1
     worker = (a.root / 'worker.stderr').read_text(encoding='utf-8-sig').splitlines()
     source = (a.root / 'server.stdout').read_text(encoding='utf-8-sig').splitlines()
+    if a.forward_capacity and not a.missed_forward:
+        need(not any(x.startswith('C545D_FORWARD_PRETICKET_PACING_TIMEOUT,') for x in worker),'pacing window failed')
+    if a.capacity_limit:
+        need(a.forward_capacity and not a.capacity_reject and not a.missed_forward,'isolated limit arm')
+        audit_capacity_limit(a,worker,source)
+        return
     if a.capacity_reject:
         need(a.forward_capacity and not a.missed_forward,'staged negative requires isolated capacity arm')
         audit_capacity_reject(a,worker,source)
