@@ -30,7 +30,8 @@ typedef struct {
   const gchar *name;
   GstElement *element;
   GstPad *pad[2];
-  gulong probe[2],overrun;
+  gulong probe[2],overrun,event_probe[2];
+  guint event_pad[2];
   EncodedPad *encoded[2];
   gint count[2];
   gint64 first_overrun;
@@ -53,6 +54,74 @@ static struct {
   GThread *thread;
   PressureStage *appsink[3];
 } pressure;
+
+/* Bounded video receiver control-event census. Observe actual pad
+ * passages, not event completion, lock ownership, or packet loss.
+ * Static storage survives abnormal graph cleanup; the lock protects
+ * concurrent upstream/downstream callbacks and the final snapshot.
+ * No live logging, media changes or event interception. */
+enum { RX_EVENT_PADS=12, RX_EVENT_ROWS=4096 };
+typedef struct {
+  gint64 at;
+  guint pad,kind,upstream,seq;
+} RxEventRow;
+static struct {
+  GMutex lock;
+  RxEventRow rows[RX_EVENT_ROWS];
+  guint used,attached;
+  gboolean overflow;
+} rx_events;
+static GstPadProbeReturn rx_event_observe(GstPad *pad,GstPadProbeInfo *info,gpointer data){
+  (void)pad;
+  GstEvent *e=GST_PAD_PROBE_INFO_EVENT(info);
+  if(!e)return GST_PAD_PROBE_OK;
+  guint kind=0;
+  const GstStructure *s=gst_event_get_structure(e);
+  if(s&&gst_structure_has_name(s,"GstForceKeyUnit"))kind=1;
+  else if(s&&gst_structure_has_name(s,"GstRTPPacketLost"))kind=2;
+  else if(GST_EVENT_TYPE(e)==GST_EVENT_GAP)kind=3;
+  else if(GST_EVENT_TYPE(e)==GST_EVENT_FLUSH_START)kind=4;
+  else if(GST_EVENT_TYPE(e)==GST_EVENT_FLUSH_STOP)kind=5;
+  else if(GST_EVENT_TYPE(e)==GST_EVENT_EOS)kind=6;
+  if(kind){
+    g_mutex_lock(&rx_events.lock);
+    if(rx_events.used==RX_EVENT_ROWS)rx_events.overflow=TRUE;
+    else rx_events.rows[rx_events.used++]=(RxEventRow){
+      g_get_monotonic_time(),GPOINTER_TO_UINT(data),kind,
+      !!(GST_PAD_PROBE_INFO_TYPE(info)&GST_PAD_PROBE_TYPE_EVENT_UPSTREAM),
+      gst_event_get_seqnum(e)};
+    g_mutex_unlock(&rx_events.lock);
+  }
+  return GST_PAD_PROBE_OK;
+}
+static guint rx_event_base(const gchar *name){
+  const gchar *names[]={"rtp_ingress_l","rtp_ingress_r","depay_l","depay_r","parser_l","parser_r"};
+  for(guint i=0;i<G_N_ELEMENTS(names);i++)if(!g_strcmp0(name,names[i]))return 1+2*i;
+  return 0;
+}
+static gboolean rx_event_finish(const gchar *directory){
+  gchar *path=g_build_filename(directory,"rx-events.tsv",NULL);
+  FILE *f=g_fopen(path,"wb");g_free(path);
+  if(!f)return FALSE;
+  /* No callbacks remain on the normal path. Copy under lock even on
+   * abnormal cleanup; report overflow, never silently truncate. */
+  RxEventRow *copy=g_new(RxEventRow,RX_EVENT_ROWS);
+  g_mutex_lock(&rx_events.lock);
+  guint used=rx_events.used,attached=rx_events.attached;
+  gboolean overflow=rx_events.overflow;
+  memcpy(copy,rx_events.rows,used*sizeof *copy);
+  g_mutex_unlock(&rx_events.lock);
+  fprintf(f,"meta\t%lld\t%lld\t%lld\t%u\t%u\t%u\n",(long long)pressure.origin,
+    (long long)pressure.event[0],(long long)pressure.event[3],attached,used,overflow?1u:0u);
+  for(guint i=0;i<used;i++){
+    const RxEventRow *e=&copy[i];
+    fprintf(f,"row\t%u\t%lld\t%u\t%u\t%u\t%u\n",i,(long long)e->at,
+      e->pad,e->kind,e->upstream,e->seq);
+  }
+  g_free(copy);
+  gboolean ok=!ferror(f);if(fclose(f)!=0)ok=FALSE;
+  return ok&&attached==RX_EVENT_PADS&&!overflow;
+}
 
 /* Serialized owner only. No live output or media operations. CPU time
  * is the thread's cumulative kernel+user accounting, not a scheduler trace. */
@@ -200,6 +269,15 @@ static void pressure_bind(const gchar *name,GstElement *element,gboolean queue,
     if(s->pad[k])s->probe[k]=gst_pad_add_probe(s->pad[k],
       GST_PAD_PROBE_TYPE_BUFFER|GST_PAD_PROBE_TYPE_BUFFER_LIST,pressure_count,&s->count[k],NULL);
     if(!s->probe[k])pressure.missing=TRUE;
+    guint event_base=rx_event_base(name);
+    if(event_base){
+      s->event_pad[k]=event_base+k;
+      if(s->pad[k])s->event_probe[k]=gst_pad_add_probe(s->pad[k],
+        GST_PAD_PROBE_TYPE_EVENT_UPSTREAM|GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM|
+        GST_PAD_PROBE_TYPE_EVENT_FLUSH,rx_event_observe,GUINT_TO_POINTER(s->event_pad[k]),NULL);
+      if(s->event_probe[k])rx_events.attached++;
+      else pressure.missing=TRUE;
+    }
     if(s->pad[k]&&(!g_strcmp0(name,"h264_encoder")||!g_strcmp0(name,"aac_encoder")||
         !g_strcmp0(name,"split_queue_v")||!g_strcmp0(name,"split_queue_a"))){
       if(encoded_used==ENCODED_PADS){pressure.missing=TRUE;continue;}
@@ -342,6 +420,7 @@ static gboolean pressure_finish(const gchar *directory){
     for(guint i=0;i<2;i++)if(s->pad[i]){
       if(s->encoded[i]&&s->encoded[i]->probe)
         gst_pad_remove_probe(s->pad[i],s->encoded[i]->probe);
+      if(s->event_probe[i])gst_pad_remove_probe(s->pad[i],s->event_probe[i]);
       if(s->probe[i])gst_pad_remove_probe(s->pad[i],s->probe[i]);
       gst_object_unref(s->pad[i]);
     }
@@ -373,6 +452,7 @@ static gboolean pressure_finish(const gchar *directory){
   if(fclose(file)!=0)ok=FALSE;
   gboolean encoded_ok=encoded_finish(directory);
   gboolean owner_ok=owner_finish(directory);
-  return encoded_ok&&owner_ok&&ok;
+  gboolean rx_event_ok=rx_event_finish(directory);
+  return encoded_ok&&owner_ok&&rx_event_ok&&ok;
 }
 #endif

@@ -517,6 +517,8 @@ jobs:
             if(Test-Path -LiteralPath $encoded){Copy-Item -LiteralPath $encoded -Destination (Join-Path $comparison "$arm-encoded.tsv")}
             $owner=Join-Path $stage 'owner.tsv'
             if(Test-Path -LiteralPath $owner){Copy-Item -LiteralPath $owner -Destination (Join-Path $comparison "$arm-owner.tsv")}
+            $rxEvents=Join-Path $stage 'rx-events.tsv'
+            if(Test-Path -LiteralPath $rxEvents){Copy-Item -LiteralPath $rxEvents -Destination (Join-Path $comparison "$arm-rx-events.tsv")}
             if(Test-Path -LiteralPath $workerOut){
               Get-Content -LiteralPath $workerOut|Where-Object {$_ -match '^C545D_(MUX_ARM_RESULT|REFUSAL_WORKER_|QTMUX_EDIT_INPUT|WORKER_LOG_COMPARE)'}
             }
@@ -649,6 +651,50 @@ jobs:
               raise ValueError("missing owner trace")
           '@ | python - $comparison
           if($LASTEXITCODE -ne 0){throw 'OWNER_PRESSURE_EVIDENCE_INCOMPLETE'}
+          @'
+          import csv,json,sys
+          from collections import Counter
+          from pathlib import Path
+          root=Path(sys.argv[1])
+          names=("ingress_l:sink","ingress_l:src","ingress_r:sink","ingress_r:src",
+                 "depay_l:sink","depay_l:src","depay_r:sink","depay_r:src",
+                 "parser_l:sink","parser_l:src","parser_r:sink","parser_r:src")
+          kinds=("force_key_unit","rtp_packet_lost","gap","flush_start","flush_stop","eos")
+          for path in sorted(root.glob("*-rx-events.tsv")):
+              with path.open(newline="") as f:
+                  reader=csv.reader(f,delimiter="\t")
+                  head=next(reader)
+                  if len(head)!=7 or head[0]!="meta":
+                      raise ValueError("receiver event header")
+                  origin,drop,cutoff,attached,count,overflow=map(int,head[1:])
+                  if origin<=0 or cutoff<=origin or attached!=12 or not 0<=count<=4096 or overflow:
+                      raise ValueError("receiver event census")
+                  rows=[]
+                  for line in reader:
+                      if len(line)!=7 or line[0]!="row":
+                          raise ValueError("receiver event row")
+                      i,at,pad,kind,up,seq=map(int,line[1:])
+                      if i!=len(rows) or at<=0 or (rows and at<rows[-1][0]) or not 1<=pad<=12 or not 1<=kind<=6 or up not in (0,1) or not 0<=seq<2**32:
+                          raise ValueError("receiver event order/range")
+                      rows.append((at,pad,kind,up,seq))
+              if len(rows)!=count:
+                  raise ValueError("receiver event row census")
+              # Event seqnum joins are pad passages, not push return
+              # times or a causal attribution of a blocked element.
+              groups=Counter((names[p-1],kinds[k-1],u) for _,p,k,u,_ in rows)
+              pre=[r for r in rows if r[0]<=min(drop or cutoff,cutoff)]
+              before=Counter((names[p-1],kinds[k-1],u) for _,p,k,u,_ in pre)
+              print("C545D_RX_CONTROL_EVENT_CENSUS,"+json.dumps(dict(arm=path.name.removesuffix("-rx-events.tsv"),
+                    first_drop_us=drop-origin if drop else None,cutoff_us=cutoff-origin,
+                    rows=count,before_first_drop_or_cutoff=len(pre),
+                    total=[[p,k,u,n] for (p,k,u),n in sorted(groups.items())],
+                    before=[[p,k,u,n] for (p,k,u),n in sorted(before.items())],
+                    first_events=[dict(at_us=t-origin,pad=names[p-1],kind=kinds[k-1],upstream=u,seq=seq)
+                                  for t,p,k,u,seq in pre[:24]]),separators=(",",":")),flush=True)
+          if {p.name.removesuffix("-rx-events.tsv") for p in root.glob("*-rx-events.tsv")}!={p.stem for p in root.glob("*.csv")}:
+              raise ValueError("missing receiver event trace")
+          '@ | python - $comparison
+          if($LASTEXITCODE -ne 0){throw 'RX_CONTROL_EVENT_EVIDENCE_INCOMPLETE'}
           if((Get-FileHash -LiteralPath $stockPlugin).Hash -cne $stockHash -or (Get-FileHash -LiteralPath $stockSplit).Hash -cne $stockSplitHash){throw 'STOCK_PLUGIN_CHANGED'}
           if(!$stockOnly -and ((Get-FileHash -LiteralPath $dll).Hash -cne $candidateHash -or (Get-FileHash -LiteralPath $splitDll).Hash -cne $splitHash)){throw 'PRIVATE_PLUGIN_CHANGED'}
           if($failedArms.Count){throw "MUX_COMPARISON_ARM_FAILURES:$($failedArms -join ',')"}
