@@ -548,6 +548,46 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
     fprintf(stderr,"C545D_PROSPECTIVE_RECHECK,pass=%u,fixture_only=1,new_admissions=0,publication=0\n",(guint)rechecked);fflush(stderr);
     if(!rechecked)goto done;
   }
+  /* All already-owned extra audio must be checked BEFORE granting a
+   * new owner, not only after the six proof rows have been admitted.
+   * The FIFO is frozen in this serialized worker; use a private clock
+   * and borrow the original samples. Keep the live checks at admission. */
+  if(forward_ticket){
+    RtClock check=fresh_clock;GstSegment zero;gst_segment_init(&zero,GST_FORMAT_TIME);
+    guint verified=0;
+    gboolean valid=forward_extra&&forward_extra->n<=RETAIN_AUDIO_SLOTS-2&&
+      forward_extra->head<RETAIN_AUDIO_SLOTS&&forward_extra->bytes==640u*forward_extra->n;
+    if(valid&&forward_extra->n){
+      for(guint j=0;valid&&j<2+forward_extra->n;j++){
+        if(gst_util_get_timestamp()>=deadline||retained_stop(session,stop_path)){valid=FALSE;break;}
+        GstSample *sample=j==0?held[2]:j==1?second_held[2]:
+          forward_extra->slot[(forward_extra->head+j-2)%RETAIN_AUDIO_SLOTS];
+        if(!sample||retained_audio_id(sample)!=first_audio_id+(gint)j){valid=FALSE;break;}
+        guint64 rr=0,ru=0;
+        if(j>=2&&(!staged_source_same(reject_rtp_held(reject_rtp,sample),forward_source)||
+           !retained_validate(sample,2,caps,segs,&check,40*GST_MSECOND,&rr,&ru,NULL))){
+          valid=FALSE;break;
+        }
+        GstBuffer *normal=NULL,*mapped=NULL;
+        RtResult rc=normalize_raw(gst_sample_get_segment(sample),gst_sample_get_buffer(sample),&normal);
+        if(rc==RT_OK)rc=rt_buffer(&check,2,check.generation,&zero,normal,&mapped);
+        valid=rc==RT_OK&&mapped&&GST_BUFFER_PTS(mapped)>=origin&&
+          (j<2||(check.last_ref[2]==rr&&check.last_run[2]==ru));
+        gst_clear_buffer(&normal);gst_clear_buffer(&mapped);
+        if(valid&&j>=2)verified++;
+      }
+    }
+    valid=valid&&verified==forward_extra->n&&gst_util_get_timestamp()<deadline&&
+      !retained_stop(session,stop_path)&&retained_input_ok(ib,sink,TRUE);
+    fprintf(stderr,"C545D_FORWARD_EXTRA_PREFLIGHT,rows=%u,verified=%u,pass=%u,new_admissions=0,publication=0\n",
+      forward_extra->n,verified,(guint)valid);fflush(stderr);
+    if(!valid){
+      g_mutex_lock(&session->lock);
+      handoff->armed=FALSE;handoff->consumed=TRUE;
+      g_mutex_unlock(&session->lock);
+      goto done;
+    }
+  }
   stage=4;
   if(!retained_input_ok(ib,sink,TRUE)||retained_stop(session,stop_path)||
      !c545d_epoch_begin(&next,session->epoch.generation+1)||

@@ -366,6 +366,8 @@ def main():
         fifo = one(worker, r'C545D_FORWARD_EXTRA_FIFO,received=(\d+),retired=(\d+),discarded=0,remaining_before_cleanup=0,extra_slots=6,total_audio_slots=8,publication=0')
         received, retired = map(int, fifo.groups())
         need(0 <= received == retired <= 6, 'all extra retained audio admitted in bounded FIFO')
+        preflight=f'C545D_FORWARD_EXTRA_PREFLIGHT,rows={received},verified={received},pass=1,new_admissions=0,publication=0'
+        need(worker.count(preflight)==1 and worker.index(preflight)<next(i for i,x in enumerate(worker) if x.startswith('C545D_WORKER_TRANSFER_TAKE,')), 'all owned extras prevalidated before claim')
         print(f'C545D_FORWARD_EXTRA_FIFO_READBACK,received={received},retired={retired},exercised={int(received>0)},publication=0')
         if a.forward_capacity:
             need(entry_level-1 <= received <= 6 and int(captured[2]) <= close_us, 'all staged extras retired before original deadline')
