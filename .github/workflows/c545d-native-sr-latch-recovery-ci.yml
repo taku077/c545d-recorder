@@ -183,6 +183,7 @@ jobs:
           C545D_WORKER_CADENCE_CONTROL: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-cadence-control]') }}
           C545D_WORKER_SR_STEP: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-sr-step]') }}
           C545D_SR_EARLY_WINDOW: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-sr-early-window]') }}
+          C545D_SR_FORWARD_PENDING: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-sr-forward-pending]') }}
           C545D_ORIGINAL_PHASE7: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-original-phase7]') }}
           C545D_TERMINAL_EOS_REGRESSION: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-terminal-eos-regression]') }}
           C545D_DOMAIN_BACKLOG: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-domain-backlog]') }}
@@ -464,6 +465,11 @@ jobs:
           if($srEarlyWindow){
             if(!$workerSrStep){throw 'SR_EARLY_REQUIRES_WIRE_STEP'}
             $env:C545D_CI_SR_EARLY_WINDOW='1'
+          }
+          $forwardPending=$env:C545D_SR_FORWARD_PENDING -ceq 'true'
+          if($forwardPending){
+            if(!$workerSrStep -or !$srEarlyWindow){throw 'FORWARD_PENDING_REQUIRES_WIRE_EARLY_WINDOW'}
+            $env:C545D_CI_SR_FORWARD_PENDING='1'
           }
           $workerTransferCadence=($env:C545D_WORKER_TRANSFER_CADENCE -ceq 'true') -or $workerCadenceControl -or $workerSrStep
           if($workerCadenceControl){$env:C545D_CI_WORKER_CADENCE_CONTROL='1'}
@@ -886,7 +892,8 @@ jobs:
                 $socketControl=if($retainSocket){'1'}else{$null}
                 [Environment]::SetEnvironmentVariable('C545D_CI_PERSISTENT_UDP',$socketControl,'Process')
                 if($workerSrStep -and $phase -eq 28){$env:C545D_CI_SOURCE_SR_STEP='1'}
-                try{$phaseServer=Start-Process -FilePath $serverExe -ArgumentList 'server' -PassThru -RedirectStandardOutput $phaseSource -RedirectStandardError "$phaseSource.err"}finally{Remove-Item Env:C545D_CI_SOURCE_SR_STEP -ErrorAction SilentlyContinue}
+                if($forwardPending -and $phase -eq 28){$env:C545D_CI_SOURCE_SR_FORWARD='1'}
+                try{$phaseServer=Start-Process -FilePath $serverExe -ArgumentList 'server' -PassThru -RedirectStandardOutput $phaseSource -RedirectStandardError "$phaseSource.err"}finally{Remove-Item Env:C545D_CI_SOURCE_SR_STEP,Env:C545D_CI_SOURCE_SR_FORWARD -ErrorAction SilentlyContinue}
                 [Environment]::SetEnvironmentVariable('C545D_CI_PERSISTENT_UDP',$null,'Process')
                 # Source-only options are not inherited by the receiver.
                 [Environment]::SetEnvironmentVariable('C545D_CI_CONTINUOUS_DUMP',$null,'Process')
@@ -996,6 +1003,7 @@ jobs:
                   if($workerTransferCadence){$transferArgs+='--cadence-fresh'}
                   if($workerCadenceControl){$transferArgs+='--cadence-control'}
                   if($workerSrStep){$transferArgs+='--sr-step'}
+                  if($forwardPending){$transferArgs+='--forward-pending'}
                   if($workerTransferSplit){$transferArgs+='--after-split'}
                   if($workerTransferContinue){$transferArgs+='--continue-split'}
                   if($workerFileGuard){$transferArgs+='--file-guard'}

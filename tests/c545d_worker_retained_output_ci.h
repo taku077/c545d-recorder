@@ -374,7 +374,7 @@ static gboolean retained_prospective(GstSample *held[3],const Handoff *h,
 static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
     C545dSession *session,Handoff *handoff,GstBus *ib,GstElement *w,GstElement *t,GstElement *sink[3],
     GstCaps *caps[3],GstSegment segs[3],RtClock *clock,const guint64 old_dur[3],
-    gint injected,C545dEpochGate *old_epoch,RetainedGuardAudit *deferred,AudioIngressTrace *ingress,RejectRtpTrace *reject_rtp,Attr attr[2],const guint64 last_committed_raw[3],GstSample *prospective[3],GstSample *early_first[3],GstSample *early_second[3]){
+    gint injected,C545dEpochGate *old_epoch,RetainedGuardAudit *deferred,AudioIngressTrace *ingress,RejectRtpTrace *reject_rtp,Attr attr[2],const guint64 last_committed_raw[3],GstSample *prospective[3],GstSample *early_first[3],GstSample *early_second[3],PendingForwardHandoff *forward_ticket){
   GstElement *out=NULL,*mux=NULL;GstBus *ob=NULL;GstAppSrc *src[3]={0};
   GstSample *held[3]={0},*second_held[3]={0};gchar *hashes[4]={0};
   if(prospective)for(guint k=0;k<3;k++){held[k]=prospective[k];prospective[k]=NULL;}
@@ -382,6 +382,10 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
     held[k]=early_first[k];early_first[k]=NULL;
     second_held[k]=early_second[k];early_second[k]=NULL;
   }
+  /* This borrowed identity is valid only while held[2] owns the sample.
+   * No alternate pull can substitute the original pending audio. */
+  GstSample *forward_original=forward_ticket?held[2]:NULL;
+  gint first_audio_id=injected+(forward_ticket?0:1);
   HANDLE guards[4]={INVALID_HANDLE_VALUE,INVALID_HANDLE_VALUE,INVALID_HANDLE_VALUE,INVALID_HANDLE_VALUE};
   BY_HANDLE_FILE_INFORMATION guard_info[4]={{0}};
   gboolean guard_trial=!g_strcmp0(g_getenv("C545D_CI_WORKER_FILE_GUARD"),"1");
@@ -409,7 +413,9 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   gchar *old_dir=g_path_get_dirname(old_path),*root=g_path_get_dirname(old_dir);
   gchar *prefix=g_build_filename(root,"restored","segment-",NULL),*path=g_strconcat(prefix,"%010d.mp4",NULL);
   memcpy(dur,old_dur,sizeof dur);
-  if(!handoff->armed||injected<0||n<1||n>4||(guard_trial&&(reject_trial||!deferred||deferred->count))||
+  if(!handoff->armed||injected<0||n<1||n>4||(forward_ticket&&
+       (handoff!=&forward_ticket->hold||!cadence_trial||cadence_control||!forward_original||
+        prospective||!early_first||!early_second))||(guard_trial&&(reject_trial||!deferred||deferred->count))||
      ((retry_trial||stop_trial)&&(!guard_trial||continue_trial||reject_trial))||
      ((early_first||early_second)&&(!early_first||!early_second||!cadence_trial||prospective))||
      (retry_trial&&stop_trial)||((fresh_trial||cadence_trial)&&(reject_trial||guard_trial||continue_trial||retry_trial||stop_trial))||(fresh_trial&&cadence_trial)||retained_stop(session,stop_path))goto done;
@@ -448,10 +454,10 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
       if(held[k]){
         if(newly_pulled&&(reject_trial||cadence_trial)&&k==2)audio_ingress_row(ingress,1,gst_sample_get_buffer(held[k]));
         gboolean cadence_only=FALSE;
-        guint64 expected=dur[k]+(k==2?40*GST_MSECOND:0);
+        guint64 expected=dur[k]+(k==2&&!forward_ticket?40*GST_MSECOND:0);
         gboolean valid=retained_validate(held[k],k,caps,segs,clock,expected,&ref[k],&run[k],
           (reject_trial||cadence_trial)&&k==2?&cadence_only:NULL);
-        if(k==2&&retained_audio_id(held[k])!=injected+1)goto done;
+        if(k==2&&retained_audio_id(held[k])!=first_audio_id)goto done;
         guint64 comparison_last_ref=clock->last_ref[k];
         if(cadence_control&&k==2){
           /* Deterministic negative comparator only. The real old clock,
@@ -522,7 +528,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
         proof.fixture_only=TRUE;proof.domain_verified=TRUE;
         if(!retained_fresh_window(held,ids,attr,reject_rtp,ingress,session,stop_path,ib,sink,caps,segs,proof.generation,deadline,
             &proof,second_held,&fresh_clock,&origin))goto done;
-        if(retained_audio_id(second_held[2])!=injected+2)goto done;
+        if(retained_audio_id(second_held[2])!=first_audio_id+1)goto done;
         retained=3; /* complete first triplet; second separately accounted */
         fprintf(stderr,"C545D_WORKER_CADENCE_PREPARED,old_cadence_mask=4,rows=6,source_same=7,inferred=0,fixture_only=1,new_admissions=0,publication=0\n");fflush(stderr);
       }else retained_fresh_window(held,ids,attr,reject_rtp,ingress,session,stop_path,ib,sink,caps,segs,handoff->generation+1,deadline,NULL,NULL,NULL,NULL);
@@ -617,7 +623,23 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
     }
     goto done;
   }
-  if(session->state==C545D_SESSION_GRAPH_OWNED&&(cadence_trial?handoff_take_fresh(handoff,&session->epoch,&v,&proof):handoff_take_impl(handoff,&session->epoch,&v,guard_trial))){
+  gboolean eligible=FALSE;
+  if(session->state==C545D_SESSION_GRAPH_OWNED){
+    if(forward_ticket){
+      PendingForwardProof current=forward_ticket->pending;
+      gint first_id=retained_audio_id(held[2]),second_id=retained_audio_id(second_held[2]);
+      GstBuffer *pending_buf=held[2]?gst_sample_get_buffer(held[2]):NULL;
+      current.pending_id=first_id>=0?(guint64)first_id:G_MAXUINT64;
+      current.pending_ref=ref[2];current.pending_duration=pending_buf?GST_BUFFER_DURATION(pending_buf):0;
+      current.owned_unadmitted=held[2]&&held[2]==forward_original&&!sent[2];
+      current.exact_source=proof.source_same_mask==7;
+      current.domain_verified=proof.domain_verified;
+      eligible=pending_forward_take(forward_ticket,&session->epoch,&v,&proof,&current,
+          second_id>=0?(guint64)second_id:G_MAXUINT64);
+    }else eligible=cadence_trial?handoff_take_fresh(handoff,&session->epoch,&v,&proof):
+      handoff_take_impl(handoff,&session->epoch,&v,guard_trial);
+  }
+  if(eligible){
     *old_epoch=session->epoch;session->epoch=next;session->state=C545D_SESSION_STARTING;reserved=TRUE;
   }
   g_mutex_unlock(&session->lock);
@@ -679,7 +701,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
       if(retained_stop(session,stop_path)){operator_cut=first_triplet;goto drain;}
       /* The first held rows already passed old cadence and fresh mapping. */
       if(((!(fresh_trial||cadence_trial)||sent[k])&&!retained_validate(held[k],k,caps,segs,live_clock,dur[k]+(k==2&&!sent[k]?40*GST_MSECOND:0),&ref[k],&run[k],NULL))||
-         (k==2&&retained_audio_id(held[k])!=injected+1+(gint)sent[k])){drain_reason=C545D_E_DOMAIN;goto drain;}
+         (k==2&&retained_audio_id(held[k])!=first_audio_id+(gint)sent[k])){drain_reason=C545D_E_DOMAIN;goto drain;}
       if((!first_triplet||(cadence_trial&&!six_complete))&&gst_util_get_timestamp()>=deadline)goto drain;
       GstBuffer *buf=gst_sample_get_buffer(held[k]);RtResult why;GstFlowReturn flow;
       C545dRtAdmission ar=c545d_retime_admit(live_clock,k,live_clock->generation,&segs[k],buf,origin,src[k],limits[k],bytes[k],&why,&flow);

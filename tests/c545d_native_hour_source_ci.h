@@ -566,11 +566,13 @@ static gboolean source_step_report(GObject *session,GstBuffer *b,gboolean early,
     guint index=source_step_reports++;
     guint64 shift=index&&source_step_packets>=90?
       gst_util_uint64_scale(G_GUINT64_CONSTANT(12111000),G_GUINT64_CONSTANT(1)<<32,GST_SECOND):0;
-    if(index>=32||ntp<=shift){g_print("C545D_SOURCE_AUDIO_SR_ERROR,report=%u\n",index);continue;}
-    if(shift)gst_rtcp_packet_sr_set_sender_info(&p,ss,ntp-shift,tick,pc,oc);
+    gboolean forward=!g_strcmp0(g_getenv("C545D_CI_SOURCE_SR_FORWARD"),"1");
+    if(index>=32||ntp<=shift||(forward&&shift>G_MAXUINT64-ntp)){g_print("C545D_SOURCE_AUDIO_SR_ERROR,report=%u\n",index);continue;}
+    guint64 wire=forward?ntp+shift:ntp-shift;
+    if(shift)gst_rtcp_packet_sr_set_sender_info(&p,ss,wire,tick,pc,oc);
     guint32 a,t,x,y;guint64 n;
     gst_rtcp_packet_sr_get_sender_info(&p,&a,&n,&t,&x,&y);
-    if(a!=ss||t!=tick||x!=pc||y!=oc||n!=ntp-shift){g_print("C545D_SOURCE_AUDIO_SR_ERROR,readback=0\n");continue;}
+    if(a!=ss||t!=tick||x!=pc||y!=oc||n!=wire){g_print("C545D_SOURCE_AUDIO_SR_ERROR,readback=0\n");continue;}
     g_print("C545D_SOURCE_AUDIO_SR_REPORT,index=%u,packets=%u,ssrc=%u,tick=%u,original=%llu,wire=%llu\n",
       index,source_step_packets,ss,tick,(unsigned long long)ntp,(unsigned long long)n);
   }while(gst_rtcp_packet_move_to_next(&p));

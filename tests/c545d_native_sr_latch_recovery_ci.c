@@ -1337,6 +1337,9 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     !g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_CADENCE"),"1")&&
     g_strcmp0(g_getenv("C545D_CI_WORKER_CADENCE_CONTROL"),"1");
   Handoff retained_handoff={0};C545dEpochGate retained_old={0};gint transfer_result=0,transfer_injected=-1;
+  gboolean forward_pending_trial=source_sr_trial&&!g_strcmp0(g_getenv("C545D_CI_SR_FORWARD_PENDING"),"1");
+  PendingForwardHandoff forward_ticket={0};
+  gboolean forward_cut=FALSE;gint last_live_audio_id=-1;
   gboolean prospective_trial=transfer_trial&&!g_strcmp0(g_getenv("C545D_CI_PROSPECTIVE_EOS"),"1");
   GstSample *prospective[3]={0};guint prospective_mask=0;gboolean prospective_pass=FALSE;
   /* Opt-in actual SR-step fixture: capture raw rows while old output closes.
@@ -2232,7 +2235,8 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
             gst_clear_buffer(&normal);
             source_step_ready=id>=90&&rc==RT_OK&&GST_CLOCK_TIME_IS_VALID(ref)&&
               GST_CLOCK_TIME_IS_VALID(clock.last_ref[2])&&ref>clock.last_ref[2]&&
-              ref-clock.last_ref[2]<35*GST_MSECOND;
+              (forward_pending_trial?ref-clock.last_ref[2]>45*GST_MSECOND:
+                ref-clock.last_ref[2]<35*GST_MSECOND);
             if(source_step_ready)fprintf(stderr,"C545D_WORKER_SR_STEP_CANDIDATE,id=%d,old_ref=%llu,cut_ref=%llu,ready=%u,publication=0\n",
               id,(unsigned long long)clock.last_ref[2],(unsigned long long)ref,(guint)hold_ready);
           }
@@ -2252,6 +2256,47 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
                 (unsigned long long)last_pts[2]);fflush(stderr);
             }
             transfer_injected=id;
+            if(forward_pending_trial){
+              /* Preserve the actual just-pulled sample. Do not manufacture an
+               * ownership deficit, increment the admitted count, or request
+               * a generic domain/transport retry. */
+              guint64 ends[3],ref=0,run=0;gboolean cadence_only=FALSE;
+              hold_at=gst_util_get_timestamp();
+              if(!early_sr_window||prospective_trial||last_live_audio_id<0||
+                 id!=last_live_audio_id+1||last_dur[2]!=40*GST_MSECOND||
+                 clock.seen!=7||!clock.ready||drain.bytes||!retained_input_ok(ib,sink,TRUE))goto done;
+              for(guint z=0;z<3;z++){
+                if(!GST_CLOCK_TIME_IS_VALID(clock.last_ref[z])||
+                   !GST_CLOCK_TIME_IS_VALID(last_dur[z])||!last_dur[z]||
+                   last_dur[z]>=GST_CLOCK_TIME_NONE-clock.last_ref[z])goto done;
+                ends[z]=clock.last_ref[z]+last_dur[z];
+              }
+              if(retained_validate(pending[k],k,caps,segs,&clock,last_dur[k],&ref,&run,&cadence_only)||
+                 !cadence_only||ref<=ends[k])goto done;
+              RejectSource old_key=reject_rtp_key(reject_rtp,last_committed_raw[2],clock.last_ref[2]);
+              RejectSource new_key=reject_rtp_held(reject_rtp,pending[k]);
+              gboolean same=old_key.valid&&new_key.valid&&old_key.session==1&&
+                old_key.session==new_key.session&&old_key.ssrc==new_key.ssrc&&
+                old_key.rate==8000&&old_key.rate==new_key.rate;
+              PendingForwardProof proof={0};
+              proof.last_audio_id=(guint64)last_live_audio_id;proof.pending_id=(guint64)id;
+              proof.pending_ref=ref;proof.pending_duration=GST_BUFFER_DURATION(b);
+              proof.owned_unadmitted=TRUE;proof.exact_source=same;
+              /* Same hosted fixture domain, not camera-clock proof. */
+              proof.domain_verified=same;proof.fixture_only=TRUE;
+              g_mutex_lock(&session->lock);
+              gboolean armed=session->state==C545D_SESSION_GRAPH_OWNED&&!session->stopped&&
+                pending_forward_begin(&forward_ticket,life,1,clock.generation,hold_at,240*GST_MSECOND,ends,&proof);
+              g_mutex_unlock(&session->lock);
+              if(!armed)goto done;
+              early_first[2]=pending[k];pending[k]=NULL;early_mask|=4;
+              forward_cut=TRUE;holding=TRUE;
+              fprintf(stderr,"C545D_WORKER_FORWARD_PENDING,id=%d,previous=%d,ref_ns=%llu,old_end_ns=%llu,held=1,admitted=0,discarded=0,publication=0\n",
+                id,last_live_audio_id,(unsigned long long)ref,(unsigned long long)ends[2]);
+              fprintf(stderr,"C545D_WORKER_HOLD_ENTRY,eligible=1,levels=%llu/%llu/%llu,publication=0\n",
+                (unsigned long long)levels[0],(unsigned long long)levels[1],(unsigned long long)levels[2]);fflush(stderr);
+              break;
+            }
             memcpy(stall_baseline,sent,sizeof sent);stall_injected=TRUE;
             fprintf(stderr,"C545D_NATIVE_STALL_INJECTED,track=2\n");
             fprintf(stderr,"C545D_AUDIO_ISOLATED_WINDOW,generation=%llu,video_pending=0,audio_previous_pending=0,full_since=0,local_id=%d,duration_ns=40000000,publication=0\n",
@@ -2460,6 +2505,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
           gsize n=gst_buffer_get_size(b);
           if(!n||(n%2))audio_size_invalid++;
           else audio_live_samples+=n/2;
+          if(forward_pending_trial)last_live_audio_id=retained_audio_id(pending[k]);
           audio_identity_admitted(b,generation,sent[k],1,last_pts[k],last_dur[k]);
         }else video_identity_admitted(b,caps[k],k,generation,sent[k],1,last_pts[k]);
         if(healthy_fresh_enabled&&!healthy_fresh_done&&!stall_injected&&!drain.bytes&&sent[k]>startup[k]+2)
@@ -2468,6 +2514,11 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         if(extra_audio)extra_audio_sent++;
       }
       gst_sample_unref(pending[k]);pending[k]=NULL;progress=TRUE;
+    }
+    if(forward_cut){
+      C545dDrainResult finish=c545d_drain_finish_eos(&drain,&batch,src,pending,eos);
+      if(finish!=C545D_DRAIN_DONE)goto done;
+      break;
     }
     if(!active&&gate_started){
       if(startup_manager&&!startup_manager_proof.valid&&now>=startup_manager_next){
@@ -2553,13 +2604,13 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     }
   }
   track=3;
-  if(!active||drain.bytes||!eos[0]||!eos[1]||!eos[2]||(stop_path&&!operator_stop&&!watchdog_stop&&!split.refusal&&!gap_stop&&!range_stop)||(fault_mode&&!fault&&!domain_stop&&!watchdog_stop&&!split.refusal)){
+  if(!active||drain.bytes||!eos[0]||!eos[1]||!eos[2]||(stop_path&&!operator_stop&&!watchdog_stop&&!forward_cut&&!split.refusal&&!gap_stop&&!range_stop)||(fault_mode&&!fault&&!domain_stop&&!watchdog_stop&&!forward_cut&&!split.refusal)){
     stage=active?(drain.bytes?5:6):4;reason=RT_WAIT;goto done;
   }
   stage=7;
   /* A finite normal trial may close one track while others still admit.
    * Reflect the common drain boundary only after all actual EOS calls. */
-  if(!domain_stop&&!fault&&!watchdog_stop&&!split.refusal&&!c545d_epoch_request(life,C545D_E_OPERATOR))goto done;
+  if(!domain_stop&&!fault&&!watchdog_stop&&!forward_cut&&!split.refusal&&!c545d_epoch_request(life,C545D_E_OPERATOR))goto done;
   for(guint k=0;k<3;k++){
     if(pending[k]||drain.cursor[k]!=startup[k]||life->accepted[k]!=sent[k]||
        !c545d_epoch_track_eos(life,generation,k))goto done;
@@ -2642,8 +2693,8 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     fprintf(stderr,"C545D_WORKER_HOLD_CLOSE,pass=%u,elapsed_us=%llu,fragments=%u,output_only=1,publication=0\n",
       (guint)hold_closed,(unsigned long long)(took/GST_USECOND),split.closed);fflush(stderr);
     if(hold_closed&&transfer_trial&&(!prospective_trial||prospective_pass)){
-      transfer_result=worker_retained_output(path,stop_path,session,&retained_handoff,ib,w,t,sink,caps,segs,&clock,last_dur,transfer_injected,&retained_old,&deferred_guard,audio_ingress,reject_rtp,attr,last_committed_raw,prospective_trial?prospective:NULL,
-         early_sr_window?early_first:NULL,early_sr_window?early_second:NULL);
+      transfer_result=worker_retained_output(path,stop_path,session,forward_cut?&forward_ticket.hold:&retained_handoff,ib,w,t,sink,caps,segs,&clock,last_dur,transfer_injected,&retained_old,&deferred_guard,audio_ingress,reject_rtp,attr,last_committed_raw,prospective_trial?prospective:NULL,
+         early_sr_window?early_first:NULL,early_sr_window?early_second:NULL,forward_cut?&forward_ticket:NULL);
       if(transfer_result){
         /* Keep old ledger intact for original cleanup/readback. New owner
          * is finalized only after actual input and both outputs are NULL. */
@@ -2655,6 +2706,12 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     if(gst_element_set_state(in,GST_STATE_NULL)==GST_STATE_CHANGE_FAILURE)goto done;
         fprintf(stderr,"C545D_OWNERSHIP_TIMING,generation=%llu,stage=input_null_return,tick_ms=%llu,publication=0\n",
           (unsigned long long)generation,(unsigned long long)GetTickCount64());fflush(stderr);
+  }
+  if(forward_cut){
+    /* Never turn a declined forward ticket into ownership-loss reconnect.
+     * Old accepted prefix was drained; report failure, retain no authority. */
+    fprintf(stderr,"C545D_WORKER_FORWARD_DECLINED,old_eos=%u,legacy_reconnect=0,publication=0\n",(guint)split.eos);fflush(stderr);
+    goto done;
   }
   if(hold_trial)fprintf(stderr,"C545D_WORKER_HOLD_RESULT,closed=%u,reject=%u,legacy_reconnect=1,publication=0\n",
     (guint)hold_closed,hold_reject);
@@ -2760,7 +2817,7 @@ done:
   }
   if(early_sr_window)fprintf(stderr,"C545D_SR_EARLY_WINDOW,first=%u,second=%u,pre_eos_observed=1,admission=0,publication=0\n",early_mask,early_second_mask);
   if(prospective_trial)fprintf(stderr,"C545D_PROSPECTIVE_CENSUS,mask=%u,pass=%u,publication=0\n",prospective_mask,(guint)prospective_pass);
-  if(hold_trial&&!stall_injected){
+  if(hold_trial&&!stall_injected&&!forward_cut){
     fprintf(stderr,"C545D_WORKER_HOLD_NOT_READY,active=%u,old_audio=%llu,publication=0\n",
       (guint)active,(unsigned long long)sent[2]);fflush(stderr);
   }

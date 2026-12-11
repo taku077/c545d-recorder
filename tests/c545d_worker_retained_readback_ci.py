@@ -19,7 +19,7 @@ def one(lines, pattern):
     return m[0]
 
 
-def verify_wire_step(source, worker, injected):
+def verify_wire_step(source, worker, injected, forward=False):
     """Join decoded references to actual sender RTP and received wire SR."""
     one(source, r'C545D_SOURCE_AUDIO_SR_ATTACH,session=1,attached=1,interval_ns=1000000000')
     need(not any(x.startswith('C545D_SOURCE_AUDIO_SR_ERROR,') for x in source), 'source SR errors')
@@ -30,13 +30,13 @@ def verify_wire_step(source, worker, injected):
     reports = audio.rows(source, re.compile(r'C545D_SOURCE_AUDIO_SR_REPORT,index=(\d+),packets=(\d+),ssrc=(\d+),tick=(\d+),original=(\d+),wire=(\d+)'), 'C545D_SOURCE_AUDIO_SR_REPORT,')
     need(2 <= len(reports) <= 32 and [x[0] for x in reports] == list(range(len(reports))), 'SR report census')
     fixed = 12111000 * 2**32 // 1000000000
-    need(all(x[2] == packets[0][1] and x[4]-x[5] == (fixed if x[0] and x[1] >= 90 else 0) for x in reports), 'exact source SR alteration')
+    need(all(x[2] == packets[0][1] and (x[5]-x[4] if forward else x[4]-x[5]) == (fixed if x[0] and x[1] >= 90 else 0) for x in reports), 'exact source SR alteration')
     received = [tuple(map(int,m.groups())) for line in worker if (m := re.fullmatch(r'C545D_RECEIVER_SR,track=0,ssrc=(\d+),tick=(\d+),ntp=(\d+),session=1',line))]
     joined = [x for x in reports if received.count((x[2],x[3],x[5])) == 1]
     need(any(x[4]==x[5] for x in joined) and any(x[4]!=x[5] for x in joined), 'old and shifted SR received')
     rows = [tuple(map(int,m.groups())) for line in worker if (m := re.fullmatch(r'C545D_AUDIO_INGRESS_ROW,generation=1,stage=1,row=\d+,id=(\d+),flags=0,pts_ns=(\d+),duration_ns=40000000,ref_valid=1,ref_ns=(\d+),tick_ms=\d+,publication=0',line))]
     refs = []
-    for ident in range(injected-1,injected+3):
+    for ident in range(injected-1,injected+(2 if forward else 3)):
         hits = [x for x in rows if x[0] == ident]
         need(len(hits)==1, 'actual decoded pull identity')
         row = hits[0]
@@ -53,9 +53,16 @@ def verify_wire_step(source, worker, injected):
         refs.append(row[2])
     candidate = one(worker, rf'C545D_WORKER_SR_STEP_CANDIDATE,id={injected},old_ref=(\d+),cut_ref=(\d+),ready=1,publication=0')
     need([int(candidate[1]),int(candidate[2])]==refs[:2], 'old anchor and actual cut ref')
-    refusal=one(worker,r'C545D_REJECT_OLD_CADENCE,track=2,delta_ns=(\d+),expected_ns=80000000,nonoverlap=1,old_accept=0,publication=0')
-    need(int(refusal[1])==refs[2]-refs[0] and 0<refs[1]-refs[0]<35000000 and abs(refs[3]-refs[2]-40000000)<=5000000, 'actual reference cadence and fresh pair')
-    print(f'C545D_WORKER_SR_STEP_WIRE_PASS,cut={injected},old_ref_delta_ns={refs[1]-refs[0]},held_delta_ns={refs[2]-refs[0]},next_delta_ns={refs[3]-refs[2]},joined={len(joined)},physical_sync_proof=0,publication=0')
+    expected = 40000000 if forward else 80000000
+    refusal=one(worker,rf'C545D_REJECT_OLD_CADENCE,track=2,delta_ns=(\d+),expected_ns={expected},nonoverlap=1,old_accept=0,publication=0')
+    if forward:
+        held=one(worker,rf'C545D_WORKER_FORWARD_PENDING,id={injected},previous={injected-1},ref_ns=(\d+),old_end_ns=(\d+),held=1,admitted=0,discarded=0,publication=0')
+        need(int(held[1])==refs[1] and int(held[2])==refs[0]+40000000, 'pending identity and actual old reference end')
+        need(int(refusal[1])==refs[1]-refs[0]>45000000 and 40000000<=refs[2]-refs[1]<=45000000, 'forward reference boundary')
+        print(f'C545D_WORKER_FORWARD_WIRE_PASS,cut={injected},old_ref_delta_ns={refs[1]-refs[0]},reference_gap_ns={refs[1]-refs[0]-40000000},next_delta_ns={refs[2]-refs[1]},joined={len(joined)},physical_sync_proof=0,publication=0')
+    else:
+        need(int(refusal[1])==refs[2]-refs[0] and 0<refs[1]-refs[0]<35000000 and abs(refs[3]-refs[2]-40000000)<=5000000, 'actual reference cadence and fresh pair')
+        print(f'C545D_WORKER_SR_STEP_WIRE_PASS,cut={injected},old_ref_delta_ns={refs[1]-refs[0]},held_delta_ns={refs[2]-refs[0]},next_delta_ns={refs[3]-refs[2]},joined={len(joined)},physical_sync_proof=0,publication=0')
 
 
 def main():
@@ -67,6 +74,7 @@ def main():
     p.add_argument('--cadence-fresh', action='store_true')
     p.add_argument('--cadence-control', action='store_true')
     p.add_argument('--sr-step', action='store_true')
+    p.add_argument('--forward-pending', action='store_true')
     p.add_argument('--after-split', action='store_true')
     p.add_argument('--continue-split', action='store_true')
     p.add_argument('--file-guard', action='store_true')
@@ -80,6 +88,7 @@ def main():
     need(not a.cadence_fresh or not (a.fresh_anchor or a.after_split or a.continue_split or a.file_guard or a.postclaim_retry or a.postclaim_stop), 'cadence fresh isolated')
     need(not a.cadence_control or a.cadence_fresh, 'control requires cadence-fresh')
     need(not a.sr_step or (a.cadence_fresh and not a.cadence_control), 'wire SR trial isolated')
+    need(not a.forward_pending or a.sr_step, 'forward pending requires wire SR')
     target_audio = 125 if a.continue_split else 50
     target_fragments = 2 if a.continue_split else 1
     worker = (a.root / 'worker.stderr').read_text(encoding='utf-8-sig').splitlines()
@@ -147,9 +156,13 @@ def main():
     else:
         one(worker, r'C545D_WORKER_TRANSFER_TERMINAL,pass=1,input_null=1,old_output_null=1,input_restarts=0,publication=0')
         one(worker, r'C545D_AUDIO_RECOVERY_TERMINAL,pid=\d+,graphs=2,pass=1')
-    injected = int(one(worker, r'C545D_AUDIO_OWNERSHIP_INJECTED,generation=1,local_id=(\d+),duration_ns=40000000,publication=0')[1])
+    if a.forward_pending:
+        injected = int(one(worker,r'C545D_WORKER_FORWARD_PENDING,id=(\d+),previous=\d+,ref_ns=\d+,old_end_ns=\d+,held=1,admitted=0,discarded=0,publication=0')[1])
+        need(not any(x.startswith(('C545D_AUDIO_OWNERSHIP_INJECTED,','C545D_NATIVE_STALL_INJECTED,','C545D_WORKER_FORWARD_DECLINED,')) for x in worker), 'no deliberate discard or failed transfer')
+    else:
+        injected = int(one(worker, r'C545D_AUDIO_OWNERSHIP_INJECTED,generation=1,local_id=(\d+),duration_ns=40000000,publication=0')[1])
     if a.sr_step:
-        verify_wire_step(source, worker, injected)
+        verify_wire_step(source, worker, injected, a.forward_pending)
     need(not any(x.startswith(('C545D_AUDIO_ID_ADMITTED_OVERFLOW,','C545D_VIDEO_ID_ADMITTED_OVERFLOW,')) for x in worker), 'admission overflow')
     for stream in ('stream1','stream6'):
         one(source, rf'C545D_FINITE_RTSP_MEDIA_CONFIGURED,stream={stream},real_camera=0')
@@ -216,7 +229,10 @@ def main():
         videos.append(actual)
         print(f'C545D_WORKER_TRANSFER_READBACK,generation={g},audio={len(admitted)},video0={len(actual[0])},video1={len(actual[1])},fragments={len(fragments)},publication=0')
     need(len(ids[0]) == old_count and len(ids[1]) == target_audio, 'admission scope')
-    need(ids[0][-1]+1 == injected and ids[1][0] == injected+1,'one injected block only')
+    intentional = 0 if a.forward_pending else 1
+    need(ids[0][-1]+1 == injected and ids[1][0] == injected+intentional,'exact old/new audio boundary')
+    if a.forward_pending:
+        need(ids[0]+ids[1]==list(range(ids[0][0],ids[1][-1]+1)), 'no missing or duplicate saved audio identity')
     span = list(range(ids[0][0],ids[1][-1]+1))
     need(span[-1] < len(mapping), 'mapping coverage')
     refs = [mapping[i][1] for i in span]
@@ -251,7 +267,9 @@ def main():
     if a.cadence_fresh:
         label = 'C545D_WORKER_CADENCE_CONTROL_READBACK_PASS' if a.cadence_control else 'C545D_WORKER_CADENCE_FRESH_READBACK_PASS'
         print(f'{label},old_cadence_refused=1,rows=6,input_restarts=0,additional_ms=0,physical_sync_proof=0,publication=0')
-    print(f'C545D_WORKER_TRANSFER_CONTENT_PASS,old_audio={old_count},new_audio={target_audio},injected_ms=40,additional_ms=0,old_fragments={count},new_fragments={target_fragments},first_triplet_us={first},input_restarts=0,physical_sync_proof=0,publication=0')
+    if a.forward_pending:
+        print(f'C545D_WORKER_FORWARD_PENDING_READBACK_PASS,first_new={injected},old_last={injected-1},intentional_ms=0,additional_ms=0,input_restarts=0,physical_sync_proof=0,publication=0')
+    print(f'C545D_WORKER_TRANSFER_CONTENT_PASS,old_audio={old_count},new_audio={target_audio},injected_ms={intentional*40},additional_ms=0,old_fragments={count},new_fragments={target_fragments},first_triplet_us={first},input_restarts=0,physical_sync_proof=0,publication=0')
 
 
 if __name__ == '__main__':
