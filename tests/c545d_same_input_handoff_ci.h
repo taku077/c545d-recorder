@@ -166,9 +166,12 @@ static inline bool pending_forward_begin(PendingForwardHandoff *ticket,C545dEpoc
     ticket->hold=h;ticket->pending=*p;*old=next;return true;
 }
 
-static inline bool pending_forward_take(PendingForwardHandoff *ticket,const C545dEpochGate *old,
+/* Guarded file evidence is a separate explicit mode, never a hash claim.
+ * The caller must hold the real write/delete-denying handles until the
+ * deferred audit. This contract alone proves neither protection nor media. */
+static inline bool pending_forward_take_impl(PendingForwardHandoff *ticket,const C545dEpochGate *old,
         const Evidence *v,const FreshProof *fresh,const PendingForwardProof *current,
-        uint64_t second_audio_id) {
+        uint64_t second_audio_id,bool guard_mode) {
     if(!ticket||!ticket->hold.armed||ticket->hold.consumed) return false;
     Handoff *h=&ticket->hold; const PendingForwardProof *p=&ticket->pending;
     Evidence checked={0}; if(v)checked=*v;
@@ -180,6 +183,11 @@ static inline bool pending_forward_take(PendingForwardHandoff *ticket,const C545
         fresh->ref[2][0]==p->pending_ref&&fresh->duration[2][0]==p->pending_duration&&
         fresh->duration[2][1]==p->pending_duration&&fresh->ref[2][1]>=p->pending_ref+p->pending_duration&&
         fresh_proof_valid(h,v,fresh);
-    return handoff_take_reason(h,old,&checked,false);
+    return handoff_take_reason(h,old,&checked,guard_mode);
+}
+static inline bool pending_forward_take(PendingForwardHandoff *ticket,const C545dEpochGate *old,
+        const Evidence *v,const FreshProof *fresh,const PendingForwardProof *current,
+        uint64_t second_audio_id) {
+    return pending_forward_take_impl(ticket,old,v,fresh,current,second_audio_id,false);
 }
 #endif

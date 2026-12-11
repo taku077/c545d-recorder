@@ -192,10 +192,10 @@ static void preflight_selftest(void) {
 }
 /* Actual no-discard graph integration is deliberately not claimed here.
  * All quantities are fixture evidence, tested without touching old bytes. */
-static void pending_forward_selftest(void) {
+static void pending_forward_selftest(bool guard_mode) {
     const uint64_t end[3]={1000000000,1100000000,1200000000};
     unsigned early=0,late=0;
-    for(unsigned i=0;i<=28;i++){
+    for(unsigned i=0;i<=(guard_mode?30u:28u);i++){
         C545dEpochGate e={0}; PendingForwardHandoff t={0};
         assert(c545d_epoch_begin(&e,1));assert(c545d_epoch_fragment(&e,1,true));
         for(unsigned k=0;k<3;k++)assert(c545d_epoch_accept(&e,1,k));
@@ -223,7 +223,8 @@ static void pending_forward_selftest(void) {
         assert(!handoff_begin(&t.hold,&e,7,9,100,240000000,end));
         Evidence v={0};FreshProof f={0};
         v.input_id=7;v.domain_id=9;v.now=200;v.next_generation=2;
-        v.ready_mask=7;v.input_healthy=v.output_empty=v.output_null=v.hash_verified=true;
+        v.ready_mask=7;v.input_healthy=v.output_empty=v.output_null=true;
+        v.hash_verified=!guard_mode;v.closed_files_guarded=guard_mode;
         f.input_id=7;f.domain_id=9;f.generation=2;
         f.old_cadence_mask=4;f.source_same_mask=f.explicit_mask[0]=f.explicit_mask[1]=7;
         f.domain_verified=f.conflict_free=f.fixture_only=true;
@@ -246,7 +247,7 @@ static void pending_forward_selftest(void) {
         case 18:p.owned_unadmitted=false;break;
         case 19:f.ref[2][0]++;v.first_ref[2]++;break;
         case 20:f.ref[2][1]--;break;
-        case 21:v.hash_verified=false;break;
+        case 21:if(guard_mode)v.closed_files_guarded=false;else v.hash_verified=false;break;
         case 22:++e.accepted[2];break;
         case 23:assert(c545d_epoch_request(&e,C545D_E_DOMAIN));break;
         case 24:assert(c545d_epoch_request(&e,C545D_E_TRANSPORT));break;
@@ -255,21 +256,28 @@ static void pending_forward_selftest(void) {
         case 27:f.conflict_free=false;break;
         case 28:assert(c545d_epoch_seal(&e,1,true,true));
                 assert(!c545d_epoch_resume(&e,2));break;
+        case 29:v.hash_verified=true;break; /* both proofs claimed */
+        case 30:v.hash_verified=true;v.closed_files_guarded=false;break; /* hash alone in guard mode */
         }
         before=e;
         assert(!handoff_take_fresh(&t.hold,&e,&v,&f));
         assert(t.hold.armed&&!t.hold.consumed);
-        bool ok=pending_forward_take(&t,&e,&v,&f,&p,second);
+        bool ok=guard_mode?pending_forward_take_impl(&t,&e,&v,&f,&p,second,true):pending_forward_take(&t,&e,&v,&f,&p,second);
         assert(ok==(i==0));if(!ok)late++;
         assert(t.hold.consumed&&!t.hold.armed);
         assert(!pending_forward_take(&t,&e,&v,&f,&p,second));
+        assert(!pending_forward_take_impl(&t,&e,&v,&f,&p,second,true));
         assert(!memcmp(&before,&e,sizeof e));
     }
-    assert(early==9&&late==19);
-    puts("C545D_PENDING_FORWARD_CONTRACT_PASS,positive=1,early_reject=9,late_reject=19,one_use=1,no_discard=fixture_contract,actual_rtsp=0,actual_mp4=0,publication=0");
+    assert(early==9&&late==(guard_mode?21u:19u));
+    if(guard_mode)
+        puts("C545D_PENDING_FORWARD_GUARD_CONTRACT_PASS,positive=1,early_reject=9,late_reject=21,one_use=1,actual_guard=0,actual_rtsp=0,actual_mp4=0,publication=0");
+    else
+        puts("C545D_PENDING_FORWARD_CONTRACT_PASS,positive=1,early_reject=9,late_reject=19,one_use=1,no_discard=fixture_contract,actual_rtsp=0,actual_mp4=0,publication=0");
 }
 int main(void) {
-    pending_forward_selftest();
+    pending_forward_selftest(false);
+    pending_forward_selftest(true);
     preflight_selftest();
     fresh_contract_selftest();
     fragment_width_selftest();
