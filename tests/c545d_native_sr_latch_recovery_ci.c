@@ -1355,6 +1355,9 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   gboolean forward_backlog_trial=forward_unarmed&&!g_strcmp0(g_getenv("C545D_CI_FORWARD_BACKLOG"),"1");
   gboolean pre_ticket_trial=forward_unarmed&&!forward_backlog_trial&&!g_strcmp0(g_getenv("C545D_CI_FORWARD_PRETICKET"),"1");
   guint64 pre_ticket_wait=0;
+  gboolean capacity_reject_trial=pre_ticket_trial&&!g_strcmp0(g_getenv("C545D_CI_FORWARD_CAPACITY_REJECT"),"1");
+  gboolean capacity_reject_injected=FALSE;
+  guint capacity_reject_released=0,capacity_proof_released=0;
   gboolean backlog_released=FALSE;
   guint64 backlog_level=0,backlog_us=0;guint backlog_after_eos=0;
   guint early_mask=0,early_second_mask=0;
@@ -2365,8 +2368,26 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
                   if(!raw||gst_buffer_get_size(raw)!=640||
                      !retained_validate(s,2,caps,segs,&check,40*GST_MSECOND,&next_ref,&next_run,NULL)||
                      next_ref-check.last_ref[2]<40*GST_MSECOND||
-                     retained_audio_id(s)!=id+(gint)i+1||!key.valid||key.ssrc!=new_key.ssrc||
-                     key.session!=new_key.session||key.rate!=new_key.rate){
+                     retained_audio_id(s)!=id+(gint)i+1){
+                    gst_sample_unref(s);hold_reject=7;break;
+                  }
+                  /* Negative control only: deny source evidence on the
+                   * third captured row, after one extra FIFO row is owned.
+                   * Actual media and live clock remain untouched. Require
+                   * the real source comparator to be otherwise eligible. */
+                  gboolean actual_source=key.valid&&key.ssrc==new_key.ssrc&&
+                    key.session==new_key.session&&key.rate==new_key.rate;
+                  gboolean control=capacity_reject_trial&&i==2&&forward_extra.n==1&&actual_source;
+                  RejectSource proposed=key;
+                  if(control)proposed.valid=FALSE;
+                  if(!proposed.valid||proposed.ssrc!=new_key.ssrc||
+                     proposed.session!=new_key.session||proposed.rate!=new_key.rate){
+                    if(control){
+                      capacity_reject_injected=TRUE;
+                      fprintf(stderr,"C545D_FORWARD_CAPACITY_NEGATIVE,id=%d,actual_source_valid=1,proposed_source_valid=0,captured=%u,extra=%u,media_unchanged=1,publication=0\n",
+                        retained_audio_id(s),captured,forward_extra.n);fflush(stderr);
+                      capacity_reject_released++;
+                    }
                     gst_sample_unref(s);hold_reject=7;break;
                   }
                   if(!early_second[2]){early_second[2]=s;early_second_mask|=4;}
@@ -2382,7 +2403,12 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
                   (unsigned long long)((gst_util_get_timestamp()-hold_at)/GST_USECOND));fflush(stderr);
                 /* No fallback into another owner after a failed staged
                  * capture: drain the accepted prefix using existing EOS. */
-                if(hold_reject)holding=FALSE;
+                if(hold_reject){
+                  holding=FALSE;
+                  /* Revoke even the unused ticket; never let a failed
+                   * staged capture be reused for a later ownership claim. */
+                  forward_ticket.hold.armed=FALSE;forward_ticket.hold.consumed=TRUE;
+                }
               }
               fprintf(stderr,"C545D_WORKER_FORWARD_PENDING,id=%d,previous=%d,ref_ns=%llu,old_end_ns=%llu,held=1,admitted=0,discarded=0,publication=0\n",
                 id,last_live_audio_id,(unsigned long long)ref,(unsigned long long)ends[2]);
@@ -2929,8 +2955,8 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
 done:
   for(guint k=0;k<3;k++){
     if(prospective[k]){gst_sample_unref(prospective[k]);prospective[k]=NULL;}
-    if(early_first[k]){gst_sample_unref(early_first[k]);early_first[k]=NULL;}
-    if(early_second[k]){gst_sample_unref(early_second[k]);early_second[k]=NULL;}
+    if(early_first[k]){gst_sample_unref(early_first[k]);early_first[k]=NULL;if(capacity_reject_injected)capacity_proof_released++;}
+    if(early_second[k]){gst_sample_unref(early_second[k]);early_second[k]=NULL;if(capacity_reject_injected)capacity_proof_released++;}
   }
   if(forward_backlog_trial)fprintf(stderr,"C545D_FORWARD_BACKLOG_CENSUS,cut=%u,released=%u,level=%llu,post_eos_audio_pulls=%u,publication=0\n",
     (guint)forward_cut,(guint)backlog_released,(unsigned long long)backlog_level,backlog_after_eos);
@@ -3146,6 +3172,26 @@ done:
     return transferred;
   }
   gboolean clean=retry_clean||c545d_session_finish_graph(session,ok);
+  if(capacity_reject_trial){
+    gboolean empty=forward_extra.n==0&&forward_extra.bytes==0;
+    for(guint i=0;i<RETAIN_AUDIO_SLOTS;i++)if(forward_extra.slot[i])empty=FALSE;
+    gboolean prefix=split.eos&&life->output_eos&&life->eos_mask==7&&split.closed>0&&
+      split.closed==split.opened&&life->closed_fragments==split.closed&&
+      life->opened_fragments==split.opened&&!drain.bytes&&
+      !memcmp(life->accepted,forward_ticket.hold.accepted,sizeof life->accepted);
+    gboolean denied=capacity_reject_injected&&hold_reject==7&&forward_cut&&!transfer_result&&
+      !clean&&session->state==C545D_SESSION_FAILED&&life->generation==1&&
+      !c545d_epoch_recoverable(life)&&!forward_ticket.hold.armed&&forward_ticket.hold.consumed;
+    gboolean released=empty&&capacity_reject_released==1&&capacity_proof_released==2&&
+      forward_extra.received==1&&forward_extra.retired==0&&forward_extra.discarded==1;
+    fprintf(stderr,"C545D_FORWARD_CAPACITY_NEGATIVE_TERMINAL,denied=%u,prefix=%u,graphs_null=%u,closed=%u,proof_released=%u,rejected_released=%u,fifo_empty=%u,released=%u,pass=%u,recovery_pass=0,publication=0\n",
+      (guint)denied,(guint)prefix,(guint)(input_stopped&&tail_quiesced),split.closed,
+      capacity_proof_released,capacity_reject_released,(guint)empty,(guint)released,
+      (guint)(denied&&prefix&&input_stopped&&tail_quiesced&&released));fflush(stderr);
+    /* This fixture is expected to exit as a failed recording session.
+     * Only independent host readback may qualify the negative test. */
+    return FALSE;
+  }
   if(startup_manager_required&&startup_absence.candidate&&!startup_retry){
     gboolean empty=!active&&!started_output&&!split.opened&&!split.closed&&!split.eos&&
       !life->opened_fragments&&!life->closed_fragments&&!life->eos_mask&&!life->output_eos&&
