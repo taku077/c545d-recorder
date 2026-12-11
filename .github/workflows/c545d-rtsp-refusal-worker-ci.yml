@@ -222,6 +222,95 @@ jobs:
           }
           python tests/c545d_clock_gap_trace_ci.py
           if($LASTEXITCODE -ne 0){throw 'CLOCK_GAP_TRACE_SOURCE'}
+          if($env:C545D_UPSTREAM_MUX_SOURCE -ceq 'true'){
+          # CI-only readback of the upstream message. Preserve the original
+          # timing marker and every existing admission and media gate.
+          @'
+          from pathlib import Path
+          p=Path("tests/c545d_native_sr_latch_recovery_ci.c")
+          s=p.read_text(encoding="utf-8")
+          old='          (unsigned long long)t,timing_ok?1u:0u);'
+          extra=r'''
+                  guint64 reference=GST_CLOCK_TIME_NONE;
+                  gboolean present=gst_structure_has_field(s,"reference-duration");
+                  gboolean valid=gst_structure_get_uint64(s,"reference-duration",&reference)&&
+                    GST_CLOCK_TIME_IS_VALID(reference)&&reference>0;
+                  fprintf(stderr,"C545D_NATIVE_FRAGMENT_REFERENCE,generation=%llu,id=%u,present=%u,valid=%u,reference_ns=%llu\n",
+                    (unsigned long long)gen,id,(guint)present,(guint)valid,(unsigned long long)reference);
+          '''
+          if s.count(old)!=1:
+              raise SystemExit("REFERENCE_DURATION_ANCHOR")
+          p.write_bytes(s.replace(old,old+extra).encode("utf-8"))
+          '@ | python -
+          if($LASTEXITCODE -ne 0){throw 'REFERENCE_DURATION_SOURCE'}
+          $referenceAudit=Join-Path $env:RUNNER_TEMP 'reference-duration-audit.py'
+          @'
+          import json,re,subprocess,sys
+          from fractions import Fraction
+          from pathlib import Path
+          sys.path.insert(0,str(Path.cwd()/"tests"))
+          from c545d_fault_tail_live_audit_ci import decoded_intervals
+          root=Path(sys.argv[1])
+          fp,arm=sys.argv[2:4]
+          def need(ok,reason):
+              if not ok: raise ValueError(reason)
+          log=root/"worker.stderr"
+          need(0<log.stat().st_size<=16*1024*1024,"bounded reference log")
+          rows=log.read_text(encoding="utf-8",errors="strict").splitlines()
+          timing={}
+          refs={}
+          for row in rows:
+              if row.startswith("C545D_NATIVE_FRAGMENT_TIMING,"):
+                  m=re.fullmatch(r"C545D_NATIVE_FRAGMENT_TIMING,generation=3,id=(\d+),offset_ns=(\d+),duration_ns=(\d+),last_running_ns=(\d+),valid=1",row)
+                  need(m is not None,"original timing identity")
+                  i,offset,duration,last=map(int,m.groups())
+                  need(i not in timing and 0<=offset<30*10**9 and 0<duration<30*10**9,"original timing range")
+                  timing[i]=(offset,duration,last)
+              elif row.startswith("C545D_NATIVE_FRAGMENT_REFERENCE,"):
+                  m=re.fullmatch(r"C545D_NATIVE_FRAGMENT_REFERENCE,generation=3,id=(\d+),present=([01]),valid=([01]),reference_ns=(\d+)",row)
+                  need(m is not None,"reference identity")
+                  i,present,valid,reference=map(int,m.groups())
+                  need(i not in refs,"duplicate reference")
+                  refs[i]=(present,valid,reference)
+          files=sorted(root.glob("segment-*.mp4"))
+          ids=list(range(len(files)))
+          need(2<=len(files)<=4 and list(timing)==list(refs)==ids and
+               [f.name for f in files]==[f"segment-{i:010d}.mp4" for i in ids],"reference fragment census")
+          evidence=[]
+          for i,file in enumerate(files):
+              offset,duration,last=timing[i]
+              present,valid,reference=refs[i]
+              need(0<file.stat().st_size<=128*1024*1024,"bounded media")
+              report=json.loads(subprocess.check_output([fp,"-v","error","-select_streams","v:0",
+                  "-show_streams","-show_frames","-show_entries","stream=time_base,r_frame_rate:frame=pts,duration,pkt_duration",
+                  "-of","json",str(file)],timeout=30))
+              streams=report.get("streams",[])
+              need(len(streams)==1 and streams[0].get("r_frame_rate")=="15/1","video reference track")
+              spans=decoded_intervals(report.get("frames",[]),Fraction(streams[0]["time_base"]),"video")
+              need(bool(spans),"decoded video absent")
+              extent=(max(b for a,b in spans)-spans[0][0])*10**9
+              decoded_delta=Fraction(reference)-extent if valid else None
+              cut_delta=timing[i+1][0]-offset-reference if valid and i+1<len(files) else None
+              evidence.append(dict(id=i,offset_ns=offset,aggregate_ns=duration,reference_present=present,
+                  reference_valid=valid,reference_ns=reference if valid else None,video_frames=len(spans),
+                  decoded_extent_ns=str(extent),reference_minus_decoded_ns=str(decoded_delta) if valid else None,
+                  next_cut_minus_reference_ns=cut_delta))
+          print("C545D_RTSP_REFERENCE_DURATION,"+json.dumps(dict(arm=arm,rows=evidence,
+              physical_sync_proof=0,normal_av_pass=0,publication=0)),flush=True)
+          for i,row in enumerate(evidence):
+              present,valid,reference=refs[i]
+              if arm=="stock":
+                  need((present,valid,reference)==(0,0,2**64-1),"stock reference unexpectedly present")
+              else:
+                  need(present==valid==1 and 0<reference<=timing[i][1],"upstream reference invalid")
+                  # Exact rational decoded extent, only integer-nanosecond
+                  # rounding permitted; no frame-size tolerance.
+                  need(abs(Fraction(row["reference_minus_decoded_ns"]))<=1,"reference/video extent disagreement")
+                  delta=row["next_cut_minus_reference_ns"]
+                  need(delta is None or abs(delta)<=1,"reference/next cut disagreement")
+          print(f"C545D_RTSP_REFERENCE_DURATION_PASS,arm={arm},fragments={len(files)},publication=0,normal_av_pass=0",flush=True)
+          '@ | Set-Content -LiteralPath $referenceAudit -Encoding utf8
+          }
           $workerExe=Join-Path $env:RUNNER_TEMP 'refusal-worker.exe'
           & cl.exe /nologo /W4 /MD /O2 /TC @inc tests/c545d_rtsp_refusal_worker_ci.c "/Fe:$workerExe" /link "/LIBPATH:$sdk/lib" gstapp-1.0.lib gstrtp-1.0.lib gstvideo-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib gio-2.0.lib psapi.lib
           if($LASTEXITCODE -ne 0){throw 'WORKER_COMPILE'}
@@ -314,6 +403,10 @@ jobs:
                 if($LASTEXITCODE -ne 0){throw 'CONTROL_AV_DECODE'}
               }
               Write-Output "C545D_MUX_CONTROL_DECODE_PASS,arm=$arm,files=$($files.Count)"
+              if($env:C545D_UPSTREAM_MUX_SOURCE -ceq 'true'){
+                python $referenceAudit $stage $fp7 $arm
+                if($LASTEXITCODE -ne 0){throw 'REFERENCE_DURATION_READBACK'}
+              }
               continue
             }
             @'
@@ -536,6 +629,10 @@ jobs:
           print("C545D_REFUSAL_ADMITTED_MARKER_READBACK_PASS,publication=0,normal_av_pass=0,release_HOLD=1",flush=True)
           '@ | python - $stage $ff7 $fp7
             if($LASTEXITCODE -ne 0){throw 'REFUSAL_INDEPENDENT_READBACK'}
+            if($env:C545D_UPSTREAM_MUX_SOURCE -ceq 'true'){
+              python $referenceAudit $stage $fp7 $arm
+              if($LASTEXITCODE -ne 0){throw 'REFERENCE_DURATION_READBACK'}
+            }
           }catch{
             $failedArms+= $arm
             Write-Output "C545D_MUX_ARM_FAIL,arm=$arm,reason=$($_.Exception.Message)"
