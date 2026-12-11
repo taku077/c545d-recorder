@@ -26,7 +26,7 @@ def verify_wire_step(source, worker, injected, forward=False, unarmed=False, mis
     one(source, r'C545D_SOURCE_AUDIO_SR_ATTACH,session=1,attached=1,interval_ns=1000000000')
     need(not any(x.startswith('C545D_SOURCE_AUDIO_SR_ERROR,') for x in source), 'source SR errors')
     packets = audio.rows(source, re.compile(r'C545D_SOURCE_AUDIO_SR_RTP,id=(\d+),ssrc=(\d+),tick=(\d+),seq=(\d+)'), 'C545D_SOURCE_AUDIO_SR_RTP,')
-    need(90 <= injected and injected+2 < len(packets) <= 256, 'source RTP coverage')
+    need((89 if capacity or limit_reject else 90) <= injected and injected+2 < len(packets) <= 256, 'source RTP coverage')
     need([x[0] for x in packets] == list(range(len(packets))), 'source RTP IDs')
     need(all(y[1] == x[1] and (y[2]-x[2]) % 2**32 == 320 and (y[3]-x[3]) % 2**16 == 1 for x,y in zip(packets,packets[1:])), 'source RTP continuity')
     reports = audio.rows(source, re.compile(r'C545D_SOURCE_AUDIO_SR_REPORT,index=(\d+),packets=(\d+),ssrc=(\d+),tick=(\d+),original=(\d+),wire=(\d+)'), 'C545D_SOURCE_AUDIO_SR_REPORT,')

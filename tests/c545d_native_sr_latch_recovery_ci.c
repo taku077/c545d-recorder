@@ -2285,7 +2285,11 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
             RtResult rc=normalize_raw(&segs[k],b,&normal);
             if(rc==RT_OK)rc=start_ref(normal,&ref);
             gst_clear_buffer(&normal);
-            source_step_ready=id>=90&&rc==RT_OK&&GST_CLOCK_TIME_IS_VALID(ref)&&
+            /* Sender counter is a packet COUNT, fixture audio ID is zero-based.
+             * First shifted SR at count90 can already apply to ID89.
+             * Only the isolated unarmed capacity test uses that lower bound;
+             * actual reference/source/ownership proof remains mandatory. */
+            source_step_ready=id>=(pre_ticket_trial?89:90)&&rc==RT_OK&&GST_CLOCK_TIME_IS_VALID(ref)&&
               GST_CLOCK_TIME_IS_VALID(clock.last_ref[2])&&ref>clock.last_ref[2]&&
               (forward_pending_trial?ref-clock.last_ref[2]>45*GST_MSECOND:
                 ref-clock.last_ref[2]<35*GST_MSECOND);
@@ -2316,7 +2320,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
               id,(unsigned long long)levels[0],(unsigned long long)levels[1],(unsigned long long)levels[2],(unsigned long long)sent[2]);fflush(stderr);
             break;
           }
-          if((hold_ready||capacity_ready)&&source_step_ready&&(!matched_cut||(target_path?(fence&&id==(gint)target_local):id>=90))){
+          if((hold_ready||capacity_ready)&&source_step_ready&&(!matched_cut||(target_path?(fence&&id==(gint)target_local):id>=(pre_ticket_trial?89:90)))){
             if(hold_trial&&hold_ready){
               fprintf(stderr,"C545D_WORKER_HOLD_READY,old_audio=%llu,levels=%llu/%llu/%llu,low_us=%llu,publication=0\n",
                 (unsigned long long)sent[2],(unsigned long long)levels[0],(unsigned long long)levels[1],
