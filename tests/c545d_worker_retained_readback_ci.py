@@ -148,6 +148,7 @@ def main():
     p.add_argument('--sr-step', action='store_true')
     p.add_argument('--forward-pending', action='store_true')
     p.add_argument('--forward-unarmed', action='store_true')
+    p.add_argument('--forward-backlog', action='store_true')
     p.add_argument('--missed-forward', action='store_true')
     p.add_argument('--after-split', action='store_true')
     p.add_argument('--continue-split', action='store_true')
@@ -164,6 +165,7 @@ def main():
     need(not a.sr_step or (a.cadence_fresh and not a.cadence_control), 'wire SR trial isolated')
     need(not a.forward_pending or a.sr_step, 'forward pending requires wire SR')
     need(not a.forward_unarmed or a.forward_pending, 'unarmed requires forward pending')
+    need(not a.forward_backlog or (a.forward_unarmed and not a.missed_forward), 'backlog requires autonomous positive forward fixture')
     need(not a.missed_forward or a.forward_unarmed, 'missed audit requires unarmed forward')
     target_audio = 125 if a.continue_split else 50
     target_fragments = 2 if a.continue_split else 1
@@ -242,6 +244,15 @@ def main():
         received, retired = map(int, fifo.groups())
         need(0 <= received == retired <= 6, 'all extra retained audio admitted in bounded FIFO')
         print(f'C545D_FORWARD_EXTRA_FIFO_READBACK,received={received},retired={retired},exercised={int(received>0)},publication=0')
+        if a.forward_backlog:
+            release = one(worker, r'C545D_FORWARD_BACKLOG_RELEASE,level=([4-7]),elapsed_us=(\d+),old_eos_observed=([01]),publication=0')
+            level, release_us, eos_seen = map(int, release.groups())
+            old_eos = int(one(worker, r'C545D_FORWARD_BACKLOG_OLD_EOS,elapsed_us=(\d+),publication=0')[1])
+            census = one(worker, rf'C545D_FORWARD_BACKLOG_CENSUS,cut=1,released=1,level={level},post_eos_audio_pulls=(\d+),publication=0')
+            need(3 <= received <= 6 and 0 < release_us <= close_us < 240000 and 0 < old_eos <= close_us, 'measured post-ticket pressure and bounded retirement')
+            need((release_us >= old_eos) if eos_seen else (release_us <= old_eos), 'actual EOS observation order')
+            need(0 <= int(census[1]) <= received+1, 'post-EOS pull census')
+            print(f'C545D_FORWARD_BACKLOG_COVERAGE,level={level},extra={received},release_us={release_us},old_eos_us={old_eos},post_eos_pulls={census[1]},publication=0')
     else:
         injected = int(one(worker, r'C545D_AUDIO_OWNERSHIP_INJECTED,generation=1,local_id=(\d+),duration_ns=40000000,publication=0')[1])
     if a.sr_step:

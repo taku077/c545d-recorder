@@ -1350,6 +1350,11 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   GstSample *early_first[3]={0},*early_second[3]={0};
   /* Two proof slots + six extra FIFO slots = eight total retained audio rows. */
   RetainedAudioFifo forward_extra={0};
+  /* Hosted stress only: create measured post-ticket input backlog, without
+   * sender coordination or modifying the original entry/hold gates. */
+  gboolean forward_backlog_trial=forward_unarmed&&!g_strcmp0(g_getenv("C545D_CI_FORWARD_BACKLOG"),"1");
+  gboolean backlog_released=FALSE;
+  guint64 backlog_level=0,backlog_us=0;guint backlog_after_eos=0;
   guint early_mask=0,early_second_mask=0;
   RetainedGuardAudit deferred_guard={0};
   gboolean audio_restored=stop_phase==AUDIO_LOSS_RESTORED&&(generation==2||generation==3);
@@ -2642,7 +2647,8 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   if(!holding){checkpoint("input_stop_begin");if(gst_element_set_state(in,GST_STATE_NULL)==GST_STATE_CHANGE_FAILURE)goto done;checkpoint("input_stop_end");}
   checkpoint("output_eos_wait_begin");
   guint64 eos_deadline=gst_util_get_timestamp()+60*GST_SECOND;
-  while(!split.eos&&gst_util_get_timestamp()<eos_deadline){
+  while((!split.eos||(holding&&forward_cut&&forward_backlog_trial&&forward_extra.n<3))&&
+        gst_util_get_timestamp()<eos_deadline){
     if(holding){
       GstMessage *late=gst_bus_pop_filtered(ib,GST_MESSAGE_ERROR|GST_MESSAGE_EOS);
       if(late){hold_reject=1;gst_message_unref(late);}
@@ -2653,11 +2659,21 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         if(dropped||gst_app_sink_is_eos(GST_APP_SINK(sink[k]))||
            gst_app_sink_get_current_level_buffers(GST_APP_SINK(sink[k]))>=8)hold_reject=4;
       }
-      /* Only the plain transfer or late-rejection fixture. One raw sample per track
-       * at most, no added sleep, no admission, same deadline and old EOS bus.
-       * The marker is relative to observed EOS, not physical completion. */
+      if(!hold_reject&&forward_cut&&forward_backlog_trial&&!backlog_released){
+        guint64 level=gst_app_sink_get_current_level_buffers(GST_APP_SINK(sink[2]));
+        if(level>=4&&level<8){
+          backlog_level=level;backlog_us=(gst_util_get_timestamp()-hold_at)/GST_USECOND;
+          backlog_released=TRUE;
+          fprintf(stderr,"C545D_FORWARD_BACKLOG_RELEASE,level=%llu,elapsed_us=%llu,old_eos_observed=%u,publication=0\n",
+            (unsigned long long)level,(unsigned long long)backlog_us,(guint)split.eos);fflush(stderr);
+        }
+      }
+      /* Nonblocking sample capture; stress arm defers only audio pulls until
+       * four queued samples actually exist. Continue observing old EOS.
+       * Do not count post-EOS pulls as pre-EOS proof. */
       if(!hold_reject&&early_sr_window){
         for(guint k=0;k<3;k++){
+          if(forward_cut&&forward_backlog_trial&&k==2&&!backlog_released)continue;
           gboolean extra=early_first[k]&&early_second[k];
           if(extra&&(!forward_cut||k!=2||forward_extra.n>=RETAIN_AUDIO_SLOTS-2))continue;
           GstSample *sample=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),0);
@@ -2667,8 +2683,9 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
             if(!retained_audio_append(&forward_extra,&sample)){
               gst_sample_unref(sample);hold_reject=6;break;
             }
-          }else if(!early_first[k]){early_first[k]=sample;early_mask|=1u<<k;}
-          else{early_second[k]=sample;early_second_mask|=1u<<k;}
+          }else if(!early_first[k]){early_first[k]=sample;if(!split.eos)early_mask|=1u<<k;}
+          else{early_second[k]=sample;if(!split.eos)early_second_mask|=1u<<k;}
+          if(split.eos&&k==2)backlog_after_eos++;
         }
       }
       if(!hold_reject&&prospective_trial&&prospective_mask!=7){
@@ -2693,8 +2710,14 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
           (unsigned long long)generation,(unsigned long long)GetTickCount64());fflush(stderr);
       }
     }
-    msg=gst_bus_timed_pop(ob,holding?GST_MSECOND:GST_SECOND);
-    if(msg){gboolean good=output_trial_message(msg,&split,life,&busgate,&output_trial);gst_message_unref(msg);msg=NULL;if(!good)goto done;}
+    if(!split.eos){
+      msg=gst_bus_timed_pop(ob,holding?GST_MSECOND:GST_SECOND);
+      if(msg){gboolean good=output_trial_message(msg,&split,life,&busgate,&output_trial);gst_message_unref(msg);msg=NULL;if(!good)goto done;}
+      if(split.eos&&forward_cut&&forward_backlog_trial){
+        fprintf(stderr,"C545D_FORWARD_BACKLOG_OLD_EOS,elapsed_us=%llu,publication=0\n",
+          (unsigned long long)((gst_util_get_timestamp()-hold_at)/GST_USECOND));fflush(stderr);
+      }
+    }else if(holding)g_usleep(1000);
   }
   if(ownership_recovery&&split.eos){
         fprintf(stderr,"C545D_OWNERSHIP_TIMING,generation=%llu,stage=output_eos,tick_ms=%llu,publication=0\n",
@@ -2705,6 +2728,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
      * Keep the 240ms input hold separate from the ordinary 60s EOS wait. */
     hold_closed=split.eos&&life->output_eos&&split.opened&&split.opened==split.closed&&
       c545d_fragment_complete(&busgate.fragments,life)&&!drain.bytes;
+    if(forward_cut&&forward_backlog_trial&&(!backlog_released||forward_extra.n<3))hold_closed=FALSE;
     for(guint k=0;k<3;k++)if(pending[k]||gst_app_src_get_current_level_buffers(src[k])||
        gst_app_src_get_current_level_bytes(src[k]))hold_closed=FALSE;
     if(hold_closed)hold_closed=gst_element_set_state(out,GST_STATE_NULL)!=GST_STATE_CHANGE_FAILURE&&
@@ -2844,6 +2868,8 @@ done:
     if(early_first[k]){gst_sample_unref(early_first[k]);early_first[k]=NULL;}
     if(early_second[k]){gst_sample_unref(early_second[k]);early_second[k]=NULL;}
   }
+  if(forward_backlog_trial)fprintf(stderr,"C545D_FORWARD_BACKLOG_CENSUS,cut=%u,released=%u,level=%llu,post_eos_audio_pulls=%u,publication=0\n",
+    (guint)forward_cut,(guint)backlog_released,(unsigned long long)backlog_level,backlog_after_eos);
   if(forward_cut){
     guint remaining=forward_extra.n;
     retained_audio_clear(&forward_extra);

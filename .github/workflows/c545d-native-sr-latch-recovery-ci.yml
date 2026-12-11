@@ -185,6 +185,7 @@ jobs:
           C545D_SR_EARLY_WINDOW: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-sr-early-window]') }}
           C545D_SR_FORWARD_PENDING: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-sr-forward-pending]') }}
           C545D_SR_FORWARD_UNARMED: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-sr-forward-unarmed]') }}
+          C545D_FORWARD_BACKLOG: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-forward-backlog]') }}
           C545D_ORIGINAL_PHASE7: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-original-phase7]') }}
           C545D_TERMINAL_EOS_REGRESSION: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-terminal-eos-regression]') }}
           C545D_DOMAIN_BACKLOG: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-domain-backlog]') }}
@@ -474,6 +475,9 @@ jobs:
           }
           $forwardUnarmed=$env:C545D_SR_FORWARD_UNARMED -ceq 'true'
           if($forwardUnarmed -and !$forwardPending){throw 'UNARMED_REQUIRES_FORWARD_PENDING'}
+          $forwardBacklog=$env:C545D_FORWARD_BACKLOG -ceq 'true'
+          if($forwardBacklog -and !$forwardUnarmed){throw 'BACKLOG_REQUIRES_UNARMED'}
+          if($forwardBacklog){$env:C545D_CI_FORWARD_BACKLOG='1'}
           $workerTransferCadence=($env:C545D_WORKER_TRANSFER_CADENCE -ceq 'true') -or $workerCadenceControl -or $workerSrStep
           if($workerCadenceControl){$env:C545D_CI_WORKER_CADENCE_CONTROL='1'}
           $workerTransferFresh=$env:C545D_WORKER_TRANSFER_FRESH -ceq 'true'
@@ -1023,13 +1027,14 @@ jobs:
                   if($workerSrStep){$transferArgs+='--sr-step'}
                   if($forwardPending){$transferArgs+='--forward-pending'}
                   if($forwardUnarmed){$transferArgs+='--forward-unarmed'}
+                  if($forwardBacklog){$transferArgs+='--forward-backlog'}
                   if($workerTransferSplit){$transferArgs+='--after-split'}
                   if($workerTransferContinue){$transferArgs+='--continue-split'}
                   if($workerFileGuard){$transferArgs+='--file-guard'}
                   if($postclaimStop){$transferArgs+='--postclaim-stop'}
                   python tests/c545d_worker_retained_readback_ci.py @transferArgs
                   if($LASTEXITCODE -ne 0){throw 'WORKER_TRANSFER_CONTENT'}
-                  if($srEarlyWindow){
+                  if($srEarlyWindow -and !$forwardBacklog){
                     $earlyRows=@(Get-Content -LiteralPath $phaseErr|Where-Object {$_ -cmatch '^C545D_SR_EARLY_WINDOW,'})
                     if($earlyRows.Count -ne 1 -or $earlyRows[0] -cnotmatch '^C545D_SR_EARLY_WINDOW,first=7,second=[1-7],pre_eos_observed=1,admission=0,publication=0$'){throw 'SR_EARLY_WINDOW_COVERAGE'}
                   }
