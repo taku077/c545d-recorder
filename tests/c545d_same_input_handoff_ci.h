@@ -6,6 +6,7 @@ typedef struct {
     uint64_t generation, input_id, domain_id, started, budget;
     uint64_t accepted[3], end_ref[3];
     bool armed, consumed;
+    C545dEpochReason reason;
 } Handoff;
 
 typedef struct {
@@ -15,13 +16,14 @@ typedef struct {
     unsigned ready_mask;
 } Evidence;
 
-static bool handoff_begin(Handoff *h, const C545dEpochGate *e,
+static bool handoff_begin_reason(Handoff *h, const C545dEpochGate *e,
+        C545dEpochReason expected,
         uint64_t input_id, uint64_t domain_id, uint64_t now,
         uint64_t budget, const uint64_t end_ref[3]) {
     if (!h || h->armed || h->consumed || !e || !end_ref || !input_id || !domain_id ||
         !budget || budget > UINT64_MAX-now || e->generation == UINT64_MAX ||
         !e->generation || e->phase != C545D_E_DRAINING ||
-        e->reason != C545D_E_AUDIO_OWNERSHIP_LOSS || e->stop_latched ||
+        e->reason != expected || e->stop_latched ||
         e->output_eos || !e->opened_fragments) return false;
     for (unsigned k=0;k<3;k++)
         if (!e->accepted[k] || !end_ref[k] || end_ref[k]==UINT64_MAX) return false;
@@ -29,7 +31,12 @@ static bool handoff_begin(Handoff *h, const C545dEpochGate *e,
     h->started=now; h->budget=budget;
     memcpy(h->accepted,e->accepted,sizeof h->accepted);
     memcpy(h->end_ref,end_ref,sizeof h->end_ref);
-    h->armed=true; return true;
+    h->reason=expected; h->armed=true; return true;
+}
+static bool handoff_begin(Handoff *h, const C545dEpochGate *e,
+        uint64_t input_id, uint64_t domain_id, uint64_t now,
+        uint64_t budget, const uint64_t end_ref[3]) {
+    return handoff_begin_reason(h,e,C545D_E_AUDIO_OWNERSHIP_LOSS,input_id,domain_id,now,budget,end_ref);
 }
 
 /* Read-only prospective input checks. This is NOT a reservation,
@@ -40,7 +47,7 @@ static bool handoff_preflight(const Handoff *h,const C545dEpochGate *e,
         const Evidence *v) {
     if (!h || !h->armed || h->consumed || !e || !v ||
         e->generation!=h->generation ||
-        e->phase!=C545D_E_DRAINING || e->reason!=C545D_E_AUDIO_OWNERSHIP_LOSS ||
+        e->phase!=C545D_E_DRAINING || e->reason!=h->reason ||
         e->stop_latched || v->stop || v->pressure || !v->input_healthy ||
         !v->continuity_proven || v->input_id!=h->input_id || v->domain_id!=h->domain_id ||
         v->next_generation!=h->generation+1 || v->now<h->started ||
@@ -56,7 +63,7 @@ static bool handoff_preflight(const Handoff *h,const C545dEpochGate *e,
  * Re-evaluate the prospective checks on current evidence, not a cached pass.
  * The caller supplies the bounded hold budget from observed track headroom,
  * not from the ordinary output EOS timeout. This does not prove no loss. */
-static bool handoff_take_impl(Handoff *h, const C545dEpochGate *e, const Evidence *v, bool guard_mode) {
+static bool handoff_take_reason(Handoff *h, const C545dEpochGate *e, const Evidence *v, bool guard_mode) {
     if (!h || !h->armed || h->consumed) return false;
     bool prospective=handoff_preflight(h,e,v);
     h->armed=false; h->consumed=true;
@@ -67,6 +74,10 @@ static bool handoff_take_impl(Handoff *h, const C545dEpochGate *e, const Evidenc
     return true;
 }
 
+static bool handoff_take_impl(Handoff *h, const C545dEpochGate *e, const Evidence *v, bool guard_mode) {
+    if (!h || h->reason!=C545D_E_AUDIO_OWNERSHIP_LOSS) return false;
+    return handoff_take_reason(h,e,v,guard_mode);
+}
 static bool handoff_take(Handoff *h, const C545dEpochGate *e, const Evidence *v) {
     return handoff_take_impl(h,e,v,false);
 }
@@ -121,4 +132,54 @@ static bool handoff_take_fresh(Handoff *h,const C545dEpochGate *old,
     return handoff_take(h,old,&checked);
 }
 
+/* CI-only no-discard forward boundary. An actual adapter must independently
+ * prove the packet/media identities, common domain and pending ownership.
+ * Marker IDs alone do NOT prove time. No producer is integrated yet.
+ * Record the already pulled but never admitted audio sample in the ticket;
+ * first new audio must be that exact sample, not the next one. */
+typedef struct {
+    uint64_t last_audio_id, pending_id, pending_ref, pending_duration;
+    bool owned_unadmitted, exact_source, domain_verified, fixture_only;
+} PendingForwardProof;
+typedef struct {
+    Handoff hold;
+    PendingForwardProof pending;
+} PendingForwardHandoff;
+
+static inline bool pending_forward_begin(PendingForwardHandoff *ticket,C545dEpochGate *old,
+        uint64_t input_id,uint64_t domain_id,uint64_t now,uint64_t budget,
+        const uint64_t end_ref[3],const PendingForwardProof *p) {
+    const uint64_t tol=5000000, max_step=2000000000, max_budget=240000000;
+    if(!ticket||!old||!p||!end_ref||ticket->hold.armed||ticket->hold.consumed||
+       !p->fixture_only||!p->owned_unadmitted||!p->exact_source||!p->domain_verified||
+       p->last_audio_id==UINT64_MAX||p->pending_id!=p->last_audio_id+1||
+       p->pending_duration!=40000000||p->pending_ref==UINT64_MAX||
+       p->pending_ref<end_ref[2]||p->pending_ref-end_ref[2]<=tol||
+       p->pending_ref-end_ref[2]>max_step-p->pending_duration||
+       p->pending_duration>=UINT64_MAX-p->pending_ref||
+       !budget||budget>max_budget) return false;
+    /* Stage both objects, commit only after every check; no half-drain. */
+    C545dEpochGate next=*old; Handoff h={0};
+    if(!c545d_epoch_request_forward_pending(&next,old->generation,true)||
+       !handoff_begin_reason(&h,&next,C545D_E_CLOCK_FORWARD_PENDING,input_id,domain_id,
+           now,budget,end_ref)) return false;
+    ticket->hold=h;ticket->pending=*p;*old=next;return true;
+}
+
+static inline bool pending_forward_take(PendingForwardHandoff *ticket,const C545dEpochGate *old,
+        const Evidence *v,const FreshProof *fresh,const PendingForwardProof *current,
+        uint64_t second_audio_id) {
+    if(!ticket||!ticket->hold.armed||ticket->hold.consumed) return false;
+    Handoff *h=&ticket->hold; const PendingForwardProof *p=&ticket->pending;
+    Evidence checked={0}; if(v)checked=*v;
+    checked.continuity_proven=current&&fresh&&v&&current->fixture_only&&
+        current->owned_unadmitted&&current->exact_source&&current->domain_verified&&
+        current->last_audio_id==p->last_audio_id&&current->pending_id==p->pending_id&&
+        current->pending_ref==p->pending_ref&&current->pending_duration==p->pending_duration&&
+        p->pending_id!=UINT64_MAX&&second_audio_id==p->pending_id+1&&
+        fresh->ref[2][0]==p->pending_ref&&fresh->duration[2][0]==p->pending_duration&&
+        fresh->duration[2][1]==p->pending_duration&&fresh->ref[2][1]>=p->pending_ref+p->pending_duration&&
+        fresh_proof_valid(h,v,fresh);
+    return handoff_take_reason(h,old,&checked,false);
+}
 #endif

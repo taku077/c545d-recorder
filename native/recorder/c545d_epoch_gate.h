@@ -12,7 +12,8 @@ typedef enum { C545D_E_ACTIVE, C545D_E_DRAINING, C545D_E_SEALED,
                C545D_E_FAILED, C545D_E_EMPTY_AUDIO_ABORT } C545dEpochPhase;
 typedef enum { C545D_E_NONE, C545D_E_TRANSPORT, C545D_E_DOMAIN,
                C545D_E_STALL, C545D_E_OPERATOR, C545D_E_MUX_REFUSAL,
-               C545D_E_AUDIO_SOURCE_LOSS, C545D_E_AUDIO_OWNERSHIP_LOSS } C545dEpochReason;
+               C545D_E_AUDIO_SOURCE_LOSS, C545D_E_AUDIO_OWNERSHIP_LOSS,
+               C545D_E_CLOCK_FORWARD_PENDING } C545dEpochReason;
 typedef struct {
     uint64_t generation, accepted[3], closed_fragments, opened_fragments;
     unsigned eos_mask;
@@ -37,8 +38,9 @@ static inline bool c545d_epoch_request(C545dEpochGate *g, C545dEpochReason reaso
     if (reason == C545D_E_OPERATOR) g->stop_latched = true;
     /* Keep legacy enum values and priorities. A subsequent domain, stall,
      * operator or mux failure overrides a qualified audio loss. */
-    if (g->reason == C545D_E_AUDIO_SOURCE_LOSS || g->reason == C545D_E_AUDIO_OWNERSHIP_LOSS) {
-        if (reason > C545D_E_TRANSPORT) g->reason = reason;
+    if (g->reason == C545D_E_AUDIO_SOURCE_LOSS || g->reason == C545D_E_AUDIO_OWNERSHIP_LOSS ||
+        g->reason == C545D_E_CLOCK_FORWARD_PENDING) {
+        if (reason > C545D_E_TRANSPORT || g->reason == C545D_E_CLOCK_FORWARD_PENDING) g->reason = reason;
     } else if (reason > g->reason) g->reason = reason;
     if (g->phase == C545D_E_ACTIVE) g->phase = C545D_E_DRAINING;
     return true;
@@ -67,6 +69,19 @@ static inline bool c545d_epoch_request_audio_ownership_loss(C545dEpochGate *g, u
         !g->accepted[0] || !g->accepted[1] || !g->accepted[2] || !g->opened_fragments)
         return false;
     g->reason = C545D_E_AUDIO_OWNERSHIP_LOSS;
+    g->phase = C545D_E_DRAINING;
+    return true;
+}
+/* Distinct pending-clock boundary: not a missing pull, not an unknown domain.
+ * Experimental adapter must first validate the unadmitted pending sample and
+ * reserve a single-use hold ticket. Generic sealed resume stays prohibited. */
+static inline bool c545d_epoch_request_forward_pending(C545dEpochGate *g, uint64_t gen,
+        bool evidence_qualified) {
+    if (!g || !gen || g->generation != gen || g->phase != C545D_E_ACTIVE ||
+        g->reason != C545D_E_NONE || g->stop_latched || !evidence_qualified ||
+        !g->accepted[0] || !g->accepted[1] || !g->accepted[2] || !g->opened_fragments)
+        return false;
+    g->reason = C545D_E_CLOCK_FORWARD_PENDING;
     g->phase = C545D_E_DRAINING;
     return true;
 }

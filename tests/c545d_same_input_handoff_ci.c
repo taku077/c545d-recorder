@@ -190,7 +190,86 @@ static void preflight_selftest(void) {
     assert(early==14&&late==20);
     puts("C545D_HANDOFF_PREFLIGHT_PASS,cases=22,early_reject=14,final_reject=20,read_only=1,rechecked=1,one_use=1,actual_rtsp=0,actual_mp4=0,publication=0");
 }
+/* Actual no-discard graph integration is deliberately not claimed here.
+ * All quantities are fixture evidence, tested without touching old bytes. */
+static void pending_forward_selftest(void) {
+    const uint64_t end[3]={1000000000,1100000000,1200000000};
+    unsigned early=0,late=0;
+    for(unsigned i=0;i<=28;i++){
+        C545dEpochGate e={0}; PendingForwardHandoff t={0};
+        assert(c545d_epoch_begin(&e,1));assert(c545d_epoch_fragment(&e,1,true));
+        for(unsigned k=0;k<3;k++)assert(c545d_epoch_accept(&e,1,k));
+        PendingForwardProof p={0};
+        p.last_audio_id=117;p.pending_id=118;p.pending_ref=end[2]+12111000;
+        p.pending_duration=40000000;
+        p.owned_unadmitted=p.exact_source=p.domain_verified=p.fixture_only=true;
+        switch(i){
+        case 1:p.pending_ref=end[2]-12111000;break;
+        case 2:p.pending_id=119;break;
+        case 3:p.owned_unadmitted=false;break;
+        case 4:p.domain_verified=false;break;
+        case 5:p.exact_source=false;break;
+        case 6:p.fixture_only=false;break;
+        case 7:p.pending_ref=end[2]+5000000;break;
+        case 8:p.pending_duration=0;break;
+        case 9:assert(c545d_epoch_request(&e,C545D_E_OPERATOR));break;
+        }
+        C545dEpochGate before=e;
+        bool armed=pending_forward_begin(&t,&e,7,9,100,240000000,end,&p);
+        assert(armed==(i==0||i>=10));
+        if(!armed){assert(!memcmp(&before,&e,sizeof e));assert(!t.hold.armed);early++;continue;}
+        assert(e.reason==C545D_E_CLOCK_FORWARD_PENDING);
+        assert(!c545d_epoch_accept(&e,1,2));assert(!c545d_epoch_resume(&e,2));
+        assert(!handoff_begin(&t.hold,&e,7,9,100,240000000,end));
+        Evidence v={0};FreshProof f={0};
+        v.input_id=7;v.domain_id=9;v.now=200;v.next_generation=2;
+        v.ready_mask=7;v.input_healthy=v.output_empty=v.output_null=v.hash_verified=true;
+        f.input_id=7;f.domain_id=9;f.generation=2;
+        f.old_cadence_mask=4;f.source_same_mask=f.explicit_mask[0]=f.explicit_mask[1]=7;
+        f.domain_verified=f.conflict_free=f.fixture_only=true;
+        for(unsigned k=0;k<3;k++){
+            uint64_t d=k==2?40000000:66666666;
+            v.first_ref[k]=k==2?p.pending_ref:end[k];
+            f.ref[k][0]=v.first_ref[k];f.ref[k][1]=f.ref[k][0]+d;
+            f.duration[k][0]=f.duration[k][1]=d;
+        }
+        if(i!=10)finish_output(&e);
+        uint64_t second=119;
+        switch(i){
+        case 11:v.stop=true;break;
+        case 12:v.pressure=true;break;
+        case 13:v.domain_id=0;break;
+        case 14:f.source_same_mask=3;break;
+        case 15:v.now=240000100;break;
+        case 16:p.pending_id=119;break;
+        case 17:second=120;break;
+        case 18:p.owned_unadmitted=false;break;
+        case 19:f.ref[2][0]++;v.first_ref[2]++;break;
+        case 20:f.ref[2][1]--;break;
+        case 21:v.hash_verified=false;break;
+        case 22:++e.accepted[2];break;
+        case 23:assert(c545d_epoch_request(&e,C545D_E_DOMAIN));break;
+        case 24:assert(c545d_epoch_request(&e,C545D_E_TRANSPORT));break;
+        case 25:assert(c545d_epoch_request(&e,C545D_E_OPERATOR));break;
+        case 26:v.output_null=false;break;
+        case 27:f.conflict_free=false;break;
+        case 28:assert(c545d_epoch_seal(&e,1,true,true));
+                assert(!c545d_epoch_resume(&e,2));break;
+        }
+        before=e;
+        assert(!handoff_take_fresh(&t.hold,&e,&v,&f));
+        assert(t.hold.armed&&!t.hold.consumed);
+        bool ok=pending_forward_take(&t,&e,&v,&f,&p,second);
+        assert(ok==(i==0));if(!ok)late++;
+        assert(t.hold.consumed&&!t.hold.armed);
+        assert(!pending_forward_take(&t,&e,&v,&f,&p,second));
+        assert(!memcmp(&before,&e,sizeof e));
+    }
+    assert(early==9&&late==19);
+    puts("C545D_PENDING_FORWARD_CONTRACT_PASS,positive=1,early_reject=9,late_reject=19,one_use=1,no_discard=fixture_contract,actual_rtsp=0,actual_mp4=0,publication=0");
+}
 int main(void) {
+    pending_forward_selftest();
     preflight_selftest();
     fresh_contract_selftest();
     fragment_width_selftest();
