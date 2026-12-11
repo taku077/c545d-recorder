@@ -181,6 +181,7 @@ jobs:
           C545D_WORKER_TRANSFER_CADENCE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer-cadence]') }}
           C545D_WORKER_CADENCE_CONTROL: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-cadence-control]') }}
           C545D_WORKER_SR_STEP: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-sr-step]') }}
+          C545D_SR_EARLY_WINDOW: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-sr-early-window]') }}
           C545D_ORIGINAL_PHASE7: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-original-phase7]') }}
           C545D_TERMINAL_EOS_REGRESSION: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-terminal-eos-regression]') }}
           C545D_DOMAIN_BACKLOG: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-domain-backlog]') }}
@@ -458,6 +459,11 @@ jobs:
           $workerSrStep=$env:C545D_WORKER_SR_STEP -ceq 'true'
           if($workerSrStep -and $workerCadenceControl){throw 'CHOOSE_SR_STEP_OR_SHADOW'}
           if($workerSrStep){$env:C545D_CI_WORKER_SR_STEP='1'}
+          $srEarlyWindow=$env:C545D_SR_EARLY_WINDOW -ceq 'true'
+          if($srEarlyWindow){
+            if(!$workerSrStep){throw 'SR_EARLY_REQUIRES_WIRE_STEP'}
+            $env:C545D_CI_SR_EARLY_WINDOW='1'
+          }
           $workerTransferCadence=($env:C545D_WORKER_TRANSFER_CADENCE -ceq 'true') -or $workerCadenceControl -or $workerSrStep
           if($workerCadenceControl){$env:C545D_CI_WORKER_CADENCE_CONTROL='1'}
           $workerTransferFresh=$env:C545D_WORKER_TRANSFER_FRESH -ceq 'true'
@@ -995,6 +1001,10 @@ jobs:
                   if($postclaimStop){$transferArgs+='--postclaim-stop'}
                   python tests/c545d_worker_retained_readback_ci.py @transferArgs
                   if($LASTEXITCODE -ne 0){throw 'WORKER_TRANSFER_CONTENT'}
+                  if($srEarlyWindow){
+                    $earlyRows=@(Get-Content -LiteralPath $phaseErr|Where-Object {$_ -cmatch '^C545D_SR_EARLY_WINDOW,'})
+                    if($earlyRows.Count -ne 1 -or $earlyRows[0] -cnotmatch '^C545D_SR_EARLY_WINDOW,first=7,second=[1-7],pre_eos_observed=1,admission=0,publication=0$'){throw 'SR_EARLY_WINDOW_COVERAGE'}
+                  }
                   if($prospectiveEos){
                     $prospectiveRows=@(Get-Content -LiteralPath $phaseErr)
                     foreach($required in @('C545D_PROSPECTIVE_BEFORE_EOS,pass=1,mask=7,before_eos_observed=1,fixture_only=1,new_admissions=0,publication=0','C545D_PROSPECTIVE_RECHECK,pass=1,fixture_only=1,new_admissions=0,publication=0','C545D_PROSPECTIVE_CENSUS,mask=7,pass=1,publication=0')){

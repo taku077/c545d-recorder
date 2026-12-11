@@ -260,13 +260,15 @@ static gboolean retained_fresh_window(GstSample *held[3],RejectSource ids[3],Att
     for(guint k=0;k<3;k++)if(!(second&(1u<<k))){
       if(gst_util_get_timestamp()>=deadline){reason=1;goto finish;}
       if(retained_stop(session,stop_path)){reason=2;goto finish;}
-      GstSample *sample=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),0);
+      gboolean from_early=proof&&second_held&&second_held[k];
+      GstSample *sample=from_early?second_held[k]:gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),0);
       if(!sample)continue;
+      if(from_early)second_held[k]=NULL;
       second|=1u<<k;
       GstBuffer *b=gst_sample_get_buffer(sample),*normal=NULL;
       const GstSegment *seg=gst_sample_get_segment(sample);
       GstCaps *cap=gst_sample_get_caps(sample);
-      if(k==2)audio_ingress_row(ingress,1,b);
+      if(k==2&&!from_early)audio_ingress_row(ingress,1,b);
       if(!b||!seg||!cap||!gst_caps_is_equal(cap,caps[k])||!same_segment(seg,&segs[k])){
         gst_sample_unref(sample);reason=7;goto finish;
       }
@@ -372,10 +374,14 @@ static gboolean retained_prospective(GstSample *held[3],const Handoff *h,
 static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
     C545dSession *session,Handoff *handoff,GstBus *ib,GstElement *w,GstElement *t,GstElement *sink[3],
     GstCaps *caps[3],GstSegment segs[3],RtClock *clock,const guint64 old_dur[3],
-    gint injected,C545dEpochGate *old_epoch,RetainedGuardAudit *deferred,AudioIngressTrace *ingress,RejectRtpTrace *reject_rtp,Attr attr[2],const guint64 last_committed_raw[3],GstSample *prospective[3]){
+    gint injected,C545dEpochGate *old_epoch,RetainedGuardAudit *deferred,AudioIngressTrace *ingress,RejectRtpTrace *reject_rtp,Attr attr[2],const guint64 last_committed_raw[3],GstSample *prospective[3],GstSample *early_first[3],GstSample *early_second[3]){
   GstElement *out=NULL,*mux=NULL;GstBus *ob=NULL;GstAppSrc *src[3]={0};
   GstSample *held[3]={0},*second_held[3]={0};gchar *hashes[4]={0};
   if(prospective)for(guint k=0;k<3;k++){held[k]=prospective[k];prospective[k]=NULL;}
+  if(early_first&&early_second&&!prospective)for(guint k=0;k<3;k++){
+    held[k]=early_first[k];early_first[k]=NULL;
+    second_held[k]=early_second[k];early_second[k]=NULL;
+  }
   HANDLE guards[4]={INVALID_HANDLE_VALUE,INVALID_HANDLE_VALUE,INVALID_HANDLE_VALUE,INVALID_HANDLE_VALUE};
   BY_HANDLE_FILE_INFORMATION guard_info[4]={{0}};
   gboolean guard_trial=!g_strcmp0(g_getenv("C545D_CI_WORKER_FILE_GUARD"),"1");
@@ -405,6 +411,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   memcpy(dur,old_dur,sizeof dur);
   if(!handoff->armed||injected<0||n<1||n>4||(guard_trial&&(reject_trial||!deferred||deferred->count))||
      ((retry_trial||stop_trial)&&(!guard_trial||continue_trial||reject_trial))||
+     ((early_first||early_second)&&(!early_first||!early_second||!cadence_trial||prospective))||
      (retry_trial&&stop_trial)||((fresh_trial||cadence_trial)&&(reject_trial||guard_trial||continue_trial||retry_trial||stop_trial))||(fresh_trial&&cadence_trial)||retained_stop(session,stop_path))goto done;
   for(guint i=0;i<n;i++){
     if(guard_trial){

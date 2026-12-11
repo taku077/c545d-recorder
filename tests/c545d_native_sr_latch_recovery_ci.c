@@ -1339,6 +1339,11 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   Handoff retained_handoff={0};C545dEpochGate retained_old={0};gint transfer_result=0,transfer_injected=-1;
   gboolean prospective_trial=transfer_trial&&!g_strcmp0(g_getenv("C545D_CI_PROSPECTIVE_EOS"),"1");
   GstSample *prospective[3]={0};guint prospective_mask=0;gboolean prospective_pass=FALSE;
+  /* Opt-in actual SR-step fixture: capture raw rows while old output closes.
+   * Capturing is not admission or validation, and never waits for a sample. */
+  gboolean early_sr_window=source_sr_trial&&!g_strcmp0(g_getenv("C545D_CI_SR_EARLY_WINDOW"),"1");
+  GstSample *early_first[3]={0},*early_second[3]={0};
+  guint early_mask=0,early_second_mask=0;
   RetainedGuardAudit deferred_guard={0};
   gboolean audio_restored=stop_phase==AUDIO_LOSS_RESTORED&&(generation==2||generation==3);
   gboolean startup_retry=stop_phase==AUDIO_STARTUP_RETRY&&(generation==1||session->audio_episode),startup_retry_deadline=FALSE;
@@ -2576,6 +2581,16 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
       /* Only the plain transfer or late-rejection fixture. One raw sample per track
        * at most, no added sleep, no admission, same deadline and old EOS bus.
        * The marker is relative to observed EOS, not physical completion. */
+      if(!hold_reject&&early_sr_window){
+        for(guint k=0;k<3;k++){
+          if(early_first[k]&&early_second[k])continue;
+          GstSample *sample=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),0);
+          if(!sample)continue;
+          if(k==2)audio_ingress_row(audio_ingress,1,gst_sample_get_buffer(sample));
+          if(!early_first[k]){early_first[k]=sample;early_mask|=1u<<k;}
+          else{early_second[k]=sample;early_second_mask|=1u<<k;}
+        }
+      }
       if(!hold_reject&&prospective_trial&&prospective_mask!=7){
         for(guint k=0;k<3;k++)if(!prospective[k]){
           prospective[k]=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),0);
@@ -2627,7 +2642,8 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     fprintf(stderr,"C545D_WORKER_HOLD_CLOSE,pass=%u,elapsed_us=%llu,fragments=%u,output_only=1,publication=0\n",
       (guint)hold_closed,(unsigned long long)(took/GST_USECOND),split.closed);fflush(stderr);
     if(hold_closed&&transfer_trial&&(!prospective_trial||prospective_pass)){
-      transfer_result=worker_retained_output(path,stop_path,session,&retained_handoff,ib,w,t,sink,caps,segs,&clock,last_dur,transfer_injected,&retained_old,&deferred_guard,audio_ingress,reject_rtp,attr,last_committed_raw,prospective_trial?prospective:NULL);
+      transfer_result=worker_retained_output(path,stop_path,session,&retained_handoff,ib,w,t,sink,caps,segs,&clock,last_dur,transfer_injected,&retained_old,&deferred_guard,audio_ingress,reject_rtp,attr,last_committed_raw,prospective_trial?prospective:NULL,
+         early_sr_window?early_first:NULL,early_sr_window?early_second:NULL);
       if(transfer_result){
         /* Keep old ledger intact for original cleanup/readback. New owner
          * is finalized only after actual input and both outputs are NULL. */
@@ -2737,7 +2753,12 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     (unsigned long long)generation,(guint)life->phase,(unsigned long long)life->accepted[0],(unsigned long long)life->accepted[1],(unsigned long long)life->accepted[2],
     (unsigned long long)life->closed_fragments,c545d_epoch_recoverable(life)?1u:0u,ok?1u:0u);fflush(stderr);
 done:
-  for(guint k=0;k<3;k++)if(prospective[k]){gst_sample_unref(prospective[k]);prospective[k]=NULL;}
+  for(guint k=0;k<3;k++){
+    if(prospective[k]){gst_sample_unref(prospective[k]);prospective[k]=NULL;}
+    if(early_first[k]){gst_sample_unref(early_first[k]);early_first[k]=NULL;}
+    if(early_second[k]){gst_sample_unref(early_second[k]);early_second[k]=NULL;}
+  }
+  if(early_sr_window)fprintf(stderr,"C545D_SR_EARLY_WINDOW,first=%u,second=%u,pre_eos_observed=1,admission=0,publication=0\n",early_mask,early_second_mask);
   if(prospective_trial)fprintf(stderr,"C545D_PROSPECTIVE_CENSUS,mask=%u,pass=%u,publication=0\n",prospective_mask,(guint)prospective_pass);
   if(hold_trial&&!stall_injected){
     fprintf(stderr,"C545D_WORKER_HOLD_NOT_READY,active=%u,old_audio=%llu,publication=0\n",
