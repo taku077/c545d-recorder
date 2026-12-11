@@ -280,6 +280,7 @@ def main():
     p.add_argument('--after-split', action='store_true')
     p.add_argument('--continue-split', action='store_true')
     p.add_argument('--file-guard', action='store_true')
+    p.add_argument('--forward-guard', action='store_true')
     p.add_argument('--postclaim-retry', action='store_true')
     p.add_argument('--postclaim-stop', action='store_true')
     a = p.parse_args()
@@ -287,7 +288,8 @@ def main():
     need(not a.postclaim_retry or (a.file_guard and not a.after_split and not a.continue_split), 'postclaim retry requires guard only')
     need(not (a.after_split and a.continue_split), 'choose one split mode')
     need(not a.fresh_anchor or not (a.after_split or a.continue_split or a.file_guard or a.postclaim_retry or a.postclaim_stop), 'fresh anchor isolated')
-    need(not a.cadence_fresh or not (a.fresh_anchor or a.after_split or a.continue_split or a.file_guard or a.postclaim_retry or a.postclaim_stop), 'cadence fresh isolated')
+    need(not a.forward_guard or (a.file_guard and a.cadence_fresh and a.sr_step and a.forward_pending and a.forward_unarmed and a.forward_capacity and not (a.capacity_limit or a.capacity_reject or a.preflight_reject or a.unpaced or a.missed_forward or a.forward_backlog or a.cadence_control or a.postclaim_retry or a.postclaim_stop)), 'guarded forward arm isolated')
+    need(not a.cadence_fresh or not (a.fresh_anchor or a.after_split or a.continue_split or (a.file_guard and not a.forward_guard) or a.postclaim_retry or a.postclaim_stop), 'cadence fresh isolated')
     need(not a.cadence_control or a.cadence_fresh, 'control requires cadence-fresh')
     need(not a.sr_step or (a.cadence_fresh and not a.cadence_control), 'wire SR trial isolated')
     need(not a.forward_pending or a.sr_step, 'forward pending requires wire SR')
@@ -501,6 +503,9 @@ def main():
         need(videos[1][k][0] == videos[0][k][-1]+1,'video boundary identity')
     if a.file_guard:
         print(f'C545D_WORKER_FILE_GUARD_READBACK_PASS,guarded={count},deferred_sha256=1,prehold_sha256=0,publication=0')
+        if a.forward_guard:
+            need(received>0 and received==retired, 'actual guarded FIFO coverage')
+            print(f'C545D_FORWARD_GUARD_READBACK_PASS,guarded={count},extras={received},additional_ms=0,prehold_sha256=0,publication=0')
     if a.postclaim_retry:
         fresh = a.root / 'postclaim-restored'
         fresh_source = (fresh / 'server.stdout').read_text(encoding='utf-8-sig').splitlines()

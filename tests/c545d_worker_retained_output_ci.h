@@ -391,6 +391,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   HANDLE guards[4]={INVALID_HANDLE_VALUE,INVALID_HANDLE_VALUE,INVALID_HANDLE_VALUE,INVALID_HANDLE_VALUE};
   BY_HANDLE_FILE_INFORMATION guard_info[4]={{0}};
   gboolean guard_trial=!g_strcmp0(g_getenv("C545D_CI_WORKER_FILE_GUARD"),"1");
+  gboolean forward_guard_trial=!g_strcmp0(g_getenv("C545D_CI_FORWARD_GUARD"),"1");
   guint64 sent[3]={0},dur[3],ref[3],run[3],origin=GST_CLOCK_TIME_NONE;
   const guint64 limits[3]={8,8,64},bytes[3]={16777216,16777216,262144};
   guint64 n=session->epoch.closed_fragments,deadline=handoff->started+handoff->budget;
@@ -421,7 +422,8 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
         (forward_extra->n&&!second_held[2])))||(!forward_ticket&&forward_extra)||(guard_trial&&(reject_trial||!deferred||deferred->count))||
      ((retry_trial||stop_trial)&&(!guard_trial||continue_trial||reject_trial))||
      ((early_first||early_second)&&(!early_first||!early_second||!cadence_trial||prospective))||
-     (retry_trial&&stop_trial)||((fresh_trial||cadence_trial)&&(reject_trial||guard_trial||continue_trial||retry_trial||stop_trial))||(fresh_trial&&cadence_trial)||retained_stop(session,stop_path))goto done;
+     (forward_guard_trial&&(!guard_trial||!forward_ticket||!cadence_trial||cadence_control))||
+     (retry_trial&&stop_trial)||((fresh_trial||cadence_trial)&&(reject_trial||(guard_trial&&!forward_guard_trial)||continue_trial||retry_trial||stop_trial))||(fresh_trial&&cadence_trial)||retained_stop(session,stop_path))goto done;
   for(guint i=0;i<n;i++){
     if(guard_trial){
       if(gst_util_get_timestamp()>=deadline||!retained_guard_open(old_prefix,i,&guards[i],&guard_info[i]))goto done;
@@ -697,8 +699,8 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
       current.owned_unadmitted=held[2]&&held[2]==forward_original&&!sent[2];
       current.exact_source=proof.source_same_mask==7;
       current.domain_verified=proof.domain_verified;
-      eligible=pending_forward_take(forward_ticket,&session->epoch,&v,&proof,&current,
-          second_id>=0?(guint64)second_id:G_MAXUINT64);
+      eligible=pending_forward_take_impl(forward_ticket,&session->epoch,&v,&proof,&current,
+          second_id>=0?(guint64)second_id:G_MAXUINT64,forward_guard_trial);
     }else eligible=cadence_trial?handoff_take_fresh(handoff,&session->epoch,&v,&proof):
       handoff_take_impl(handoff,&session->epoch,&v,guard_trial);
   }

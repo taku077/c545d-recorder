@@ -173,6 +173,7 @@ jobs:
           C545D_WORKER_TRANSFER_SPLIT: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer-split]') }}
           C545D_WORKER_POSTCLAIM_STOP: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-postclaim-stop]') }}
           C545D_WORKER_POSTCLAIM_RETRY: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-postclaim-retry]') }}
+          C545D_FORWARD_GUARD: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-forward-guard]') }}
           C545D_WORKER_FILE_GUARD: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-file-guard]') }}
           C545D_WORKER_TRANSFER_CONTINUE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer-continue]') }}
           C545D_WORKER_TRANSFER_REJECT: ${{ github.event_name == 'push' && (contains(github.event.head_commit.message, '[c545d-worker-transfer-reject]') || contains(github.event.head_commit.message, '[c545d-fast-reject]')) }}
@@ -502,10 +503,16 @@ jobs:
           $preflightReject=$env:C545D_FORWARD_PREFLIGHT_REJECT -ceq 'true'
           if($preflightReject -and (!$forwardCapacity -or $forwardUnpaced -or $capacityReject -or $capacityLimit)){throw 'PREFLIGHT_REJECT_REQUIRES_ISOLATED_PRETICKET'}
           if($preflightReject){$env:C545D_CI_FORWARD_PREFLIGHT_REJECT='1'}
+          $forwardGuard=$env:C545D_FORWARD_GUARD -ceq 'true'
+          if($forwardGuard){
+            if(!$forwardCapacity -or $forwardUnpaced -or $capacityReject -or $capacityLimit -or $preflightReject -or $postclaimRetry -or $postclaimStop -or $workerFileGuard){throw 'FORWARD_GUARD_REQUIRES_ISOLATED_PRETICKET'}
+            $workerFileGuard=$true
+            $env:C545D_CI_FORWARD_GUARD='1'
+          }
           $workerTransferCadence=($env:C545D_WORKER_TRANSFER_CADENCE -ceq 'true') -or $workerCadenceControl -or $workerSrStep
           if($workerCadenceControl){$env:C545D_CI_WORKER_CADENCE_CONTROL='1'}
           $workerTransferFresh=$env:C545D_WORKER_TRANSFER_FRESH -ceq 'true'
-          if($workerTransferCadence -and ($workerTransferFresh -or $workerTransferSplit -or $workerTransferContinue -or $workerFileGuard -or $env:C545D_WORKER_TRANSFER -ceq 'true')){throw 'CHOOSE_CADENCE_TRANSFER_ONLY'}
+          if($workerTransferCadence -and ($workerTransferFresh -or $workerTransferSplit -or $workerTransferContinue -or ($workerFileGuard -and !$forwardGuard) -or $env:C545D_WORKER_TRANSFER -ceq 'true')){throw 'CHOOSE_CADENCE_TRANSFER_ONLY'}
           if($workerTransferCadence){$env:C545D_CI_WORKER_TRANSFER_CADENCE='1'}
           if($workerTransferFresh -and ($workerTransferSplit -or $workerTransferContinue -or $workerFileGuard -or $env:C545D_WORKER_TRANSFER -ceq 'true')){throw 'CHOOSE_FRESH_TRANSFER_ONLY'}
           $workerTransfer=($env:C545D_WORKER_TRANSFER -ceq 'true') -or $workerTransferSplit -or $workerTransferContinue -or $workerFileGuard -or $workerTransferFresh -or $workerTransferCadence
@@ -1088,6 +1095,7 @@ jobs:
                   if($workerTransferSplit){$transferArgs+='--after-split'}
                   if($workerTransferContinue){$transferArgs+='--continue-split'}
                   if($workerFileGuard){$transferArgs+='--file-guard'}
+                  if($forwardGuard){$transferArgs+='--forward-guard'}
                   if($postclaimStop){$transferArgs+='--postclaim-stop'}
                   python tests/c545d_worker_retained_readback_ci.py @transferArgs
                   if($LASTEXITCODE -ne 0){throw 'WORKER_TRANSFER_CONTENT'}
