@@ -73,6 +73,7 @@ jobs:
         env:
           C545D_PRESSURE_STOCK_ONLY: ${{ inputs.pressure_stock_only || (github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-mux-stock-range]')) }}
           C545D_MUX_CALL_TRACE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-mux-call-trace]') }}
+          C545D_MUX_REFUSAL_CALL_TRACE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-mux-refusal-call-trace]') }}
           C545D_MUX_ROLLOVER_TOGGLE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-mux-rollover-toggle]') }}
           C545D_DEFER_WORKER_LOGS: ${{ !(inputs.synchronous_worker_logs || (github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-sync-worker-logs]'))) }}
         run: |
@@ -106,6 +107,8 @@ jobs:
           if($stockOnly -and $rolloverToggle){throw 'MUX_CONFLICTING_SELECTORS'}
           $callTrace=$env:C545D_MUX_CALL_TRACE -ceq 'true'
           if($callTrace -and (!$stockOnly -or $rolloverToggle)){throw 'CALL_TRACE_REQUIRES_STOCK_ONLY'}
+          $refusalCallTrace=$env:C545D_MUX_REFUSAL_CALL_TRACE -ceq 'true'
+          if($refusalCallTrace -and ($stockOnly -or $rolloverToggle -or $callTrace)){throw 'REFUSAL_CALL_TRACE_REQUIRES_STANDARD_COMPARISON'}
           $pluginRoot=Join-Path $sdk 'lib/gstreamer-1.0'
           $stockPlugin=Join-Path $pluginRoot 'gstisomp4.dll'
           $stockSplit=Join-Path $pluginRoot 'gstmultifile.dll'
@@ -215,6 +218,7 @@ jobs:
           $failedArms=@()
           $arms=if($stockOnly){@('stock')}elseif($rolloverToggle){@('stock','private','private-off')}else{@('stock','private','refusal')}
           foreach($arm in $arms){
+          $traceArm=$callTrace -or ($refusalCallTrace -and $arm -ceq 'refusal')
           $env:C545D_MUX_ARM=$arm
           Write-Output "C545D_MUX_ARM_BEGIN,arm=$arm"
           $stage=Join-Path $env:RUNNER_TEMP ('c545d-rtsp-'+$arm+'-'+[guid]::NewGuid().ToString('N'))
@@ -247,7 +251,7 @@ jobs:
             # Use the pinned SDK's standard log tracer, only in the worker.
             # Raw diagnostic file stays in the disposable runner stage.
             try{
-              if($callTrace){
+              if($traceArm){
                 $env:GST_TRACERS='log'
                 $env:GST_DEBUG='GST_BUFFER:TRACE,GST_BUFFER_LIST:TRACE,GST_EVENT:TRACE'
                 $env:GST_DEBUG_NO_COLOR='1'
@@ -255,7 +259,7 @@ jobs:
               }
               $worker=Start-Process -FilePath $workerExe -ArgumentList ('"'+$stage+'"') -PassThru -RedirectStandardOutput $workerOut -RedirectStandardError $workerErr
             }finally{
-              if($callTrace){
+              if($traceArm){
                 foreach($key in @('GST_TRACERS','GST_DEBUG','GST_DEBUG_NO_COLOR','GST_DEBUG_FILE')){Remove-Item "Env:$key" -ErrorAction SilentlyContinue}
               }
             }
@@ -529,7 +533,7 @@ jobs:
               if(!$server.HasExited){$server.Kill();$null=$server.WaitForExit(5000)}
               $server.Dispose()
             }
-            if($callTrace){
+            if($traceArm){
               python tests/c545d_mux_call_trace_ci.py (Join-Path $stage 'call-trace.raw') (Join-Path $comparison "$arm-call-summary.json")
               if($LASTEXITCODE -ne 0){
                 Write-Output 'C545D_MUX_CALL_TRACE_COVERAGE_FAIL,publication=0'
