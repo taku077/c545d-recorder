@@ -184,6 +184,7 @@ jobs:
           C545D_WORKER_SR_STEP: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-sr-step]') }}
           C545D_SR_EARLY_WINDOW: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-sr-early-window]') }}
           C545D_SR_FORWARD_PENDING: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-sr-forward-pending]') }}
+          C545D_SR_FORWARD_UNARMED: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-sr-forward-unarmed]') }}
           C545D_ORIGINAL_PHASE7: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-original-phase7]') }}
           C545D_TERMINAL_EOS_REGRESSION: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-terminal-eos-regression]') }}
           C545D_DOMAIN_BACKLOG: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-domain-backlog]') }}
@@ -471,6 +472,8 @@ jobs:
             if(!$workerSrStep -or !$srEarlyWindow){throw 'FORWARD_PENDING_REQUIRES_WIRE_EARLY_WINDOW'}
             $env:C545D_CI_SR_FORWARD_PENDING='1'
           }
+          $forwardUnarmed=$env:C545D_SR_FORWARD_UNARMED -ceq 'true'
+          if($forwardUnarmed -and !$forwardPending){throw 'UNARMED_REQUIRES_FORWARD_PENDING'}
           $workerTransferCadence=($env:C545D_WORKER_TRANSFER_CADENCE -ceq 'true') -or $workerCadenceControl -or $workerSrStep
           if($workerCadenceControl){$env:C545D_CI_WORKER_CADENCE_CONTROL='1'}
           $workerTransferFresh=$env:C545D_WORKER_TRANSFER_FRESH -ceq 'true'
@@ -877,8 +880,10 @@ jobs:
               $savedDump=[Environment]::GetEnvironmentVariable('C545D_CI_CONTINUOUS_DUMP','Process')
               $savedSocket=[Environment]::GetEnvironmentVariable('C545D_CI_PERSISTENT_UDP','Process')
               $savedForwardArm=[Environment]::GetEnvironmentVariable('C545D_CI_SR_FORWARD_ARM_FILE','Process')
+              $savedForwardUnarmed=[Environment]::GetEnvironmentVariable('C545D_CI_SR_FORWARD_UNARMED','Process')
               try{
-                $forwardArm=if($forwardPending -and $phase -eq 28){Join-Path $dir 'sr-forward.arm'}else{$null}
+                [Environment]::SetEnvironmentVariable('C545D_CI_SR_FORWARD_UNARMED',$(if($forwardUnarmed -and $phase -eq 28){'1'}else{$null}),'Process')
+                $forwardArm=if($forwardPending -and !$forwardUnarmed -and $phase -eq 28){Join-Path $dir 'sr-forward.arm'}else{$null}
                 [Environment]::SetEnvironmentVariable('C545D_CI_SR_FORWARD_ARM_FILE',$forwardArm,'Process')
                 $continuous=if($phase -in @(28,29,30)){'1'}else{$null}
                 [Environment]::SetEnvironmentVariable('C545D_CI_CONTINUOUS_AUDIO',$continuous,'Process')
@@ -990,12 +995,22 @@ jobs:
                   New-Item -ItemType File -Path $request|Out-Null
                 }
                 if($workerTransfer -and $phase -eq 28){
-                  if(!$phaseWorker.WaitForExit(90000) -or $phaseWorker.ExitCode -ne 0 -or $phaseServer.HasExited){throw 'WORKER_TRANSFER_EXIT'}
+                  if(!$phaseWorker.WaitForExit(90000) -or $phaseServer.HasExited){throw 'WORKER_TRANSFER_EXIT'}
+                  $transferExit=$phaseWorker.ExitCode
+                  if($transferExit -ne 0 -and !$forwardUnarmed){throw 'WORKER_TRANSFER_EXIT'}
                   New-Item -ItemType File -Path $dumpRequest|Out-Null
                   $dumpDeadline=[DateTime]::UtcNow.AddSeconds(15)
                   while(!(Select-String -LiteralPath $phaseSource -SimpleMatch 'C545D_CONTINUOUS_DUMP_DONE,rows=256,publication=0' -Quiet)){
                     if($phaseServer.HasExited -or [DateTime]::UtcNow -ge $dumpDeadline){throw 'WORKER_TRANSFER_DUMP'}
                     Start-Sleep -Milliseconds 50
+                  }
+                  if($transferExit -ne 0){
+                    # Only inspect a closed old prefix with a real missed cut.
+                    # This diagnostic is never a successful recovery result.
+                    python tests/c545d_worker_retained_readback_ci.py $dir --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source --cadence-fresh --sr-step --forward-pending --forward-unarmed --missed-forward
+                    $missedRc=$LASTEXITCODE
+                    Write-Output "C545D_FORWARD_MISSED_PREFIX_AUDIT,rc=$missedRc,handoff_pass=0,publication=0"
+                    throw 'WORKER_TRANSFER_EXIT'
                   }
                   foreach($file in @(Get-ChildItem -LiteralPath $initialDir,$freshDir -Filter '*.mp4' -File)){
                     if((Get-StallInventoryStatus $file) -cne 'av'){throw 'WORKER_TRANSFER_AV_DECODE'}
@@ -1007,6 +1022,7 @@ jobs:
                   if($workerCadenceControl){$transferArgs+='--cadence-control'}
                   if($workerSrStep){$transferArgs+='--sr-step'}
                   if($forwardPending){$transferArgs+='--forward-pending'}
+                  if($forwardUnarmed){$transferArgs+='--forward-unarmed'}
                   if($workerTransferSplit){$transferArgs+='--after-split'}
                   if($workerTransferContinue){$transferArgs+='--continue-split'}
                   if($workerFileGuard){$transferArgs+='--file-guard'}
@@ -1946,6 +1962,7 @@ jobs:
                 [Environment]::SetEnvironmentVariable('C545D_CI_CONTINUOUS_DUMP',$savedDump,'Process')
                 [Environment]::SetEnvironmentVariable('C545D_CI_PERSISTENT_UDP',$savedSocket,'Process')
                 [Environment]::SetEnvironmentVariable('C545D_CI_SR_FORWARD_ARM_FILE',$savedForwardArm,'Process')
+                [Environment]::SetEnvironmentVariable('C545D_CI_SR_FORWARD_UNARMED',$savedForwardUnarmed,'Process')
                 if($phaseWorker){if(!$phaseWorker.HasExited){$phaseWorker.Kill();$null=$phaseWorker.WaitForExit(5000)};$phaseWorker.Dispose()}
                 if($phaseServer){if(!$phaseServer.HasExited){$phaseServer.Kill();if(!$phaseServer.WaitForExit(5000)){throw 'STOP_PHASE_SERVER_CLEANUP'}};$phaseServer.Dispose()}
                 if(Test-Path -LiteralPath $phaseErr){Get-Content -LiteralPath $phaseErr}

@@ -1,6 +1,8 @@
 """Hosted retained-input transfer: independent audio, video and source census."""
 import argparse
 import hashlib
+import json
+from c545d_audio_marker_oracle_ci import audit as nominal_audit
 import re
 from pathlib import Path
 import c545d_audio_admitted_readback_ci as audio
@@ -19,7 +21,7 @@ def one(lines, pattern):
     return m[0]
 
 
-def verify_wire_step(source, worker, injected, forward=False):
+def verify_wire_step(source, worker, injected, forward=False, unarmed=False, missed=False):
     """Join decoded references to actual sender RTP and received wire SR."""
     one(source, r'C545D_SOURCE_AUDIO_SR_ATTACH,session=1,attached=1,interval_ns=1000000000')
     need(not any(x.startswith('C545D_SOURCE_AUDIO_SR_ERROR,') for x in source), 'source SR errors')
@@ -30,7 +32,11 @@ def verify_wire_step(source, worker, injected, forward=False):
     reports = audio.rows(source, re.compile(r'C545D_SOURCE_AUDIO_SR_REPORT,index=(\d+),packets=(\d+),ssrc=(\d+),tick=(\d+),original=(\d+),wire=(\d+)'), 'C545D_SOURCE_AUDIO_SR_REPORT,')
     need(2 <= len(reports) <= 32 and [x[0] for x in reports] == list(range(len(reports))), 'SR report census')
     fixed = 12111000 * 2**32 // 1000000000
-    if forward:
+    if forward and unarmed:
+        need(not any(x.startswith("C545D_WORKER_FORWARD_SR_ARM,") for x in worker) and
+             not any(x.startswith("C545D_SOURCE_AUDIO_SR_ARM,") for x in source), "no receiver-sender coordination")
+        need(all(x[2] == packets[0][1] and x[5]-x[4] == (fixed if x[0] and x[1] >= 90 else 0) for x in reports), "exact unarmed forward SR alteration")
+    elif forward:
         arm = one(worker, r'C545D_WORKER_FORWARD_SR_ARM,id=(\d+),low_us=(\d+),publication=0')
         applied = one(source, r'C545D_SOURCE_AUDIO_SR_ARM,id=(\d+),index=(\d+),packets=(\d+)')
         arm_id, low_us = map(int, arm.groups())
@@ -60,8 +66,16 @@ def verify_wire_step(source, worker, injected, forward=False):
                 classes.add(int(report[4]!=report[5]))
         need(classes==({0} if ident==injected-1 else {1}), 'unambiguous actual wire SR provenance')
         refs.append(row[2])
-    candidate = one(worker, rf'C545D_WORKER_SR_STEP_CANDIDATE,id={injected},old_ref=(\d+),cut_ref=(\d+),ready=1,publication=0')
+    candidate = one(worker, rf'C545D_WORKER_SR_STEP_CANDIDATE,id={injected},old_ref=(\d+),cut_ref=(\d+),ready={int(not missed)},publication=0')
     need([int(candidate[1]),int(candidate[2])]==refs[:2], 'old anchor and actual cut ref')
+    if unarmed:
+        headroom=one(worker,rf'C545D_WORKER_FORWARD_UNARMED_HEADROOM,id={injected},low_us=(\d+),levels=(\d+)/(\d+)/(\d+),ready=([01]),publication=0')
+        low,l,r,audio_level,ready=map(int,headroom.groups())
+        need(ready==int(not missed)==int(low>=240000 and max(l,r,audio_level)<=1), 'actual unchanged readiness gate')
+        print(f'C545D_FORWARD_UNARMED_HEADROOM,cut={injected},low_us={low},levels={l}/{r}/{audio_level},ready={ready},publication=0',flush=True)
+    if missed:
+        need(forward and unarmed and refs[1]-refs[0]>45000000 and 40000000<=refs[2]-refs[1]<=45000000, "missed forward reference boundary")
+        return refs
     expected = 40000000 if forward else 80000000
     refusal=one(worker,rf'C545D_REJECT_OLD_CADENCE,track=2,delta_ns=(\d+),expected_ns={expected},nonoverlap=1,old_accept=0,publication=0')
     if forward:
@@ -74,6 +88,55 @@ def verify_wire_step(source, worker, injected, forward=False):
         print(f'C545D_WORKER_SR_STEP_WIRE_PASS,cut={injected},old_ref_delta_ns={refs[1]-refs[0]},held_delta_ns={refs[2]-refs[0]},next_delta_ns={refs[3]-refs[2]},joined={len(joined)},physical_sync_proof=0,publication=0')
 
 
+def audit_missed_forward(a, worker, source):
+    """Diagnostic only: do not turn a failed handoff into a recovery pass."""
+    need(a.forward_pending and a.forward_unarmed, 'missed audit requires unarmed forward fixture')
+    cut = int(one(worker, r'C545D_WORKER_SR_STEP_CANDIDATE,id=(\d+),old_ref=\d+,cut_ref=\d+,ready=0,publication=0')[1])
+    one(worker, r'C545D_SR_EARLY_WINDOW,first=0,second=0,pre_eos_observed=1,admission=0,publication=0')
+    seal = one(worker, r'C545D_AUDIO_OWNERSHIP_RECOVERY_SEAL,qualified=0,graphs_null=1,closed=([1-4]),pass=0,publication=0')
+    one(worker, r'C545D_AUDIO_RECOVERY_TERMINAL,pid=\d+,graphs=1,pass=0')
+    need(not any(x.startswith(('C545D_WORKER_FORWARD_PENDING,','C545D_WORKER_TRANSFER_TAKE,','C545D_AUDIO_OWNERSHIP_INJECTED,','C545D_NATIVE_STALL_INJECTED,','C545D_AUDIO_ID_ADMITTED,generation=2,','C545D_VIDEO_ID_ADMITTED,generation=2,')) for x in worker), 'no transfer or intentional discard')
+    need(not list((a.root/'restored').glob('*.mp4')), 'no new recording')
+    refs = verify_wire_step(source, worker, cut, forward=True, unarmed=True, missed=True)
+    src, admitted, fragments = audio.evidence(source, worker, generation=1)
+    need(len(fragments)==int(seal[1]), 'closed prefix census')
+    ids=[row[3] for row in admitted]
+    need(cut-1 in ids and cut+1 in ids, 'admitted cut coverage')
+    i=ids.index(cut)
+    need([admitted[i][4]-admitted[i-1][4], admitted[i+1][4]-admitted[i][4]] ==
+         [refs[1]-refs[0],refs[2]-refs[1]], 'actual admission preserves reference delta')
+    one(source,r'C545D_CONTINUOUS_DUMP_DONE,rows=256,publication=0')
+    generated=audio.rows(source,re.compile(r'C545D_CONTINUOUS_SOURCE_BLOCK,id=(\d+),pts_ns=(\d+),clock_ns=(\d+)'),'C545D_CONTINUOUS_SOURCE_BLOCK,')
+    need([x[0] for x in generated]==list(range(256)) and all(y[1]-x[1]==40000000 and y[2]>x[2] for x,y in zip(generated,generated[1:])), 'generated source census and timing')
+    mapping=audio.rows(source,re.compile(r'C545D_CONTINUOUS_SOURCE_MAP,local_id=(\d+),reference_id=(\d+)'),'C545D_CONTINUOUS_SOURCE_MAP,')
+    need([x[0] for x in mapping]==list(range(len(mapping))) and ids[-1]<len(mapping) and all(0<=x[1]<256 for x in mapping), 'source mapping')
+    actual_refs=[mapping[j][1] for j in ids]
+    need(actual_refs==list(range(actual_refs[0],actual_refs[0]+len(ids))), 'continuous generated source identities')
+    root=a.root/'old'
+    files=sorted(root.glob('segment-*.mp4'))
+    samples, counts, overlaps=audio.read_parts(root,fragments,a.ffprobe,a.ffmpeg)
+    need(samples,'nonempty old audio')
+    holes=max(samples)-min(samples)+1-len(samples)
+    mapped=audio.inspect_windows(admitted,samples)
+    # A separate fixed nominal-cadence observation; never fit the anchor
+    # or use it instead of the strict admitted-timestamp window check.
+    nominal=None
+    anchor=audio.index(admitted[0][4])+audio.ANCHOR-min(samples)
+    if not holes and not overlaps and 0<=anchor<=4096:
+        nominal=nominal_audit([samples[j] for j in range(min(samples),max(samples)+1)],ids,anchor)
+    print('C545D_FORWARD_MISSED_AUDIO_READBACK,'+json.dumps(dict(cut=cut,reference_gap_ns=refs[1]-refs[0]-40000000,
+        admitted=len(ids),fragments=len(fragments),sample_counts=counts,holes=holes,overlaps=overlaps,
+        extent=max(samples)-min(samples)+1,admitted_extent_ticks=audio.index(admitted[-1][4]+admitted[-1][5])-audio.index(admitted[0][4]),
+        mapped=mapped,nominal=nominal,physical_sync_proof=0,publication=0)),flush=True)
+    expected, _, actual=video.evidence(worker,exact=True,generation=1)
+    decoded=[video.read_video(path,a.ffprobe,a.ffmpeg) for path in files]
+    result=video.census(decoded,expected,actual_ids=actual)
+    print('C545D_FORWARD_MISSED_VIDEO_READBACK,'+json.dumps(result),flush=True)
+    need(mapped['matched']==len(ids) and not holes and not overlaps and result['admitted_id_coverage_pass']==1,
+         'strict old-prefix content/timing coverage')
+    print('C545D_FORWARD_MISSED_PREFIX_PASS,handoff_pass=0,publication=0',flush=True)
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('root', type=Path)
@@ -84,6 +147,8 @@ def main():
     p.add_argument('--cadence-control', action='store_true')
     p.add_argument('--sr-step', action='store_true')
     p.add_argument('--forward-pending', action='store_true')
+    p.add_argument('--forward-unarmed', action='store_true')
+    p.add_argument('--missed-forward', action='store_true')
     p.add_argument('--after-split', action='store_true')
     p.add_argument('--continue-split', action='store_true')
     p.add_argument('--file-guard', action='store_true')
@@ -98,10 +163,15 @@ def main():
     need(not a.cadence_control or a.cadence_fresh, 'control requires cadence-fresh')
     need(not a.sr_step or (a.cadence_fresh and not a.cadence_control), 'wire SR trial isolated')
     need(not a.forward_pending or a.sr_step, 'forward pending requires wire SR')
+    need(not a.forward_unarmed or a.forward_pending, 'unarmed requires forward pending')
+    need(not a.missed_forward or a.forward_unarmed, 'missed audit requires unarmed forward')
     target_audio = 125 if a.continue_split else 50
     target_fragments = 2 if a.continue_split else 1
     worker = (a.root / 'worker.stderr').read_text(encoding='utf-8-sig').splitlines()
     source = (a.root / 'server.stdout').read_text(encoding='utf-8-sig').splitlines()
+    if a.missed_forward:
+        audit_missed_forward(a,worker,source)
+        return
     if a.postclaim_retry:
         graph3 = next(i for i,x in enumerate(worker) if x.startswith('C545D_AUDIO_RECOVERY_GRAPH,generation=3,'))
         recovered_worker = worker[graph3:]
@@ -171,7 +241,7 @@ def main():
     else:
         injected = int(one(worker, r'C545D_AUDIO_OWNERSHIP_INJECTED,generation=1,local_id=(\d+),duration_ns=40000000,publication=0')[1])
     if a.sr_step:
-        verify_wire_step(source, worker, injected, a.forward_pending)
+        verify_wire_step(source, worker, injected, a.forward_pending, a.forward_unarmed)
     need(not any(x.startswith(('C545D_AUDIO_ID_ADMITTED_OVERFLOW,','C545D_VIDEO_ID_ADMITTED_OVERFLOW,')) for x in worker), 'admission overflow')
     for stream in ('stream1','stream6'):
         one(source, rf'C545D_FINITE_RTSP_MEDIA_CONFIGURED,stream={stream},real_camera=0')

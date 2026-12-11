@@ -1340,6 +1340,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   gboolean forward_pending_trial=source_sr_trial&&!g_strcmp0(g_getenv("C545D_CI_SR_FORWARD_PENDING"),"1");
   PendingForwardHandoff forward_ticket={0};
   gboolean forward_cut=FALSE,forward_arm_sent=FALSE;gint last_live_audio_id=-1;
+  gboolean forward_unarmed=forward_pending_trial&&!g_strcmp0(g_getenv("C545D_CI_SR_FORWARD_UNARMED"),"1");
   const gchar *forward_arm_file=forward_pending_trial?g_getenv("C545D_CI_SR_FORWARD_ARM_FILE"):NULL;
   gboolean prospective_trial=transfer_trial&&!g_strcmp0(g_getenv("C545D_CI_PROSPECTIVE_EOS"),"1");
   GstSample *prospective[3]={0};guint prospective_mask=0;gboolean prospective_pass=FALSE;
@@ -2113,7 +2114,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
       /* Fixture scheduling only: request a real positive sender SR after
        * measured headroom, not after an arbitrary source packet count.
        * The actual fault sample must still independently pass hold_ready. */
-      if(forward_pending_trial&&!forward_arm_sent&&low&&hold_low_since&&
+      if(forward_pending_trial&&!forward_unarmed&&!forward_arm_sent&&low&&hold_low_since&&
          now>=hold_low_since&&now-hold_low_since>=240*GST_MSECOND&&
          last_live_audio_id>=89&&last_live_audio_id<(gint)C545D_AUDIO_ID_LIMIT-1){
         gchar value[16];g_snprintf(value,sizeof value,"%d",last_live_audio_id);
@@ -2255,6 +2256,11 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
                 ref-clock.last_ref[2]<35*GST_MSECOND);
             if(source_step_ready)fprintf(stderr,"C545D_WORKER_SR_STEP_CANDIDATE,id=%d,old_ref=%llu,cut_ref=%llu,ready=%u,publication=0\n",
               id,(unsigned long long)clock.last_ref[2],(unsigned long long)ref,(guint)hold_ready);
+            if(source_step_ready&&forward_unarmed){
+              fprintf(stderr,"C545D_WORKER_FORWARD_UNARMED_HEADROOM,id=%d,low_us=%llu,levels=%llu/%llu/%llu,ready=%u,publication=0\n",
+                id,(unsigned long long)low_us,(unsigned long long)levels[0],(unsigned long long)levels[1],
+                (unsigned long long)levels[2],(guint)hold_ready);fflush(stderr);
+            }
           }
           if(hold_ready&&source_step_ready&&(!matched_cut||(target_path?(fence&&id==(gint)target_local):id>=90))){
             if(hold_trial){
@@ -2278,7 +2284,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
                * a generic domain/transport retry. */
               guint64 ends[3],ref=0,run=0;gboolean cadence_only=FALSE;
               hold_at=gst_util_get_timestamp();
-              if(!forward_arm_sent||!early_sr_window||prospective_trial||last_live_audio_id<0||
+              if((!forward_unarmed&&!forward_arm_sent)||!early_sr_window||prospective_trial||last_live_audio_id<0||
                  id!=last_live_audio_id+1||last_dur[2]!=40*GST_MSECOND||
                  clock.seen!=7||!clock.ready||drain.bytes||!retained_input_ok(ib,sink,TRUE))goto done;
               for(guint z=0;z<3;z++){
