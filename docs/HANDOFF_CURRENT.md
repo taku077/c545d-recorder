@@ -2,6 +2,9 @@
 
 <!-- CURRENT_HANDOFF_START: update this block, not only append to the archive -->
 
+### 2026-12-12 JST — P2 最終拒否後の独立起動 試験開始
+- 起点6177be9380526c4b8e9a8f339a77fe3498845d82、試験SHA a8f4cd92ea2434b1a78edb477c4d9aac0337f06d、[48970178328](https://github.com/taku077/c545d-recorder/actions/runs/48970178328) 実行中。既存の出所mask3正式拒否と権限消費を必須化。両トークンを復活させず、拒否後に到着した新規RTP、旧末尾からの連番・SR対応、保有中の全トラックと新着音声を別のStartGateで確認。既存FIFOの上限内、当初240msに新着分の受入も含む。CI限定。旧新MP4独立読戻し・欠落量・旧SHA・拒否順序・全件受入を確認するまで未判定。P2未完、従来Phase7 FAIL、P3保留。
+
 ### 2026-12-12 JST — P2 不完全な出所提案を確定前に検出、合成MP4追加0ms
 - 起点 ba95f403428a981bd7e24c9680315cd8b2d9d7b0。旧 [48953891337](https://github.com/taku077/c545d-recorder/actions/runs/48953891337/job/150567257659) 実ログ再抽出。ref99/100は所有後未受入・隔離80ms。101(local100)は旧appsink sink pad 731484ms、pullなし、入力NULL復帰731500ms（pad101/pull100、overflow0/0、lists0）。102(local101)は試験サーバーUDP受信・source mapあり、旧pad未観測。103–105はbridge TX1 RX0、106でRX1。102の内部消失点・物理回線損失は断定不可。拒否後の入力破棄・再接続は所有中PCMだけを救っても100msに届かない。
 - 試験SHA c90f4f7af3cfb68aad6ddeb8bea2d17d8e6b8fe3。CI専用 [c545d-post-reject] [c545d-bind-source]。元のdomain提案は実拒否・消費。再判定用の音声出所欠損(mask3)は使い捨てコピーで拒否。実受信記録の旧末尾・注入・新先頭2件の一意な4連続RTP（同SSRC、8kHz、320 bytes、連番、320 tick、参照時刻単調）および旧末尾と保有2件の正確なSR対応が必要。既存6件時刻検証、権限消費1回、停止・EOS・旧ファイル条件維持。真正な出所不明や消費後の再試行は許可しない。従来の破壊的negativeは維持。
