@@ -2,11 +2,18 @@
 #define C545D_SAME_INPUT_HANDOFF_CI_H
 /* CI-only contract, shared by numeric and real-media probes. */
 #include "../native/recorder/c545d_epoch_gate.h"
+/* A consumed proposal alone does not distinguish acceptance from rejection.
+ * This is a decision classification, NOT new authority or clock proof. */
+typedef enum {
+    HANDOFF_UNDECIDED, HANDOFF_ACCEPTED, HANDOFF_REJECTED_OTHER,
+    HANDOFF_REJECTED_DOMAIN_PROPOSAL
+} HandoffOutcome;
 typedef struct {
     uint64_t generation, input_id, domain_id, started, budget;
     uint64_t accepted[3], end_ref[3];
     bool armed, consumed;
     C545dEpochReason reason;
+    HandoffOutcome outcome;
 } Handoff;
 
 typedef struct {
@@ -66,12 +73,24 @@ static bool handoff_preflight(const Handoff *h,const C545dEpochGate *e,
 static bool handoff_take_reason(Handoff *h, const C545dEpochGate *e, const Evidence *v, bool guard_mode) {
     if (!h || !h->armed || h->consumed) return false;
     bool prospective=handoff_preflight(h,e,v);
-    h->armed=false; h->consumed=true;
-    if (!prospective || !v->output_empty || !v->output_null ||
-        (guard_mode ? (!v->closed_files_guarded || v->hash_verified) : !v->hash_verified) ||
-        !e->output_eos || e->eos_mask!=C545D_EPOCH_ALL || !e->opened_fragments ||
-        e->opened_fragments!=e->closed_fragments) return false;
-    return true;
+    bool closed=e && v && v->output_empty && v->output_null &&
+        (guard_mode ? (v->closed_files_guarded && !v->hash_verified) : v->hash_verified) &&
+        e->output_eos && e->eos_mask==C545D_EPOCH_ALL && e->opened_fragments &&
+        e->opened_fragments==e->closed_fragments;
+    bool accepted=prospective && closed;
+    HandoffOutcome outcome=accepted ? HANDOFF_ACCEPTED : HANDOFF_REJECTED_OTHER;
+    /* Classify a sole proposed-domain mismatch without accepting it.
+     * Restoring the comparison field in a local copy is NOT evidence that
+     * the real source clock/domain is valid, and can never authorize input. */
+    if (!accepted && closed && h->reason==C545D_E_AUDIO_OWNERSHIP_LOSS &&
+        v->domain_id!=h->domain_id) {
+        Evidence comparison=*v;
+        comparison.domain_id=h->domain_id;
+        if (handoff_preflight(h,e,&comparison))
+            outcome=HANDOFF_REJECTED_DOMAIN_PROPOSAL;
+    }
+    h->armed=false; h->consumed=true; h->outcome=outcome;
+    return accepted;
 }
 
 static bool handoff_take_impl(Handoff *h, const C545dEpochGate *e, const Evidence *v, bool guard_mode) {
