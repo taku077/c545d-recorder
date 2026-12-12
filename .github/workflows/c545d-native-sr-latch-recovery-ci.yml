@@ -168,6 +168,7 @@ jobs:
           C545D_SAME_INPUT_STOP_RESERVED: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-handoff-stop-reserved]') }}
           C545D_SAME_INPUT_CLAIM_PAIR: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-handoff-claim-pair]') }}
           C545D_WORKER_HOLD: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-hold]') }}
+          C545D_BIND_SOURCE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-bind-source]') }}
           C545D_POST_REJECT_NEGATIVE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-post-reject-negative]') }}
           C545D_POST_REJECT_ENTRY: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-post-reject-entry]') }}
           C545D_POST_REJECT: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-post-reject]') }}
@@ -521,6 +522,11 @@ jobs:
           $postRejectNegative=$env:C545D_POST_REJECT_NEGATIVE -ceq 'true'
           $postRejectEntry=$env:C545D_POST_REJECT_ENTRY -ceq 'true'
           $postReject=$env:C545D_POST_REJECT -ceq 'true'
+          $bindSource=$env:C545D_BIND_SOURCE -ceq 'true'
+          if($bindSource){
+            if(!$postReject -or $postRejectNegative -or $postRejectEntry -or $workerTransferSplit){throw 'BOUND_SOURCE_ISOLATED'}
+            $env:C545D_CI_BIND_SOURCE='1'
+          }
           $workerTransfer=$postReject -or ($env:C545D_WORKER_TRANSFER -ceq 'true') -or $workerTransferSplit -or $workerTransferContinue -or $workerFileGuard -or $workerTransferFresh -or $workerTransferCadence
           if($workerTransferFresh){$env:C545D_CI_WORKER_TRANSFER_FRESH='1'}
           if($workerFileGuard){$env:C545D_CI_WORKER_FILE_GUARD='1'}
@@ -1106,6 +1112,7 @@ jobs:
                   if(@(Get-Content -LiteralPath $phaseErr|Where-Object {$_ -ceq 'C545D_NATIVE_GRAPH_BINDING_PROBE,pass=1,invalid_cases=4,fixture_auth_cleared=1,publication=0'}).Count -ne 1){throw 'GRAPH_BINDING_PROBE'}
                   $transferArgs=@($dir,'--ffprobe',$ffprobe.Source,'--ffmpeg',$ffmpeg.Source)
                   if($postReject){$transferArgs+='--post-reject'}
+                  if($bindSource){$transferArgs+='--bind-source'}
                   if($postRejectEntry){$transferArgs+='--post-reject-entry'}
                   if($workerTransferFresh){$transferArgs+='--fresh-anchor'}
                   if($workerTransferCadence){$transferArgs+='--cadence-fresh'}

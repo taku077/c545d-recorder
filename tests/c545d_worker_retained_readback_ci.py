@@ -281,6 +281,7 @@ def main():
     p.add_argument('root', type=Path)
     p.add_argument('--ffprobe', required=True)
     p.add_argument('--ffmpeg', required=True)
+    p.add_argument('--bind-source', action='store_true')
     p.add_argument('--post-reject-entry', action='store_true')
     p.add_argument('--post-reject', action='store_true')
     p.add_argument('--fresh-anchor', action='store_true')
@@ -432,6 +433,9 @@ def main():
         window = 'C545D_REJECT_FRESH_WINDOW,first=7,second=7,source_same=7,conflict_denied=1,rc=0,rows=6,inferred=0,reason=0,fixture_only=1,new_admissions=0,publication=0'
         candidate = 'C545D_POST_REJECT_ACTUAL_CANDIDATE,pass=1,old_source=7,first=7,second=7,receiver=1,consumed=1,spent=1,new_admissions=0,publication=0'
         need(all(worker.count(x)==1 for x in (rejection,window,candidate)), 'actual refused proposal and retained fresh proof')
+        if a.bind_source:
+            bound='C545D_BOUND_SOURCE,draft_mask=3,draft_denied=1,span=4,live_attempts=1,publication=0'
+            need(worker.count(bound)==1 and worker.index(window)<worker.index(bound)<worker.index(candidate),'bound source before claim')
         take_index = next(i for i,x in enumerate(worker) if x.startswith('C545D_WORKER_TRANSFER_TAKE,'))
         need(worker.index(rejection)<worker.index(window)<worker.index(candidate)<take_index, 'independent proof after refusal before claim')
         six = int(one(worker, r'C545D_POST_REJECT_SIX_ADMITTED,rows=6,elapsed_us=(\d+),clock_generation=2,publication=0')[1])
@@ -544,6 +548,8 @@ def main():
     need(len(ids[0]) == old_count and len(ids[1]) == target_audio, 'admission scope')
     intentional = 0 if a.forward_pending else 1
     need(ids[0][-1]+1 == injected and ids[1][0] == injected+intentional,'exact old/new audio boundary')
+    if a.bind_source:
+        need(a.post_reject and ids[0]+[injected]+ids[1]==list(range(ids[0][0],ids[1][-1]+1)), 'complete boundary except injected ID')
     if a.forward_pending:
         need(ids[0]+ids[1]==list(range(ids[0][0],ids[1][-1]+1)), 'no missing or duplicate saved audio identity')
     span = list(range(ids[0][0],ids[1][-1]+1))
@@ -552,6 +558,8 @@ def main():
     need(refs == list(range(refs[0],refs[0]+len(refs))), 'no unaccounted generated source block')
     for k in range(2):
         need(videos[1][k][0] == videos[0][k][-1]+1,'video boundary identity')
+    if a.bind_source:
+        print(f'C545D_BOUND_MP4,last={mapping[injected-1][1]},cut={mapping[injected][1]},first={mapping[injected+1][1]},additional_ms=0')
     if a.file_guard:
         print(f'C545D_WORKER_FILE_GUARD_READBACK_PASS,guarded={count},deferred_sha256=1,prehold_sha256=0,publication=0')
         if a.forward_guard:

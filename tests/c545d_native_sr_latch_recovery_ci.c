@@ -374,8 +374,8 @@ static GstPadProbeReturn reject_rtp_probe(GstPad *pad,GstPadProbeInfo *info,gpoi
          gst_structure_get_int(s,"clock-rate",&rate)&&rate>0&&gst_rtp_buffer_map(b,GST_MAP_READ,&r)){
         row.rate=(guint)rate;row.ssrc=gst_rtp_buffer_get_ssrc(&r);row.tick=gst_rtp_buffer_get_timestamp(&r);
         row.pts=GST_BUFFER_PTS(b);
+        row.seq=gst_rtp_buffer_get_seq(&r);row.bytes=gst_rtp_buffer_get_payload_len(&r);
         if(t->identity_trace){
-          row.seq=gst_rtp_buffer_get_seq(&r);row.bytes=gst_rtp_buffer_get_payload_len(&r);
           if(row.rate==8000&&!g_strcmp0(gst_structure_get_string(s,"encoding-name"),"PCMA"))
             row.fixture_id=reject_pcma_fixture_id(&r);
         }
@@ -2365,7 +2365,8 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
             /* Negative fixture only: leave one audio arrival of headroom
              * between selecting the injection and actual hold entry.
              * Otherwise admit normally. Never relax the live entry gate. */
-            if(levels[2]&&!g_strcmp0(g_getenv("C545D_CI_POST_REJECT_NEGATIVE"),"1"))
+            if(levels[2]&&(!g_strcmp0(g_getenv("C545D_CI_POST_REJECT_NEGATIVE"),"1")||
+               !g_strcmp0(g_getenv("C545D_CI_BIND_SOURCE"),"1")))
               hold_ready=FALSE;
           }
           /* Select actual shortened reference interval for this trial only;

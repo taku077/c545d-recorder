@@ -403,6 +403,38 @@ static gboolean retained_prospective(GstSample *held[3],const Handoff *h,
   g_mutex_unlock(&session->lock);
   return ok;
 }
+/* Bind a missing proposal field before spending the only fresh authority.
+ * The packet spanning the deliberate cut is required too. Never infer a
+ * source from the synthetic marker, or repair a conflicting source. */
+static gboolean bind_audio_span(RejectRtpTrace *trace,guint64 pts,guint64 ref,
+    GstSample *first,GstSample *second,const FreshProof *fresh){
+  if(!trace||!first||!second)return FALSE;
+  RejectSource old=reject_rtp_key(trace,pts,ref);
+  if(!old.valid||old.rate!=8000||
+     !staged_source_same(reject_rtp_held(trace,first),old)||
+     !staged_source_same(reject_rtp_held(trace,second),old))return FALSE;
+  GstBuffer *a=gst_sample_get_buffer(first),*b=gst_sample_get_buffer(second);
+  if(!a||!b)return FALSE;
+  RejectRtpRow span[4]={0};guint matches=0;
+  g_mutex_lock(&trace->lock);
+  if(!trace->overflow&&!trace->lists)for(guint j=3;j<trace->n;j++){
+    RejectRtpRow *r=&trace->row[j-3];
+    if(r[0].pts==pts&&r[0].ref==ref&&r[2].pts==GST_BUFFER_PTS(a)&&
+       r[3].pts==GST_BUFFER_PTS(b)&&r[2].ref==fresh->ref[2][0]&&r[3].ref==fresh->ref[2][1]){
+      memcpy(span,r,sizeof span);matches++;
+    }
+  }
+  g_mutex_unlock(&trace->lock);
+  if(matches!=1)return FALSE;
+  for(guint j=0;j<4;j++){
+    RejectRtpRow *r=&span[j];
+    if(!r->valid||r->ssrc!=old.ssrc||r->rate!=8000||r->bytes!=320||
+       r->seq!=((span[0].seq+j)&65535u)||(guint32)(r->tick-span[0].tick)!=320u*j||
+       (j&&r->ref<=span[j-1].ref))return FALSE;
+  }
+  return TRUE;
+}
+
 /* Return 0: declined before ownership change (legacy fallback);
  * 1: new owner, actual AV output EOS/NULL and exact finite coverage;
  * guarded content audit remains mandatory in the outer cleanup;
@@ -436,6 +468,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   gboolean reject_trial=!g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_REJECT"),"1");
   gboolean fast_reject=reject_trial&&!g_strcmp0(g_getenv("C545D_CI_FAST_REJECT"),"1");
   gboolean post_reject=!g_strcmp0(g_getenv("C545D_CI_POST_REJECT"),"1");
+  gboolean bind_source=!g_strcmp0(g_getenv("C545D_CI_BIND_SOURCE"),"1");
   gboolean post_reject_negative=!g_strcmp0(g_getenv("C545D_CI_POST_REJECT_NEGATIVE"),"1");
   gboolean post_reject_entry=!g_strcmp0(g_getenv("C545D_CI_POST_REJECT_ENTRY"),"1");
   gboolean fresh_trial=!g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_FRESH"),"1");
@@ -466,6 +499,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
      ((early_first||early_second)&&(!early_first||!early_second||!cadence_trial||prospective))||
      (forward_guard_trial&&(!guard_trial||!forward_ticket||!cadence_trial||cadence_control))||
      (retry_trial&&stop_trial)||((fresh_trial||cadence_trial)&&(reject_trial||(guard_trial&&!forward_guard_trial)||continue_trial||retry_trial||stop_trial))||(fresh_trial&&cadence_trial)||retained_stop(session,stop_path))goto done;
+  if(bind_source&&(!post_reject||post_reject_negative||post_reject_entry))goto done;
   if(post_reject_negative&&!post_reject)goto done;
   if(post_reject_entry&&(!post_reject||post_reject_negative||!prospective||
      g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_SPLIT"),"1")))goto done;
@@ -755,6 +789,17 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
         }
         if(recheck.retained_first_mask!=7||recheck.retained_second_mask!=7||
            retained_audio_id(second_held[2])!=first_audio_id+1)goto done;
+        guint packet_mask=0;
+        if(bind_source){
+          /* Same missing audio field as the destructive negative. Validate
+           * the malformed draft on a disposable token. Never retry a spent
+           * live ticket. Only the independent packet chain can supply it. */
+          recheck.old_source_mask&=~4u;
+          if(recheck.old_source_mask!=3)goto done;
+          if(bind_audio_span(reject_rtp,last_committed_raw[2],
+              clock->last_ref[2],held[2],second_held[2],&recheck.fresh))packet_mask=4u;
+          if(!packet_mask)goto done;
+        }
         GstState ws=GST_STATE_VOID_PENDING,ts=GST_STATE_VOID_PENDING;
         recheck.receiver_unchanged=w&&t&&
           gst_element_get_state(w,&ws,NULL,0)==GST_STATE_CHANGE_SUCCESS&&ws==GST_STATE_PLAYING&&
@@ -772,6 +817,15 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
         v.stop=session->stopped;v.now=gst_util_get_timestamp();
         gboolean control_ok=FALSE;
         C545dEpochGate before=session->epoch;
+        if(bind_source){
+          Handoff draft=*handoff;
+          gboolean denied=!post_reject_candidate_once(&draft,&session->epoch,&v,&recheck)&&
+            draft.requalification_spent&&!handoff->requalification_spent&&
+            !memcmp(&before,&session->epoch,sizeof before);
+          if(!denied){g_mutex_unlock(&session->lock);goto done;}
+          recheck.old_source_mask|=packet_mask;
+          v.now=gst_util_get_timestamp();
+        }
         if(post_reject_negative){
           /* Paired comparison on a disposable copy only. No actual media,
            * sender metadata or clock alteration. Reject the subsequent
@@ -800,6 +854,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
           *old_epoch=session->epoch;session->epoch=next;session->state=C545D_SESSION_STARTING;reserved=TRUE;
         }
         g_mutex_unlock(&session->lock);
+        if(bind_source)fprintf(stderr,"C545D_BOUND_SOURCE,draft_mask=3,draft_denied=1,span=4,live_attempts=1,publication=0\n");
         fprintf(stderr,"C545D_POST_REJECT_ACTUAL_CANDIDATE,pass=%u,old_source=%u,first=%u,second=%u,receiver=%u,consumed=%u,spent=%u,new_admissions=0,publication=0\n",
           (guint)qualified,recheck.old_source_mask,recheck.retained_first_mask,recheck.retained_second_mask,
           (guint)recheck.receiver_unchanged,(guint)handoff->consumed,(guint)handoff->requalification_spent);fflush(stderr);
