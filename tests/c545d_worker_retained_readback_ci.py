@@ -284,10 +284,18 @@ def audit_natural_claim_abort(a, worker, source):
     denied = one(worker,r'C545D_POST_REJECT_PROVENANCE_NEGATIVE,control=1,proposed_mask=3,accepted=0,old_unchanged=1,spent=1,output_null=1,output_empty=1,new_admissions=0,publication=0')
     fresh = one(worker,r'C545D_FINAL_START,spent=1,extra=([1-6]),new_packet_ns=([1-9]\d*),inferred=0,publication=0')
     extra=int(fresh[1]); blocks=2+extra
-    abort=one(worker,rf'C545D_NATURAL_CLAIM_ABORT,reserved=1,playing=0,extra={extra},elapsed_us=(\d+),new_admissions=0,publication=0')
+    if a.claim_expiry:
+        arm=one(worker,rf'C545D_NATURAL_CLAIM_EXPIRY_ARM,reserved=1,playing=0,extra={extra},elapsed_us=(\d+),new_admissions=0,publication=0')
+        abort=one(worker,rf'C545D_NATURAL_CLAIM_EXPIRED,reserved=1,playing=0,extra={extra},elapsed_us=(\d+),new_admissions=0,publication=0')
+        need(0<int(arm[1])<240000<=int(abort[1]),'actual original deadline expired')
+        need(worker.index(fresh[0])<worker.index(arm[0])<worker.index(abort[0]),'expiry after actual reservation')
+        need(not any(x.startswith('C545D_NATURAL_CLAIM_ABORT,') for x in worker),'not explicit cancellation')
+    else:
+        abort=one(worker,rf'C545D_NATURAL_CLAIM_ABORT,reserved=1,playing=0,extra={extra},elapsed_us=(\d+),new_admissions=0,publication=0')
+        need(0<int(abort[1])<240000,'explicit cancellation before deadline')
     cleanup=one(worker,rf'C545D_NATURAL_EARLY_CLEANUP,owned={blocks},isolated={blocks},sent=0,publication=0')
     need(worker.index(rejection[0])<worker.index(denied[0])<worker.index(fresh[0])<worker.index(abort[0])<worker.index(cleanup[0]),'actual terminal ordering')
-    need(0<int(abort[1])<240000 and int(fresh[2])<240000000,'original deadline not extended')
+    need(int(fresh[2])<240000000,'original fresh evidence deadline')
     one(worker,r'C545D_WORKER_TRANSFER_RESULT,stage=5,result=-1,retained=3,new_audio=0,legacy_fallback=0,publication=0')
     one(worker,r'C545D_WORKER_TRANSFER_TERMINAL,pass=0,input_null=1,old_output_null=1,input_restarts=0,publication=0')
     one(worker,r'C545D_AUDIO_RECOVERY_TERMINAL,pid=\d+,graphs=1,pass=0')
@@ -326,7 +334,8 @@ def audit_natural_claim_abort(a, worker, source):
     need(refs==list(range(refs[0],refs[0]+len(refs))),'continuous source identities')
     print(f'C545D_NATURAL_ABORT_MEDIA_CENSUS,old_audio={len(ids)},fragments={count},isolated_blocks={blocks},old_immutable=1,source_clock_valid={int(not invalid_truth)},recovery_pass=0,publication=0',flush=True)
     need(not invalid_truth,'old source clock truth')
-    print(f'C545D_NATURAL_CLAIM_ABORT_READBACK_PASS,old_audio={len(ids)},isolated_blocks={blocks},isolated_ms={blocks*40},old_immutable=1,recovery_pass=0,publication=0',flush=True)
+    label='EXPIRY' if a.claim_expiry else 'ABORT'
+    print(f'C545D_NATURAL_CLAIM_{label}_READBACK_PASS,old_audio={len(ids)},isolated_blocks={blocks},isolated_ms={blocks*40},old_immutable=1,recovery_pass=0,publication=0',flush=True)
 
 
 def main():
@@ -337,6 +346,7 @@ def main():
     p.add_argument('--natural-custody', action='store_true')
     p.add_argument('--natural-entry', action='store_true')
     p.add_argument('--claim-abort-pcm', type=Path)
+    p.add_argument('--claim-expiry', action='store_true')
     p.add_argument('--final-start', action='store_true')
     p.add_argument('--bind-source', action='store_true')
     p.add_argument('--post-reject-entry', action='store_true')
@@ -363,6 +373,7 @@ def main():
     p.add_argument('--postclaim-retry', action='store_true')
     p.add_argument('--postclaim-stop', action='store_true')
     a = p.parse_args()
+    need(not a.claim_expiry or a.claim_abort_pcm is not None,'expiry requires terminal readback')
     need(not a.natural_entry or (a.natural_custody and a.final_start and a.post_reject and not a.claim_abort_pcm and not a.post_reject_entry),'natural entry isolated')
     need(not a.post_reject_entry or (a.post_reject and a.after_split), 'entry custody requires post-reject after split')
     need(not a.post_reject or not (a.fresh_anchor or a.cadence_fresh or a.file_guard or a.continue_split or a.postclaim_retry or a.postclaim_stop), 'post-rejection isolated except prior ordinary split')

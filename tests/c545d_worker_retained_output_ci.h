@@ -635,7 +635,8 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
      (forward_guard_trial&&(!guard_trial||!forward_ticket||!cadence_trial||cadence_control))||
      (retry_trial&&stop_trial)||((fresh_trial||cadence_trial)&&(reject_trial||(guard_trial&&!forward_guard_trial)||continue_trial||retry_trial||stop_trial))||(fresh_trial&&cadence_trial)||retained_stop(session,stop_path))goto done;
   gboolean claim_abort=!g_strcmp0(g_getenv("C545D_CI_NATURAL_CLAIM_ABORT"),"1");
-  if(claim_abort&&(!natural||!restart))goto done;
+  gboolean claim_expiry=!g_strcmp0(g_getenv("C545D_CI_NATURAL_CLAIM_EXPIRY"),"1");
+  if((claim_abort&&(!natural||!restart))||(claim_expiry&&!claim_abort))goto done;
   gboolean natural_entry=natural&&restart&&!claim_abort&&
     !g_strcmp0(g_getenv("C545D_CI_NATURAL_ENTRY"),"1");
   if(restart&&(!post_reject_negative||bind_source||post_reject_entry||(prospective&&!natural_entry)))goto done;
@@ -1096,7 +1097,26 @@ claim:
     if(gst_element_get_state(out,&abort_state,NULL,0)!=GST_STATE_CHANGE_SUCCESS||
        abort_state!=GST_STATE_NULL||gst_util_get_timestamp()>=deadline||
        sent[0]||sent[1]||sent[2])goto done;
-    fprintf(stderr,"C545D_NATURAL_CLAIM_ABORT,reserved=1,playing=0,extra=%u,elapsed_us=%llu,new_admissions=0,publication=0\n",
+    if(claim_expiry){
+      /* Explicit fault control: wait for the ORIGINAL monotonic deadline.
+       * No clock substitution, extension, extra pulls or queue changes. */
+      guint64 before=gst_util_get_timestamp();
+      if(before>=deadline||handoff->budget!=240*GST_MSECOND)goto done;
+      fprintf(stderr,"C545D_NATURAL_CLAIM_EXPIRY_ARM,reserved=1,playing=0,extra=%u,elapsed_us=%llu,new_admissions=0,publication=0\n",
+        restart_rows.n,(unsigned long long)((before-handoff->started)/GST_USECOND));
+      guint64 now;
+      while((now=gst_util_get_timestamp())<deadline)
+        g_usleep((gulong)((deadline-now+GST_USECOND-1)/GST_USECOND));
+    }else{
+      fprintf(stderr,"C545D_NATURAL_CLAIM_ABORT,reserved=1,playing=0,extra=%u,elapsed_us=%llu,new_admissions=0,publication=0\n",
+        restart_rows.n,(unsigned long long)((gst_util_get_timestamp()-handoff->started)/GST_USECOND));
+      goto done;
+    }
+  }
+  /* Reject an already expired natural reservation before claiming a graph.
+   * Retain the original post-claim deadline check as well. */
+  if(natural&&gst_util_get_timestamp()>=deadline){
+    fprintf(stderr,"C545D_NATURAL_CLAIM_EXPIRED,reserved=1,playing=0,extra=%u,elapsed_us=%llu,new_admissions=0,publication=0\n",
       restart_rows.n,(unsigned long long)((gst_util_get_timestamp()-handoff->started)/GST_USECOND));
     goto done;
   }
