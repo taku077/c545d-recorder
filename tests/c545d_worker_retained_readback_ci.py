@@ -304,7 +304,7 @@ def main():
     p.add_argument('--postclaim-retry', action='store_true')
     p.add_argument('--postclaim-stop', action='store_true')
     a = p.parse_args()
-    need(not a.post_reject or not (a.fresh_anchor or a.cadence_fresh or a.file_guard or a.after_split or a.continue_split or a.postclaim_retry or a.postclaim_stop), 'post-rejection isolated')
+    need(not a.post_reject or not (a.fresh_anchor or a.cadence_fresh or a.file_guard or a.continue_split or a.postclaim_retry or a.postclaim_stop), 'post-rejection isolated except prior ordinary split')
     need(not a.postclaim_stop or (a.file_guard and not a.after_split and not a.continue_split and not a.postclaim_retry), 'postclaim stop requires guard only')
     need(not a.postclaim_retry or (a.file_guard and not a.after_split and not a.continue_split), 'postclaim retry requires guard only')
     need(not (a.after_split and a.continue_split), 'choose one split mode')
@@ -561,6 +561,9 @@ def main():
         print(f'C545D_WORKER_POSTCLAIM_STOP_READBACK_PASS,external_stop=1,new_audio={target_audio},additional_ms=0,input_restarts=0,publication=0')
     if a.post_reject:
         print('C545D_POST_REJECT_ACTUAL_READBACK_PASS,additional_ms=0,original_consumed=1,input_restarts=0,physical_sync_proof=0,publication=0')
+        if a.after_split:
+            need(count==2 and len(hashes)==2, 'both old split files protected')
+            print('C545D_POST_REJECT_AFTER_SPLIT_PASS,old_fragments=2,new_fragments=1,additional_ms=0,input_restarts=0,physical_sync_proof=0,publication=0')
     if a.fresh_anchor:
         print('C545D_WORKER_FRESH_ANCHOR_READBACK_PASS,same_domain_fixture=1,old_cadence=1,input_restarts=0,additional_ms=0,physical_sync_proof=0,publication=0')
     if a.cadence_fresh:

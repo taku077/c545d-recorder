@@ -540,7 +540,7 @@ jobs:
             $env:C545D_CI_POST_REJECT_NEGATIVE='1'
           }
           if($postReject){
-            if($workerTransferReject -or $workerTransferFresh -or $workerTransferCadence -or $workerFileGuard -or $workerTransferSplit -or $workerTransferContinue -or $prospectiveEos){throw 'POST_REJECT_ISOLATED'}
+            if($workerTransferReject -or $workerTransferFresh -or $workerTransferCadence -or $workerFileGuard -or $workerTransferContinue -or $prospectiveEos -or $postclaimRetry -or $postclaimStop){throw 'POST_REJECT_ISOLATED'}
             $env:C545D_CI_POST_REJECT='1'
             $env:C545D_CI_WORKER_TRANSFER_REJECT='1'
           }
@@ -2119,7 +2119,10 @@ jobs:
               if($postRejectNegative){Write-Output 'C545D_POST_REJECT_NEGATIVE_INTEGRATION_PASS,recovery_pass=0,fixture_only=1,publication=0'}
               elseif($workerTransferReject){Write-Output 'C545D_WORKER_TRANSFER_REJECT_FALLBACK_PASS,domain_mismatch_fixture=1,legacy_reconnect=1,publication=0'}
               elseif($capacityReject -or $capacityLimit -or $preflightReject){Write-Output 'C545D_FORWARD_CAPACITY_REFUSAL_ONLY,recovery_pass=0,publication=0'}
-              elseif($postReject){Write-Output 'C545D_POST_REJECT_INTEGRATION_PASS,fixture_only=1,publication=0'}
+              elseif($postReject){
+                if($workerTransferSplit){Write-Output 'C545D_POST_REJECT_AFTER_SPLIT_INTEGRATION_PASS,fixture_only=1,publication=0'}
+                else{Write-Output 'C545D_POST_REJECT_INTEGRATION_PASS,fixture_only=1,publication=0'}
+              }
               elseif($workerTransfer){Write-Output 'C545D_WORKER_TRANSFER_INTEGRATION_PASS,publication=0'}
               else{Write-Output 'C545D_WORKER_HOLD_INTEGRATION_PASS,output_only=1,legacy_reconnect=1,publication=0'}
               return
