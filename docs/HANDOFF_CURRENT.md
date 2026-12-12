@@ -2,6 +2,12 @@
 
 <!-- CURRENT_HANDOFF_START: update this block, not only append to the archive -->
 
+### 2026-12-12 JST — P2 新着証拠不足の実拒否PASS、MP4復旧目標FAIL
+- 起点4f98d7e88ab3814415702cecaf81982750513516。試験SHA cb1368fed4896b52f1011efa0687f17ae0e3ab4a [48971424009/job150622921184](https://github.com/taku077/c545d-recorder/actions/runs/48971424009/job/150622921184) SUCCESS、実グラフの安全な拒否に限定。既存最終拒否後の起動処理へ拒否時点のRTP観測スナップショットを渡した。実受信は継続し、新着26.0459msの正確なSR照合は監査のみ。判定側は新着なし、27.286msで拒否。spent=1、予約なし、候補受入0。固定した観測の不足であり物理受信不能ではない。
+- 問題は従来の隔離対象が先頭2件だけで、FIFO追加分をclearで失うこと。既存8件枠内の全保有PCMを解放前に順序通りコピーし終了後に隔離照合。実測は先頭2+FIFO3、FIFO受入0解放3、映像4件解放。ref87–91全5件200ms、SHA256 ca9ef1369076f54acfe49c3f49ecb3d27642e3e8a087fb67994cee9f6105a1f9。runner一時領域限定、MP4保存扱い不可。Linux読戻し42条件PASS。
+- 旧新独立音声85/85・78/78、内部穴・重複0、旧SHA256 43b813f4197feaad603bce2ba7294ed3970018d446d65ec74c00fd475db91b1d不変。PID1912、入力再接続1回、転送復帰5109ms、ref85→98、注入86を除く440ms FAIL。旧側対応240ms（隔離200含む）、93–97はbridge TX1 RX0の200ms。安全拒否を理由に差し引かない。正常な共有時計の48970178328は別条件。
+- 後続616baca4bcfb08c4aaf4e43ee4d0c6513577ed26 [48971696617](https://github.com/taku077/c545d-recorder/actions/runs/48971696617) 実行中。旧EOS後の自然滞留分をハッシュ・新グラフ構築前に既存枠へ移す。実測level、FIFO、最終拒否・新着・独立MP4を確認するまで未判定。
+
 ### 2026-12-12 JST — P2 新着RTP照合不能のWindows拒否試験開始
 - 試験SHA cb1368fed4896b52f1011efa0687f17ae0e3ab4a [48971424009](https://github.com/taku077/c545d-recorder/actions/runs/48971424009) 実行中。最終拒否時点で観測情報を固定し、実受信との対照、独立起動拒否、全保有PCM隔離、旧新MP4読戻し、通常再接続の欠落量を別々に確認する。P2未完。結果未判定。
 
