@@ -204,7 +204,9 @@ static void refused_take(GstSample *sample){
 
 static gboolean refused_finish(void){
   const gchar *file=g_getenv("C545D_CI_REFUSED_PCM");
-  if(!file)return TRUE;
+  /* No custody at entry: leave independent fallback readback reachable.
+   * The workflow still fails missing domain coverage and partial captures. */
+  if(!file||(!refused_pcm.count&&!refused_pcm.failed))return TRUE;
   guint bytes=refused_pcm.count*C545D_AUDIO_ID_BYTES;
   gboolean saved=bytes&&!g_file_test(file,G_FILE_TEST_EXISTS)&&
     g_file_set_contents(file,(const gchar *)refused_pcm.pcm,bytes,NULL);

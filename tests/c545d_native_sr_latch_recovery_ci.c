@@ -2362,6 +2362,11 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
               levels[z]=gst_app_sink_get_current_level_buffers(GST_APP_SINK(sink[z]));
               if(levels[z]>1)hold_ready=FALSE;
             }
+            /* Negative fixture only: leave one audio arrival of headroom
+             * between selecting the injection and actual hold entry.
+             * Otherwise admit normally. Never relax the live entry gate. */
+            if(levels[2]&&!g_strcmp0(g_getenv("C545D_CI_POST_REJECT_NEGATIVE"),"1"))
+              hold_ready=FALSE;
           }
           /* Select actual shortened reference interval for this trial only;
            * retain every original headroom/readiness check and no shadow. */
