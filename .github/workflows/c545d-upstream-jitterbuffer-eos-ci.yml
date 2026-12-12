@@ -39,10 +39,20 @@ jobs:
           $env:GST_PLUGIN_SYSTEM_PATH_1_0=Join-Path $sdk 'lib/gstreamer-1.0'
           $plugin=Join-Path $env:GST_PLUGIN_SYSTEM_PATH_1_0 'gstrtpmanager.dll'
           $before=(Get-FileHash -LiteralPath $plugin).Hash
-          $ins=@(& (Join-Path $sdk 'bin/gst-inspect-1.0.exe') rtpjitterbuffer)
+          # gst-inspect 1.28.8 formats these fields with color escapes
+          # when its Windows console supports VT. Explicitly request plain text.
+          $env:GST_INSPECT_NO_COLORS='1'
+          $ins=@(& (Join-Path $sdk 'bin/gst-inspect-1.0.exe') --no-colors rtpjitterbuffer)
           if($LASTEXITCODE -ne 0){throw 'INSPECT'}
           $filename=@($ins|Where-Object {$_ -match '^\s*Filename\s+'})
           $version=@($ins|Where-Object {$_ -match '^\s*Version\s+'})
+          Write-Output "C545D_UPSTREAM_JBUF_INSPECT,filename_rows=$($filename.Count),version_rows=$($version.Count),publication=0"
+          if($version.Count -eq 1){Write-Output ($version[0].Trim())}
+          if($filename.Count -eq 1){Write-Output "C545D_UPSTREAM_JBUF_FILENAME,leaf=$(Split-Path -Leaf (($filename[0] -replace '^\s*Filename\s+','').Trim()))"}
+          if($filename.Count -ne 1 -or $version.Count -ne 1){
+            # Only public SDK plugin metadata, not the environment or media.
+            $ins|Select-Object -First 18|ForEach-Object {Write-Output $_}
+          }
           if($filename.Count -ne 1 -or $version.Count -ne 1 -or ($version[0] -replace '^\s*Version\s+','').Trim() -cne '1.28.8'){throw 'PLUGIN_VERSION'}
           $actual=($filename[0] -replace '^\s*Filename\s+','').Trim()
           if((Resolve-Path -LiteralPath $actual).Path -ine (Resolve-Path -LiteralPath $plugin).Path){throw 'PLUGIN_PATH'}
