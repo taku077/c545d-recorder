@@ -1356,7 +1356,8 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     !g_strcmp0(g_getenv("C545D_CI_NATURAL_ENTRY"),"1")&&
     !g_strcmp0(g_getenv("C545D_CI_NATURAL_CUSTODY"),"1")&&
     !g_strcmp0(g_getenv("C545D_CI_FINAL_START"),"1")&&
-    g_strcmp0(g_getenv("C545D_CI_NATURAL_CLAIM_ABORT"),"1");
+    (g_strcmp0(g_getenv("C545D_CI_NATURAL_CLAIM_ABORT"),"1")||
+     !g_strcmp0(g_getenv("C545D_CI_NATURAL_CLAIM_EXPIRY"),"1"));
   GstSample *prospective[3]={0};guint prospective_mask=0;gboolean prospective_pass=FALSE;
   /* Opt-in actual SR-step fixture: capture raw rows while old output closes.
    * Capturing is not admission or validation, and never waits for a sample. */

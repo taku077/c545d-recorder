@@ -276,6 +276,31 @@ def audit_capacity_prefix(a,worker,source,cut,closed,limit,preflight=False):
     print(f'C545D_FORWARD_CAPACITY_{label}_READBACK_PASS,old_audio={cut},video0={len(actual[0])},video1={len(actual[1])},fragments={len(fragments)},recovery_pass=0,publication=0')
 
 
+def audit_natural_entry(a, worker, close, custody, level, rejection):
+    close_us=int(one(worker,r'C545D_WORKER_HOLD_CLOSE,pass=1,elapsed_us=(\d+),fragments=[1-4],output_only=1,publication=0')[1])
+    post_eos_level=level
+    entry_rows=[x for x in worker if x.startswith('C545D_NATURAL_ENTRY_CAPTURE,')]
+    carry_rows=[x for x in worker if x.startswith('C545D_NATURAL_ENTRY_CARRY,')]
+    need(len(entry_rows)==len(carry_rows) and len(entry_rows)<=1,'single entry ownership carry')
+    if entry_rows:
+        need(a.natural_entry,'explicit entry coverage arm')
+        cap=one(worker,r'C545D_NATURAL_ENTRY_CAPTURE,before=([12])/([12])/([12]),after=([01])/([01])/([01]),owned=7,pass=1,elapsed_us=(\d+),new_admissions=0,publication=0')
+        before=tuple(map(int,cap.groups()[:3]))
+        need(max(before)==2 and int(cap[7])<=close_us,'original entry bound restored by actual capture')
+        entry=one(worker,rf'C545D_WORKER_HOLD_ENTRY,eligible=1,levels={before[0]}/{before[1]}/{before[2]},publication=0')
+        pre=one(worker,r'C545D_PROSPECTIVE_BEFORE_EOS,pass=1,mask=7,before_eos_observed=1,fixture_only=1,new_admissions=0,publication=0')
+        check=one(worker,r'C545D_PROSPECTIVE_RECHECK,pass=1,fixture_only=1,new_admissions=0,publication=0')
+        carry=one(worker,r'C545D_NATURAL_ENTRY_CARRY,preowned=1,post_eos_pulled=([0-6]),total=([1-7]),publication=0')
+        post_eos_level=int(carry[1])
+        need(int(carry[2])==level==post_eos_level+1,'no duplicate first sample or extra slot')
+        order=[cap[0],pre[0],entry[0],close[0],carry[0],custody[0],check[0],rejection]
+        need([worker.index(x) for x in order]==sorted(worker.index(x) for x in order),'actual capture, closure, recheck and refusal order')
+    else:
+        one(worker,r'C545D_WORKER_HOLD_ENTRY,eligible=1,levels=[01]/[01]/[01],publication=0')
+        need(not any(x.startswith(('C545D_PROSPECTIVE_BEFORE_EOS,','C545D_PROSPECTIVE_RECHECK,')) for x in worker),'no unreported prospective ownership')
+    return bool(entry_rows),post_eos_level
+
+
 def audit_natural_claim_abort(a, worker, source):
     """Terminal safety control: no new recording or recovery claim."""
     from c545d_refused_pcm_ci import verify
@@ -309,6 +334,15 @@ def audit_natural_claim_abort(a, worker, source):
     src, admitted, fragments=audio.evidence(source,selected,generation=1)
     close=one(worker,r'C545D_WORKER_HOLD_CLOSE,pass=1,elapsed_us=\d+,fragments=([1-4]),output_only=1,publication=0')
     count=int(close[1])
+    if a.claim_expiry:
+        custody=one(worker,r'C545D_NATURAL_CUSTODY,level=([0-7]),first=([01]),second=([01]),fifo=([0-5]),remaining=([0-7]),elapsed_us=(\d+),publication=0')
+        level,one_owned,two_owned,queued,left,at=map(int,custody.groups())
+        close_us=int(one(worker,r'C545D_WORKER_HOLD_CLOSE,pass=1,elapsed_us=(\d+),fragments=[1-4],output_only=1,publication=0')[1])
+        need(one_owned==(level>0) and two_owned==(level>1) and queued==max(0,level-2),'natural ownership balance')
+        need(close_us<=at<int(arm[1]) and worker.index(close[0])<worker.index(custody[0])<worker.index(rejection[0]),'pre-refusal capture')
+        need(extra>queued,'independent packet beyond prior custody')
+        entry_covered,post_eos_level=audit_natural_entry(a,worker,close,custody,level,rejection[0])
+        print(f'C545D_NATURAL_EXPIRY_ENTRY_CENSUS,entry_coverage={int(entry_covered)},post_eos_level={post_eos_level},owned_before_refusal={level},publication=0',flush=True)
     need(len(fragments)==count,'old closed fragment census')
     # Keep the source-clock gate strict, but record the independent media
     # results first even if a source-clock observation is unavailable.
@@ -374,7 +408,7 @@ def main():
     p.add_argument('--postclaim-stop', action='store_true')
     a = p.parse_args()
     need(not a.claim_expiry or a.claim_abort_pcm is not None,'expiry requires terminal readback')
-    need(not a.natural_entry or (a.natural_custody and a.final_start and a.post_reject and not a.claim_abort_pcm and not a.post_reject_entry),'natural entry isolated')
+    need(not a.natural_entry or (a.natural_custody and a.final_start and a.post_reject and (not a.claim_abort_pcm or a.claim_expiry) and not a.post_reject_entry),'natural entry isolated')
     need(not a.post_reject_entry or (a.post_reject and a.after_split), 'entry custody requires post-reject after split')
     need(not a.post_reject or not (a.fresh_anchor or a.cadence_fresh or a.file_guard or a.continue_split or a.postclaim_retry or a.postclaim_stop), 'post-rejection isolated except prior ordinary split')
     need(not a.postclaim_stop or (a.file_guard and not a.after_split and not a.continue_split and not a.postclaim_retry), 'postclaim stop requires guard only')
@@ -515,26 +549,7 @@ def main():
                 need(one_owned==(level>0) and two_owned==(level>1) and queued==max(0,level-2),'natural ownership balance')
                 need(close_us<=at<=take and worker.index(close[0])<worker.index(custody[0])<worker.index(rejection),'pre-refusal capture')
                 need(int(fresh[1])>queued,'independent packet beyond prior custody')
-                post_eos_level=level
-                entry_rows=[x for x in worker if x.startswith('C545D_NATURAL_ENTRY_CAPTURE,')]
-                carry_rows=[x for x in worker if x.startswith('C545D_NATURAL_ENTRY_CARRY,')]
-                need(len(entry_rows)==len(carry_rows) and len(entry_rows)<=1,'single entry ownership carry')
-                if entry_rows:
-                    need(a.natural_entry,'explicit entry coverage arm')
-                    cap=one(worker,r'C545D_NATURAL_ENTRY_CAPTURE,before=([12])/([12])/([12]),after=([01])/([01])/([01]),owned=7,pass=1,elapsed_us=(\d+),new_admissions=0,publication=0')
-                    before=tuple(map(int,cap.groups()[:3]))
-                    need(max(before)==2 and int(cap[7])<=close_us,'original entry bound restored by actual capture')
-                    entry=one(worker,rf'C545D_WORKER_HOLD_ENTRY,eligible=1,levels={before[0]}/{before[1]}/{before[2]},publication=0')
-                    pre=one(worker,r'C545D_PROSPECTIVE_BEFORE_EOS,pass=1,mask=7,before_eos_observed=1,fixture_only=1,new_admissions=0,publication=0')
-                    check=one(worker,r'C545D_PROSPECTIVE_RECHECK,pass=1,fixture_only=1,new_admissions=0,publication=0')
-                    carry=one(worker,r'C545D_NATURAL_ENTRY_CARRY,preowned=1,post_eos_pulled=([0-6]),total=([1-7]),publication=0')
-                    post_eos_level=int(carry[1])
-                    need(int(carry[2])==level==post_eos_level+1,'no duplicate first sample or extra slot')
-                    order=[cap[0],pre[0],entry[0],close[0],carry[0],custody[0],check[0],rejection]
-                    need([worker.index(x) for x in order]==sorted(worker.index(x) for x in order),'actual capture, closure, recheck and refusal order')
-                else:
-                    one(worker,r'C545D_WORKER_HOLD_ENTRY,eligible=1,levels=[01]/[01]/[01],publication=0')
-                    need(not any(x.startswith(('C545D_PROSPECTIVE_BEFORE_EOS,','C545D_PROSPECTIVE_RECHECK,')) for x in worker),'no unreported prospective ownership')
+                entry_covered,post_eos_level=audit_natural_entry(a,worker,close,custody,level,rejection)
             candidate = fresh[0]
             need(worker.index(window)<worker.index(denied)<worker.index(candidate) and int(fresh[2])<240000000, 'new evidence after spent authority')
             extra = one(worker,rf'C545D_FINAL_ADMIT,extra={fresh[1]},elapsed_us=(\d+),spent=1,publication=0')
@@ -670,7 +685,7 @@ def main():
     if a.natural_custody:
         print(f'C545D_NATURAL_READBACK,level={level},extra_before={queued},extra_total={fresh[1]},elapsed_us={extra[1]},additional_ms=0,high_coverage={int(post_eos_level>=3)}')
         if a.natural_entry:
-            print(f'C545D_NATURAL_ENTRY_READBACK,entry_coverage={int(bool(entry_rows))},post_eos_level={post_eos_level},owned_before_refusal={level},additional_ms=0,publication=0')
+            print(f'C545D_NATURAL_ENTRY_READBACK,entry_coverage={int(entry_covered)},post_eos_level={post_eos_level},owned_before_refusal={level},additional_ms=0,publication=0')
     if a.bind_source:
         print(f'C545D_BOUND_MP4,last={mapping[injected-1][1]},cut={mapping[injected][1]},first={mapping[injected+1][1]},additional_ms=0')
     if a.file_guard:

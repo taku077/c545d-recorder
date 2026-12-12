@@ -637,7 +637,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   gboolean claim_abort=!g_strcmp0(g_getenv("C545D_CI_NATURAL_CLAIM_ABORT"),"1");
   gboolean claim_expiry=!g_strcmp0(g_getenv("C545D_CI_NATURAL_CLAIM_EXPIRY"),"1");
   if((claim_abort&&(!natural||!restart))||(claim_expiry&&!claim_abort))goto done;
-  gboolean natural_entry=natural&&restart&&!claim_abort&&
+  gboolean natural_entry=natural&&restart&&(!claim_abort||claim_expiry)&&
     !g_strcmp0(g_getenv("C545D_CI_NATURAL_ENTRY"),"1");
   if(restart&&(!post_reject_negative||bind_source||post_reject_entry||(prospective&&!natural_entry)))goto done;
   if(bind_source&&(!post_reject||post_reject_negative||post_reject_entry))goto done;
