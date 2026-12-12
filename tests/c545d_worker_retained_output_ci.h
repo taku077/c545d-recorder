@@ -215,6 +215,7 @@ static gboolean refused_finish(void){
     refused_pcm.count,(guint)saved,(guint)refused_pcm.failed,digest);
   g_free(digest);
   gboolean stale=!g_strcmp0(g_getenv("C545D_CI_STALE_TRACE"),"1");
+  if(!g_strcmp0(g_getenv("C545D_CI_NATURAL_CUSTODY"),"1"))return FALSE; /* any isolated row fails recovery */
   return saved&&!refused_pcm.failed&&(stale?refused_pcm.count>=3:refused_pcm.count==2);
 }
 /* Rejection-only preflight: actual held raw samples, new EMPTY clock.
@@ -585,6 +586,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   gboolean fast_reject=reject_trial&&!g_strcmp0(g_getenv("C545D_CI_FAST_REJECT"),"1");
   gboolean post_reject=!g_strcmp0(g_getenv("C545D_CI_POST_REJECT"),"1");
   RetainedAudioFifo restart_rows={0};
+  gboolean natural=!g_strcmp0(g_getenv("C545D_CI_NATURAL_CUSTODY"),"1");
   gboolean restart=!g_strcmp0(g_getenv("C545D_CI_FINAL_START"),"1");
   gboolean bind_source=!g_strcmp0(g_getenv("C545D_CI_BIND_SOURCE"),"1");
   gboolean post_reject_negative=!g_strcmp0(g_getenv("C545D_CI_POST_REJECT_NEGATIVE"),"1");
@@ -628,7 +630,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   /* Natural post-EOS backlog only. Before hashing/building, move the
    * snapshot prefix once, without waiting for pressure or adding slots.
    * Reserve at least one slot for genuinely post-refusal evidence. */
-  if(!g_strcmp0(g_getenv("C545D_CI_NATURAL_CUSTODY"),"1")){
+  if(natural){
     if(!restart||held[2]||second_held[2]||!retained_input_ok(ib,sink,TRUE))goto done;
     guint64 level=gst_app_sink_get_current_level_buffers(GST_APP_SINK(sink[2]));
     if(level>=RETAIN_AUDIO_SLOTS)goto done;
@@ -1066,8 +1068,11 @@ claim:
   if(gst_element_set_state(out,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;
   playing=TRUE;
   if(retained_stop(session,stop_path)||gst_util_get_timestamp()>=deadline||!retained_input_ok(ib,sink,TRUE))goto drain;
-  fprintf(stderr,"C545D_WORKER_TRANSFER_TAKE,old=1,new=2,elapsed_us=%llu,clock_generation=%llu,publication=0\n",
-    (unsigned long long)((gst_util_get_timestamp()-handoff->started)/GST_USECOND),(unsigned long long)live_clock->generation);fflush(stderr);
+  guint64 take_us=(gst_util_get_timestamp()-handoff->started)/GST_USECOND;
+  /* Preserve the measured take time, but do not flush a diagnostic between
+   * claim and the first enqueue under natural pressure. */
+  if(!natural){fprintf(stderr,"C545D_WORKER_TRANSFER_TAKE,old=1,new=2,elapsed_us=%llu,clock_generation=%llu,publication=0\n",
+    (unsigned long long)take_us,(unsigned long long)live_clock->generation);fflush(stderr);}
   /* First owned triplet is a committed held batch, not a second RTSP
    * startup; subsequent admissions use the same live clock and caps. */
   guint64 live_deadline=gst_util_get_timestamp()+8*GST_SECOND;
@@ -1106,7 +1111,9 @@ claim:
       fprintf(stderr,"C545D_WORKER_POSTCLAIM_STOP_READY,new_audio=%llu,publication=0\n",(unsigned long long)sent[2]);fflush(stderr);
     }
     gboolean progress=FALSE;
-    for(guint k=0;k<3;k++){
+    for(guint slot=0;slot<3;slot++){
+      /* Audio first for the held batch. No extra pushes or time changes. */
+      guint k=natural&&holding_rows?(slot+2)%3:slot;
       if(k==2&&sent[2]>=target_audio)continue;
       if(six_mode&&!six_complete&&sent[k]>=2)continue;
       if(six_mode&&sent[k]==1&&!held[k]&&second_held[k]){held[k]=second_held[k];second_held[k]=NULL;}
@@ -1157,6 +1164,8 @@ claim:
       if(!first_triplet&&sent[0]&&sent[1]&&sent[2]){
         guint64 now=gst_util_get_timestamp();if(now>=deadline)goto drain;
         first_triplet=TRUE;
+        if(natural)fprintf(stderr,"C545D_WORKER_TRANSFER_TAKE,old=1,new=2,elapsed_us=%llu,clock_generation=%llu,publication=0\n",
+          (unsigned long long)take_us,(unsigned long long)live_clock->generation);
         fprintf(stderr,"C545D_WORKER_TRANSFER_FIRST_TRIPLET,elapsed_us=%llu,clock_generation=%llu,publication=0\n",
           (unsigned long long)((now-handoff->started)/GST_USECOND),(unsigned long long)live_clock->generation);fflush(stderr);
       }
@@ -1177,6 +1186,16 @@ drain:
   operator_cut=operator_cut&&stopped&&first_triplet&&sent[0]&&sent[1]&&sent[2]&&!audit.refusal;
   if(operator_cut){
     fprintf(stderr,"C545D_WORKER_POSTCLAIM_OPERATOR_CUT,new_audio=%llu,publication=0\n",(unsigned long long)sent[2]);fflush(stderr);
+  }
+  if(natural&&!covered){
+    /* No replay. Retire unaccepted audio to the same bounded isolation
+     * sink even when the old epoch can no longer be resumed. */
+    refused_take(held[2]);refused_take(second_held[2]);
+    for(guint i=0;i<restart_rows.n;i++)
+      refused_take(restart_rows.slot[(restart_rows.head+i)%RETAIN_AUDIO_SLOTS]);
+    fprintf(stderr,"C545D_NATURAL_DRAIN,expired=%u,elapsed_us=%llu,audio_sent=%llu,isolated=%u,publication=0\n",
+      (guint)(gst_util_get_timestamp()>=deadline),(unsigned long long)((gst_util_get_timestamp()-handoff->started)/GST_USECOND),
+      (unsigned long long)sent[2],refused_pcm.count);
   }
   guint unadmitted=0;
   for(guint k=0;k<3;k++){

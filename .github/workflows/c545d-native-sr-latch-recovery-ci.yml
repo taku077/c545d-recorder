@@ -531,6 +531,7 @@ jobs:
           if($naturalCustody){
             if(!$finalStart){throw 'NATURAL_CUSTODY_REQUIRES_FINAL_START'}
             $env:C545D_CI_NATURAL_CUSTODY='1'
+            $env:C545D_CI_REFUSED_PCM=Join-Path $env:RUNNER_TEMP ("unaccepted-"+[guid]::NewGuid().ToString()+".pcm")
           }
           $staleTrace=$env:C545D_STALE_TRACE -ceq 'true'
           if($staleTrace){
