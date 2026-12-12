@@ -399,8 +399,10 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   guint64 n=session->epoch.closed_fragments,deadline=handoff->started+handoff->budget;
   gboolean reject_trial=!g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_REJECT"),"1");
   gboolean fast_reject=reject_trial&&!g_strcmp0(g_getenv("C545D_CI_FAST_REJECT"),"1");
+  gboolean post_reject=!g_strcmp0(g_getenv("C545D_CI_POST_REJECT"),"1");
   gboolean fresh_trial=!g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_FRESH"),"1");
   gboolean cadence_trial=!g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_CADENCE"),"1"),six_complete=FALSE;
+  gboolean six_mode=cadence_trial||post_reject;
   FreshProof proof={0};
   gboolean cadence_control=cadence_trial&&!g_strcmp0(g_getenv("C545D_CI_WORKER_CADENCE_CONTROL"),"1");
   RtClock fresh_clock={0};RtClock *live_clock=clock;
@@ -426,6 +428,9 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
      ((early_first||early_second)&&(!early_first||!early_second||!cadence_trial||prospective))||
      (forward_guard_trial&&(!guard_trial||!forward_ticket||!cadence_trial||cadence_control))||
      (retry_trial&&stop_trial)||((fresh_trial||cadence_trial)&&(reject_trial||(guard_trial&&!forward_guard_trial)||continue_trial||retry_trial||stop_trial))||(fresh_trial&&cadence_trial)||retained_stop(session,stop_path))goto done;
+  if(post_reject&&(!reject_trial||fast_reject||fresh_trial||cadence_trial||guard_trial||
+      continue_trial||retry_trial||stop_trial||prospective||early_first||early_second||forward_ticket))
+    goto done;
   for(guint i=0;i<n;i++){
     if(guard_trial){
       if(gst_util_get_timestamp()>=deadline||!retained_guard_open(old_prefix,i,&guards[i],&guard_info[i]))goto done;
@@ -678,7 +683,64 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
       fprintf(stderr,"C545D_WORKER_TRANSFER_REJECT,domain_mismatch=1,otherwise_eligible=1,consumed=1,old_owner_unchanged=1,new_output_null=1,new_admissions=0,publication=0\n");
       fprintf(stderr,"C545D_WORKER_REJECT_HELD_AUDIO,generation=%llu,id=%d,validated=1,admitted=0,tick_ms=%llu,publication=0\n",
         (unsigned long long)session->epoch.generation,retained_audio_id(held[2]),(unsigned long long)GetTickCount64());
-      if(fast_reject){
+      if(post_reject){
+        /* The rejected token stays consumed. Same serialized receiver and
+         * original owned triplet; qualify a new mapping only in this
+         * shared-clock hosted fixture. No real changed-domain recovery. */
+        if(handoff->outcome!=HANDOFF_REJECTED_DOMAIN_PROPOSAL||
+           gst_util_get_timestamp()>=deadline||retained_stop(session,stop_path)||
+           !retained_input_ok(ib,sink,TRUE))goto done;
+        PostRejectProof recheck={0};
+        GstSample *original[3]={held[0],held[1],held[2]};
+        RejectSource ids[3]={0};reject_triplet_cname(attr,reject_rtp,held,ids);
+        for(guint k=0;k<3;k++){
+          RejectSource prev=k<2?reject_video_key(&attr[k],last_committed_raw[k],clock->last_ref[k]):
+            reject_rtp_key(reject_rtp,last_committed_raw[k],clock->last_ref[k]);
+          if(prev.valid&&ids[k].valid&&prev.session==ids[k].session&&
+             prev.ssrc==ids[k].ssrc&&prev.rate==ids[k].rate)recheck.old_source_mask|=1u<<k;
+        }
+        if(recheck.old_source_mask!=7)goto done;
+        recheck.fresh.input_id=handoff->input_id;
+        recheck.fresh.domain_id=handoff->domain_id;
+        recheck.fresh.generation=next.generation;
+        /* Only the already-owned loopback shared-clock fixture. Exact
+         * old and both new source joins are mandatory, not clock truth. */
+        recheck.fresh.fixture_only=TRUE;recheck.fresh.domain_verified=TRUE;
+        if(!retained_fresh_window(held,ids,attr,reject_rtp,ingress,session,stop_path,ib,sink,
+             caps,segs,next.generation,deadline,&recheck.fresh,second_held,&fresh_clock,&origin))goto done;
+        for(guint k=0;k<3;k++){
+          if(held[k]&&held[k]==original[k])recheck.retained_first_mask|=1u<<k;
+          if(second_held[k]&&second_held[k]!=held[k])recheck.retained_second_mask|=1u<<k;
+        }
+        if(recheck.retained_first_mask!=7||recheck.retained_second_mask!=7||
+           retained_audio_id(second_held[2])!=first_audio_id+1)goto done;
+        GstState ws=GST_STATE_VOID_PENDING,ts=GST_STATE_VOID_PENDING;
+        recheck.receiver_unchanged=w&&t&&
+          gst_element_get_state(w,&ws,NULL,0)==GST_STATE_CHANGE_SUCCESS&&ws==GST_STATE_PLAYING&&
+          gst_element_get_state(t,&ts,NULL,0)==GST_STATE_CHANGE_SUCCESS&&ts==GST_STATE_PLAYING;
+        recheck.fresh_mapping_verified=TRUE; /* exact six-row replay above */
+        recheck.checked_at=gst_util_get_timestamp();
+        if(retained_stop(session,stop_path))goto done;
+        v.input_healthy=retained_input_ok(ib,sink,TRUE);
+        v.output_null=gst_element_get_state(out,&state,NULL,0)==GST_STATE_CHANGE_SUCCESS&&state==GST_STATE_NULL;
+        v.output_empty=TRUE;
+        for(guint k=0;k<3;k++)if(sent[k]||gst_app_src_get_current_level_buffers(src[k])||
+          gst_app_src_get_current_level_bytes(src[k]))v.output_empty=FALSE;
+        v.continuity_proven=FALSE; /* never substitute old proof */
+        g_mutex_lock(&session->lock);
+        v.stop=session->stopped;v.now=gst_util_get_timestamp();
+        gboolean qualified=session->state==C545D_SESSION_GRAPH_OWNED&&
+          post_reject_candidate_once(handoff,&session->epoch,&v,&recheck);
+        if(qualified){
+          *old_epoch=session->epoch;session->epoch=next;session->state=C545D_SESSION_STARTING;reserved=TRUE;
+        }
+        g_mutex_unlock(&session->lock);
+        fprintf(stderr,"C545D_POST_REJECT_ACTUAL_CANDIDATE,pass=%u,old_source=%u,first=%u,second=%u,receiver=%u,consumed=%u,spent=%u,new_admissions=0,publication=0\n",
+          (guint)qualified,recheck.old_source_mask,recheck.retained_first_mask,recheck.retained_second_mask,
+          (guint)recheck.receiver_unchanged,(guint)handoff->consumed,(guint)handoff->requalification_spent);fflush(stderr);
+        if(!reserved)goto done;
+        goto claim;
+      }else if(fast_reject){
         /* The proposal has already been denied and consumed. No extra
          * pulls or clock dry runs before the existing sealed reconnect. */
         fprintf(stderr,"C545D_FAST_REJECT_FALLBACK,consumed=1,extra_pulls=0,new_admissions=0,publication=0\n");
@@ -711,8 +773,9 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
     *old_epoch=session->epoch;session->epoch=next;session->state=C545D_SESSION_STARTING;reserved=TRUE;
   }
   g_mutex_unlock(&session->lock);
+claim:
   if(!reserved)goto done;
-  if(fresh_trial||cadence_trial)live_clock=&fresh_clock;
+  if(fresh_trial||six_mode)live_clock=&fresh_clock;
   stage=5;
   if(!c545d_session_claim_graph(session,next.generation)||retained_stop(session,stop_path)||
      gst_util_get_timestamp()>=deadline)goto done;
@@ -726,7 +789,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   guint64 live_deadline=gst_util_get_timestamp()+8*GST_SECOND;
   while(sent[2]<target_audio){
     if(retained_stop(session,stop_path)){operator_cut=first_triplet;goto drain;}
-    gboolean holding_rows=!first_triplet||(cadence_trial&&!six_complete)||(forward_extra&&forward_extra->n);
+    gboolean holding_rows=!first_triplet||(six_mode&&!six_complete)||(forward_extra&&forward_extra->n);
     if(gst_util_get_timestamp()>=live_deadline||(holding_rows&&gst_util_get_timestamp()>=deadline)||
        ((!retry_trial||!first_triplet)&&!retained_input_ok(ib,sink,holding_rows)))goto drain;
     GstMessage *m;
@@ -761,8 +824,8 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
     gboolean progress=FALSE;
     for(guint k=0;k<3;k++){
       if(k==2&&sent[2]>=target_audio)continue;
-      if(cadence_trial&&!six_complete&&sent[k]>=2)continue;
-      if(cadence_trial&&sent[k]==1&&!held[k]&&second_held[k]){held[k]=second_held[k];second_held[k]=NULL;}
+      if(six_mode&&!six_complete&&sent[k]>=2)continue;
+      if(six_mode&&sent[k]==1&&!held[k]&&second_held[k]){held[k]=second_held[k];second_held[k]=NULL;}
       /* Extra FIFO owns its samples until successful enqueue AND epoch accounting.
        * First/second proof rows retain their existing ownership and ordering. */
       GstSample *extra_head=k==2&&sent[k]>=2&&!held[k]&&forward_extra?retained_audio_head(forward_extra):NULL;
@@ -773,7 +836,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
       GstSample *sample=extra_head?extra_head:held[k];
       if(retained_stop(session,stop_path)){operator_cut=first_triplet;goto drain;}
       /* The first held rows already passed old cadence and fresh mapping. */
-      if(((!(fresh_trial||cadence_trial)||sent[k])&&!retained_validate(sample,k,caps,segs,live_clock,dur[k]+(k==2&&!sent[k]?40*GST_MSECOND:0),&ref[k],&run[k],NULL))||
+      if(((!(fresh_trial||six_mode)||sent[k])&&!retained_validate(sample,k,caps,segs,live_clock,dur[k]+(k==2&&!sent[k]?40*GST_MSECOND:0),&ref[k],&run[k],NULL))||
          (k==2&&retained_audio_id(sample)!=first_audio_id+(gint)sent[k])){drain_reason=C545D_E_DOMAIN;goto drain;}
       if(extra_head){
         RejectSource id=reject_rtp_held(reject_rtp,sample);
@@ -781,7 +844,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
           drain_reason=C545D_E_DOMAIN;goto drain;
         }
       }
-      if((!first_triplet||(cadence_trial&&!six_complete)||(forward_extra&&forward_extra->n))&&gst_util_get_timestamp()>=deadline)goto drain;
+      if((!first_triplet||(six_mode&&!six_complete)||(forward_extra&&forward_extra->n))&&gst_util_get_timestamp()>=deadline)goto drain;
       GstBuffer *buf=gst_sample_get_buffer(sample);RtResult why;GstFlowReturn flow;
       C545dRtAdmission ar=c545d_retime_admit(live_clock,k,live_clock->generation,&segs[k],buf,origin,src[k],limits[k],bytes[k],&why,&flow);
       if(ar==C545D_RT_FULL)continue;
@@ -797,10 +860,11 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
         if(gst_util_get_timestamp()>=deadline)goto drain;
       }else{gst_sample_unref(held[k]);held[k]=NULL;}
       progress=TRUE;
-      if(cadence_trial&&!six_complete&&sent[0]==2&&sent[1]==2&&sent[2]==2){
+      if(six_mode&&!six_complete&&sent[0]==2&&sent[1]==2&&sent[2]==2){
         guint64 now=gst_util_get_timestamp();if(now>=deadline)goto drain;
         six_complete=TRUE;
-        fprintf(stderr,"C545D_WORKER_CADENCE_SIX_ADMITTED,rows=6,elapsed_us=%llu,clock_generation=%llu,publication=0\n",
+        fprintf(stderr,post_reject?"C545D_POST_REJECT_SIX_ADMITTED,rows=6,elapsed_us=%llu,clock_generation=%llu,publication=0\n":
+          "C545D_WORKER_CADENCE_SIX_ADMITTED,rows=6,elapsed_us=%llu,clock_generation=%llu,publication=0\n",
           (unsigned long long)((now-handoff->started)/GST_USECOND),(unsigned long long)live_clock->generation);fflush(stderr);
       }
       if(!first_triplet&&sent[0]&&sent[1]&&sent[2]){
@@ -812,7 +876,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
     }
     if(!progress)g_usleep(1000);
   }
-  covered=!retry_trial&&!stop_trial&&first_triplet&&(!cadence_trial||six_complete)&&sent[0]>=20&&sent[1]>=20&&sent[2]==target_audio&&!held[0]&&!held[1]&&!held[2]&&(!forward_extra||(!forward_extra->n&&forward_extra->received==forward_extra->retired));
+  covered=!retry_trial&&!stop_trial&&first_triplet&&(!six_mode||six_complete)&&sent[0]>=20&&sent[1]>=20&&sent[2]==target_audio&&!held[0]&&!held[1]&&!held[2]&&(!forward_extra||(!forward_extra->n&&forward_extra->received==forward_extra->retired));
 drain:
   stage=6;
   /* A test reaching its intended coverage requests a finite fixture stop.
@@ -885,6 +949,7 @@ done:
   }
   guint cleanup_held=0;
   for(guint k=0;k<3;k++){if(held[k]){gst_sample_unref(held[k]);cleanup_held++;}if(second_held[k]){gst_sample_unref(second_held[k]);cleanup_held++;}if(src[k])gst_object_unref(src[k]);}
+  if(post_reject)fprintf(stderr,"C545D_POST_REJECT_CLEANUP,unadmitted_held=%u,reserved=%u,publication=0\n",cleanup_held,(guint)reserved);
   if(cadence_trial)fprintf(stderr,"C545D_WORKER_CADENCE_CLEANUP,unadmitted_held=%u,reserved=%u,publication=0\n",cleanup_held,(guint)reserved);
   if(ob)gst_object_unref(ob);if(mux)gst_object_unref(mux);if(out)gst_object_unref(out);
   for(guint i=0;i<4;i++){if(guards[i]!=INVALID_HANDLE_VALUE)CloseHandle(guards[i]);g_free(hashes[i]);}g_free(old_prefix);g_free(old_dir);g_free(root);g_free(prefix);g_free(path);

@@ -168,6 +168,7 @@ jobs:
           C545D_SAME_INPUT_STOP_RESERVED: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-handoff-stop-reserved]') }}
           C545D_SAME_INPUT_CLAIM_PAIR: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-handoff-claim-pair]') }}
           C545D_WORKER_HOLD: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-hold]') }}
+          C545D_POST_REJECT: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-post-reject]') }}
           C545D_WORKER_TRANSFER: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer]') }}
           C545D_PROSPECTIVE_EOS: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-prospective-eos]') }}
           C545D_WORKER_TRANSFER_SPLIT: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer-split]') }}
@@ -515,7 +516,8 @@ jobs:
           if($workerTransferCadence -and ($workerTransferFresh -or $workerTransferSplit -or $workerTransferContinue -or ($workerFileGuard -and !$forwardGuard) -or $env:C545D_WORKER_TRANSFER -ceq 'true')){throw 'CHOOSE_CADENCE_TRANSFER_ONLY'}
           if($workerTransferCadence){$env:C545D_CI_WORKER_TRANSFER_CADENCE='1'}
           if($workerTransferFresh -and ($workerTransferSplit -or $workerTransferContinue -or $workerFileGuard -or $env:C545D_WORKER_TRANSFER -ceq 'true')){throw 'CHOOSE_FRESH_TRANSFER_ONLY'}
-          $workerTransfer=($env:C545D_WORKER_TRANSFER -ceq 'true') -or $workerTransferSplit -or $workerTransferContinue -or $workerFileGuard -or $workerTransferFresh -or $workerTransferCadence
+          $postReject=$env:C545D_POST_REJECT -ceq 'true'
+          $workerTransfer=$postReject -or ($env:C545D_WORKER_TRANSFER -ceq 'true') -or $workerTransferSplit -or $workerTransferContinue -or $workerFileGuard -or $workerTransferFresh -or $workerTransferCadence
           if($workerTransferFresh){$env:C545D_CI_WORKER_TRANSFER_FRESH='1'}
           if($workerFileGuard){$env:C545D_CI_WORKER_FILE_GUARD='1'}
           if($workerTransferContinue){$env:C545D_CI_WORKER_TRANSFER_CONTINUE='1'}
@@ -530,6 +532,11 @@ jobs:
           $workerHold=($env:C545D_WORKER_HOLD -ceq 'true') -or $workerTransfer -or $workerTransferReject
           if($workerTransfer -or $workerTransferReject){$env:C545D_CI_WORKER_TRANSFER='1'}
           if($workerTransferReject){$env:C545D_CI_WORKER_TRANSFER_REJECT='1'}
+          if($postReject){
+            if($workerTransferReject -or $workerTransferFresh -or $workerTransferCadence -or $workerFileGuard -or $workerTransferSplit -or $workerTransferContinue -or $prospectiveEos){throw 'POST_REJECT_ISOLATED'}
+            $env:C545D_CI_POST_REJECT='1'
+            $env:C545D_CI_WORKER_TRANSFER_REJECT='1'
+          }
           $fastReject=$workerTransferReject -and $env:C545D_FAST_REJECT -ceq 'true'
           if($fastReject){$env:C545D_CI_FAST_REJECT='1'}
           $bufferRejectLogs=$env:C545D_BUFFER_REJECT_LOGS -ceq 'true'
@@ -1083,6 +1090,7 @@ jobs:
                   }
                   if(@(Get-Content -LiteralPath $phaseErr|Where-Object {$_ -ceq 'C545D_NATIVE_GRAPH_BINDING_PROBE,pass=1,invalid_cases=4,fixture_auth_cleared=1,publication=0'}).Count -ne 1){throw 'GRAPH_BINDING_PROBE'}
                   $transferArgs=@($dir,'--ffprobe',$ffprobe.Source,'--ffmpeg',$ffmpeg.Source)
+                  if($postReject){$transferArgs+='--post-reject'}
                   if($workerTransferFresh){$transferArgs+='--fresh-anchor'}
                   if($workerTransferCadence){$transferArgs+='--cadence-fresh'}
                   if($workerCadenceControl){$transferArgs+='--cadence-control'}
@@ -2087,6 +2095,7 @@ jobs:
               if($phaseFailures.Count){throw "WORKER_HOLD_PHASE_FAILURES:$($phaseFailures -join ',')"}
               if($workerTransferReject){Write-Output 'C545D_WORKER_TRANSFER_REJECT_FALLBACK_PASS,domain_mismatch_fixture=1,legacy_reconnect=1,publication=0'}
               elseif($capacityReject -or $capacityLimit -or $preflightReject){Write-Output 'C545D_FORWARD_CAPACITY_REFUSAL_ONLY,recovery_pass=0,publication=0'}
+              elseif($postReject){Write-Output 'C545D_POST_REJECT_INTEGRATION_PASS,fixture_only=1,publication=0'}
               elseif($workerTransfer){Write-Output 'C545D_WORKER_TRANSFER_INTEGRATION_PASS,publication=0'}
               else{Write-Output 'C545D_WORKER_HOLD_INTEGRATION_PASS,output_only=1,legacy_reconnect=1,publication=0'}
               return

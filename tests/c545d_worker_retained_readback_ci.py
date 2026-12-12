@@ -281,6 +281,7 @@ def main():
     p.add_argument('root', type=Path)
     p.add_argument('--ffprobe', required=True)
     p.add_argument('--ffmpeg', required=True)
+    p.add_argument('--post-reject', action='store_true')
     p.add_argument('--fresh-anchor', action='store_true')
     p.add_argument('--cadence-fresh', action='store_true')
     p.add_argument('--cadence-control', action='store_true')
@@ -303,6 +304,7 @@ def main():
     p.add_argument('--postclaim-retry', action='store_true')
     p.add_argument('--postclaim-stop', action='store_true')
     a = p.parse_args()
+    need(not a.post_reject or not (a.fresh_anchor or a.cadence_fresh or a.file_guard or a.after_split or a.continue_split or a.postclaim_retry or a.postclaim_stop), 'post-rejection isolated')
     need(not a.postclaim_stop or (a.file_guard and not a.after_split and not a.continue_split and not a.postclaim_retry), 'postclaim stop requires guard only')
     need(not a.postclaim_retry or (a.file_guard and not a.after_split and not a.continue_split), 'postclaim retry requires guard only')
     need(not (a.after_split and a.continue_split), 'choose one split mode')
@@ -377,7 +379,7 @@ def main():
         window = one(worker, r'C545D_WORKER_TRANSFER_SPLIT_WINDOW,opened=2,closed=1,old_audio=(\d+),close_ns=(\d+),last_audio_pts_ns=(\d+),publication=0')
         before, boundary, audio_pts = map(int, window.groups())
         need(count == 2 and before == old_count and boundary > 0 and audio_pts > boundary, 'actual split before injection')
-    clock_generation = 2 if a.fresh_anchor or a.cadence_fresh else 1
+    clock_generation = 2 if a.fresh_anchor or a.cadence_fresh or a.post_reject else 1
     if a.fresh_anchor:
         marker = 'C545D_WORKER_FRESH_ANCHOR,mask=7,old_cadence=1,old_generation=1,new_generation=2,same_domain_fixture=1,old_clock_unchanged=1,new_admissions=0,publication=0'
         need(worker.count(marker)==1 and worker.index(marker)<next(i for i,x in enumerate(worker) if x.startswith('C545D_WORKER_TRANSFER_TAKE,')), 'fresh anchor before ownership')
@@ -406,6 +408,17 @@ def main():
         six = int(one(worker, r'C545D_WORKER_CADENCE_SIX_ADMITTED,rows=6,elapsed_us=(\d+),clock_generation=2,publication=0')[1])
         need(first <= six < 240000, 'six actual admissions before hold deadline')
         need(not any(x.startswith('C545D_WORKER_TRANSFER_REJECT,') for x in worker), 'no consumed authority')
+    if a.post_reject:
+        rejection = 'C545D_WORKER_TRANSFER_REJECT,domain_mismatch=1,otherwise_eligible=1,consumed=1,old_owner_unchanged=1,new_output_null=1,new_admissions=0,publication=0'
+        window = 'C545D_REJECT_FRESH_WINDOW,first=7,second=7,source_same=7,conflict_denied=1,rc=0,rows=6,inferred=0,reason=0,fixture_only=1,new_admissions=0,publication=0'
+        candidate = 'C545D_POST_REJECT_ACTUAL_CANDIDATE,pass=1,old_source=7,first=7,second=7,receiver=1,consumed=1,spent=1,new_admissions=0,publication=0'
+        need(all(worker.count(x)==1 for x in (rejection,window,candidate)), 'actual refused proposal and retained fresh proof')
+        take_index = next(i for i,x in enumerate(worker) if x.startswith('C545D_WORKER_TRANSFER_TAKE,'))
+        need(worker.index(rejection)<worker.index(window)<worker.index(candidate)<take_index, 'independent proof after refusal before claim')
+        six = int(one(worker, r'C545D_POST_REJECT_SIX_ADMITTED,rows=6,elapsed_us=(\d+),clock_generation=2,publication=0')[1])
+        need(first <= six < 240000, 'six actual fresh admissions within original hold')
+        one(worker, r'C545D_POST_REJECT_CLEANUP,unadmitted_held=0,reserved=1,publication=0')
+        need(not any(x.startswith('C545D_FAST_REJECT_FALLBACK,') for x in worker), 'no legacy fallback')
     result_code = 2 if a.postclaim_retry else 1
     one(worker, rf'C545D_WORKER_TRANSFER_RESULT,stage=6,result={result_code},retained=3,new_audio={target_audio},legacy_fallback=0,publication=0')
     terminal_prefix = 'C545D_WORKER_TRANSFER_TERMINAL,'
@@ -546,6 +559,8 @@ def main():
         return
     if a.postclaim_stop:
         print(f'C545D_WORKER_POSTCLAIM_STOP_READBACK_PASS,external_stop=1,new_audio={target_audio},additional_ms=0,input_restarts=0,publication=0')
+    if a.post_reject:
+        print('C545D_POST_REJECT_ACTUAL_READBACK_PASS,additional_ms=0,original_consumed=1,input_restarts=0,physical_sync_proof=0,publication=0')
     if a.fresh_anchor:
         print('C545D_WORKER_FRESH_ANCHOR_READBACK_PASS,same_domain_fixture=1,old_cadence=1,input_restarts=0,additional_ms=0,physical_sync_proof=0,publication=0')
     if a.cadence_fresh:
