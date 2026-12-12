@@ -445,6 +445,17 @@ static GstPadProbeReturn sync_probe(GstPad *pad,GstPadProbeInfo *info,gpointer d
       id,(unsigned long long)GST_BUFFER_PTS(buf),(guint)valid,
       (unsigned long long)(valid?absolute-truth_origin:0));
     if(continuous_audio){
+      if(!valid){
+        /* Diagnostic only: do not repair a missing or implausible clock
+         * observation. Log exactly which existing source check failed. */
+        gboolean pair=GST_CLOCK_TIME_IS_VALID(stamp)&&GST_CLOCK_TIME_IS_VALID(base)&&base>0&&stamp<GST_CLOCK_TIME_NONE-base;
+        guint64 candidate=pair?base+stamp:0;
+        g_print("C545D_CONTINUOUS_CLOCK_INVALID,id=%u,stamp_valid=%u,base_valid=%u,base_positive=%u,pair=%u,within_one_second=%u,origin_ok=%u,stamp=%llu,base=%llu,now=%llu,origin=%llu,publication=0\n",
+          id,(guint)GST_CLOCK_TIME_IS_VALID(stamp),(guint)GST_CLOCK_TIME_IS_VALID(base),(guint)(base>0),(guint)pair,
+          (guint)(pair&&candidate<=now+GST_SECOND&&now<=candidate+GST_SECOND),
+          (guint)(pair&&candidate>=truth_origin),(unsigned long long)stamp,(unsigned long long)base,
+          (unsigned long long)now,(unsigned long long)truth_origin);
+      }
       GST_BUFFER_DURATION(buf)=40*GST_MSECOND;
       g_print("C545D_CONTINUOUS_SOURCE_MAP,local_id=%u,reference_id=%d\n",id,reference_id);
     }

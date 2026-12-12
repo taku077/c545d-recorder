@@ -299,23 +299,33 @@ def audit_natural_claim_abort(a, worker, source):
     verify(data,cut,blocks)
     selected=[x for x in worker if x.startswith(('C545D_AUDIO_ID_ADMITTED,generation=1,','C545D_VIDEO_ID_ADMITTED,generation=1,','C545D_NATIVE_FRAGMENT_TIMING,generation=1,','C545D_NATIVE_LIVE_QUEUE,'))]
     src, admitted, fragments=audio.evidence(source,selected,generation=1)
-    need(all(x[2]==1 for x in src) and len(fragments)==1,'old source and fragment')
+    close=one(worker,r'C545D_WORKER_HOLD_CLOSE,pass=1,elapsed_us=\d+,fragments=([1-4]),output_only=1,publication=0')
+    count=int(close[1])
+    need(len(fragments)==count,'old closed fragment census')
+    # Keep the source-clock gate strict, but record the independent media
+    # results first even if a source-clock observation is unavailable.
+    invalid_truth=[x[0] for x in src if x[2]!=1]
+    print(f'C545D_NATURAL_ABORT_SOURCE_CENSUS,fragments={count},invalid_truth={invalid_truth},publication=0',flush=True)
     ids=[x[3] for x in admitted]
     need(ids==list(range(ids[0],cut)),'old accepted prefix ends before cut')
     files=sorted((a.root/'old').glob('segment-*.mp4'))
-    need(len(files)==1,'old file count')
-    digest=one(worker,r'C545D_WORKER_TRANSFER_OLD_HASH,id=0,sha256=([0-9a-f]{64}),publication=0')
-    need(hashlib.sha256(files[0].read_bytes()).hexdigest()==digest[1],'old MP4 unchanged')
+    need(len(files)==count,'old file count')
+    hashes=[re.fullmatch(r'C545D_WORKER_TRANSFER_OLD_HASH,id=(\d+),sha256=([0-9a-f]{64}),publication=0',x) for x in worker if x.startswith('C545D_WORKER_TRANSFER_OLD_HASH,')]
+    need(len(hashes)==count and all(h is not None for h in hashes),'old hash census')
+    for i,(path,h) in enumerate(zip(files,hashes)):
+        need(int(h[1])==i and path.name==f'segment-{i:010d}.mp4' and hashlib.sha256(path.read_bytes()).hexdigest()==h[2],'old MP4 unchanged')
     samples,_,overlaps=audio.read_parts(a.root/'old',fragments,a.ffprobe,a.ffmpeg)
     need(samples and not overlaps and max(samples)-min(samples)+1==len(samples),'old audio extent')
     result=audio.inspect_windows(admitted,samples)
     need(result['matched']==len(admitted) and not any(result[k] for k in ('missing_windows','unknown_windows','mismatches')),'old audio identities')
     expected,_,actual=video.evidence(selected,exact=True,generation=1)
-    need(video.census([video.read_video(files[0],a.ffprobe,a.ffmpeg)],expected,actual_ids=actual)['admitted_id_coverage_pass']==1,'old video coverage')
+    need(video.census([video.read_video(path,a.ffprobe,a.ffmpeg) for path in files],expected,actual_ids=actual)['admitted_id_coverage_pass']==1,'old video coverage')
     mapping=audio.rows(source,re.compile(r'C545D_CONTINUOUS_SOURCE_MAP,local_id=(\d+),reference_id=(\d+)'),'C545D_CONTINUOUS_SOURCE_MAP,')
     need([x[0] for x in mapping]==list(range(len(mapping))) and cut+blocks<len(mapping),'source mapping coverage')
     refs=[mapping[i][1] for i in range(cut-1,cut+blocks+1)]
     need(refs==list(range(refs[0],refs[0]+len(refs))),'continuous source identities')
+    print(f'C545D_NATURAL_ABORT_MEDIA_CENSUS,old_audio={len(ids)},fragments={count},isolated_blocks={blocks},old_immutable=1,source_clock_valid={int(not invalid_truth)},recovery_pass=0,publication=0',flush=True)
+    need(not invalid_truth,'old source clock truth')
     print(f'C545D_NATURAL_CLAIM_ABORT_READBACK_PASS,old_audio={len(ids)},isolated_blocks={blocks},isolated_ms={blocks*40},old_immutable=1,recovery_pass=0,publication=0',flush=True)
 
 
