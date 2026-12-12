@@ -168,6 +168,7 @@ jobs:
           C545D_SAME_INPUT_STOP_RESERVED: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-handoff-stop-reserved]') }}
           C545D_SAME_INPUT_CLAIM_PAIR: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-handoff-claim-pair]') }}
           C545D_WORKER_HOLD: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-hold]') }}
+          C545D_STALE_TRACE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-stale-trace]') }}
           C545D_FINAL_START: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-final-start]') }}
           C545D_BIND_SOURCE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-bind-source]') }}
           C545D_POST_REJECT_NEGATIVE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-post-reject-negative]') }}
@@ -525,6 +526,12 @@ jobs:
           $postReject=$env:C545D_POST_REJECT -ceq 'true'
           $bindSource=$env:C545D_BIND_SOURCE -ceq 'true'
           $finalStart=$env:C545D_FINAL_START -ceq 'true'
+          $staleTrace=$env:C545D_STALE_TRACE -ceq 'true'
+          if($staleTrace){
+            if(!$postRejectNegative -or $finalStart -or $bindSource){throw 'STALE_TRACE_ISOLATED'}
+            $env:C545D_CI_STALE_TRACE='1'
+            $env:C545D_CI_FINAL_START='1'
+          }
           if($finalStart){
             if(!$postReject -or $bindSource -or $postRejectNegative -or $postRejectEntry -or $workerTransferSplit){throw 'FINAL_START_ISOLATED'}
             $env:C545D_CI_FINAL_START='1'
@@ -1411,18 +1418,35 @@ jobs:
                     $injectedRef=[int]$maps[0].local[$injectedLocal]
                     if($injectedRef -le $left -or $injectedRef -ge $right){throw 'CONTINUOUS_INJECTION_NOT_IN_GAP'}
                     if($postRejectNegative){
+                      $blocks=2
+                      if($staleTrace){
+                        $stale=@($phaseDiag|Where-Object {$_ -cmatch '^C545D_STALE_EVIDENCE,'})
+                        if($stale.Count -ne 1 -or $stale[0] -cnotmatch '^C545D_STALE_EVIDENCE,reason=missing_packet,live_exact=1,extra=([1-6]),delta_ns=([1-9][0-9]*),publication=0$'){throw 'STALE_PACKET'}
+                        $extra=[int]$Matches[1];$blocks=2+$extra
+                        if([long]$Matches[2] -ge 240000000){throw 'STALE_PACKET_LATE'}
+                        $decline="C545D_FINAL_DECLINE,received=$extra,retired=0,released=$extra,isolated=$blocks,spent=1,publication=0"
+                        $window=@($phaseDiag|Where-Object {$_ -cmatch "^C545D_FINAL_WINDOW,pass=0,extra=$extra,post_packet=0,"})
+                        if($window.Count -ne 1 -or @($phaseDiag|Where-Object {$_ -ceq $decline}).Count -ne 1 -or
+                           @($phaseDiag|Where-Object {$_ -cmatch '^C545D_FINAL_(START|ADMIT),'}).Count){throw 'STALE_DECLINE'}
+                        $prev=-1
+                        foreach($row in @($ordered[2],$stale[0],$window[0],$decline,$ordered[3],$ordered[4])){
+                          $ix=[array]::IndexOf($phaseDiag,$row)
+                          if($ix -le $prev){throw 'STALE_ORDER'}
+                          $prev=$ix
+                        }
+                      }
                       $proof=@($phaseDiag|Where-Object {$_ -cmatch '^C545D_REFUSED_PCM,'})
-                      if($proof.Count -ne 1 -or $proof[0] -cnotmatch '^C545D_REFUSED_PCM,blocks=2,saved=1,error=0,sha256=([0-9a-f]{64}),admitted=0,publication=0$'){throw 'REFUSED_PCM_CAPTURE'}
+                      if($proof.Count -ne 1 -or $proof[0] -cnotmatch "^C545D_REFUSED_PCM,blocks=$blocks,saved=1,error=0,sha256=([0-9a-f]{64}),admitted=0,publication=0$"){throw 'REFUSED_PCM_CAPTURE'}
                       $digest=$Matches[1]
                       if((Get-FileHash -LiteralPath $env:C545D_CI_REFUSED_PCM -Algorithm SHA256).Hash -ine $digest){throw 'REFUSED_PCM_HASH'}
-                      python tests/c545d_refused_pcm_ci.py $env:C545D_CI_REFUSED_PCM $injectedLocal
+                      python tests/c545d_refused_pcm_ci.py $env:C545D_CI_REFUSED_PCM $injectedLocal $blocks
                       if($LASTEXITCODE -ne 0){throw 'REFUSED_PCM_MARKERS'}
-                      foreach($offset in 1,2){
+                      foreach($offset in 1..$blocks){
                         $localId=$injectedLocal+$offset
                         $rid=$injectedRef+$offset
                         if(!$maps[0].local.ContainsKey($localId) -or $maps[0].local[$localId] -ne $rid -or $rid -ge $right){throw 'REFUSED_PCM_MAPPING'}
                       }
-                      Write-Output "C545D_REFUSED_PCM_READBACK,refs=$($injectedRef+1)/$($injectedRef+2),isolated_ms=80,mp4_additional_ms=$(($skipped-1)*40),sha256=$digest,recovery_pass=0"
+                      Write-Output "C545D_REFUSED_PCM_READBACK,refs=$($injectedRef+1)/$($injectedRef+$blocks),isolated_ms=$($blocks*40),mp4_additional_ms=$(($skipped-1)*40),sha256=$digest,recovery_pass=0"
                     }
                     $oldMapped=0;$newMapped=0;$unmapped=0
                     $oldRefs=@($maps[0].local.Values);$newRefs=@($maps[1].local.Values)

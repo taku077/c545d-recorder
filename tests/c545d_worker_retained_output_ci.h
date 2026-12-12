@@ -184,7 +184,7 @@ static gint retained_audio_id(GstSample *sample){
  * owned PCM payload, never an input pool reference or a reusable proposal.
  * No clock authority, replay, publication or disk I/O in the hold window. */
 static struct {
-  guint8 pcm[2][C545D_AUDIO_ID_BYTES];
+  guint8 pcm[RETAIN_AUDIO_SLOTS][C545D_AUDIO_ID_BYTES];
   guint count;
   gboolean failed;
 } refused_pcm;
@@ -193,7 +193,7 @@ static void refused_take(GstSample *sample){
   if(!sample)return;
   GstBuffer *b=gst_sample_get_buffer(sample);
   guint i=refused_pcm.count;
-  if(i>=2||!check_caps(gst_sample_get_caps(sample),2)||!b||
+  if(i>=RETAIN_AUDIO_SLOTS||!check_caps(gst_sample_get_caps(sample),2)||!b||
      gst_buffer_get_size(b)!=C545D_AUDIO_ID_BYTES||
      gst_buffer_extract(b,0,refused_pcm.pcm[i],C545D_AUDIO_ID_BYTES)!=C545D_AUDIO_ID_BYTES){
     refused_pcm.failed=TRUE;
@@ -214,7 +214,8 @@ static gboolean refused_finish(void){
   fprintf(stderr,"C545D_REFUSED_PCM,blocks=%u,saved=%u,error=%u,sha256=%s,admitted=0,publication=0\n",
     refused_pcm.count,(guint)saved,(guint)refused_pcm.failed,digest);
   g_free(digest);
-  return saved&&!refused_pcm.failed&&refused_pcm.count==2;
+  gboolean stale=!g_strcmp0(g_getenv("C545D_CI_STALE_TRACE"),"1");
+  return saved&&!refused_pcm.failed&&(stale?refused_pcm.count>=3:refused_pcm.count==2);
 }
 /* Rejection-only preflight: actual held raw samples, new EMPTY clock.
  * No sender-domain or continuity proof is established by this function.
@@ -448,6 +449,20 @@ static gboolean independent_start(GstSample *first[3],GstSample *second[3],
   GstSegment zero;gst_segment_init(&zero,GST_FORMAT_TIME);
   gboolean ok=FALSE;
   guint64 refs[3],runs[3];FreshProof span={0};
+  /* Negative fixture: present only packet observations available at the
+   * refusal boundary. Keep the live receiver and its trace untouched.
+   * A live lookup below is an audit only and cannot authorize startup. */
+  RejectRtpTrace *snapshot=NULL,*live=trace;
+  if(!g_strcmp0(g_getenv("C545D_CI_STALE_TRACE"),"1")){
+    snapshot=g_new0(RejectRtpTrace,1);
+    g_mutex_init(&snapshot->lock);
+    g_mutex_lock(&live->lock);
+    snapshot->sr=live->sr;snapshot->overflow=live->overflow;snapshot->lists=live->lists;
+    for(guint i=0;i<live->n;i++)if(live->row[i].arrival<=refused)
+      snapshot->row[snapshot->n++]=live->row[i];
+    g_mutex_unlock(&live->lock);
+    trace=snapshot;
+  }
   start_init(&gate,generation,refused);
   for(guint k=0;k<3;k++){
     RejectSource prev=k<2?reject_video_key(&attr[k],old_pts[k],old->last_ref[k]):
@@ -472,7 +487,24 @@ static gboolean independent_start(GstSample *first[3],GstSample *second[3],
       if(!s||!gst_sample_get_caps(s)||!gst_caps_is_equal(gst_sample_get_caps(s),caps[k])||
          !gst_sample_get_segment(s)||!same_segment(gst_sample_get_segment(s),&segs[k]))goto finish;
       RejectSource key=k<2?reject_video_source(&attr[k],s):reject_rtp_held(trace,s);
-      if(!staged_source_same(key,prev))goto finish;
+      if(!staged_source_same(key,prev)){
+        if(snapshot&&k==2&&j>=2&&!key.valid&&staged_source_same(reject_rtp_held(live,s),prev)){
+          GstBuffer *raw=gst_sample_get_buffer(s);
+          guint64 rr=GST_CLOCK_TIME_NONE,at=0;guint n=0;
+          if(raw&&start_ref(raw,&rr)==RT_OK){
+            g_mutex_lock(&live->lock);
+            for(guint i=0;i<live->n;i++){
+              RejectRtpRow *r=&live->row[i];
+              if(r->valid&&r->pts==GST_BUFFER_PTS(raw)&&r->ref==rr){at=r->arrival;n++;}
+            }
+            g_mutex_unlock(&live->lock);
+          }
+          if(n==1&&at>refused&&at<deadline)
+            fprintf(stderr,"C545D_STALE_EVIDENCE,reason=missing_packet,live_exact=1,extra=%u,delta_ns=%llu,publication=0\n",
+              extra->n,(unsigned long long)(at-refused));
+        }
+        goto finish;
+      }
       GstBuffer *b=gst_sample_get_buffer(s),*normal=NULL;
       if(!b||normalize_raw(&segs[k],b,&normal)!=RT_OK){gst_clear_buffer(&normal);goto finish;}
       RtResult rc=start_add(&gate,k,generation,gst_util_get_timestamp(),&zero,normal);
@@ -509,6 +541,7 @@ static gboolean independent_start(GstSample *first[3],GstSample *second[3],
   *initial=base;
   ok=GST_CLOCK_TIME_IS_VALID(*origin)&&gst_util_get_timestamp()<deadline;
 finish:
+  if(snapshot){g_mutex_clear(&snapshot->lock);g_free(snapshot);}
   fprintf(stderr,"C545D_FINAL_WINDOW,pass=%u,extra=%u,post_packet=%u,rows=%u/%u/%u,elapsed_us=%llu,publication=0\n",
     (guint)ok,extra->n,(guint)(*arrival!=0),gate.n[0],gate.n[1],gate.n[2],
     (unsigned long long)((gst_util_get_timestamp()-refused)/GST_USECOND));
@@ -1179,8 +1212,13 @@ done:
   if(post_reject_negative&&!reserved&&g_getenv("C545D_CI_REFUSED_PCM")){
     refused_take(held[2]);
     refused_take(second_held[2]);
+    for(guint i=0;i<restart_rows.n;i++)
+      refused_take(restart_rows.slot[(restart_rows.head+i)%RETAIN_AUDIO_SLOTS]);
   }
   retained_audio_clear(&restart_rows);
+  if(restart&&!reserved)fprintf(stderr,"C545D_FINAL_DECLINE,received=%u,retired=%u,released=%u,isolated=%u,spent=%u,publication=0\n",
+    restart_rows.received,restart_rows.retired,restart_rows.discarded,refused_pcm.count,
+    (guint)(handoff->consumed&&!handoff->armed&&handoff->requalification_spent));
   guint cleanup_held=0;
   for(guint k=0;k<3;k++){if(held[k]){gst_sample_unref(held[k]);cleanup_held++;}if(second_held[k]){gst_sample_unref(second_held[k]);cleanup_held++;}if(src[k])gst_object_unref(src[k]);}
   if(post_reject)fprintf(stderr,"C545D_POST_REJECT_CLEANUP,unadmitted_held=%u,reserved=%u,publication=0\n",cleanup_held,(guint)reserved);
