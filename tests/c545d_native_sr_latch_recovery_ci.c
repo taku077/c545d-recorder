@@ -1960,7 +1960,38 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         if(hold_trial&&ownership_retry&&life->reason==C545D_E_AUDIO_OWNERSHIP_LOSS){
           guint64 levels[3];holding=clock.ready&&clock.seen==7&&!drain.bytes;
           gboolean low_entry=TRUE,one_triplet=TRUE,needs_capture=FALSE;
-          if(post_reject_entry)hold_at=gst_util_get_timestamp();
+          if(post_reject_entry){
+            hold_at=gst_util_get_timestamp();
+            /* Explicit hosted coverage control only. No normal-path pacing.
+             * Observe actual arrivals without pulling or modifying samples.
+             * Two fixture audio intervals (80ms) bound this observation;
+             * the original 240ms hold starts BEFORE it, never resets.
+             * Do not wait for a full queue or expand the custody envelope. */
+            guint64 initial[3]={0}, observed[3]={0};
+            gboolean first=TRUE,covered=FALSE,outside=FALSE;
+            while(holding){
+              if(!retained_input_ok(ib,sink,TRUE)||retained_stop(session,stop_path)){
+                holding=FALSE;break;
+              }
+              gboolean all=TRUE,any_two=FALSE;
+              for(guint k=0;k<3;k++){
+                observed[k]=gst_app_sink_get_current_level_buffers(GST_APP_SINK(sink[k]));
+                if(first)initial[k]=observed[k];
+                if(!observed[k])all=FALSE;
+                if(observed[k]==2)any_two=TRUE;
+                if(observed[k]>2)outside=TRUE;
+              }
+              first=FALSE;
+              covered=all&&any_two&&!outside;
+              if(covered||outside||gst_util_get_timestamp()-hold_at>=80*GST_MSECOND)break;
+              g_usleep(1000);
+            }
+            fprintf(stderr,"C545D_POST_REJECT_ENTRY_CONTROL,initial=%llu/%llu/%llu,observed=%llu/%llu/%llu,covered=%u,outside=%u,elapsed_us=%llu,publication=0\n",
+              (unsigned long long)initial[0],(unsigned long long)initial[1],(unsigned long long)initial[2],
+              (unsigned long long)observed[0],(unsigned long long)observed[1],(unsigned long long)observed[2],
+              (guint)covered,(guint)outside,(unsigned long long)((gst_util_get_timestamp()-hold_at)/GST_USECOND));fflush(stderr);
+            if(outside)holding=FALSE;
+          }
           for(guint k=0;k<3;k++){
             levels[k]=gst_app_sink_get_current_level_buffers(GST_APP_SINK(sink[k]));
             if(levels[k]>1){low_entry=FALSE;needs_capture=TRUE;}
