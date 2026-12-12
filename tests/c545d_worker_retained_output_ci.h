@@ -79,11 +79,22 @@ static gboolean retained_guard_finish(RetainedGuardAudit *a,gboolean quiesced){
 
 static gboolean retained_input_ok(GstBus *bus,GstElement *sink[3],gboolean holding){
   GstMessage *m=gst_bus_pop_filtered(bus,GST_MESSAGE_ERROR|GST_MESSAGE_EOS);
-  if(m){gst_message_unref(m);return FALSE;}
+  if(m){
+    if(!g_strcmp0(g_getenv("C545D_CI_NATURAL_CUSTODY"),"1"))
+      fprintf(stderr,"C545D_NATURAL_INPUT_REFUSAL,bus_error=%u,bus_eos=%u,publication=0\n",
+        (guint)(GST_MESSAGE_TYPE(m)==GST_MESSAGE_ERROR),(guint)(GST_MESSAGE_TYPE(m)==GST_MESSAGE_EOS));
+    gst_message_unref(m);return FALSE;
+  }
   for(guint k=0;k<3;k++){
     guint64 dropped=0;g_object_get(sink[k],"dropped",&dropped,NULL);
-    if(dropped||gst_app_sink_is_eos(GST_APP_SINK(sink[k]))||
-       (holding&&gst_app_sink_get_current_level_buffers(GST_APP_SINK(sink[k]))>=8))return FALSE;
+    gboolean eos=!dropped&&gst_app_sink_is_eos(GST_APP_SINK(sink[k]));
+    guint64 level=holding&&!dropped&&!eos?gst_app_sink_get_current_level_buffers(GST_APP_SINK(sink[k])):0;
+    if(dropped||eos||(holding&&level>=8)){
+      if(!g_strcmp0(g_getenv("C545D_CI_NATURAL_CUSTODY"),"1"))
+        fprintf(stderr,"C545D_NATURAL_INPUT_REFUSAL,track=%u,dropped=%llu,eos=%u,holding=%u,level=%llu,publication=0\n",
+          k,(unsigned long long)dropped,(guint)eos,(guint)holding,(unsigned long long)level);
+      return FALSE;
+    }
   }
   return TRUE;
 }
@@ -604,6 +615,10 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   gboolean stop_trial=!g_strcmp0(g_getenv("C545D_CI_WORKER_POSTCLAIM_STOP"),"1"),operator_cut=FALSE;
   const guint64 target_audio=(continue_trial||retry_trial||stop_trial)?125:50;
   guint retained=0,stage=1;gboolean reserved=FALSE,playing=FALSE,covered=FALSE,closed=FALSE,first_triplet=FALSE;
+  guint64 take_us=0,first_us=0,six_us=0,final_us=0;
+  guint final_extra=0,final_spent=0;
+  gboolean natural_reported=FALSE;
+  const gchar *hold_abort=NULL;
   SplitAudit audit={0};C545dBusGate busgate={0};C545dEpochGate next={0};
   C545dEpochReason drain_reason=C545D_E_STALL;
   RetainedTransportEvidence transport_proof={0};
@@ -1081,8 +1096,10 @@ claim:
      gst_util_get_timestamp()>=deadline)goto done;
   if(gst_element_set_state(out,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;
   playing=TRUE;
-  if(retained_stop(session,stop_path)||gst_util_get_timestamp()>=deadline||!retained_input_ok(ib,sink,TRUE))goto drain;
-  guint64 take_us=(gst_util_get_timestamp()-handoff->started)/GST_USECOND;
+  if(retained_stop(session,stop_path)){hold_abort="stop_after_playing";goto drain;}
+  if(gst_util_get_timestamp()>=deadline){hold_abort="deadline_after_playing";goto drain;}
+  if(!retained_input_ok(ib,sink,TRUE)){hold_abort="input_after_playing";goto drain;}
+  take_us=(gst_util_get_timestamp()-handoff->started)/GST_USECOND;
   /* Preserve the measured take time, but do not flush a diagnostic between
    * claim and the first enqueue under natural pressure. */
   if(!natural){fprintf(stderr,"C545D_WORKER_TRANSFER_TAKE,old=1,new=2,elapsed_us=%llu,clock_generation=%llu,publication=0\n",
@@ -1093,8 +1110,9 @@ claim:
   while(sent[2]<target_audio){
     if(retained_stop(session,stop_path)){operator_cut=first_triplet;goto drain;}
     gboolean holding_rows=!first_triplet||(six_mode&&!six_complete)||(forward_extra&&forward_extra->n);
-    if(gst_util_get_timestamp()>=live_deadline||(holding_rows&&gst_util_get_timestamp()>=deadline)||
-       ((!retry_trial||!first_triplet)&&!retained_input_ok(ib,sink,holding_rows)))goto drain;
+    if(gst_util_get_timestamp()>=live_deadline){hold_abort="live_deadline";goto drain;}
+    if(holding_rows&&gst_util_get_timestamp()>=deadline){hold_abort="hold_deadline";goto drain;}
+    if((!retry_trial||!first_triplet)&&!retained_input_ok(ib,sink,holding_rows)){hold_abort="input_health";goto drain;}
     GstMessage *m;
     while((m=gst_bus_pop(ob))){
       gboolean ok=output_message(m,&audit,&session->epoch,&busgate);
@@ -1149,7 +1167,7 @@ claim:
           drain_reason=C545D_E_DOMAIN;goto drain;
         }
       }
-      if((!first_triplet||(six_mode&&!six_complete)||(forward_extra&&forward_extra->n))&&gst_util_get_timestamp()>=deadline)goto drain;
+      if((!first_triplet||(six_mode&&!six_complete)||(forward_extra&&forward_extra->n))&&gst_util_get_timestamp()>=deadline){hold_abort="before_enqueue";goto drain;}
       GstBuffer *buf=gst_sample_get_buffer(sample);RtResult why;GstFlowReturn flow;
       C545dRtAdmission ar=c545d_retime_admit(live_clock,k,live_clock->generation,&segs[k],buf,origin,src[k],limits[k],bytes[k],&why,&flow);
       if(ar==C545D_RT_FULL)continue;
@@ -1162,33 +1180,56 @@ claim:
       dur[k]=GST_BUFFER_DURATION(buf);sent[k]++;
       if(extra_head){
         if(!retained_audio_retire(forward_extra,extra_head,ar))goto drain;
-        if(restart&&!forward_extra->n)fprintf(stderr,"C545D_FINAL_ADMIT,extra=%u,elapsed_us=%llu,spent=%u,publication=0\n",
-          forward_extra->retired,(unsigned long long)((gst_util_get_timestamp()-handoff->started)/GST_USECOND),
-          (guint)(handoff->consumed&&!handoff->armed&&handoff->requalification_spent));
-        if(gst_util_get_timestamp()>=deadline)goto drain;
+        if(restart&&!forward_extra->n){
+          final_us=(gst_util_get_timestamp()-handoff->started)/GST_USECOND;
+          final_extra=forward_extra->retired;
+          final_spent=(guint)(handoff->consumed&&!handoff->armed&&handoff->requalification_spent);
+          if(!natural)fprintf(stderr,"C545D_FINAL_ADMIT,extra=%u,elapsed_us=%llu,spent=%u,publication=0\n",
+            final_extra,(unsigned long long)final_us,final_spent);
+        }
+        if(gst_util_get_timestamp()>=deadline){hold_abort="after_fifo_enqueue";goto drain;}
       }else{gst_sample_unref(held[k]);held[k]=NULL;}
       progress=TRUE;
       if(six_mode&&!six_complete&&sent[0]==2&&sent[1]==2&&sent[2]==2){
-        guint64 now=gst_util_get_timestamp();if(now>=deadline)goto drain;
+        guint64 now=gst_util_get_timestamp();if(now>=deadline){hold_abort="after_six_enqueue";goto drain;}
         six_complete=TRUE;
-        fprintf(stderr,post_reject?"C545D_POST_REJECT_SIX_ADMITTED,rows=6,elapsed_us=%llu,clock_generation=%llu,publication=0\n":
+        six_us=(now-handoff->started)/GST_USECOND;
+        if(!natural){fprintf(stderr,post_reject?"C545D_POST_REJECT_SIX_ADMITTED,rows=6,elapsed_us=%llu,clock_generation=%llu,publication=0\n":
           "C545D_WORKER_CADENCE_SIX_ADMITTED,rows=6,elapsed_us=%llu,clock_generation=%llu,publication=0\n",
-          (unsigned long long)((now-handoff->started)/GST_USECOND),(unsigned long long)live_clock->generation);fflush(stderr);
+          (unsigned long long)six_us,(unsigned long long)live_clock->generation);fflush(stderr);}
       }
       if(!first_triplet&&sent[0]&&sent[1]&&sent[2]){
-        guint64 now=gst_util_get_timestamp();if(now>=deadline)goto drain;
+        guint64 now=gst_util_get_timestamp();if(now>=deadline){hold_abort="after_first_enqueue";goto drain;}
         first_triplet=TRUE;
-        if(natural)fprintf(stderr,"C545D_WORKER_TRANSFER_TAKE,old=1,new=2,elapsed_us=%llu,clock_generation=%llu,publication=0\n",
-          (unsigned long long)take_us,(unsigned long long)live_clock->generation);
-        fprintf(stderr,"C545D_WORKER_TRANSFER_FIRST_TRIPLET,elapsed_us=%llu,clock_generation=%llu,publication=0\n",
-          (unsigned long long)((now-handoff->started)/GST_USECOND),(unsigned long long)live_clock->generation);fflush(stderr);
+        first_us=(now-handoff->started)/GST_USECOND;
+        if(!natural){fprintf(stderr,"C545D_WORKER_TRANSFER_FIRST_TRIPLET,elapsed_us=%llu,clock_generation=%llu,publication=0\n",
+          (unsigned long long)first_us,(unsigned long long)live_clock->generation);fflush(stderr);}
       }
+    }
+    /* Emit captured timestamps after all held rows retire, not between
+     * first triplet, six-row admission and the last FIFO enqueue. */
+    if(natural&&!natural_reported&&first_triplet&&six_complete&&forward_extra&&!forward_extra->n){
+      fprintf(stderr,"C545D_WORKER_TRANSFER_TAKE,old=1,new=2,elapsed_us=%llu,clock_generation=%llu,publication=0\n",
+        (unsigned long long)take_us,(unsigned long long)live_clock->generation);
+      fprintf(stderr,"C545D_WORKER_TRANSFER_FIRST_TRIPLET,elapsed_us=%llu,clock_generation=%llu,publication=0\n",
+        (unsigned long long)first_us,(unsigned long long)live_clock->generation);
+      fprintf(stderr,"C545D_POST_REJECT_SIX_ADMITTED,rows=6,elapsed_us=%llu,clock_generation=%llu,publication=0\n",
+        (unsigned long long)six_us,(unsigned long long)live_clock->generation);
+      fprintf(stderr,"C545D_FINAL_ADMIT,extra=%u,elapsed_us=%llu,spent=%u,publication=0\n",
+        final_extra,(unsigned long long)final_us,final_spent);
+      natural_reported=TRUE;fflush(stderr);
     }
     if(!progress)g_usleep(1000);
   }
   covered=!retry_trial&&!stop_trial&&first_triplet&&(!six_mode||six_complete)&&sent[0]>=20&&sent[1]>=20&&sent[2]==target_audio&&!held[0]&&!held[1]&&!held[2]&&(!forward_extra||(!forward_extra->n&&forward_extra->received==forward_extra->retired));
 drain:
   stage=6;
+  if(natural&&!covered){
+    fprintf(stderr,"C545D_NATURAL_ABORT_POINT,point=%s,take_us=%llu,first_us=%llu,six_us=%llu,final_us=%llu,sent=%llu/%llu/%llu,reported=%u,publication=0\n",
+      hold_abort?hold_abort:"other",(unsigned long long)take_us,(unsigned long long)first_us,
+      (unsigned long long)six_us,(unsigned long long)final_us,(unsigned long long)sent[0],
+      (unsigned long long)sent[1],(unsigned long long)sent[2],(guint)natural_reported);
+  }
   /* A test reaching its intended coverage requests a finite fixture stop.
    * An actual Stop is separately latched. Unexpected faults must NOT be
    * relabelled as operator Stop; unknown input health remains terminal.
