@@ -619,6 +619,8 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
      ((early_first||early_second)&&(!early_first||!early_second||!cadence_trial||prospective))||
      (forward_guard_trial&&(!guard_trial||!forward_ticket||!cadence_trial||cadence_control))||
      (retry_trial&&stop_trial)||((fresh_trial||cadence_trial)&&(reject_trial||(guard_trial&&!forward_guard_trial)||continue_trial||retry_trial||stop_trial))||(fresh_trial&&cadence_trial)||retained_stop(session,stop_path))goto done;
+  gboolean claim_abort=!g_strcmp0(g_getenv("C545D_CI_NATURAL_CLAIM_ABORT"),"1");
+  if(claim_abort&&(!natural||!restart))goto done;
   if(restart&&(!post_reject_negative||bind_source||post_reject_entry||prospective))goto done;
   if(bind_source&&(!post_reject||post_reject_negative||post_reject_entry))goto done;
   if(post_reject_negative&&!post_reject)goto done;
@@ -1063,6 +1065,18 @@ claim:
   if(!reserved)goto done;
   if(fresh_trial||six_mode)live_clock=&fresh_clock;
   stage=5;
+  /* Explicit hosted cancellation after reservation, before graph claim or
+   * any enqueue. Exercise the early terminal path without waiting for an
+   * accidental deadline miss or changing the original hold budget. */
+  if(claim_abort){
+    GstState abort_state=GST_STATE_VOID_PENDING;
+    if(gst_element_get_state(out,&abort_state,NULL,0)!=GST_STATE_CHANGE_SUCCESS||
+       abort_state!=GST_STATE_NULL||gst_util_get_timestamp()>=deadline||
+       sent[0]||sent[1]||sent[2])goto done;
+    fprintf(stderr,"C545D_NATURAL_CLAIM_ABORT,reserved=1,playing=0,extra=%u,elapsed_us=%llu,new_admissions=0,publication=0\n",
+      restart_rows.n,(unsigned long long)((gst_util_get_timestamp()-handoff->started)/GST_USECOND));
+    goto done;
+  }
   if(!c545d_session_claim_graph(session,next.generation)||retained_stop(session,stop_path)||
      gst_util_get_timestamp()>=deadline)goto done;
   if(gst_element_set_state(out,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;
@@ -1252,6 +1266,18 @@ done:
       deferred->refused=TRUE;
       fprintf(stderr,"C545D_FORWARD_GUARD_REFUSED_CUSTODY,count=%u,candidate_null=1,reserved=0,publication=0\n",deferred->count);fflush(stderr);
     }
+  }
+  /* A reservation can fail before PLAYING and bypass drain altogether.
+   * No buffer was pushed on that path. Keep all still-owned audio in the
+   * existing isolation budget; never mark it as recording or rearm a token. */
+  if(natural&&reserved&&!playing&&g_getenv("C545D_CI_REFUSED_PCM")){
+    guint before_count=refused_pcm.count;
+    refused_take(held[2]);refused_take(second_held[2]);
+    for(guint i=0;i<restart_rows.n;i++)
+      refused_take(restart_rows.slot[(restart_rows.head+i)%RETAIN_AUDIO_SLOTS]);
+    fprintf(stderr,"C545D_NATURAL_EARLY_CLEANUP,owned=%u,isolated=%u,sent=%llu,publication=0\n",
+      (guint)(held[2]!=NULL)+(guint)(second_held[2]!=NULL)+restart_rows.n,
+      refused_pcm.count-before_count,(unsigned long long)sent[2]);
   }
   if(post_reject_negative&&!reserved&&g_getenv("C545D_CI_REFUSED_PCM")){
     refused_take(held[2]);

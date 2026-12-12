@@ -169,6 +169,7 @@ jobs:
           C545D_SAME_INPUT_CLAIM_PAIR: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-handoff-claim-pair]') }}
           C545D_WORKER_HOLD: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-hold]') }}
           C545D_NATURAL_CUSTODY: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-natural-custody]') }}
+          C545D_NATURAL_CLAIM_ABORT: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-natural-claim-abort]') }}
           C545D_STALE_TRACE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-stale-trace]') }}
           C545D_FINAL_START: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-final-start]') }}
           C545D_BIND_SOURCE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-bind-source]') }}
@@ -532,6 +533,11 @@ jobs:
             if(!$finalStart){throw 'NATURAL_CUSTODY_REQUIRES_FINAL_START'}
             $env:C545D_CI_NATURAL_CUSTODY='1'
             $env:C545D_CI_REFUSED_PCM=Join-Path $env:RUNNER_TEMP ("unaccepted-"+[guid]::NewGuid().ToString()+".pcm")
+          }
+          $naturalClaimAbort=$env:C545D_NATURAL_CLAIM_ABORT -ceq 'true'
+          if($naturalClaimAbort){
+            if(!$naturalCustody -or !$finalStart -or !$postReject){throw 'NATURAL_CLAIM_ABORT_ISOLATED'}
+            $env:C545D_CI_NATURAL_CLAIM_ABORT='1'
           }
           $staleTrace=$env:C545D_STALE_TRACE -ceq 'true'
           if($staleTrace){
@@ -1081,12 +1087,18 @@ jobs:
                 if($workerTransfer -and $phase -eq 28){
                   if(!$phaseWorker.WaitForExit(90000) -or $phaseServer.HasExited){throw 'WORKER_TRANSFER_EXIT'}
                   $transferExit=$phaseWorker.ExitCode
-                  if($transferExit -ne 0 -and !$forwardUnarmed){throw 'WORKER_TRANSFER_EXIT'}
+                  if($transferExit -ne 0 -and !$forwardUnarmed -and !$naturalClaimAbort){throw 'WORKER_TRANSFER_EXIT'}
                   New-Item -ItemType File -Path $dumpRequest|Out-Null
                   $dumpDeadline=[DateTime]::UtcNow.AddSeconds(15)
                   while(!(Select-String -LiteralPath $phaseSource -SimpleMatch 'C545D_CONTINUOUS_DUMP_DONE,rows=256,publication=0' -Quiet)){
                     if($phaseServer.HasExited -or [DateTime]::UtcNow -ge $dumpDeadline){throw 'WORKER_TRANSFER_DUMP'}
                     Start-Sleep -Milliseconds 50
+                  }
+                  if($naturalClaimAbort){
+                    if($transferExit -ne 8){throw 'NATURAL_CLAIM_ABORT_EXIT'}
+                    python tests/c545d_worker_retained_readback_ci.py $dir --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source --post-reject --final-start --natural-custody --claim-abort-pcm $env:C545D_CI_REFUSED_PCM
+                    if($LASTEXITCODE -ne 0){throw 'NATURAL_CLAIM_ABORT_READBACK'}
+                    continue
                   }
                   if($capacityLimit){
                     if($transferExit -eq 0){throw 'CAPACITY_LIMIT_UNEXPECTED_RECOVERY'}
@@ -2186,7 +2198,8 @@ jobs:
             }
             if($workerHold){
               if($phaseFailures.Count){throw "WORKER_HOLD_PHASE_FAILURES:$($phaseFailures -join ',')"}
-              if($postRejectNegative){Write-Output 'C545D_POST_REJECT_NEGATIVE_INTEGRATION_PASS,recovery_pass=0,fixture_only=1,publication=0'}
+              if($naturalClaimAbort){Write-Output 'C545D_NATURAL_CLAIM_ABORT_INTEGRATION_PASS,recovery_pass=0,fixture_only=1,publication=0'}
+              elseif($postRejectNegative){Write-Output 'C545D_POST_REJECT_NEGATIVE_INTEGRATION_PASS,recovery_pass=0,fixture_only=1,publication=0'}
               elseif($workerTransferReject){Write-Output 'C545D_WORKER_TRANSFER_REJECT_FALLBACK_PASS,domain_mismatch_fixture=1,legacy_reconnect=1,publication=0'}
               elseif($capacityReject -or $capacityLimit -or $preflightReject){Write-Output 'C545D_FORWARD_CAPACITY_REFUSAL_ONLY,recovery_pass=0,publication=0'}
               elseif($postReject){

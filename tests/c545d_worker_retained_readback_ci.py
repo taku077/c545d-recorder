@@ -276,12 +276,56 @@ def audit_capacity_prefix(a,worker,source,cut,closed,limit,preflight=False):
     print(f'C545D_FORWARD_CAPACITY_{label}_READBACK_PASS,old_audio={cut},video0={len(actual[0])},video1={len(actual[1])},fragments={len(fragments)},recovery_pass=0,publication=0')
 
 
+def audit_natural_claim_abort(a, worker, source):
+    """Terminal safety control: no new recording or recovery claim."""
+    from c545d_refused_pcm_ci import verify
+    cut = int(one(worker,r'C545D_AUDIO_OWNERSHIP_INJECTED,generation=1,local_id=(\d+),duration_ns=40000000,publication=0')[1])
+    rejection = one(worker,r'C545D_WORKER_TRANSFER_REJECT,domain_mismatch=1,otherwise_eligible=1,consumed=1,old_owner_unchanged=1,new_output_null=1,new_admissions=0,publication=0')
+    denied = one(worker,r'C545D_POST_REJECT_PROVENANCE_NEGATIVE,control=1,proposed_mask=3,accepted=0,old_unchanged=1,spent=1,output_null=1,output_empty=1,new_admissions=0,publication=0')
+    fresh = one(worker,r'C545D_FINAL_START,spent=1,extra=([1-6]),new_packet_ns=([1-9]\d*),inferred=0,publication=0')
+    extra=int(fresh[1]); blocks=2+extra
+    abort=one(worker,rf'C545D_NATURAL_CLAIM_ABORT,reserved=1,playing=0,extra={extra},elapsed_us=(\d+),new_admissions=0,publication=0')
+    cleanup=one(worker,rf'C545D_NATURAL_EARLY_CLEANUP,owned={blocks},isolated={blocks},sent=0,publication=0')
+    need(worker.index(rejection[0])<worker.index(denied[0])<worker.index(fresh[0])<worker.index(abort[0])<worker.index(cleanup[0]),'actual terminal ordering')
+    need(0<int(abort[1])<240000 and int(fresh[2])<240000000,'original deadline not extended')
+    one(worker,r'C545D_WORKER_TRANSFER_RESULT,stage=5,result=-1,retained=3,new_audio=0,legacy_fallback=0,publication=0')
+    one(worker,r'C545D_WORKER_TRANSFER_TERMINAL,pass=0,input_null=1,old_output_null=1,input_restarts=0,publication=0')
+    one(worker,r'C545D_AUDIO_RECOVERY_TERMINAL,pid=\d+,graphs=1,pass=0')
+    need(not any(x.startswith(('C545D_WORKER_TRANSFER_TAKE,','C545D_FINAL_ADMIT,','C545D_AUDIO_ID_ADMITTED,generation=2,','C545D_VIDEO_ID_ADMITTED,generation=2,')) for x in worker),'no new admission')
+    need(not list((a.root/'restored').glob('*.mp4')),'no new recording')
+    capture=one(worker,rf'C545D_REFUSED_PCM,blocks={blocks},saved=1,error=0,sha256=([0-9a-f]{{64}}),admitted=0,publication=0')
+    data=a.claim_abort_pcm.read_bytes()
+    need(hashlib.sha256(data).hexdigest()==capture[1],'isolated PCM hash')
+    verify(data,cut,blocks)
+    selected=[x for x in worker if x.startswith(('C545D_AUDIO_ID_ADMITTED,generation=1,','C545D_VIDEO_ID_ADMITTED,generation=1,','C545D_NATIVE_FRAGMENT_TIMING,generation=1,','C545D_NATIVE_LIVE_QUEUE,'))]
+    src, admitted, fragments=audio.evidence(source,selected,generation=1)
+    need(all(x[2]==1 for x in src) and len(fragments)==1,'old source and fragment')
+    ids=[x[3] for x in admitted]
+    need(ids==list(range(ids[0],cut)),'old accepted prefix ends before cut')
+    files=sorted((a.root/'old').glob('segment-*.mp4'))
+    need(len(files)==1,'old file count')
+    digest=one(worker,r'C545D_WORKER_TRANSFER_OLD_HASH,id=0,sha256=([0-9a-f]{64}),publication=0')
+    need(hashlib.sha256(files[0].read_bytes()).hexdigest()==digest[1],'old MP4 unchanged')
+    samples,_,overlaps=audio.read_parts(a.root/'old',fragments,a.ffprobe,a.ffmpeg)
+    need(samples and not overlaps and max(samples)-min(samples)+1==len(samples),'old audio extent')
+    result=audio.inspect_windows(admitted,samples)
+    need(result['matched']==len(admitted) and not any(result[k] for k in ('missing_windows','unknown_windows','mismatches')),'old audio identities')
+    expected,_,actual=video.evidence(selected,exact=True,generation=1)
+    need(video.census([video.read_video(files[0],a.ffprobe,a.ffmpeg)],expected,actual_ids=actual)['admitted_id_coverage_pass']==1,'old video coverage')
+    mapping=audio.rows(source,re.compile(r'C545D_CONTINUOUS_SOURCE_MAP,local_id=(\d+),reference_id=(\d+)'),'C545D_CONTINUOUS_SOURCE_MAP,')
+    need([x[0] for x in mapping]==list(range(len(mapping))) and cut+blocks<len(mapping),'source mapping coverage')
+    refs=[mapping[i][1] for i in range(cut-1,cut+blocks+1)]
+    need(refs==list(range(refs[0],refs[0]+len(refs))),'continuous source identities')
+    print(f'C545D_NATURAL_CLAIM_ABORT_READBACK_PASS,old_audio={len(ids)},isolated_blocks={blocks},isolated_ms={blocks*40},old_immutable=1,recovery_pass=0,publication=0',flush=True)
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('root', type=Path)
     p.add_argument('--ffprobe', required=True)
     p.add_argument('--ffmpeg', required=True)
     p.add_argument('--natural-custody', action='store_true')
+    p.add_argument('--claim-abort-pcm', type=Path)
     p.add_argument('--final-start', action='store_true')
     p.add_argument('--bind-source', action='store_true')
     p.add_argument('--post-reject-entry', action='store_true')
@@ -327,6 +371,10 @@ def main():
     target_fragments = 2 if a.continue_split else 1
     worker = (a.root / 'worker.stderr').read_text(encoding='utf-8-sig').splitlines()
     source = (a.root / 'server.stdout').read_text(encoding='utf-8-sig').splitlines()
+    if a.claim_abort_pcm:
+        need(a.natural_custody and a.final_start and a.post_reject,'claim abort isolated')
+        audit_natural_claim_abort(a,worker,source)
+        return
     need(not a.unpaced or (a.forward_unarmed and not (a.forward_backlog or a.capacity_limit or a.capacity_reject or a.missed_forward)), 'unpaced selection isolated')
     need(not a.unpaced_refusal or (a.unpaced and not a.forward_capacity), 'unpaced refusal isolated')
     if a.unpaced_refusal:
