@@ -1,5 +1,11 @@
 # 成果・証拠台帳 — concise baseline for Codex
 
+### 2026-12-12 JST — P2 不完全な出所提案を確定前に検出、合成MP4追加0ms
+- 起点 ba95f403428a981bd7e24c9680315cd8b2d9d7b0。旧 [48953891337](https://github.com/taku077/c545d-recorder/actions/runs/48953891337/job/150567257659) 実ログ再抽出。ref99/100は所有後未受入・隔離80ms。101(local100)は旧appsink sink pad 731484ms、pullなし、入力NULL復帰731500ms（pad101/pull100、overflow0/0、lists0）。102(local101)は試験サーバーUDP受信・source mapあり、旧pad未観測。103–105はbridge TX1 RX0、106でRX1。102の内部消失点・物理回線損失は断定不可。拒否後の入力破棄・再接続は所有中PCMだけを救っても100msに届かない。
+- 試験SHA c90f4f7af3cfb68aad6ddeb8bea2d17d8e6b8fe3。CI専用 [c545d-post-reject] [c545d-bind-source]。元のdomain提案は実拒否・消費。再判定用の音声出所欠損(mask3)は使い捨てコピーで拒否。実受信記録の旧末尾・注入・新先頭2件の一意な4連続RTP（同SSRC、8kHz、320 bytes、連番、320 tick、参照時刻単調）および旧末尾と保有2件の正確なSR対応が必要。既存6件時刻検証、権限消費1回、停止・EOS・旧ファイル条件維持。真正な出所不明や消費後の再試行は許可しない。従来の破壊的negativeは維持。
+- [48956246924/job150574820538](https://github.com/taku077/c545d-recorder/actions/runs/48956246924/job/150574820538) SUCCESS。入口1/1/1、旧閉鎖80873μs、所有移行85055、初回3件85707、6件86248μs <240ms、未受入残0、入力再起動0。旧新MP4各1本独立読戻し音声95/95・50/50、映像受入数57/58・30/30の被覆、旧SHA256 f119b179525c373be52b3b4bcc77ca9e19e57dd5efb2292097d12b3e74874c80 不変。参照ID95→97、注入96の40msのみ、追加0ms。Linux既存候補1+33、実関数抽出の模擬SR/バッファ試験で連番・tick周回と15異常PASS。併発mux 48956246881 SUCCESS。
+- 限定PASS。旧cut98・入口0/0/0・実再判定消費後の280msとは条件差あり。差分の因果量や既に最終拒否された経路の改善は未証明。次は実際に出所が不足した場合に安全な独立再資格が成立する条件を整理。消費済み権限を復活させない。自然高滞留・真のドメイン異常・過去400ms・断続mux停止未解決。従来Phase7 FAIL、P2未完、P3保留。製品変更なし。
+
 ### 2026-12-12 JST — P2 拒否時の未受入音声（合成試験限定）
 - PR62 起点 8846321d443357c5495a70bad9eaa679fb57b356。試験対象 aa0defde04c4fbcdd64c47580453c6d153fee3d7。既存 48951362873 の制御滞留 0ms は再利用。Linux 所有権契約とPCM読戻し6条件（正順、短縮、逆順、無音、重複、過長）PASS。
 - appsink try_pull_sample は transfer full。旧出力EOS/NULL後、拒否時は予約なしで held/second_held を unref、入力NULLで残キューも解放される。旧世代への追記も拒否した証明の再利用も不可。GStreamer 1.28.9 gstappsink.c の try_pull_sample/flush_unlocked、FFmpeg libavcodec/packet.c av_packet_move_ref、OBS libobs/obs-output.c free_packets を参照。公式HTML取得は curl: (22) The requested URL returned error: 403。依存変更なし。
