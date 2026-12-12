@@ -1,13 +1,14 @@
-name: C545D 1.28.9 compact core GIO qualification
+name: C545D 1.28.10 compact core GIO qualification
 on:
   push:
-    branches: ['release/final-core-gio-20261203']
+    branches: ['release/candidate-gstreamer-12810-20261213']
     paths: ['.github/workflows/c545d-final-compact-recovery.yml']
 permissions:
   contents: read
   actions: read
 jobs:
   verify-and-package:
+    if: contains(github.event.head_commit.message, '[c545d-12810-qualify]')
     runs-on: windows-2022
     timeout-minutes: 30
     steps:
@@ -36,17 +37,36 @@ jobs:
           $sdk=Join-Path $env:LOCALAPPDATA 'Programs/gstreamer/1.0/msvc_x86_64'
           if(Test-Path $sdk){throw 'Unexpected preinstalled SDK'}
           $installer=Join-Path $env:RUNNER_TEMP 'sdk.exe'
-          Invoke-WebRequest 'https://gstreamer.freedesktop.org/data/pkg/windows/1.28.9/msvc/gstreamer-1.0-msvc-x86_64-1.28.9.exe' -OutFile $installer -TimeoutSec 180
-          if((Get-FileHash -LiteralPath $installer).Hash -cne 'CE4008705E8C6FE92803535B82FB3D6551E183F438E6EF26682AC4D0ACA61076'){throw 'SDK installer identity mismatch'}
+          # Fail closed until the published official 1.28.10 installer and checksum have been independently inspected and pinned.
+          $expectedInstallerSha='UNVERIFIED'
+          if($expectedInstallerSha -cnotmatch '^[0-9A-F]{64}$'){throw '12810_OFFICIAL_INSTALLER_NOT_PINNED'}
+          $url='https://gstreamer.freedesktop.org/data/pkg/windows/1.28.10/msvc/gstreamer-1.0-msvc-x86_64-1.28.10.exe'
+          $checksum=Join-Path $env:RUNNER_TEMP 'sdk.sha256sum'
+          Invoke-WebRequest "$url.sha256sum" -OutFile $checksum -TimeoutSec 60
+          $line=(Get-Content -LiteralPath $checksum -Raw).Trim()
+          if($line -cnotmatch '^([a-fA-F0-9]{64})\s+\*?gstreamer-1\.0-msvc-x86_64-1\.28\.10\.exe$'){throw 'SDK_CHECKSUM_FORMAT'}
+          if($Matches[1].ToUpperInvariant() -cne $expectedInstallerSha){throw 'SDK_VENDOR_CHECKSUM_CHANGED'}
+          Invoke-WebRequest $url -OutFile $installer -TimeoutSec 180
+          if((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -cne $expectedInstallerSha){throw 'SDK installer identity mismatch'}
+          Write-Output "C545D_12810_INSTALLER,sha256=$expectedInstallerSha,CI_only=1"
           $p=Start-Process $installer -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/TYPE=devel',"/DIR=$sdk") -PassThru -Wait
           if($p.ExitCode -ne 0){throw 'SDK install failed'}
           $bin=Join-Path $sdk 'bin'
-          # Exact six core DLL hashes observed in stock inventory CI 47089487216.
+          # Known 1.28.9 core identities: reuse the repaired DLL ONLY if all six match 1.28.10 exactly.
           $ref='{"dll_sha256":{"gmodule-2.0-0.dll":"2178864CFE8DE39E9A49DB14CFFDD2C7F776BD6B7F2E5F1C2BC2DC3E560D623B","gobject-2.0-0.dll":"B43379235EF702D08C80108A6171434C3792F1ECDF843226127BE26E3BED0A65","z-1.dll":"D8658DA4C813CC6B616AD7BBE315C246929179AE5BAA07AC8B76DF89040B0FCA","glib-2.0-0.dll":"D0AC72AE4C3B204742C56B5D9C1B74428B04EC9445BC67A5DB54C8800010EC10","intl-8.dll":"1AFF8185477A49B715E86E92B9D355F8B07B2050769F7093A2089AF19CC0274C","gio-2.0-0.dll":"37C13FBE3516E5D8E7D9816550A2E313F86A4E161B06C6561312D060C9C6FAF8"}}'|ConvertFrom-Json
-          foreach($e in $ref.dll_sha256.PSObject.Properties){if((Get-FileHash (Join-Path $bin $e.Name)).Hash -cne $e.Value){throw 'SDK hash mismatch'}}
+          $version=@(& (Join-Path $bin 'gst-launch-1.0.exe') --version)
+          if($LASTEXITCODE -ne 0 -or @($version|Where-Object {$_ -cmatch '^GStreamer 1\.28\.10$'}).Count -ne 1){throw 'SDK_RUNTIME_VERSION'}
+          $changed=@()
+          foreach($e in $ref.dll_sha256.PSObject.Properties){
+            $actual=(Get-FileHash -LiteralPath (Join-Path $bin $e.Name) -Algorithm SHA256).Hash
+            $same=$actual -ceq $e.Value
+            Write-Output "C545D_12810_CORE_IDENTITY,name=$($e.Name),sha256=$actual,unchanged=$([int]$same)"
+            if(!$same){$changed+=$e.Name}
+          }
+          if($changed.Count){throw ('12810_CORE_CHANGED_REQUALIFY_BEFORE_OVERLAY: '+($changed -join ','))}
           $dll=(Resolve-Path core/gio-2.0-0.dll).Path
           if((Get-FileHash $dll).Hash -cne '662FFD54C128D5BA226DD9048AF1C390BA27141C69754936A9D6DCF598CC5455'){throw 'GIO identity mismatch'}
-          # Read-only ABI check of the exact rebuilt core-only DLL against 1.28.9.
+          # Read-only ABI check of the exact rebuilt core-only DLL against 1.28.10.
           python -m pip install --disable-pip-version-check --no-input pefile==2024.8.26
           if($LASTEXITCODE -ne 0){throw 'PE inspection dependency unavailable'}
           @'
@@ -75,9 +95,9 @@ jobs:
                           syms=d.DIRECTORY_ENTRY_EXPORT.symbols
                           names={x.name for x in syms}; ords={x.ordinal for x in syms}
                           if any(i.name not in names if i.name is not None else i.ordinal not in ords for i in dep.imports): raise ValueError("SDK dependency import missing: "+target.name)
-          print("C545D_1289_CORE_STATIC_PASS",report)
-          '@ | Set-Content (Join-Path $env:RUNNER_TEMP 'core-1289-abi.py') -Encoding UTF8
-          python (Join-Path $env:RUNNER_TEMP 'core-1289-abi.py') $sdk $dll
+          print("C545D_12810_CORE_STATIC_PASS",report)
+          '@ | Set-Content (Join-Path $env:RUNNER_TEMP 'core-12810-abi.py') -Encoding UTF8
+          python (Join-Path $env:RUNNER_TEMP 'core-12810-abi.py') $sdk $dll
           if($LASTEXITCODE -ne 0){throw 'Core GIO static compatibility failed'}
           $out=Join-Path $env:RUNNER_TEMP 'compact-recovery'
           Expand-Archive $zip $out
@@ -117,7 +137,7 @@ jobs:
               if ((Get-FileHash -LiteralPath $patched).Hash -cne $pins.overlay.'gio-2.0-0.dll') { $compatible = $false }
               if ($compatible -and !(Test-C545DStopRequested)) {
                   $stockRoot = [IO.Path]::GetFullPath((Split-Path -Parent $stockBin)).TrimEnd('\')
-                  $runtime = Join-Path $PSScriptRoot 'gio-runtime-1.28.9'
+                  $runtime = Join-Path $PSScriptRoot 'gio-runtime-1.28.10'
                   if ([IO.Path]::GetFullPath($runtime).StartsWith($stockRoot+'\',[StringComparison]::OrdinalIgnoreCase)) { throw 'Package inside installed runtime' }
                   if (!(Test-Path -LiteralPath $runtime)) {
                       $stageRuntime = Join-Path $PSScriptRoot ('gio-runtime-staging-'+[guid]::NewGuid().ToString('N'))
@@ -188,7 +208,7 @@ jobs:
           New-Item -ItemType Directory (Join-Path $out 'diagnostics') -Force|Out-Null
           Copy-Item diagnostics/C545D-WeeklyObserver.ps1 (Join-Path $out 'diagnostics')
           Copy-Item START_WEEKLY_OBSERVER.cmd,EXPORT_WEEKLY_REPORT.cmd $out
-          @('Start C545D_Recorder.exe normally. Compatible exact GStreamer 1.28.9 is copied locally once, with only GIO replaced; otherwise original runtime is used.','No separate CMD. First compatible recording start creates a private gio-runtime-1.28.9 folder on local disk; do not delete it while recording.','Do not run two recorders simultaneously. Existing SDK and settings are not overwritten.','The repair prioritizes ordinary recording. Long-run physical sync and resource improvements are not certified.','GIO corresponding source: GLib 2.82.4 at ca20e4ac71864f08e980dc044ac96c06d5482b37; project source patches at 7826da583c0a318bfd26c803f02b63880c21dbb0.')|Set-Content (Join-Path $out 'RECOVERY_README.txt') -Encoding utf8
+          @('Start C545D_Recorder.exe normally. Compatible exact GStreamer 1.28.10 is copied locally once, with only GIO replaced; otherwise original runtime is used.','No separate CMD. First compatible recording start creates a private gio-runtime-1.28.10 folder on local disk; do not delete it while recording.','Do not run two recorders simultaneously. Existing SDK and settings are not overwritten.','The repair prioritizes ordinary recording. Long-run physical sync and resource improvements are not certified.','GIO corresponding source: GLib 2.82.4 at ca20e4ac71864f08e980dc044ac96c06d5482b37; project source patches at 7826da583c0a318bfd26c803f02b63880c21dbb0.')|Set-Content (Join-Path $out 'RECOVERY_README.txt') -Encoding utf8
           $tok=$null;$err=$null
           [void][Management.Automation.Language.Parser]::ParseFile($stock,[ref]$tok,[ref]$err)
           if($err.Count){throw 'Packaged Record.ps1 syntax invalid'}
@@ -271,7 +291,7 @@ jobs:
               # The original one-hour mux can buffer output until EOS; do not require a partially written file to reach a byte threshold before stopping.
               Start-Sleep -Seconds 15
               if($worker.HasExited -or $gui.HasExited){throw 'RECORDER_EARLY_EXIT'}
-              $expected=if($mode -eq 'on'){Join-Path $stage 'gio-runtime-1.28.9\bin\gst-launch-1.0.exe'}else{Join-Path $bin 'gst-launch-1.0.exe'}
+              $expected=if($mode -eq 'on'){Join-Path $stage 'gio-runtime-1.28.10\bin\gst-launch-1.0.exe'}else{Join-Path $bin 'gst-launch-1.0.exe'}
               $gst=@(Get-Process -Name 'gst-launch-1.0' -ErrorAction SilentlyContinue|Where-Object {$_.Path -ieq $expected})
               if($gst.Count -ne 1){throw 'WRONG_RECORDER_RUNTIME'}
               $module=@($gst[0].Modules|Where-Object ModuleName -eq 'gio-2.0-0.dll')
@@ -316,7 +336,7 @@ jobs:
             }
             Remove-Item -LiteralPath $profile -Recurse -Force
           }
-      - name: Prepare isolated 1.28.9 resource comparison on disposable runner
+      - name: Prepare isolated 1.28.10 resource comparison on disposable runner
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
@@ -399,11 +419,11 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
-          Compress-Archive -Path "$env:C545D_RECOVERY_PACKAGE/*" -DestinationPath C545D_Recorder_1289_CoreGIO.zip
-          Write-Host "C545D_RECOVERY_ZIP_SHA256=$((Get-FileHash C545D_Recorder_1289_CoreGIO.zip).Hash)"
+          Compress-Archive -Path "$env:C545D_RECOVERY_PACKAGE/*" -DestinationPath C545D_Recorder_12810_CoreGIO.zip
+          Write-Host "C545D_RECOVERY_ZIP_SHA256=$((Get-FileHash C545D_Recorder_12810_CoreGIO.zip).Hash)"
       - uses: actions/upload-artifact@v4
         with:
-          name: C545D-1289-core-gio-verified
-          path: C545D_Recorder_1289_CoreGIO.zip
+          name: C545D-12810-core-gio-verified
+          path: C545D_Recorder_12810_CoreGIO.zip
           retention-days: 90
           if-no-files-found: error
