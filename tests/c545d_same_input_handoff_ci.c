@@ -324,7 +324,87 @@ static void proposal_outcome_selftest(void) {
     assert(unknown.outcome==HANDOFF_UNDECIDED);
     puts("C545D_HANDOFF_PROPOSAL_OUTCOME_PASS,accepted=1,sole_mismatch=1,other_rejected=18,unknown=1,new_authority=0,publication=0");
 }
+/* Requalification only models a sole bad proposal on the same healthy
+ * receiver, not a genuine clock-domain failure. No media or owner commit. */
+static void post_reject_selftest(void) {
+    const uint64_t end[3]={1000000000,1100000000,1200000000};
+    unsigned passed=0,denied=0;
+    for(unsigned i=0;i<34;i++){
+        C545dEpochGate e={0}; Handoff h={0}; Evidence v={0};
+        PostRejectProof p={0};
+        seed(&e);
+        assert(handoff_begin(&h,&e,7,9,100000000,240000000,end));
+        finish_output(&e);
+        v.input_id=7;v.domain_id=i==1?9:0;v.now=200000000;v.next_generation=2;
+        v.ready_mask=7;
+        v.input_healthy=v.continuity_proven=v.output_empty=v.output_null=v.hash_verified=true;
+        memcpy(v.first_ref,end,sizeof end);
+        if(i==2)v.pressure=true;
+        if(i==3){h.armed=false;h.consumed=true;}
+        else assert(handoff_take(&h,&e,&v)==(i==1));
+        v.domain_id=9;v.pressure=false;v.now=230000000;v.continuity_proven=false;
+        p.checked_at=220000000;
+        p.old_source_mask=p.retained_first_mask=p.retained_second_mask=7;
+        p.receiver_unchanged=p.fresh_mapping_verified=true;
+        FreshProof *f=&p.fresh;
+        f->input_id=7;f->domain_id=9;f->generation=2;
+        f->source_same_mask=f->explicit_mask[0]=f->explicit_mask[1]=7;
+        f->fixture_only=f->domain_verified=f->conflict_free=true;
+        for(unsigned k=0;k<3;k++){
+            uint64_t d=k==2?40000000:66666666;
+            f->ref[k][0]=end[k];f->ref[k][1]=end[k]+d;
+            f->duration[k][0]=f->duration[k][1]=d;
+        }
+        switch(i){
+        case 4:assert(c545d_epoch_request(&e,C545D_E_DOMAIN));break;
+        case 5:assert(c545d_epoch_request(&e,C545D_E_OPERATOR));break;
+        case 6:v.stop=true;break;
+        case 7:v.pressure=true;break;
+        case 8:v.now=340000000;break;
+        case 9:p.checked_at=200000000;break;
+        case 10:p.checked_at=v.now+1;break;
+        case 11:p.receiver_unchanged=false;break;
+        case 12:p.fresh_mapping_verified=false;break;
+        case 13:p.old_source_mask=3;break;
+        case 14:p.retained_first_mask=3;break;
+        case 15:p.retained_second_mask=3;break;
+        case 16:f->domain_verified=false;break;
+        case 17:f->source_same_mask=3;break;
+        case 18:f->explicit_mask[1]=3;break;
+        case 19:f->conflict_free=false;break;
+        case 20:v.input_id=8;f->input_id=8;break;
+        case 21:v.domain_id=8;f->domain_id=8;break;
+        case 22:v.next_generation=3;f->generation=3;break;
+        case 23:f->ref[2][0]++;f->ref[2][1]++;v.first_ref[2]++;break;
+        case 24:f->ref[2][1]--;break;
+        case 25:f->ref[2][1]+=6000000;break;
+        case 26:v.hash_verified=false;break;
+        case 27:v.closed_files_guarded=true;break;
+        case 28:v.output_null=false;break;
+        case 29:++e.accepted[2];break;
+        case 30:++e.opened_fragments;++e.closed_fragments;break;
+        case 31:e.eos_mask=3;break;
+        case 32:f->old_cadence_mask=4;break;
+        case 33:f->fixture_only=false;break;
+        }
+        C545dEpochGate before=e;
+        HandoffOutcome outcome=h.outcome;
+        bool ready=post_reject_candidate_once(&h,&e,&v,&p);
+        assert(ready==(i==0));
+        if(ready)passed++;else denied++;
+        assert(h.consumed&&!h.armed&&h.outcome==outcome);
+        if(outcome==HANDOFF_REJECTED_DOMAIN_PROPOSAL)
+            assert(h.requalification_spent);
+        assert(!post_reject_candidate_once(&h,&e,&v,&p));
+        assert(!handoff_take(&h,&e,&v));
+        assert(!handoff_begin(&h,&e,7,9,100000000,240000000,end));
+        assert(!memcmp(&before,&e,sizeof e));
+    }
+    assert(passed==1&&denied==33);
+    puts("C545D_POST_REJECT_CANDIDATE_PASS,positive=1,negative=33,one_attempt=1,old_epoch_unchanged=1,new_owner=0,actual_rtsp=0,publication=0");
+}
 int main(void) {
+    post_reject_selftest();
     proposal_outcome_selftest();
     pending_forward_selftest(false);
     pending_forward_selftest(true);
