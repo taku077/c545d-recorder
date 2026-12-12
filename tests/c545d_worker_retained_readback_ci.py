@@ -577,7 +577,7 @@ def main():
     if a.final_start:
         print(f'C545D_FINAL_MP4,last={mapping[injected-1][1]},cut={mapping[injected][1]},first={mapping[injected+1][1]},additional_ms=0')
     if a.natural_custody:
-        print(f'C545D_NATURAL_READBACK,level={level},extra_before={queued},extra_total={extra[1]},additional_ms=0,high_coverage={int(level>=3)}')
+        print(f'C545D_NATURAL_READBACK,level={level},extra_before={queued},extra_total={fresh[1]},elapsed_us={extra[1]},additional_ms=0,high_coverage={int(level>=3)}')
     if a.bind_source:
         print(f'C545D_BOUND_MP4,last={mapping[injected-1][1]},cut={mapping[injected][1]},first={mapping[injected+1][1]},additional_ms=0')
     if a.file_guard:
