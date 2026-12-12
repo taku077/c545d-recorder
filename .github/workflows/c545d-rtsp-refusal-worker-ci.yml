@@ -240,7 +240,19 @@ jobs:
           '''
           if s.count(old)!=1:
               raise SystemExit("REFERENCE_DURATION_ANCHOR")
-          p.write_bytes(s.replace(old,old+extra).encode("utf-8"))
+          s=s.replace(old,old+extra)
+          # The source identity alphabet covers 256 x 40ms. Limit only
+          # the two finite normal arms to six seconds of extra admission;
+          # the refusal arm and all non-opt-in workflows retain eight.
+          old="  const guint extra[3]={15*HOUR_RUN_SECONDS,15*HOUR_RUN_SECONDS,25*HOUR_RUN_SECONDS};"
+          new=r'''  const gchar *audit_arm=g_getenv("C545D_MUX_ARM");
+            const guint audit_seconds=(!g_strcmp0(audit_arm,"stock")||
+              !g_strcmp0(audit_arm,"private"))?6u:HOUR_RUN_SECONDS;
+            const guint extra[3]={15*audit_seconds,15*audit_seconds,25*audit_seconds};
+            fprintf(stderr,"C545D_NORMAL_AUDIT_WINDOW,extra_seconds=%u,publication=0\n",audit_seconds);'''
+          if s.count(old)!=1:
+              raise SystemExit("NORMAL_AUDIT_WINDOW_ANCHOR")
+          p.write_bytes(s.replace(old,new).encode("utf-8"))
           '@ | python -
           if($LASTEXITCODE -ne 0){throw 'REFERENCE_DURATION_SOURCE'}
           $referenceAudit=Join-Path $env:RUNNER_TEMP 'reference-duration-audit.py'
@@ -415,6 +427,8 @@ jobs:
           from c545d_audio_admitted_readback_ci import evidence,read_parts,inspect_windows
           from c545d_video_fault_readback_ci import evidence as video_evidence,read_video,census
           from c545d_fault_tail_live_audit_ci import fragment_timing_report
+          from c545d_actual_encoder_split_ci import native_audio,check_presentation
+          from c545d_split_qtmux_handoff_ci import probe
           root=Path(sys.argv[1])
           ff,fp,arm=sys.argv[2:5]
           def need(ok,reason):
@@ -425,11 +439,14 @@ jobs:
               return p.read_text(encoding="utf-8",errors="strict")
           out,err,source=log("worker.stdout"),log("worker.stderr"),log("server.stdout")
           need(arm in ("stock","private"),"normal arm")
-          _,admitted,fragments=evidence(source.splitlines(),err.splitlines(),generation=3)
-          expected_v,video_fragments,ids=video_evidence(err.splitlines(),exact=True,generation=3)
-          timing=fragment_timing_report(fragments,video_fragments)
+          need(err.splitlines().count("C545D_NORMAL_AUDIT_WINDOW,extra_seconds=6,publication=0")==1,"bounded normal scope")
+          q=[x for x in err.splitlines() if x.startswith("C545D_NATIVE_LIVE_QUEUE,")]
+          counts=[sum(x.startswith(prefix) for x in err.splitlines()) for prefix in
+              ("C545D_AUDIO_ID_ADMITTED,","C545D_AUDIO_ID_ADMITTED_OVERFLOW,")]
+          print("C545D_NORMAL_ADMISSION_CENSUS,"+json.dumps(dict(arm=arm,queue=q,audio_rows=counts[0],
+              audio_overflow_rows=counts[1],identity_limit=256,publication=0)),flush=True)
           files=sorted(root.glob("segment-*.mp4"))
-          need(2<=len(files)==len(timing)<=4 and
+          need(2<=len(files)<=4 and
               [p.name for p in files]==[f"segment-{i:010d}.mp4" for i in range(len(files))],"normal file census")
           for file in files:
               need(0<file.stat().st_size<=64*1024*1024,"normal media bound")
@@ -443,7 +460,9 @@ jobs:
               expected[t].append(h)
           need(tuple(map(len,expected))==tuple(map(int,result[0])) and all(expected),"normal wire census")
           observed=[[],[]]
-          for f in files:
+          owned=[[],[]]
+          prefix_rows=[]
+          for i,f in enumerate(files):
               data=json.loads(subprocess.check_output([fp,"-v","error","-ignore_editlist","1","-show_streams","-show_packets",
                   "-show_data_hash","sha256","-of","json",str(f)],timeout=60))
               mapping={}
@@ -459,16 +478,51 @@ jobs:
                   local[mapping[int(row["stream_index"])]].append(h)
               need(all(local),"normal tracks present")
               for t in (0,1):observed[t].extend(local[t])
+              prefix=int(arm=="private" and i>0)
+              # Distinguish one intentional decoder-only carry from the
+              # original owned AU sequence. Never discard arbitrary repeats.
+              if prefix:
+                  need(len(local[0])>1 and owned[0] and local[0][0]==owned[0][-1],"preceding AU identity")
+                  raw=probe(fp,f,True)
+                  presented=probe(fp,f)
+                  need(raw[0]["audio"]==local[0] and raw[0]["video"]==local[1],"raw inventory join")
+                  durations=[int(row["duration"]) for row in raw[3]["audio"][1:]]
+                  need(raw[2]["audio"]["time_base"]=="1/48000" and
+                      int(raw[3]["audio"][0]["duration"])==1024 and
+                      all(n==1024 for n in durations[:-1]) and 0<durations[-1]<=1024,"raw AAC duration")
+                  offset=int(presented[2]["audio"]["start_pts"])
+                  need(0<=offset<1024,"bounded local AAC offset")
+                  native_audio(f,len(durations),offset,sum(durations),1)
+                  check_presentation(presented,local[0],durations,offset,1,"7.1.1")
+              elif arm=="private":
+                  raw=probe(fp,f,True)
+                  need(raw[0]["audio"]==local[0],"first raw inventory join")
+                  durations=[int(row["duration"]) for row in raw[3]["audio"]]
+                  need(raw[2]["audio"]["time_base"]=="1/48000" and all(n>0 for n in durations),"first duration")
+                  native_audio(f,len(durations),0,sum(durations),0)
+              prefix_rows.append(dict(fragment=i,stored=len(local[0]),owned=len(local[0])-prefix,
+                  verified_decode_only_prefix=prefix))
+              owned[0].extend(local[0][prefix:])
+              owned[1].extend(local[1])
+          encoded_ok=owned==expected
+          print("C545D_MUX_NORMAL_AU_OWNERSHIP,"+json.dumps(dict(arm=arm,raw_identity=int(observed==expected),
+              owned_identity=int(encoded_ok),expected=list(map(len,expected)),stored=list(map(len,observed)),
+              owned=list(map(len,owned)),fragments=prefix_rows,publication=0)),flush=True)
+          need(encoded_ok,"original AU ownership and order")
+          _,admitted,fragments=evidence(source.splitlines(),err.splitlines(),generation=3)
+          expected_v,video_fragments,ids=video_evidence(err.splitlines(),exact=True,generation=3)
+          timing=fragment_timing_report(fragments,video_fragments)
+          need(len(files)==len(timing),"normal timing census")
           samples,counts,overlaps=read_parts(root,fragments,fp,ff)
           audio=inspect_windows(admitted,samples)
           holes=max(samples)-min(samples)+1-len(samples) if samples else None
           video=census([read_video(f,fp,ff) for f in files],expected_v,actual_ids=ids)
           need([hashlib.sha256(f.read_bytes()).hexdigest() for f in files]==hashes,"normal files changed")
-          encoded_ok=observed==expected
           audio_ok=audio["matched"]==len(admitted) and overlaps==0 and holes==0
           video_ok=bool(video["admitted_id_coverage_pass"])
           print("C545D_MUX_NORMAL_CONTENT_READBACK,"+json.dumps(dict(arm=arm,encoded_identity=int(encoded_ok),
               encoded_expected=list(map(len,expected)),encoded_observed=list(map(len,observed)),
+              encoded_owned=list(map(len,owned)),raw_encoded_identity=int(observed==expected),
               audio_admitted=len(admitted),audio=audio,decoded_samples=counts,audio_overlaps=overlaps,
               audio_internal_holes=holes,video=video,timing=timing,normal_av_pass=0,
               physical_sync_proof=0,raw_sample_identity_proof=0,publication=0)),flush=True)
