@@ -2,6 +2,12 @@
 
 <!-- CURRENT_HANDOFF_START: update this block, not only append to the archive -->
 
+### 2026-12-12 JST — P2 実拒否・自然滞留の検証確定（以下の進行中記録を更新）
+- 起点4f98d7e88ab3814415702cecaf81982750513516。Windows試験済み46305044ead4d83ca84032e77bcef724a393c860 [48972061442/job150624904902](https://github.com/taku077/c545d-recorder/actions/runs/48972061442/job/150624904902) SUCCESS。既存の最終拒否後の独立起動に、旧EOS/NULL後ハッシュ前の非待機確保を追加。実測入口1/0/0、旧閉鎖75317μs、直後level2→0、2件確保75667μs、事前FIFO0。実際のmask3拒否・spent1、新着31.2525ms、TAKE187742μs、初回188369μs、6件189173μs、FIFO追加3件込み191035μs。未受入残0、入力再起動0。旧新各1断片、独立読戻し音声98/98・50/50、映像左右59/60・30/30被覆、旧SHA256 eff56687329f13990674877f227d946f221c8478f05e300d47aaecb6a13cd0e9不変。ref98→100、注入99の40msのみ、追加0ms PASS。自然滞留2件限定。先の失敗とは時刻余裕が異なり、同期ログの因果関係・期限直前の改善は未証明。予約後失敗時の追加隔離は実行未検証。
+- CI集計のextra_total=191035は表示誤り。FINAL_STARTとFINAL_ADMITはともに3件。da568a51c06f6b2fd90411e713eaeea19540e64fで表示だけ修正、同じ実ログを再生して3件・191035μs・high_coverage=0確認。Linux既存契約、実ログ派生1正7負、模擬読戻し8正24負PASS。新規CIなし。変更は tests/c545d_worker_retained_output_ci.h、tests/c545d_refused_pcm_ci.py、tests/c545d_worker_retained_readback_ci.py、.github/workflows/c545d-native-sr-latch-recovery-ci.yml。合成Windows試験限定。実機・依存・安定版変更なし。
+- 時計の残課題を旧 [48805467676/job150054502915](https://github.com/taku077/c545d-recorder/actions/runs/48805467676/job/150054502915) 実ログで再計算。音声97 tick3460993766 ref4005989115977241999、同一SSRC4053521379の受信SR6件を送信記録と照合。既存sr_project_rateのC抽出（scaleは整数128bit切捨て）で各SRを同一tickへ投影した差nsは -12089000/-12086000/-12830000/0/-156000/+15000。GStreamer上流gstrtpjitterbuffer.cの32.32 NTP換算も照合。後続2件は事後対照専用。既知の12.111ms合成SRステップで、単一SR完全一致はドメイン連続性の証明にならない。現在の独立起動は共有時計・同一送信元と既存の時刻/連番判定が前提。実カメラの外部時刻証拠なしに自動許可しない。RFC3550本文の今回のcurl取得は403、依存変更なし。
+- 次は自然level3以上が発生する既存の短時間試験に限って、旧閉鎖直後の先取りFIFOからの全件移行と、240ms近傍の中断時収支を実測。今回の両試行ともlevel2で高滞留は未検証。人為的な待機や同条件の反復は避ける。従来Phase7は早期停止で4秒分割未達、別2秒対照48325082381は代替不可。真の時計変更・断続mux停止・P2未完、P3保留。
+
 ### 2026-12-12 JST — P2 旧EOS後の自然滞留・予約後中断
 - 616baca4bcfb08c4aaf4e43ee4d0c6513577ed26 [48971696617/job150623760430](https://github.com/taku077/c545d-recorder/actions/runs/48971696617/job/150623760430) FAIL。旧閉鎖86.983ms、自然2件確保87.324ms、正式拒否・独立資格成立。TAKE 236.120ms後、8件未受入のままdrain reason=3、予約後の旧世代復帰なし。残り3.880msで期限/入力状態のどちらが直接要因か不明。独立MP4合格なし。
 - 46305044ead4d83ca84032e77bcef724a393c860 [48972061442](https://github.com/taku077/c545d-recorder/actions/runs/48972061442) 実行中。予約から初回受入までの同期ログflushを外し保有中は音声から順に処理。予約後中断時の未受入音声も有限隔離対象に追加、回復扱い禁止。元240msと全安全条件維持。
