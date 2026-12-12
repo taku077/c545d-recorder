@@ -281,6 +281,7 @@ def main():
     p.add_argument('root', type=Path)
     p.add_argument('--ffprobe', required=True)
     p.add_argument('--ffmpeg', required=True)
+    p.add_argument('--natural-custody', action='store_true')
     p.add_argument('--final-start', action='store_true')
     p.add_argument('--bind-source', action='store_true')
     p.add_argument('--post-reject-entry', action='store_true')
@@ -437,6 +438,12 @@ def main():
             denied = 'C545D_POST_REJECT_PROVENANCE_NEGATIVE,control=1,proposed_mask=3,accepted=0,old_unchanged=1,spent=1,output_null=1,output_empty=1,new_admissions=0,publication=0'
             need(worker.count(denied)==1 and not any(x.startswith(('C545D_BOUND_SOURCE,','C545D_POST_REJECT_ACTUAL_CANDIDATE,')) for x in worker), 'real terminal rejection only')
             fresh = one(worker,r'C545D_FINAL_START,spent=1,extra=([1-6]),new_packet_ns=([1-9]\d*),inferred=0,publication=0')
+            if a.natural_custody:
+                custody=one(worker,r'C545D_NATURAL_CUSTODY,level=([0-7]),first=([01]),second=([01]),fifo=([0-5]),remaining=([0-7]),elapsed_us=(\d+),publication=0')
+                level,one_owned,two_owned,queued,left,at=map(int,custody.groups())
+                need(one_owned==(level>0) and two_owned==(level>1) and queued==max(0,level-2),'natural ownership balance')
+                need(close_us<=at<=take and worker.index(close[0])<worker.index(custody[0])<worker.index(rejection),'pre-refusal capture')
+                need(int(fresh[1])>queued,'independent packet beyond prior custody')
             candidate = fresh[0]
             need(worker.index(window)<worker.index(denied)<worker.index(candidate) and int(fresh[2])<240000000, 'new evidence after spent authority')
             extra = one(worker,rf'C545D_FINAL_ADMIT,extra={fresh[1]},elapsed_us=(\d+),spent=1,publication=0')
@@ -569,6 +576,8 @@ def main():
         need(videos[1][k][0] == videos[0][k][-1]+1,'video boundary identity')
     if a.final_start:
         print(f'C545D_FINAL_MP4,last={mapping[injected-1][1]},cut={mapping[injected][1]},first={mapping[injected+1][1]},additional_ms=0')
+    if a.natural_custody:
+        print(f'C545D_NATURAL_READBACK,level={level},extra_before={queued},extra_total={extra[1]},additional_ms=0,high_coverage={int(level>=3)}')
     if a.bind_source:
         print(f'C545D_BOUND_MP4,last={mapping[injected-1][1]},cut={mapping[injected][1]},first={mapping[injected+1][1]},additional_ms=0')
     if a.file_guard:

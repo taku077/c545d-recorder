@@ -168,6 +168,7 @@ jobs:
           C545D_SAME_INPUT_STOP_RESERVED: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-handoff-stop-reserved]') }}
           C545D_SAME_INPUT_CLAIM_PAIR: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-handoff-claim-pair]') }}
           C545D_WORKER_HOLD: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-hold]') }}
+          C545D_NATURAL_CUSTODY: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-natural-custody]') }}
           C545D_STALE_TRACE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-stale-trace]') }}
           C545D_FINAL_START: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-final-start]') }}
           C545D_BIND_SOURCE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-bind-source]') }}
@@ -526,6 +527,11 @@ jobs:
           $postReject=$env:C545D_POST_REJECT -ceq 'true'
           $bindSource=$env:C545D_BIND_SOURCE -ceq 'true'
           $finalStart=$env:C545D_FINAL_START -ceq 'true'
+          $naturalCustody=$env:C545D_NATURAL_CUSTODY -ceq 'true'
+          if($naturalCustody){
+            if(!$finalStart){throw 'NATURAL_CUSTODY_REQUIRES_FINAL_START'}
+            $env:C545D_CI_NATURAL_CUSTODY='1'
+          }
           $staleTrace=$env:C545D_STALE_TRACE -ceq 'true'
           if($staleTrace){
             if(!$postRejectNegative -or $finalStart -or $bindSource){throw 'STALE_TRACE_ISOLATED'}
@@ -1126,6 +1132,7 @@ jobs:
                   if(@(Get-Content -LiteralPath $phaseErr|Where-Object {$_ -ceq 'C545D_NATIVE_GRAPH_BINDING_PROBE,pass=1,invalid_cases=4,fixture_auth_cleared=1,publication=0'}).Count -ne 1){throw 'GRAPH_BINDING_PROBE'}
                   $transferArgs=@($dir,'--ffprobe',$ffprobe.Source,'--ffmpeg',$ffmpeg.Source)
                   if($postReject){$transferArgs+='--post-reject'}
+                  if($naturalCustody){$transferArgs+='--natural-custody'}
                   if($finalStart){$transferArgs+='--final-start'}
                   if($bindSource){$transferArgs+='--bind-source'}
                   if($postRejectEntry){$transferArgs+='--post-reject-entry'}
