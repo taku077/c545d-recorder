@@ -14,6 +14,9 @@ typedef struct {
     bool armed, consumed;
     C545dEpochReason reason;
     HandoffOutcome outcome;
+    /* Separate one-attempt requalification, never rearm original decision. */
+    uint64_t rejected_at, rejected_fragments, rejected_first_ref[3];
+    bool requalification_spent;
 } Handoff;
 
 typedef struct {
@@ -89,6 +92,11 @@ static bool handoff_take_reason(Handoff *h, const C545dEpochGate *e, const Evide
         if (handoff_preflight(h,e,&comparison))
             outcome=HANDOFF_REJECTED_DOMAIN_PROPOSAL;
     }
+    if (outcome==HANDOFF_REJECTED_DOMAIN_PROPOSAL) {
+        h->rejected_at=v->now;
+        h->rejected_fragments=e->closed_fragments;
+        memcpy(h->rejected_first_ref,v->first_ref,sizeof h->rejected_first_ref);
+    }
     h->armed=false; h->consumed=true; h->outcome=outcome;
     return accepted;
 }
@@ -149,6 +157,65 @@ static bool handoff_take_fresh(Handoff *h,const C545dEpochGate *old,
     if (v) checked=*v;
     checked.continuity_proven=fresh_proof_valid(h,v,p);
     return handoff_take(h,old,&checked);
+}
+
+/* Separate, fixture-only candidate following a sole proposal rejection.
+ * No new owner, no epoch mutation, no revival of the original Handoff.
+ * The adapter must bind every flag to actual source/RTP/SR, raw sample
+ * ownership, fresh mapping and current graph observations. This numeric
+ * predicate is not proof of an independently trusted clock.
+ * Only the already established same source domain is supported; a real
+ * C545D_E_DOMAIN, changed source, restart or ambiguous proof is terminal. */
+typedef struct {
+    FreshProof fresh;
+    uint64_t checked_at;
+    unsigned old_source_mask, retained_first_mask, retained_second_mask;
+    bool receiver_unchanged, fresh_mapping_verified;
+} PostRejectProof;
+
+static inline bool post_reject_candidate_once(Handoff *h,const C545dEpochGate *e,
+        const Evidence *v,const PostRejectProof *p) {
+    const uint64_t max_budget=240000000, tolerance=5000000, max_duration=1000000000;
+    if (!h || h->armed || !h->consumed ||
+        h->outcome!=HANDOFF_REJECTED_DOMAIN_PROPOSAL || h->requalification_spent)
+        return false;
+    /* A failed attempt also spends this separate opportunity. */
+    h->requalification_spent=true;
+    if (!e || !v || !p || !h->rejected_fragments || !h->generation ||
+        h->generation==UINT64_MAX || h->reason!=C545D_E_AUDIO_OWNERSHIP_LOSS ||
+        e->reason!=h->reason || e->phase!=C545D_E_DRAINING ||
+        e->generation!=h->generation || e->stop_latched || v->stop || v->pressure ||
+        !v->input_healthy || !v->output_empty || !v->output_null ||
+        !v->hash_verified || v->closed_files_guarded || !e->output_eos ||
+        e->eos_mask!=C545D_EPOCH_ALL || e->opened_fragments!=h->rejected_fragments ||
+        e->closed_fragments!=h->rejected_fragments ||
+        memcmp(e->accepted,h->accepted,sizeof h->accepted) ||
+        v->ready_mask!=7 || v->input_id!=h->input_id || v->domain_id!=h->domain_id ||
+        v->next_generation!=h->generation+1 || !h->budget || h->budget>max_budget ||
+        h->rejected_at<h->started || p->checked_at<=h->rejected_at ||
+        v->now<p->checked_at || v->now-h->started>=h->budget ||
+        !p->receiver_unchanged || !p->fresh_mapping_verified ||
+        p->old_source_mask!=7 || p->retained_first_mask!=7 || p->retained_second_mask!=7)
+        return false;
+    const FreshProof *f=&p->fresh;
+    if (!f->fixture_only || !f->domain_verified || !f->conflict_free ||
+        f->old_cadence_mask!=0 || f->source_same_mask!=7 ||
+        f->explicit_mask[0]!=7 || f->explicit_mask[1]!=7 ||
+        f->input_id!=v->input_id || f->domain_id!=v->domain_id ||
+        f->generation!=v->next_generation) return false;
+    for (unsigned k=0;k<3;k++) {
+        uint64_t a=f->ref[k][0], b=f->ref[k][1], d=f->duration[k][0];
+        if (a!=h->rejected_first_ref[k] || a!=v->first_ref[k] ||
+            a<h->end_ref[k] || a==UINT64_MAX || b==UINT64_MAX || b<=a ||
+            !d || d>max_duration || !f->duration[k][1] ||
+            f->duration[k][1]>max_duration || d>=UINT64_MAX-a ||
+            f->duration[k][1]>=UINT64_MAX-b) return false;
+        uint64_t delta=b-a;
+        if ((delta>d?delta-d:d-delta)>tolerance) return false;
+        if (k==2 && (d!=40000000 || f->duration[k][1]!=40000000 || delta<d))
+            return false;
+    }
+    return true;
 }
 
 /* CI-only no-discard forward boundary. An actual adapter must independently
