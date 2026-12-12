@@ -168,6 +168,7 @@ jobs:
           C545D_SAME_INPUT_STOP_RESERVED: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-handoff-stop-reserved]') }}
           C545D_SAME_INPUT_CLAIM_PAIR: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-handoff-claim-pair]') }}
           C545D_WORKER_HOLD: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-hold]') }}
+          C545D_POST_REJECT_NEGATIVE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-post-reject-negative]') }}
           C545D_POST_REJECT: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-post-reject]') }}
           C545D_WORKER_TRANSFER: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer]') }}
           C545D_PROSPECTIVE_EOS: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-prospective-eos]') }}
@@ -516,13 +517,15 @@ jobs:
           if($workerTransferCadence -and ($workerTransferFresh -or $workerTransferSplit -or $workerTransferContinue -or ($workerFileGuard -and !$forwardGuard) -or $env:C545D_WORKER_TRANSFER -ceq 'true')){throw 'CHOOSE_CADENCE_TRANSFER_ONLY'}
           if($workerTransferCadence){$env:C545D_CI_WORKER_TRANSFER_CADENCE='1'}
           if($workerTransferFresh -and ($workerTransferSplit -or $workerTransferContinue -or $workerFileGuard -or $env:C545D_WORKER_TRANSFER -ceq 'true')){throw 'CHOOSE_FRESH_TRANSFER_ONLY'}
+          $postRejectNegative=$env:C545D_POST_REJECT_NEGATIVE -ceq 'true'
           $postReject=$env:C545D_POST_REJECT -ceq 'true'
           $workerTransfer=$postReject -or ($env:C545D_WORKER_TRANSFER -ceq 'true') -or $workerTransferSplit -or $workerTransferContinue -or $workerFileGuard -or $workerTransferFresh -or $workerTransferCadence
           if($workerTransferFresh){$env:C545D_CI_WORKER_TRANSFER_FRESH='1'}
           if($workerFileGuard){$env:C545D_CI_WORKER_FILE_GUARD='1'}
           if($workerTransferContinue){$env:C545D_CI_WORKER_TRANSFER_CONTINUE='1'}
           if($workerTransferSplit){$env:C545D_CI_WORKER_TRANSFER_SPLIT='1'}
-          $workerTransferReject=$env:C545D_WORKER_TRANSFER_REJECT -ceq 'true'
+          $workerTransferReject=($env:C545D_WORKER_TRANSFER_REJECT -ceq 'true') -or $postRejectNegative
+          if($postRejectNegative -and ($workerTransfer -or $env:C545D_FAST_REJECT -ceq 'true' -or $env:C545D_PROSPECTIVE_EOS -ceq 'true' -or $env:C545D_WORKER_TRANSFER_REJECT -ceq 'true')){throw 'POST_REJECT_NEGATIVE_ISOLATED'}
           $prospectiveEos=$env:C545D_PROSPECTIVE_EOS -ceq 'true'
           if($prospectiveEos){
             if((!$workerTransfer -and !$workerTransferReject) -or ($workerTransferReject -and $env:C545D_FAST_REJECT -cne 'true') -or $workerTransferCadence -or $workerTransferFresh -or $workerFileGuard -or $workerTransferSplit -or $workerTransferContinue){throw 'PROSPECTIVE_PLAIN_OR_FAST_REJECT_ONLY'}
@@ -532,6 +535,10 @@ jobs:
           $workerHold=($env:C545D_WORKER_HOLD -ceq 'true') -or $workerTransfer -or $workerTransferReject
           if($workerTransfer -or $workerTransferReject){$env:C545D_CI_WORKER_TRANSFER='1'}
           if($workerTransferReject){$env:C545D_CI_WORKER_TRANSFER_REJECT='1'}
+          if($postRejectNegative){
+            $env:C545D_CI_POST_REJECT='1'
+            $env:C545D_CI_POST_REJECT_NEGATIVE='1'
+          }
           if($postReject){
             if($workerTransferReject -or $workerTransferFresh -or $workerTransferCadence -or $workerFileGuard -or $workerTransferSplit -or $workerTransferContinue -or $prospectiveEos){throw 'POST_REJECT_ISOLATED'}
             $env:C545D_CI_POST_REJECT='1'
@@ -1198,7 +1205,22 @@ jobs:
                         }
                         Write-Output 'C545D_PROSPECTIVE_LATE_REJECT_PASS,early_pass=1,rechecked=1,consumed=1,new_admissions=0,fixture_only=1,publication=0'
                       }
-                      if($fastReject){
+                      if($postRejectNegative){
+                        $ordered=@(
+                          'C545D_WORKER_TRANSFER_REJECT,domain_mismatch=1,otherwise_eligible=1,consumed=1,old_owner_unchanged=1,new_output_null=1,new_admissions=0,publication=0',
+                          'C545D_REJECT_FRESH_WINDOW,first=7,second=7,source_same=7,conflict_denied=1,rc=0,rows=6,inferred=0,reason=0,fixture_only=1,new_admissions=0,publication=0',
+                          'C545D_POST_REJECT_PROVENANCE_NEGATIVE,control=1,proposed_mask=3,accepted=0,old_unchanged=1,spent=1,output_null=1,output_empty=1,new_admissions=0,publication=0',
+                          'C545D_POST_REJECT_CLEANUP,unadmitted_held=6,reserved=0,publication=0',
+                          'C545D_WORKER_TRANSFER_RESULT,stage=4,result=0,retained=3,new_audio=0,legacy_fallback=1,publication=0'
+                        )
+                        $lastIndex=-1
+                        foreach($required in $ordered){
+                          $index=[array]::IndexOf($oldDiag,$required)
+                          if($index -le $lastIndex -or @($oldDiag|Where-Object {$_ -ceq $required}).Count -ne 1){throw 'POST_REJECT_NEGATIVE_ORDER'}
+                          $lastIndex=$index
+                        }
+                        if(@($oldDiag|Where-Object {$_ -cmatch '^C545D_POST_REJECT_(ACTUAL_CANDIDATE|SIX_ADMITTED),'}).Count){throw 'POST_REJECT_NEGATIVE_ADMISSION'}
+                      }elseif($fastReject){
                         if(@($oldDiag|Where-Object {$_ -ceq 'C545D_FAST_REJECT_FALLBACK,consumed=1,extra_pulls=0,new_admissions=0,publication=0'}).Count -ne 1 -or
                            @($oldDiag|Where-Object {$_ -cmatch '^C545D_REJECT_FRESH_(PREFLIGHT|WINDOW),'}).Count){throw 'FAST_REJECT_SCOPE'}
                       }else{
@@ -1456,6 +1478,7 @@ jobs:
                          @($phaseDiag|Where-Object {$_ -ceq 'C545D_TELE_SELECTION,generation=2,video_selected=1,audio_skipped=1,other=0,quiesced=1,pass=1,publication=0'}).Count -ne 1){throw 'TELE_SELECTION_CENSUS'}
                     }
                     Write-Output "C545D_WORKER_TRANSFER_DOMAIN_FALLBACK_READBACK_PASS,additional_ms=$(($skipped-1)*40),publication=0"
+                    if($postRejectNegative){Write-Output "C545D_POST_REJECT_NEGATIVE_READBACK_PASS,additional_ms=$(($skipped-1)*40),recovery_pass=0,old_immutable=1,publication=0"}
                     if($fastReject){
                       $gapMs=($skipped-1)*40
                       Write-Output "C545D_FAST_REJECT_GAP,additional_ms=$gapMs,target_ms=100,publication=0"
@@ -2093,7 +2116,8 @@ jobs:
             }
             if($workerHold){
               if($phaseFailures.Count){throw "WORKER_HOLD_PHASE_FAILURES:$($phaseFailures -join ',')"}
-              if($workerTransferReject){Write-Output 'C545D_WORKER_TRANSFER_REJECT_FALLBACK_PASS,domain_mismatch_fixture=1,legacy_reconnect=1,publication=0'}
+              if($postRejectNegative){Write-Output 'C545D_POST_REJECT_NEGATIVE_INTEGRATION_PASS,recovery_pass=0,fixture_only=1,publication=0'}
+              elseif($workerTransferReject){Write-Output 'C545D_WORKER_TRANSFER_REJECT_FALLBACK_PASS,domain_mismatch_fixture=1,legacy_reconnect=1,publication=0'}
               elseif($capacityReject -or $capacityLimit -or $preflightReject){Write-Output 'C545D_FORWARD_CAPACITY_REFUSAL_ONLY,recovery_pass=0,publication=0'}
               elseif($postReject){Write-Output 'C545D_POST_REJECT_INTEGRATION_PASS,fixture_only=1,publication=0'}
               elseif($workerTransfer){Write-Output 'C545D_WORKER_TRANSFER_INTEGRATION_PASS,publication=0'}

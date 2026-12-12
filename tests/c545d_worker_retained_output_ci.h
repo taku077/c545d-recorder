@@ -400,6 +400,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   gboolean reject_trial=!g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_REJECT"),"1");
   gboolean fast_reject=reject_trial&&!g_strcmp0(g_getenv("C545D_CI_FAST_REJECT"),"1");
   gboolean post_reject=!g_strcmp0(g_getenv("C545D_CI_POST_REJECT"),"1");
+  gboolean post_reject_negative=!g_strcmp0(g_getenv("C545D_CI_POST_REJECT_NEGATIVE"),"1");
   gboolean fresh_trial=!g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_FRESH"),"1");
   gboolean cadence_trial=!g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_CADENCE"),"1"),six_complete=FALSE;
   gboolean six_mode=cadence_trial||post_reject;
@@ -428,6 +429,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
      ((early_first||early_second)&&(!early_first||!early_second||!cadence_trial||prospective))||
      (forward_guard_trial&&(!guard_trial||!forward_ticket||!cadence_trial||cadence_control))||
      (retry_trial&&stop_trial)||((fresh_trial||cadence_trial)&&(reject_trial||(guard_trial&&!forward_guard_trial)||continue_trial||retry_trial||stop_trial))||(fresh_trial&&cadence_trial)||retained_stop(session,stop_path))goto done;
+  if(post_reject_negative&&!post_reject)goto done;
   if(post_reject&&(!reject_trial||fast_reject||fresh_trial||cadence_trial||guard_trial||
       continue_trial||retry_trial||stop_trial||prospective||early_first||early_second||forward_ticket))
     goto done;
@@ -729,8 +731,32 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
         v.continuity_proven=FALSE; /* never substitute old proof */
         g_mutex_lock(&session->lock);
         v.stop=session->stopped;v.now=gst_util_get_timestamp();
+        gboolean control_ok=FALSE;
+        C545dEpochGate before=session->epoch;
+        if(post_reject_negative){
+          /* Paired comparison on a disposable copy only. No actual media,
+           * sender metadata or clock alteration. Reject the subsequent
+           * proposed proof of audio source provenance, not the source. */
+          Handoff comparison=*handoff;
+          control_ok=session->state==C545D_SESSION_GRAPH_OWNED&&
+            post_reject_candidate_once(&comparison,&session->epoch,&v,&recheck);
+          recheck.old_source_mask&=~4u;
+        }
         gboolean qualified=session->state==C545D_SESSION_GRAPH_OWNED&&
           post_reject_candidate_once(handoff,&session->epoch,&v,&recheck);
+        if(post_reject_negative){
+          gboolean unchanged=session->state==C545D_SESSION_GRAPH_OWNED&&
+            !memcmp(&before,&session->epoch,sizeof before);
+          gboolean spent=handoff->consumed&&!handoff->armed&&handoff->requalification_spent&&
+            handoff->outcome==HANDOFF_REJECTED_DOMAIN_PROPOSAL;
+          g_mutex_unlock(&session->lock);
+          fprintf(stderr,"C545D_POST_REJECT_PROVENANCE_NEGATIVE,control=%u,proposed_mask=%u,accepted=%u,old_unchanged=%u,spent=%u,output_null=%u,output_empty=%u,new_admissions=0,publication=0\n",
+            (guint)control_ok,recheck.old_source_mask,(guint)qualified,(guint)unchanged,(guint)spent,
+            (guint)v.output_null,(guint)v.output_empty);fflush(stderr);
+          /* Never claim in a deliberately invalid arm, even if a predicate
+           * regresses. The independent workflow must reject that outcome. */
+          goto done;
+        }
         if(qualified){
           *old_epoch=session->epoch;session->epoch=next;session->state=C545D_SESSION_STARTING;reserved=TRUE;
         }
