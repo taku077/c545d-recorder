@@ -1,5 +1,12 @@
 # 成果・証拠台帳 — concise baseline for Codex
 
+### 2026-12-12 JST — P2 正式な最終拒否後、独立起動の合成MP4追加0ms PASS
+- 起点6177be9380526c4b8e9a8f339a77fe3498845d82、試験SHA a8f4cd92ea2434b1a78edb477c4d9aac0337f06d、実行記録0fe1872f。[Windows 48970178328/job150618968697](https://github.com/taku077/c545d-recorder/actions/runs/48970178328/job/150618968697) SUCCESS、他2ジョブskip、成果物0。直下の実行中記録を更新。変更は tests/c545d_worker_retained_output_ci.h、tests/c545d_worker_retained_readback_ci.py、.github/workflows/c545d-native-sr-latch-recovery-ci.yml。CI専用 [c545d-post-reject] [c545d-final-start]。
+- 旧経路は提案拒否で保有音声を解放し、入力もNULL化して未取得分・再接続中の受信を失った。今回は元domain提案の実拒否 consumed=1、音声出所mask3の再判定も実拒否 control=1 accepted=0 spent=1、旧状態不変、新出力NULL/空、受入0。両権限を消費したまま直列の入力所有を維持。拒否後到着の新規RTP必須。旧末尾から連番・SSRC・tick、保有音声と新着のSR対応、両映像の出所を再確認し、新しいStartGateで全件を明示時刻から検証。取得済み2音声と既存FIFO最大6件、合計8件以内。元の期限を更新せず、停止・圧力・出力・旧epochと権限状態を再検査。前回の確定前チェックとは別経路。
+- 入口1/1/1、旧出力閉鎖83636μs。最終拒否後22.0541msで新規パケット、追加取得2件。元の起点から所有移行110441μs、6件111718μs、追加2件込み112875μs <240000。未受入残0、入力再起動0。FINAL_WINDOWのrows=0/0/0はstart_activate成功後にクリア済みの作業領域。実受入はFINAL_ADMITとMP4読戻しで確認。
+- 独立デコード旧新各1本、音声102/102・50/50、内部穴・重複0、映像受入被覆61/62・31/30（左右件数）。旧SHA256 937f4f4f3f4a6b63703e093bcf7eff26b0f4ec071b4d18f1ff98d58a0cde6cb9 不変。送信元102→104、注入103の40msのみ、追加0ms。Linux所有権契約、抽出パケット判定19条件、既存4連続判定16条件、実ログ判定再生1正+7負PASS。抽出試験は模擬データ。依存・製品変更なし。
+- 旧48953891337はcut98/入口0/0/0/追加280ms、今回はcut103/1/1/1。同種の提案欠損だが改善幅の直接比較不可。送信元自体は正常な共有時計の合成試験。実受信欠損・真の出所不明や時刻ドメイン変更・上限超過は救済保証なし。既存negativeや確定前の経路を置換していない。次は新着証拠不足時の実際の拒否と自然高滞留下の適用限界を優先。断続mux・従来Phase7 FAIL継続、P2未完、P3保留。実機保証・製品適用なし。
+
 ### 2026-12-12 JST — P2 不完全な出所提案を確定前に検出、合成MP4追加0ms
 - 起点 ba95f403428a981bd7e24c9680315cd8b2d9d7b0。旧 [48953891337](https://github.com/taku077/c545d-recorder/actions/runs/48953891337/job/150567257659) 実ログ再抽出。ref99/100は所有後未受入・隔離80ms。101(local100)は旧appsink sink pad 731484ms、pullなし、入力NULL復帰731500ms（pad101/pull100、overflow0/0、lists0）。102(local101)は試験サーバーUDP受信・source mapあり、旧pad未観測。103–105はbridge TX1 RX0、106でRX1。102の内部消失点・物理回線損失は断定不可。拒否後の入力破棄・再接続は所有中PCMだけを救っても100msに届かない。
 - 試験SHA c90f4f7af3cfb68aad6ddeb8bea2d17d8e6b8fe3。CI専用 [c545d-post-reject] [c545d-bind-source]。元のdomain提案は実拒否・消費。再判定用の音声出所欠損(mask3)は使い捨てコピーで拒否。実受信記録の旧末尾・注入・新先頭2件の一意な4連続RTP（同SSRC、8kHz、320 bytes、連番、320 tick、参照時刻単調）および旧末尾と保有2件の正確なSR対応が必要。既存6件時刻検証、権限消費1回、停止・EOS・旧ファイル条件維持。真正な出所不明や消費後の再試行は許可しない。従来の破壊的negativeは維持。
