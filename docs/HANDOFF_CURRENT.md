@@ -2,6 +2,9 @@
 
 <!-- CURRENT_HANDOFF_START: update this block, not only append to the archive -->
 
+### 2026-12-12 JST — P2 新着RTP照合不能のWindows拒否試験開始
+- 試験SHA cb1368fed4896b52f1011efa0687f17ae0e3ab4a [48971424009](https://github.com/taku077/c545d-recorder/actions/runs/48971424009) 実行中。最終拒否時点で観測情報を固定し、実受信との対照、独立起動拒否、全保有PCM隔離、旧新MP4読戻し、通常再接続の欠落量を別々に確認する。P2未完。結果未判定。
+
 ### 2026-12-12 JST — P2 正式な最終拒否後、独立起動の合成MP4追加0ms PASS
 - 起点6177be9380526c4b8e9a8f339a77fe3498845d82、試験SHA a8f4cd92ea2434b1a78edb477c4d9aac0337f06d、実行記録0fe1872f。[Windows 48970178328/job150618968697](https://github.com/taku077/c545d-recorder/actions/runs/48970178328/job/150618968697) SUCCESS、他2ジョブskip、成果物0。直下の実行中記録を更新。変更は tests/c545d_worker_retained_output_ci.h、tests/c545d_worker_retained_readback_ci.py、.github/workflows/c545d-native-sr-latch-recovery-ci.yml。CI専用 [c545d-post-reject] [c545d-final-start]。
 - 旧経路は提案拒否で保有音声を解放し、入力もNULL化して未取得分・再接続中の受信を失った。今回は元domain提案の実拒否 consumed=1、音声出所mask3の再判定も実拒否 control=1 accepted=0 spent=1、旧状態不変、新出力NULL/空、受入0。両権限を消費したまま直列の入力所有を維持。拒否後到着の新規RTP必須。旧末尾から連番・SSRC・tick、保有音声と新着のSR対応、両映像の出所を再確認し、新しいStartGateで全件を明示時刻から検証。取得済み2音声と既存FIFO最大6件、合計8件以内。元の期限を更新せず、停止・圧力・出力・旧epochと権限状態を再検査。前回の確定前チェックとは別経路。
