@@ -16,7 +16,7 @@ typedef struct {
     HandoffOutcome outcome;
     /* Separate one-attempt requalification, never rearm original decision. */
     uint64_t rejected_at, rejected_fragments, rejected_first_ref[3];
-    bool requalification_spent;
+    bool requalification_spent, rejected_guard_mode;
 } Handoff;
 
 typedef struct {
@@ -95,6 +95,7 @@ static bool handoff_take_reason(Handoff *h, const C545dEpochGate *e, const Evide
     if (outcome==HANDOFF_REJECTED_DOMAIN_PROPOSAL) {
         h->rejected_at=v->now;
         h->rejected_fragments=e->closed_fragments;
+        h->rejected_guard_mode=guard_mode;
         memcpy(h->rejected_first_ref,v->first_ref,sizeof h->rejected_first_ref);
     }
     h->armed=false; h->consumed=true; h->outcome=outcome;
@@ -173,8 +174,11 @@ typedef struct {
     bool receiver_unchanged, fresh_mapping_verified;
 } PostRejectProof;
 
-static inline bool post_reject_candidate_once(Handoff *h,const C545dEpochGate *e,
-        const Evidence *v,const PostRejectProof *p) {
+/* Guard-mode contract is numeric only. Actual adapter must retain the same
+ * complete Windows handle set across refusal, requalification and audit.
+ * Never reinterpret a hash-bound refusal as a guard-bound refusal or vice versa. */
+static inline bool post_reject_candidate_once_impl(Handoff *h,const C545dEpochGate *e,
+        const Evidence *v,const PostRejectProof *p,bool guard_mode) {
     const uint64_t max_budget=240000000, tolerance=5000000, max_duration=1000000000;
     if (!h || h->armed || !h->consumed ||
         h->outcome!=HANDOFF_REJECTED_DOMAIN_PROPOSAL || h->requalification_spent)
@@ -186,7 +190,9 @@ static inline bool post_reject_candidate_once(Handoff *h,const C545dEpochGate *e
         e->reason!=h->reason || e->phase!=C545D_E_DRAINING ||
         e->generation!=h->generation || e->stop_latched || v->stop || v->pressure ||
         !v->input_healthy || !v->output_empty || !v->output_null ||
-        !v->hash_verified || v->closed_files_guarded || !e->output_eos ||
+        h->rejected_guard_mode!=guard_mode ||
+        (guard_mode ? (!v->closed_files_guarded || v->hash_verified) :
+                      (!v->hash_verified || v->closed_files_guarded)) || !e->output_eos ||
         e->eos_mask!=C545D_EPOCH_ALL || e->opened_fragments!=h->rejected_fragments ||
         e->closed_fragments!=h->rejected_fragments ||
         memcmp(e->accepted,h->accepted,sizeof h->accepted) ||
@@ -216,6 +222,12 @@ static inline bool post_reject_candidate_once(Handoff *h,const C545dEpochGate *e
             return false;
     }
     return true;
+}
+
+/* Existing actual recorder fixture remains hash-only until separately qualified. */
+static inline bool post_reject_candidate_once(Handoff *h,const C545dEpochGate *e,
+        const Evidence *v,const PostRejectProof *p) {
+    return post_reject_candidate_once_impl(h,e,v,p,false);
 }
 
 /* CI-only no-discard forward boundary. An actual adapter must independently

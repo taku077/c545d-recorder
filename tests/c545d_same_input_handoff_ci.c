@@ -326,10 +326,10 @@ static void proposal_outcome_selftest(void) {
 }
 /* Requalification only models a sole bad proposal on the same healthy
  * receiver, not a genuine clock-domain failure. No media or owner commit. */
-static void post_reject_selftest(void) {
+static void post_reject_selftest(bool guard_mode) {
     const uint64_t end[3]={1000000000,1100000000,1200000000};
     unsigned passed=0,denied=0;
-    for(unsigned i=0;i<34;i++){
+    for(unsigned i=0;i<(guard_mode?38u:34u);i++){
         C545dEpochGate e={0}; Handoff h={0}; Evidence v={0};
         PostRejectProof p={0};
         seed(&e);
@@ -337,11 +337,13 @@ static void post_reject_selftest(void) {
         finish_output(&e);
         v.input_id=7;v.domain_id=i==1?9:0;v.now=200000000;v.next_generation=2;
         v.ready_mask=7;
-        v.input_healthy=v.continuity_proven=v.output_empty=v.output_null=v.hash_verified=true;
+        bool original_guard=guard_mode&&i!=37,requested_guard=guard_mode;
+        v.input_healthy=v.continuity_proven=v.output_empty=v.output_null=true;
+        v.hash_verified=!original_guard;v.closed_files_guarded=original_guard;
         memcpy(v.first_ref,end,sizeof end);
         if(i==2)v.pressure=true;
         if(i==3){h.armed=false;h.consumed=true;}
-        else assert(handoff_take(&h,&e,&v)==(i==1));
+        else assert(handoff_take_impl(&h,&e,&v,original_guard)==(i==1));
         v.domain_id=9;v.pressure=false;v.now=230000000;v.continuity_proven=false;
         p.checked_at=220000000;
         p.old_source_mask=p.retained_first_mask=p.retained_second_mask=7;
@@ -378,33 +380,42 @@ static void post_reject_selftest(void) {
         case 23:f->ref[2][0]++;f->ref[2][1]++;v.first_ref[2]++;break;
         case 24:f->ref[2][1]--;break;
         case 25:f->ref[2][1]+=6000000;break;
-        case 26:v.hash_verified=false;break;
-        case 27:v.closed_files_guarded=true;break;
+        case 26:if(guard_mode)v.closed_files_guarded=false;else v.hash_verified=false;break;
+        case 27:if(guard_mode)v.hash_verified=true;else v.closed_files_guarded=true;break;
         case 28:v.output_null=false;break;
         case 29:++e.accepted[2];break;
         case 30:++e.opened_fragments;++e.closed_fragments;break;
         case 31:e.eos_mask=3;break;
         case 32:f->old_cadence_mask=4;break;
         case 33:f->fixture_only=false;break;
+        case 34:requested_guard=false;v.closed_files_guarded=false;v.hash_verified=true;break;
+        case 35:requested_guard=false;break;
+        case 36:v.closed_files_guarded=false;v.hash_verified=true;break;
+        case 37:v.closed_files_guarded=true;v.hash_verified=false;break;
         }
         C545dEpochGate before=e;
         HandoffOutcome outcome=h.outcome;
-        bool ready=post_reject_candidate_once(&h,&e,&v,&p);
+        bool ready=guard_mode?post_reject_candidate_once_impl(&h,&e,&v,&p,requested_guard):
+            post_reject_candidate_once(&h,&e,&v,&p);
         assert(ready==(i==0));
         if(ready)passed++;else denied++;
         assert(h.consumed&&!h.armed&&h.outcome==outcome);
         if(outcome==HANDOFF_REJECTED_DOMAIN_PROPOSAL)
             assert(h.requalification_spent);
+        assert(!post_reject_candidate_once_impl(&h,&e,&v,&p,requested_guard));
+        assert(!post_reject_candidate_once_impl(&h,&e,&v,&p,!requested_guard));
         assert(!post_reject_candidate_once(&h,&e,&v,&p));
         assert(!handoff_take(&h,&e,&v));
         assert(!handoff_begin(&h,&e,7,9,100000000,240000000,end));
         assert(!memcmp(&before,&e,sizeof e));
     }
-    assert(passed==1&&denied==33);
-    puts("C545D_POST_REJECT_CANDIDATE_PASS,positive=1,negative=33,one_attempt=1,old_epoch_unchanged=1,new_owner=0,actual_rtsp=0,publication=0");
+    assert(passed==1&&denied==(guard_mode?37u:33u));
+    if(guard_mode)puts("C545D_POST_REJECT_GUARD_CONTRACT_PASS,positive=1,negative=37,mode_bound=1,one_attempt=1,old_epoch_unchanged=1,actual_guard=0,actual_rtsp=0,publication=0");
+    else puts("C545D_POST_REJECT_CANDIDATE_PASS,positive=1,negative=33,one_attempt=1,old_epoch_unchanged=1,new_owner=0,actual_rtsp=0,publication=0");
 }
 int main(void) {
-    post_reject_selftest();
+    post_reject_selftest(false);
+    post_reject_selftest(true);
     proposal_outcome_selftest();
     pending_forward_selftest(false);
     pending_forward_selftest(true);
