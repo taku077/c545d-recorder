@@ -180,6 +180,40 @@ static gint retained_audio_id(GstSample *sample){
   }
   return id;
 }
+/* One serialized synthetic recovery trial per process. Preserve only the
+ * owned PCM payload, never an input pool reference or a reusable proposal.
+ * No clock authority, replay, publication or disk I/O in the hold window. */
+static struct {
+  guint8 pcm[2][C545D_AUDIO_ID_BYTES];
+  guint count;
+  gboolean failed;
+} refused_pcm;
+
+static void refused_take(GstSample *sample){
+  if(!sample)return;
+  GstBuffer *b=gst_sample_get_buffer(sample);
+  guint i=refused_pcm.count;
+  if(i>=2||!check_caps(gst_sample_get_caps(sample),2)||!b||
+     gst_buffer_get_size(b)!=C545D_AUDIO_ID_BYTES||
+     gst_buffer_extract(b,0,refused_pcm.pcm[i],C545D_AUDIO_ID_BYTES)!=C545D_AUDIO_ID_BYTES){
+    refused_pcm.failed=TRUE;
+    return;
+  }
+  refused_pcm.count++;
+}
+
+static gboolean refused_finish(void){
+  const gchar *file=g_getenv("C545D_CI_REFUSED_PCM");
+  if(!file)return TRUE;
+  guint bytes=refused_pcm.count*C545D_AUDIO_ID_BYTES;
+  gboolean saved=bytes&&!g_file_test(file,G_FILE_TEST_EXISTS)&&
+    g_file_set_contents(file,(const gchar *)refused_pcm.pcm,bytes,NULL);
+  gchar *digest=g_compute_checksum_for_data(G_CHECKSUM_SHA256,(const guchar *)refused_pcm.pcm,bytes);
+  fprintf(stderr,"C545D_REFUSED_PCM,blocks=%u,saved=%u,error=%u,sha256=%s,admitted=0,publication=0\n",
+    refused_pcm.count,(guint)saved,(guint)refused_pcm.failed,digest);
+  g_free(digest);
+  return saved&&!refused_pcm.failed&&refused_pcm.count==2;
+}
 /* Rejection-only preflight: actual held raw samples, new EMPTY clock.
  * No sender-domain or continuity proof is established by this function.
  * TRUE/TRUE is a counterfactual arithmetic control, never permission to
@@ -975,6 +1009,10 @@ done:
       deferred->refused=TRUE;
       fprintf(stderr,"C545D_FORWARD_GUARD_REFUSED_CUSTODY,count=%u,candidate_null=1,reserved=0,publication=0\n",deferred->count);fflush(stderr);
     }
+  }
+  if(post_reject_negative&&!reserved&&g_getenv("C545D_CI_REFUSED_PCM")){
+    refused_take(held[2]);
+    refused_take(second_held[2]);
   }
   guint cleanup_held=0;
   for(guint k=0;k<3;k++){if(held[k]){gst_sample_unref(held[k]);cleanup_held++;}if(second_held[k]){gst_sample_unref(second_held[k]);cleanup_held++;}if(src[k])gst_object_unref(src[k]);}

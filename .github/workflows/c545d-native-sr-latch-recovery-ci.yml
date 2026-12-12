@@ -540,6 +540,7 @@ jobs:
           if($postRejectNegative){
             $env:C545D_CI_POST_REJECT='1'
             $env:C545D_CI_POST_REJECT_NEGATIVE='1'
+            $env:C545D_CI_REFUSED_PCM=Join-Path $env:RUNNER_TEMP ("refused-"+[guid]::NewGuid().ToString()+".pcm")
           }
           if($postRejectEntry){
             if(!$postReject -or !$workerTransferSplit -or $prospectiveEos -or $workerTransferReject){throw 'POST_REJECT_ENTRY_ISOLATED'}
@@ -1394,6 +1395,20 @@ jobs:
                     if(!$maps[0].local.ContainsKey($injectedLocal)){throw 'CONTINUOUS_INJECTION_MAPPING'}
                     $injectedRef=[int]$maps[0].local[$injectedLocal]
                     if($injectedRef -le $left -or $injectedRef -ge $right){throw 'CONTINUOUS_INJECTION_NOT_IN_GAP'}
+                    if($postRejectNegative){
+                      $proof=@($phaseDiag|Where-Object {$_ -cmatch '^C545D_REFUSED_PCM,'})
+                      if($proof.Count -ne 1 -or $proof[0] -cnotmatch '^C545D_REFUSED_PCM,blocks=2,saved=1,error=0,sha256=([0-9a-f]{64}),admitted=0,publication=0$'){throw 'REFUSED_PCM_CAPTURE'}
+                      $digest=$Matches[1]
+                      if((Get-FileHash -LiteralPath $env:C545D_CI_REFUSED_PCM -Algorithm SHA256).Hash -ine $digest){throw 'REFUSED_PCM_HASH'}
+                      python tests/c545d_refused_pcm_ci.py $env:C545D_CI_REFUSED_PCM $injectedLocal
+                      if($LASTEXITCODE -ne 0){throw 'REFUSED_PCM_MARKERS'}
+                      foreach($offset in 1,2){
+                        $localId=$injectedLocal+$offset
+                        $rid=$injectedRef+$offset
+                        if(!$maps[0].local.ContainsKey($localId) -or $maps[0].local[$localId] -ne $rid -or $rid -ge $right){throw 'REFUSED_PCM_MAPPING'}
+                      }
+                      Write-Output "C545D_REFUSED_PCM_READBACK,refs=$($injectedRef+1)/$($injectedRef+2),isolated_ms=80,mp4_additional_ms=$(($skipped-1)*40),sha256=$digest,recovery_pass=0"
+                    }
                     $oldMapped=0;$newMapped=0;$unmapped=0
                     $oldRefs=@($maps[0].local.Values);$newRefs=@($maps[1].local.Values)
                     for($k=$left+1;$k -lt $right;$k++){

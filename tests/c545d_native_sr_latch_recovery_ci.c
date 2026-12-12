@@ -3751,6 +3751,7 @@ int main(int argc,char **argv){
       gboolean repeat=!g_strcmp0(argv[2],"--audio-startup-repeat");
       gboolean ok=audio_recovery_trial(argv[1],repeat||!g_strcmp0(argv[2],"--audio-startup-recovery"),repeat,
         !g_strcmp0(argv[2],"--audio-ownership-recovery"));
+      if(!refused_finish())ok=FALSE;
       gst_deinit();
       if(buffered){
         gboolean flushed=fflush(stderr)==0&&!ferror(stderr);
