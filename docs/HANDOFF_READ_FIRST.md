@@ -1,5 +1,7 @@
 # C545D — 新規チャット開始時に最初に読むファイル
 
+**2026-12-13 最新のユーザー指示（従来の次期開発継続承認に優先）：次期版PR #62は一時停止。現行安定運用版のGStreamer 1.28.10への安全な更新だけを優先する。** 次期版停止時HEADは `5b001735dc40dce07e46df5ee800ffff42fe4842`。次期版コード・CI・マージを再開しない。稼働中の1.28.9安定版ブランチは維持し、更新候補は [release/candidate-gstreamer-12810-20261213](https://github.com/taku077/c545d-recorder/tree/release/candidate-gstreamer-12810-20261213) の [HANDOFF_CURRENT.md](https://github.com/taku077/c545d-recorder/blob/release/candidate-gstreamer-12810-20261213/docs/HANDOFF_CURRENT.md) を必ず先に確認。自動生成ACTIVE_HANDOFFの安定版基準は変更せず、未検証候補と混同しない。公式Windows MSVC x64配布・SHA256未確認が現在のブロッカー。公式配布確認後、既存GIOリーク修正との互換性・実録画回帰・ロールバックを検証し、合格した実在成果物のみ提供する。ユーザーの稼働環境への未検証変更は禁止。
+
 **[ACTIVE_HANDOFF.md](ACTIVE_HANDOFF.md) → [CONFIG](ACTIVE_HANDOFF_CONFIG.json) → 両系統のライブHEADと実際のCIを照合。**
 
 2026-12-04、ユーザーがP1〜P6の残項目を現行版と分離して再開することを明示承認した。現行安定運用版は [release/final-core-gio-20261203](https://github.com/taku077/c545d-recorder/tree/release/final-core-gio-20261203)。1.28.9・修正版GIOの実機適用と録画・分割・停止・再開は確認済み。P5の長期安定性は通常録画のまま観察、追加診断要求・停止・再インストール不要。次期開発は [PR #62](https://github.com/taku077/c545d-recorder/pull/62) のみ。現行版の実機合格を次期版へ流用しない。次期版の適用・マージ・公開は別承認。無断のCodex移管、無制限CI反復、新機能追加、既に解決したリーク原因調査の再開は禁止。
