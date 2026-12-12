@@ -171,6 +171,7 @@ jobs:
           C545D_NATURAL_CUSTODY: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-natural-custody]') }}
           C545D_NATURAL_ENTRY: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-natural-entry]') }}
           C545D_NATURAL_CLAIM_ABORT: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-natural-claim-abort]') }}
+          C545D_NATURAL_PARTIAL_EXPIRY: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-natural-partial-expiry]') }}
           C545D_NATURAL_CLAIM_EXPIRY: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-natural-claim-expiry]') }}
           C545D_STALE_TRACE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-stale-trace]') }}
           C545D_FINAL_START: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-final-start]') }}
@@ -536,10 +537,13 @@ jobs:
             $env:C545D_CI_NATURAL_CUSTODY='1'
             $env:C545D_CI_REFUSED_PCM=Join-Path $env:RUNNER_TEMP ("unaccepted-"+[guid]::NewGuid().ToString()+".pcm")
           }
+          $naturalPartialExpiry=$env:C545D_NATURAL_PARTIAL_EXPIRY -ceq 'true'
           $naturalClaimAbort=$env:C545D_NATURAL_CLAIM_ABORT -ceq 'true'
+          if($naturalPartialExpiry -and (!$naturalClaimAbort -or $env:C545D_NATURAL_CLAIM_EXPIRY -ceq 'true')){throw 'NATURAL_PARTIAL_EXPIRY_ISOLATED'}
           if($naturalClaimAbort){
             if(!$naturalCustody -or !$finalStart -or !$postReject){throw 'NATURAL_CLAIM_ABORT_ISOLATED'}
-            $env:C545D_CI_NATURAL_CLAIM_ABORT='1'
+            if($naturalPartialExpiry){$env:C545D_CI_NATURAL_PARTIAL_EXPIRY='1'}
+            else{$env:C545D_CI_NATURAL_CLAIM_ABORT='1'}
           }
           $naturalClaimExpiry=$env:C545D_NATURAL_CLAIM_EXPIRY -ceq 'true'
           if($naturalClaimExpiry){
@@ -548,7 +552,7 @@ jobs:
           }
           $naturalEntry=$env:C545D_NATURAL_ENTRY -ceq 'true'
           if($naturalEntry){
-            if(!$naturalCustody -or !$finalStart -or !$postReject -or ($naturalClaimAbort -and !$naturalClaimExpiry)){throw 'NATURAL_ENTRY_ISOLATED'}
+            if(!$naturalCustody -or !$finalStart -or !$postReject -or ($naturalClaimAbort -and !$naturalClaimExpiry -and !$naturalPartialExpiry)){throw 'NATURAL_ENTRY_ISOLATED'}
             $env:C545D_CI_NATURAL_ENTRY='1'
           }
           $staleTrace=$env:C545D_STALE_TRACE -ceq 'true'
@@ -1110,6 +1114,7 @@ jobs:
                     if($transferExit -ne 8){throw 'NATURAL_CLAIM_ABORT_EXIT'}
                     $abortArgs=@($dir,'--ffprobe',$ffprobe.Source,'--ffmpeg',$ffmpeg.Source,'--post-reject','--final-start','--natural-custody','--claim-abort-pcm',$env:C545D_CI_REFUSED_PCM)
                     if($naturalClaimExpiry){$abortArgs+='--claim-expiry'}
+                    if($naturalPartialExpiry){$abortArgs+='--partial-expiry'}
                     if($naturalEntry){$abortArgs+='--natural-entry'}
                     python tests/c545d_worker_retained_readback_ci.py @abortArgs
                     if($LASTEXITCODE -ne 0){throw 'NATURAL_CLAIM_ABORT_READBACK'}
@@ -2214,7 +2219,8 @@ jobs:
             }
             if($workerHold){
               if($phaseFailures.Count){throw "WORKER_HOLD_PHASE_FAILURES:$($phaseFailures -join ',')"}
-              if($naturalClaimExpiry){Write-Output 'C545D_NATURAL_CLAIM_EXPIRY_INTEGRATION_PASS,recovery_pass=0,fixture_only=1,publication=0'}
+              if($naturalPartialExpiry){Write-Output 'C545D_NATURAL_PARTIAL_EXPIRY_INTEGRATION_PASS,recovery_pass=0,fixture_only=1,publication=0'}
+              elseif($naturalClaimExpiry){Write-Output 'C545D_NATURAL_CLAIM_EXPIRY_INTEGRATION_PASS,recovery_pass=0,fixture_only=1,publication=0'}
               elseif($naturalClaimAbort){Write-Output 'C545D_NATURAL_CLAIM_ABORT_INTEGRATION_PASS,recovery_pass=0,fixture_only=1,publication=0'}
               elseif($postRejectNegative){Write-Output 'C545D_POST_REJECT_NEGATIVE_INTEGRATION_PASS,recovery_pass=0,fixture_only=1,publication=0'}
               elseif($workerTransferReject){Write-Output 'C545D_WORKER_TRANSFER_REJECT_FALLBACK_PASS,domain_mismatch_fixture=1,legacy_reconnect=1,publication=0'}

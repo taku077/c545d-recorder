@@ -309,7 +309,23 @@ def audit_natural_claim_abort(a, worker, source):
     denied = one(worker,r'C545D_POST_REJECT_PROVENANCE_NEGATIVE,control=1,proposed_mask=3,accepted=0,old_unchanged=1,spent=1,output_null=1,output_empty=1,new_admissions=0,publication=0')
     fresh = one(worker,r'C545D_FINAL_START,spent=1,extra=([1-6]),new_packet_ns=([1-9]\d*),inferred=0,publication=0')
     extra=int(fresh[1]); blocks=2+extra
-    if a.claim_expiry:
+    if a.partial_expiry:
+        arm=one(worker,r'C545D_NATURAL_PARTIAL_EXPIRY_ARM,take_us=(\d+),first_us=(\d+),six_us=(\d+),sent=2/2/2,fifo=([1-6]),publication=0')
+        take,first,six,remaining=map(int,arm.groups())
+        need(0<take<=first<=six<240000 and remaining==extra,'actual partial prefix before deadline')
+        abort=one(worker,rf'C545D_NATURAL_PARTIAL_EXPIRY,elapsed_us=(\d+),remaining={extra},appsink=\d+/\d+/\d+,publication=0')
+        need(int(abort[1])>=240000,'actual partial deadline expired')
+        one(worker,rf'C545D_NATURAL_ABORT_POINT,point=hold_deadline,take_us={take},first_us={first},six_us={six},final_us=0,sent=2/2/2,reported=0,publication=0')
+        cleanup=one(worker,rf'C545D_NATURAL_DRAIN,expired=1,elapsed_us=(\d+),audio_sent=2,isolated={extra},publication=0')
+        need(int(cleanup[1])>=int(abort[1]),'actual drain time')
+        one(worker,rf'C545D_WORKER_POSTCLAIM_DRAIN,reason=\d+,operator_latched=0,target_reached=0,unadmitted={extra},publication=0')
+        for k in range(3):
+            one(worker,rf'C545D_PARTIAL_QUEUE,track={k},sent=2,accepted=2,level=0,bytes=0,publication=0')
+        one(worker,r'C545D_PARTIAL_CLOSURE,closed=1,eos=1,opened=1,fragments=1,null=1,publication=0')
+        need(not any(x.startswith(('C545D_NATURAL_CLAIM_ABORT,','C545D_NATURAL_CLAIM_EXPIRED,','C545D_FINAL_ADMIT,','C545D_WORKER_POSTCLAIM_OPERATOR_CUT,','C545D_NATIVE_RECONNECT_ATTEMPT,')) for x in worker),'no cancellation, replay or restart')
+        need(worker.index(arm[0])<worker.index(abort[0]),'partial arm ordering')
+        blocks=extra
+    elif a.claim_expiry:
         arm=one(worker,rf'C545D_NATURAL_CLAIM_EXPIRY_ARM,reserved=1,playing=0,extra={extra},elapsed_us=(\d+),new_admissions=0,publication=0')
         abort=one(worker,rf'C545D_NATURAL_CLAIM_EXPIRED,reserved=1,playing=0,extra={extra},elapsed_us=(\d+),new_admissions=0,publication=0')
         need(0<int(arm[1])<240000<=int(abort[1]),'actual original deadline expired')
@@ -318,23 +334,45 @@ def audit_natural_claim_abort(a, worker, source):
     else:
         abort=one(worker,rf'C545D_NATURAL_CLAIM_ABORT,reserved=1,playing=0,extra={extra},elapsed_us=(\d+),new_admissions=0,publication=0')
         need(0<int(abort[1])<240000,'explicit cancellation before deadline')
-    cleanup=one(worker,rf'C545D_NATURAL_EARLY_CLEANUP,owned={blocks},isolated={blocks},sent=0,publication=0')
+    if not a.partial_expiry:
+        cleanup=one(worker,rf'C545D_NATURAL_EARLY_CLEANUP,owned={blocks},isolated={blocks},sent=0,publication=0')
     need(worker.index(rejection[0])<worker.index(denied[0])<worker.index(fresh[0])<worker.index(abort[0])<worker.index(cleanup[0]),'actual terminal ordering')
     need(int(fresh[2])<240000000,'original fresh evidence deadline')
-    one(worker,r'C545D_WORKER_TRANSFER_RESULT,stage=5,result=-1,retained=3,new_audio=0,legacy_fallback=0,publication=0')
+    one(worker,r'C545D_WORKER_TRANSFER_RESULT,stage=6,result=-1,retained=3,new_audio=2,legacy_fallback=0,publication=0' if a.partial_expiry else r'C545D_WORKER_TRANSFER_RESULT,stage=5,result=-1,retained=3,new_audio=0,legacy_fallback=0,publication=0')
     one(worker,r'C545D_WORKER_TRANSFER_TERMINAL,pass=0,input_null=1,old_output_null=1,input_restarts=0,publication=0')
     one(worker,r'C545D_AUDIO_RECOVERY_TERMINAL,pid=\d+,graphs=1,pass=0')
-    need(not any(x.startswith(('C545D_WORKER_TRANSFER_TAKE,','C545D_FINAL_ADMIT,','C545D_AUDIO_ID_ADMITTED,generation=2,','C545D_VIDEO_ID_ADMITTED,generation=2,')) for x in worker),'no new admission')
-    need(not list((a.root/'restored').glob('*.mp4')),'no new recording')
+    if not a.partial_expiry:
+        need(not any(x.startswith(('C545D_WORKER_TRANSFER_TAKE,','C545D_FINAL_ADMIT,','C545D_AUDIO_ID_ADMITTED,generation=2,','C545D_VIDEO_ID_ADMITTED,generation=2,')) for x in worker),'no new admission')
+        need(not list((a.root/'restored').glob('*.mp4')),'no new recording')
     capture=one(worker,rf'C545D_REFUSED_PCM,blocks={blocks},saved=1,error=0,sha256=([0-9a-f]{{64}}),admitted=0,publication=0')
     data=a.claim_abort_pcm.read_bytes()
     need(hashlib.sha256(data).hexdigest()==capture[1],'isolated PCM hash')
-    verify(data,cut,blocks)
+    if a.partial_expiry:
+        # A partial prefix may leave only one owned block. Check each raw
+        # block independently, without changing the existing verifier.
+        import struct
+        from c545d_audio_marker_oracle_ci import classify
+        need(len(data)==blocks*640 and 1<=blocks<=6,'partial isolated extent')
+        need(all(classify(struct.unpack_from('<160h',data,i*640+160))==cut+3+i for i in range(blocks)),'partial isolated identities')
+        new=[x for x in worker if x.startswith(('C545D_AUDIO_ID_ADMITTED,generation=2,','C545D_VIDEO_ID_ADMITTED,generation=2,','C545D_NATIVE_FRAGMENT_TIMING,generation=2,'))]
+        # Queue evidence is emitted separately from normal success, after
+        # actual EOS and zero levels/accepted counts were checked above.
+        new += [f'C545D_NATIVE_LIVE_QUEUE,track={k},startup=1,cursor=1,sent=2,eos=1,level=0,bytes=0,pending=0' for k in range(3)]
+        new_src,new_admitted,new_fragments=audio.evidence(source,new,generation=2)
+        need(all(x[2]==1 for x in new_src) and [x[3] for x in new_admitted]==[cut+1,cut+2] and len(new_fragments)==1,'exact new prefix identity')
+        new_samples,_,new_overlaps=audio.read_parts(a.root/'restored',new_fragments,a.ffprobe,a.ffmpeg)
+        need(new_samples and not new_overlaps and max(new_samples)-min(new_samples)+1==len(new_samples),'new audio extent')
+        result=audio.inspect_windows(new_admitted,new_samples)
+        need(result['matched']==2 and not any(result[k] for k in ('missing_windows','unknown_windows','mismatches')),'new prefix decoded audio')
+        expected,_,actual=video.evidence(new,exact=True,generation=2)
+        need(expected==[2,2] and video.census([video.read_video(a.root/'restored'/'segment-0000000000.mp4',a.ffprobe,a.ffmpeg)],expected,actual_ids=actual)['admitted_id_coverage_pass']==1,'new prefix decoded video')
+    else:
+        verify(data,cut,blocks)
     selected=[x for x in worker if x.startswith(('C545D_AUDIO_ID_ADMITTED,generation=1,','C545D_VIDEO_ID_ADMITTED,generation=1,','C545D_NATIVE_FRAGMENT_TIMING,generation=1,','C545D_NATIVE_LIVE_QUEUE,'))]
     src, admitted, fragments=audio.evidence(source,selected,generation=1)
     close=one(worker,r'C545D_WORKER_HOLD_CLOSE,pass=1,elapsed_us=\d+,fragments=([1-4]),output_only=1,publication=0')
     count=int(close[1])
-    if a.claim_expiry:
+    if a.claim_expiry or a.partial_expiry:
         custody=one(worker,r'C545D_NATURAL_CUSTODY,level=([0-7]),first=([01]),second=([01]),fifo=([0-5]),remaining=([0-7]),elapsed_us=(\d+),publication=0')
         level,one_owned,two_owned,queued,left,at=map(int,custody.groups())
         close_us=int(one(worker,r'C545D_WORKER_HOLD_CLOSE,pass=1,elapsed_us=(\d+),fragments=[1-4],output_only=1,publication=0')[1])
@@ -363,12 +401,13 @@ def audit_natural_claim_abort(a, worker, source):
     expected,_,actual=video.evidence(selected,exact=True,generation=1)
     need(video.census([video.read_video(path,a.ffprobe,a.ffmpeg) for path in files],expected,actual_ids=actual)['admitted_id_coverage_pass']==1,'old video coverage')
     mapping=audio.rows(source,re.compile(r'C545D_CONTINUOUS_SOURCE_MAP,local_id=(\d+),reference_id=(\d+)'),'C545D_CONTINUOUS_SOURCE_MAP,')
-    need([x[0] for x in mapping]==list(range(len(mapping))) and cut+blocks<len(mapping),'source mapping coverage')
-    refs=[mapping[i][1] for i in range(cut-1,cut+blocks+1)]
+    end=cut+blocks+(2 if a.partial_expiry else 0)
+    need([x[0] for x in mapping]==list(range(len(mapping))) and end<len(mapping),'source mapping coverage')
+    refs=[mapping[i][1] for i in range(cut-1,end+1)]
     need(refs==list(range(refs[0],refs[0]+len(refs))),'continuous source identities')
     print(f'C545D_NATURAL_ABORT_MEDIA_CENSUS,old_audio={len(ids)},fragments={count},isolated_blocks={blocks},old_immutable=1,source_clock_valid={int(not invalid_truth)},recovery_pass=0,publication=0',flush=True)
     need(not invalid_truth,'old source clock truth')
-    label='EXPIRY' if a.claim_expiry else 'ABORT'
+    label='PARTIAL_EXPIRY' if a.partial_expiry else 'EXPIRY' if a.claim_expiry else 'ABORT'
     print(f'C545D_NATURAL_CLAIM_{label}_READBACK_PASS,old_audio={len(ids)},isolated_blocks={blocks},isolated_ms={blocks*40},old_immutable=1,recovery_pass=0,publication=0',flush=True)
 
 
@@ -381,6 +420,7 @@ def main():
     p.add_argument('--natural-entry', action='store_true')
     p.add_argument('--claim-abort-pcm', type=Path)
     p.add_argument('--claim-expiry', action='store_true')
+    p.add_argument('--partial-expiry', action='store_true')
     p.add_argument('--final-start', action='store_true')
     p.add_argument('--bind-source', action='store_true')
     p.add_argument('--post-reject-entry', action='store_true')
@@ -408,7 +448,8 @@ def main():
     p.add_argument('--postclaim-stop', action='store_true')
     a = p.parse_args()
     need(not a.claim_expiry or a.claim_abort_pcm is not None,'expiry requires terminal readback')
-    need(not a.natural_entry or (a.natural_custody and a.final_start and a.post_reject and (not a.claim_abort_pcm or a.claim_expiry) and not a.post_reject_entry),'natural entry isolated')
+    need(not a.partial_expiry or (a.claim_abort_pcm is not None and not a.claim_expiry),'partial expiry isolated')
+    need(not a.natural_entry or (a.natural_custody and a.final_start and a.post_reject and (not a.claim_abort_pcm or a.claim_expiry or a.partial_expiry) and not a.post_reject_entry),'natural entry isolated')
     need(not a.post_reject_entry or (a.post_reject and a.after_split), 'entry custody requires post-reject after split')
     need(not a.post_reject or not (a.fresh_anchor or a.cadence_fresh or a.file_guard or a.continue_split or a.postclaim_retry or a.postclaim_stop), 'post-rejection isolated except prior ordinary split')
     need(not a.postclaim_stop or (a.file_guard and not a.after_split and not a.continue_split and not a.postclaim_retry), 'postclaim stop requires guard only')

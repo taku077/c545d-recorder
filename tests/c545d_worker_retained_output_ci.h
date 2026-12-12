@@ -636,7 +636,9 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
      (retry_trial&&stop_trial)||((fresh_trial||cadence_trial)&&(reject_trial||(guard_trial&&!forward_guard_trial)||continue_trial||retry_trial||stop_trial))||(fresh_trial&&cadence_trial)||retained_stop(session,stop_path))goto done;
   gboolean claim_abort=!g_strcmp0(g_getenv("C545D_CI_NATURAL_CLAIM_ABORT"),"1");
   gboolean claim_expiry=!g_strcmp0(g_getenv("C545D_CI_NATURAL_CLAIM_EXPIRY"),"1");
-  if((claim_abort&&(!natural||!restart))||(claim_expiry&&!claim_abort))goto done;
+  gboolean partial_expiry=!g_strcmp0(g_getenv("C545D_CI_NATURAL_PARTIAL_EXPIRY"),"1");
+  if((claim_abort&&(!natural||!restart))||(claim_expiry&&!claim_abort)||
+     (partial_expiry&&(!natural||!restart||claim_abort||claim_expiry)))goto done;
   gboolean natural_entry=natural&&restart&&(!claim_abort||claim_expiry)&&
     !g_strcmp0(g_getenv("C545D_CI_NATURAL_ENTRY"),"1");
   if(restart&&(!post_reject_negative||bind_source||post_reject_entry||(prospective&&!natural_entry)))goto done;
@@ -1222,6 +1224,26 @@ claim:
         guint64 now=gst_util_get_timestamp();if(now>=deadline){hold_abort="after_six_enqueue";goto drain;}
         six_complete=TRUE;
         six_us=(now-handoff->started)/GST_USECOND;
+        /* Hosted-only expiry after a real accepted prefix, before any
+         * further pull or enqueue. Keep the original deadline and FIFO. */
+        if(partial_expiry&&forward_extra&&forward_extra->n){
+          if(handoff->budget!=240*GST_MSECOND||forward_extra->retired||
+             held[0]||held[1]||held[2]||second_held[0]||second_held[1]||second_held[2])
+            goto drain;
+          fprintf(stderr,"C545D_NATURAL_PARTIAL_EXPIRY_ARM,take_us=%llu,first_us=%llu,six_us=%llu,sent=2/2/2,fifo=%u,publication=0\n",
+            (unsigned long long)take_us,(unsigned long long)first_us,(unsigned long long)six_us,forward_extra->n);
+          while((now=gst_util_get_timestamp())<deadline){
+            if(retained_stop(session,stop_path)){operator_cut=first_triplet;goto drain;}
+            g_usleep((gulong)((deadline-now+GST_USECOND-1)/GST_USECOND));
+          }
+          if(retained_stop(session,stop_path)){operator_cut=first_triplet;goto drain;}
+          fprintf(stderr,"C545D_NATURAL_PARTIAL_EXPIRY,elapsed_us=%llu,remaining=%u,appsink=%llu/%llu/%llu,publication=0\n",
+            (unsigned long long)((now-handoff->started)/GST_USECOND),forward_extra->n,
+            (unsigned long long)gst_app_sink_get_current_level_buffers(GST_APP_SINK(sink[0])),
+            (unsigned long long)gst_app_sink_get_current_level_buffers(GST_APP_SINK(sink[1])),
+            (unsigned long long)gst_app_sink_get_current_level_buffers(GST_APP_SINK(sink[2])));
+          hold_abort="hold_deadline";goto drain;
+        }
         if(!natural){fprintf(stderr,post_reject?"C545D_POST_REJECT_SIX_ADMITTED,rows=6,elapsed_us=%llu,clock_generation=%llu,publication=0\n":
           "C545D_WORKER_CADENCE_SIX_ADMITTED,rows=6,elapsed_us=%llu,clock_generation=%llu,publication=0\n",
           (unsigned long long)six_us,(unsigned long long)live_clock->generation);fflush(stderr);}
@@ -1300,8 +1322,21 @@ drain:
     c545d_fragment_complete(&busgate.fragments,&session->epoch);
   for(guint k=0;k<3;k++)if(gst_app_src_get_current_level_buffers(src[k])||
     gst_app_src_get_current_level_bytes(src[k])||session->epoch.accepted[k]!=sent[k])closed=FALSE;
+  if(partial_expiry){
+    for(guint k=0;k<3;k++)
+      fprintf(stderr,"C545D_PARTIAL_QUEUE,track=%u,sent=%llu,accepted=%llu,level=%llu,bytes=%llu,publication=0\n",
+        k,(unsigned long long)sent[k],(unsigned long long)session->epoch.accepted[k],
+        (unsigned long long)gst_app_src_get_current_level_buffers(src[k]),
+        (unsigned long long)gst_app_src_get_current_level_bytes(src[k]));
+  }
   if(closed)closed=gst_element_set_state(out,GST_STATE_NULL)!=GST_STATE_CHANGE_FAILURE&&
     gst_element_get_state(out,NULL,NULL,10*GST_SECOND)==GST_STATE_CHANGE_SUCCESS;
+  if(partial_expiry){
+    GstState actual=GST_STATE_VOID_PENDING;
+    gboolean is_null=gst_element_get_state(out,&actual,NULL,0)==GST_STATE_CHANGE_SUCCESS&&actual==GST_STATE_NULL;
+    fprintf(stderr,"C545D_PARTIAL_CLOSURE,closed=%u,eos=%u,opened=%u,fragments=%u,null=%u,publication=0\n",
+      (guint)closed,(guint)audit.eos,audit.opened,audit.closed,(guint)is_null);
+  }
   if(retry_cut&&retained_postclaim_input(ib,w,t,sink,&transport_proof)!=1){
     retry_cut=FALSE;closed=FALSE;
   }
