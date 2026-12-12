@@ -275,7 +275,57 @@ static void pending_forward_selftest(bool guard_mode) {
     else
         puts("C545D_PENDING_FORWARD_CONTRACT_PASS,positive=1,early_reject=9,late_reject=19,one_use=1,no_discard=fixture_contract,actual_rtsp=0,actual_mp4=0,publication=0");
 }
+/* Only classify the actual decision; no fresh authority is issued.
+ * In particular a real epoch domain fault and a bad proposed domain
+ * are different. Combined failures are never a sole mismatch. */
+static void proposal_outcome_selftest(void) {
+    const uint64_t end[3]={1000000000,1100000000,1200000000};
+    for(unsigned i=0;i<20;i++){
+        C545dEpochGate e={0}; Handoff h={0}; Evidence v={0};
+        seed(&e);
+        assert(handoff_begin(&h,&e,7,9,100,240,end));
+        assert(h.outcome==HANDOFF_UNDECIDED);
+        if(i!=3)finish_output(&e);
+        v.input_id=7;v.domain_id=i==0?9:0;v.now=200;v.next_generation=2;
+        v.ready_mask=7;
+        v.input_healthy=v.continuity_proven=v.output_empty=v.output_null=v.hash_verified=true;
+        memcpy(v.first_ref,end,sizeof end);
+        switch(i){
+        case 2:assert(c545d_epoch_request(&e,C545D_E_DOMAIN));break;
+        case 4:v.stop=true;break;
+        case 5:v.pressure=true;break;
+        case 6:v.now=340;break;
+        case 7:v.input_id=8;break;
+        case 8:v.continuity_proven=false;break;
+        case 9:v.input_healthy=false;break;
+        case 10:v.output_empty=false;break;
+        case 11:v.output_null=false;break;
+        case 12:v.hash_verified=false;break;
+        case 13:v.ready_mask=3;break;
+        case 14:v.first_ref[2]--;break;
+        case 15:v.next_generation=3;break;
+        case 16:++e.accepted[2];break;
+        case 17:assert(c545d_epoch_request(&e,C545D_E_OPERATOR));break;
+        case 18:++e.opened_fragments;break;
+        case 19:e.eos_mask=3;break;
+        }
+        C545dEpochGate before=e;
+        assert(handoff_take(&h,&e,&v)==(i==0));
+        HandoffOutcome want=i==0?HANDOFF_ACCEPTED:
+            i==1?HANDOFF_REJECTED_DOMAIN_PROPOSAL:HANDOFF_REJECTED_OTHER;
+        assert(h.outcome==want&&h.consumed&&!h.armed);
+        assert(!memcmp(&before,&e,sizeof e));
+        v.domain_id=9;
+        assert(!handoff_take(&h,&e,&v)&&h.outcome==want);
+        assert(!handoff_begin(&h,&e,7,9,100,240,end));
+    }
+    /* A caller-side manual consume is not evidence of a decision. */
+    Handoff unknown={0};unknown.consumed=true;
+    assert(unknown.outcome==HANDOFF_UNDECIDED);
+    puts("C545D_HANDOFF_PROPOSAL_OUTCOME_PASS,accepted=1,sole_mismatch=1,other_rejected=18,unknown=1,new_authority=0,publication=0");
+}
 int main(void) {
+    proposal_outcome_selftest();
     pending_forward_selftest(false);
     pending_forward_selftest(true);
     preflight_selftest();
