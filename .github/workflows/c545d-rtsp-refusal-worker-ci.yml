@@ -406,6 +406,76 @@ jobs:
               if($env:C545D_UPSTREAM_MUX_SOURCE -ceq 'true'){
                 python $referenceAudit $stage $fp7 $arm
                 if($LASTEXITCODE -ne 0){throw 'REFERENCE_DURATION_READBACK'}
+                # Normal controls previously proved decode, not admitted
+                # content conservation. Reuse the refusal media oracles.
+                @'
+          import hashlib,json,re,subprocess,sys
+          from pathlib import Path
+          sys.path.insert(0,str(Path.cwd()/"tests"))
+          from c545d_audio_admitted_readback_ci import evidence,read_parts,inspect_windows
+          from c545d_video_fault_readback_ci import evidence as video_evidence,read_video,census
+          from c545d_fault_tail_live_audit_ci import fragment_timing_report
+          root=Path(sys.argv[1])
+          ff,fp,arm=sys.argv[2:5]
+          def need(ok,reason):
+              if not ok: raise ValueError(reason)
+          def log(name):
+              p=root/name
+              need(0<p.stat().st_size<=8*1024*1024,"normal log bound")
+              return p.read_text(encoding="utf-8",errors="strict")
+          out,err,source=log("worker.stdout"),log("worker.stderr"),log("server.stdout")
+          need(arm in ("stock","private"),"normal arm")
+          _,admitted,fragments=evidence(source.splitlines(),err.splitlines(),generation=3)
+          expected_v,video_fragments,ids=video_evidence(err.splitlines(),exact=True,generation=3)
+          timing=fragment_timing_report(fragments,video_fragments)
+          files=sorted(root.glob("segment-*.mp4"))
+          need(2<=len(files)==len(timing)<=4 and
+              [p.name for p in files]==[f"segment-{i:010d}.mp4" for i in range(len(files))],"normal file census")
+          for file in files:
+              need(0<file.stat().st_size<=64*1024*1024,"normal media bound")
+          hashes=[hashlib.sha256(f.read_bytes()).hexdigest() for f in files]
+          expected=[[],[]]
+          result=re.findall(r"^C545D_REFUSAL_WORKER_RESULT,closure=0,audio_aus=(\d+),video_aus=(\d+),normal_av_pass=0,publication=0$",out,re.M)
+          need(len(result)==1,"normal wire count")
+          for t,n,h in re.findall(r"^C545D_REFUSAL_WIRE,track=([01]),row=(\d+),sha256=([0-9a-f]{64})$",out,re.M):
+              t=int(t)
+              need(int(n)==len(expected[t])<1500,"normal wire order")
+              expected[t].append(h)
+          need(tuple(map(len,expected))==tuple(map(int,result[0])) and all(expected),"normal wire census")
+          observed=[[],[]]
+          for f in files:
+              data=json.loads(subprocess.check_output([fp,"-v","error","-ignore_editlist","1","-show_streams","-show_packets",
+                  "-show_data_hash","sha256","-of","json",str(f)],timeout=60))
+              mapping={}
+              need(len(data["streams"])==2,"normal stream census")
+              for t,kind,codec in ((0,"audio","aac"),(1,"video","h264")):
+                  rows=[x for x in data["streams"] if x["codec_type"]==kind and x["codec_name"]==codec]
+                  need(len(rows)==1,"normal codec")
+                  mapping[int(rows[0]["index"])]=t
+              local=[[],[]]
+              for row in data["packets"]:
+                  h=row["data_hash"].removeprefix("SHA256:").lower()
+                  need(re.fullmatch(r"[0-9a-f]{64}",h),"normal packet hash")
+                  local[mapping[int(row["stream_index"])]].append(h)
+              need(all(local),"normal tracks present")
+              for t in (0,1):observed[t].extend(local[t])
+          samples,counts,overlaps=read_parts(root,fragments,fp,ff)
+          audio=inspect_windows(admitted,samples)
+          holes=max(samples)-min(samples)+1-len(samples) if samples else None
+          video=census([read_video(f,fp,ff) for f in files],expected_v,actual_ids=ids)
+          need([hashlib.sha256(f.read_bytes()).hexdigest() for f in files]==hashes,"normal files changed")
+          encoded_ok=observed==expected
+          audio_ok=audio["matched"]==len(admitted) and overlaps==0 and holes==0
+          video_ok=bool(video["admitted_id_coverage_pass"])
+          print("C545D_MUX_NORMAL_CONTENT_READBACK,"+json.dumps(dict(arm=arm,encoded_identity=int(encoded_ok),
+              encoded_expected=list(map(len,expected)),encoded_observed=list(map(len,observed)),
+              audio_admitted=len(admitted),audio=audio,decoded_samples=counts,audio_overlaps=overlaps,
+              audio_internal_holes=holes,video=video,timing=timing,normal_av_pass=0,
+              physical_sync_proof=0,raw_sample_identity_proof=0,publication=0)),flush=True)
+          need(encoded_ok and audio_ok and video_ok,"normal admitted or encoded content conservation")
+          print(f"C545D_MUX_NORMAL_CONTENT_READBACK_PASS,arm={arm},normal_av_pass=0,publication=0",flush=True)
+          '@ | python - $stage $ff7 $fp7 $arm
+                if($LASTEXITCODE -ne 0){throw 'NORMAL_CONTENT_READBACK'}
               }
               continue
             }
