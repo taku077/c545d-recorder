@@ -281,6 +281,7 @@ def main():
     p.add_argument('root', type=Path)
     p.add_argument('--ffprobe', required=True)
     p.add_argument('--ffmpeg', required=True)
+    p.add_argument('--final-start', action='store_true')
     p.add_argument('--bind-source', action='store_true')
     p.add_argument('--post-reject-entry', action='store_true')
     p.add_argument('--post-reject', action='store_true')
@@ -432,6 +433,14 @@ def main():
         rejection = 'C545D_WORKER_TRANSFER_REJECT,domain_mismatch=1,otherwise_eligible=1,consumed=1,old_owner_unchanged=1,new_output_null=1,new_admissions=0,publication=0'
         window = 'C545D_REJECT_FRESH_WINDOW,first=7,second=7,source_same=7,conflict_denied=1,rc=0,rows=6,inferred=0,reason=0,fixture_only=1,new_admissions=0,publication=0'
         candidate = 'C545D_POST_REJECT_ACTUAL_CANDIDATE,pass=1,old_source=7,first=7,second=7,receiver=1,consumed=1,spent=1,new_admissions=0,publication=0'
+        if a.final_start:
+            denied = 'C545D_POST_REJECT_PROVENANCE_NEGATIVE,control=1,proposed_mask=3,accepted=0,old_unchanged=1,spent=1,output_null=1,output_empty=1,new_admissions=0,publication=0'
+            need(worker.count(denied)==1 and not any(x.startswith(('C545D_BOUND_SOURCE,','C545D_POST_REJECT_ACTUAL_CANDIDATE,')) for x in worker), 'real terminal rejection only')
+            fresh = one(worker,r'C545D_FINAL_START,spent=1,extra=([1-6]),new_packet_ns=([1-9]\d*),inferred=0,publication=0')
+            candidate = fresh[0]
+            need(worker.index(window)<worker.index(denied)<worker.index(candidate) and int(fresh[2])<240000000, 'new evidence after spent authority')
+            extra = one(worker,rf'C545D_FINAL_ADMIT,extra={fresh[1]},elapsed_us=(\d+),spent=1,publication=0')
+            need(first<=int(extra[1])<240000,'complete independent startup under original deadline')
         need(all(worker.count(x)==1 for x in (rejection,window,candidate)), 'actual refused proposal and retained fresh proof')
         if a.bind_source:
             bound='C545D_BOUND_SOURCE,draft_mask=3,draft_denied=1,span=4,live_attempts=1,publication=0'
@@ -548,7 +557,7 @@ def main():
     need(len(ids[0]) == old_count and len(ids[1]) == target_audio, 'admission scope')
     intentional = 0 if a.forward_pending else 1
     need(ids[0][-1]+1 == injected and ids[1][0] == injected+intentional,'exact old/new audio boundary')
-    if a.bind_source:
+    if a.bind_source or a.final_start:
         need(a.post_reject and ids[0]+[injected]+ids[1]==list(range(ids[0][0],ids[1][-1]+1)), 'complete boundary except injected ID')
     if a.forward_pending:
         need(ids[0]+ids[1]==list(range(ids[0][0],ids[1][-1]+1)), 'no missing or duplicate saved audio identity')
@@ -558,6 +567,8 @@ def main():
     need(refs == list(range(refs[0],refs[0]+len(refs))), 'no unaccounted generated source block')
     for k in range(2):
         need(videos[1][k][0] == videos[0][k][-1]+1,'video boundary identity')
+    if a.final_start:
+        print(f'C545D_FINAL_MP4,last={mapping[injected-1][1]},cut={mapping[injected][1]},first={mapping[injected+1][1]},additional_ms=0')
     if a.bind_source:
         print(f'C545D_BOUND_MP4,last={mapping[injected-1][1]},cut={mapping[injected][1]},first={mapping[injected+1][1]},additional_ms=0')
     if a.file_guard:
