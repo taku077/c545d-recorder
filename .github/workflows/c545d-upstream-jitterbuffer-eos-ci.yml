@@ -5,12 +5,17 @@ on:
     paths:
       - '.github/workflows/c545d-upstream-jitterbuffer-eos-ci.yml'
   workflow_dispatch:
+    inputs:
+      fixed_candidate:
+        description: CI-only exact upstream timer wake fix on pinned 1.28.8 source
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
   upstream-stock:
     runs-on: windows-2022
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -18,8 +23,10 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
-      - name: Run exact upstream EOS regression on stock worker-version SDK
+      - name: Run exact upstream EOS regression on pinned SDK or isolated fix
         shell: pwsh
+        env:
+          C545D_JBUF_FIXED: ${{ inputs.fixed_candidate || (github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-jbuf-fixed]')) }}
         run: |
           $ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'
           $sdk=Join-Path $env:RUNNER_TEMP 'gst-1.28.8'
@@ -32,6 +39,7 @@ jobs:
           else{throw 'SDK_CHECKSUM_FORMAT'}
           Invoke-WebRequest $url -OutFile $installer -TimeoutSec 180
           if((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -cne $expected){throw 'SDK_INSTALLER_HASH'}
+          if($expected -cne 'E4C41EE6EE9C6C32A45D198463EC08D79BAC3BD5FA58ADC93D13FE4A08ABC9D9'){throw 'PINNED_INSTALLER_HASH'}
           Write-Output "C545D_UPSTREAM_JBUF_INSTALLER,sha256=$expected,publication=0"
           if((Get-Item $installer).Length -lt 15000000){throw 'SDK_DOWNLOAD'}
           $p=Start-Process $installer -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/TYPE=devel',"/DIR=$sdk") -PassThru -Wait
@@ -47,6 +55,8 @@ jobs:
           $env:GST_PLUGIN_SYSTEM_PATH_1_0=Join-Path $sdk 'lib/gstreamer-1.0'
           $plugin=Join-Path $env:GST_PLUGIN_SYSTEM_PATH_1_0 'gstrtpmanager.dll'
           $before=(Get-FileHash -LiteralPath $plugin).Hash
+          if($before -cne 'D74EA8DDE2656E69878D9BF861F189FFDD99F6A1CFD9D0229836309B5E69D117'){throw 'PINNED_STOCK_RTPMANAGER'}
+          $fixed=$env:C545D_JBUF_FIXED -ceq 'true'
           # gst-inspect 1.28.8 formats these fields with color escapes
           # when its Windows console supports VT. Explicitly request plain text.
           $env:GST_INSPECT_NO_COLORS='1'
@@ -73,6 +83,59 @@ jobs:
           $exe=Join-Path $env:RUNNER_TEMP 'upstream-rtpjitterbuffer.exe'
           & cl.exe /nologo /MD /O2 /TC @inc $source "/Fe:$exe" /link "/LIBPATH:$sdk/lib" gstcheck-1.0.lib gstrtp-1.0.lib gstbase-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
           if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $exe)){throw 'UPSTREAM_TEST_COMPILE'}
+          if($fixed){
+            $up=Join-Path $env:RUNNER_TEMP 'gst-jbuf-upstream'
+            & git -c core.autocrlf=false clone --depth 1 --filter=blob:none --sparse --branch 1.28.8 https://github.com/GStreamer/gstreamer.git $up
+            if($LASTEXITCODE -ne 0){throw 'JBUF_SOURCE_CLONE'}
+            if((& git -C $up rev-parse HEAD) -cne '1b2a95a1b72787cda146b46df9605b168e5b683b'){throw 'JBUF_SOURCE_COMMIT'}
+            & git -C $up -c core.autocrlf=false sparse-checkout set subprojects/gst-plugins-good/gst/rtpmanager subprojects/gst-plugins-good/gst-libs subprojects/gstreamer/gst
+            if($LASTEXITCODE -ne 0){throw 'JBUF_SOURCE_CHECKOUT'}
+            $src=Join-Path $up 'subprojects/gst-plugins-good/gst/rtpmanager'
+            $jbuf=Join-Path $src 'gstrtpjitterbuffer.c'
+            if((& git hash-object --no-filters $jbuf) -cne '69be39f98787d888179dff0dffe8a2d07f446830'){throw 'JBUF_ORIGINAL_BLOB'}
+            $code=[IO.File]::ReadAllText($jbuf)
+            $old='g_cond_signal (&(priv)->jbuf_timer);'
+            $new='g_cond_broadcast (&(priv)->jbuf_timer);'
+            if([regex]::Matches($code,[regex]::Escape($old)).Count -ne 1 -or $code.Contains($new)){throw 'JBUF_PATCH_ANCHOR'}
+            [IO.File]::WriteAllText($jbuf,$code.Replace($old,$new),[Text.UTF8Encoding]::new($false))
+            & git -C $up diff --check
+            if($LASTEXITCODE -ne 0){throw 'JBUF_DIFF'}
+            $diff=@(& git -C $up diff --numstat)
+            if($LASTEXITCODE -ne 0 -or $diff.Count -ne 1 -or $diff[0] -cnotmatch '^1\s+1\s+subprojects/gst-plugins-good/gst/rtpmanager/gstrtpjitterbuffer\.c$'){throw 'JBUF_PATCH_SCOPE'}
+            Write-Output "C545D_UPSTREAM_JBUF_PATCH,source=1.28.8,fix=a649c3ff681948a7e0685a3ababbb77109d7c544,lines=1/1,blob=$(& git hash-object --no-filters $jbuf),publication=0"
+            @'
+          #define VERSION "1.28.8"
+          #define PACKAGE "c545d-jbuf-ci"
+          #define PACKAGE_VERSION "1.28.8"
+          #define GETTEXT_PACKAGE "gst-plugins-good-1.0"
+          #define GST_LICENSE "LGPL"
+          #define GST_PACKAGE_NAME "C545D private RTP manager CI only"
+          #define GST_PACKAGE_ORIGIN "https://github.com/GStreamer/gstreamer"
+          '@ | Set-Content -LiteralPath (Join-Path $src 'config.h') -Encoding ascii
+            $private=Join-Path $env:RUNNER_TEMP 'jbuf-fixed-plugins'
+            New-Item -ItemType Directory -Path $private|Out-Null
+            $dll=Join-Path $private 'gstrtpmanager.dll'
+            # Exact source list from pinned upstream rtpmanager/meson.build.
+            $names=@('gstrtpmanager.c','gstrtpbin.c','gstrtpdtmfmux.c','gstrtpjitterbuffer.c','gstrtphdrext-twcc.c','gstrtphdrext-clientaudiolevel.c','gstrtphdrext-mid.c','gstrtphdrext-ntp.c','gstrtphdrext-repairedstreamid.c','gstrtphdrext-streamid.c','gstrtpmux.c','gstrtpptdemux.c','gstrtprtxqueue.c','gstrtprtxreceive.c','gstrtprtxsend.c','gstrtpssrcdemux.c','rtpjitterbuffer.c','rtpsession.c','rtpsource.c','rtpstats.c','rtptimerqueue.c','rtptwcc.c','gstrtpsession.c','gstrtpfunnel.c','gstrtpst2022-1-fecdec.c','gstrtpst2022-1-fecenc.c','gstrtputils.c')
+            $sources=@($names|ForEach-Object {Join-Path $src $_})
+            $privateInc=@($inc)+@("/I$up/subprojects/gstreamer","/I$up/subprojects/gst-plugins-good/gst-libs")
+            $intl=Join-Path $sdk 'lib/intl.lib'
+            & cl.exe /nologo /MD /O2 /TC /LD /DHAVE_CONFIG_H @privateInc @sources /link "/LIBPATH:$sdk/lib" "/OUT:$dll" gstbase-1.0.lib gstnet-1.0.lib gstrtp-1.0.lib gstaudio-1.0.lib gio-2.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib ws2_32.lib $intl
+            if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $dll)){throw 'JBUF_FIXED_COMPILE'}
+            $candidateHash=(Get-FileHash -LiteralPath $dll).Hash
+            if($candidateHash -ceq $before){throw 'JBUF_FIXED_IDENTITY'}
+            # No stock plugin search directory in this process. Separate registry.
+            $env:GST_PLUGIN_SYSTEM_PATH_1_0=$private
+            $env:GST_REGISTRY=Join-Path $env:RUNNER_TEMP ('jbuf-fixed-registry-'+[guid]::NewGuid().ToString('N')+'.bin')
+            $privateInfo=@(& (Join-Path $sdk 'bin/gst-inspect-1.0.exe') --no-colors rtpjitterbuffer)
+            if($LASTEXITCODE -ne 0){throw 'JBUF_FIXED_INSPECT'}
+            $pFile=@($privateInfo|Where-Object {$_ -match '^\s*Filename\s+'})
+            $pVersion=@($privateInfo|Where-Object {$_ -match '^\s*Version\s+'})
+            if($pFile.Count -ne 1 -or $pVersion.Count -ne 1 -or ($pVersion[0] -replace '^\s*Version\s+','').Trim() -cne '1.28.8'){throw 'JBUF_FIXED_METADATA'}
+            $loaded=($pFile[0] -replace '^\s*Filename\s+','').Trim()
+            if((Resolve-Path -LiteralPath $loaded).Path -ine (Resolve-Path -LiteralPath $dll).Path){throw 'JBUF_FIXED_PATH'}
+            Write-Output "C545D_UPSTREAM_JBUF_FIXED_LOAD,sha256=$candidateHash,stock_untouched=1,publication=0"
+          }
           $env:CK_FORK='no'
           $failed=$false
           foreach($name in @('test_push_eos','test_change_state_during_eos_drain')){
@@ -91,5 +154,7 @@ jobs:
             if($name -eq 'test_push_eos' -and !$ok){throw 'UPSTREAM_CONTROL_FAILED'}
           }
           if((Get-FileHash -LiteralPath $plugin).Hash -cne $before){throw 'STOCK_PLUGIN_CHANGED'}
+          if($fixed -and (Get-FileHash -LiteralPath $dll).Hash -cne $candidateHash){throw 'JBUF_FIXED_CHANGED'}
           if($failed){throw 'UPSTREAM_EOS_DRAIN_REGRESSION_FAILED'}
-          Write-Output 'C545D_UPSTREAM_JBUF_STOCK_PASS,fixture_only=1,recovery_pass=0,publication=0'
+          if($fixed){Write-Output 'C545D_UPSTREAM_JBUF_FIXED_PASS,fixture_only=1,recovery_pass=0,publication=0'}
+          else{Write-Output 'C545D_UPSTREAM_JBUF_STOCK_PASS,fixture_only=1,recovery_pass=0,publication=0'}
