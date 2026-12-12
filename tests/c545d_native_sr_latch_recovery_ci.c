@@ -1350,6 +1350,13 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   gboolean post_reject_entry=prospective_trial&&transfer_split&&
     !g_strcmp0(g_getenv("C545D_CI_POST_REJECT_ENTRY"),"1")&&
     !g_strcmp0(g_getenv("C545D_CI_POST_REJECT"),"1");
+  /* Reuse the existing prospective triplet only when actual entry
+   * requires it. No wait for coverage or additional ownership slots. */
+  gboolean natural_entry=transfer_trial&&!prospective_trial&&
+    !g_strcmp0(g_getenv("C545D_CI_NATURAL_ENTRY"),"1")&&
+    !g_strcmp0(g_getenv("C545D_CI_NATURAL_CUSTODY"),"1")&&
+    !g_strcmp0(g_getenv("C545D_CI_FINAL_START"),"1")&&
+    g_strcmp0(g_getenv("C545D_CI_NATURAL_CLAIM_ABORT"),"1");
   GstSample *prospective[3]={0};guint prospective_mask=0;gboolean prospective_pass=FALSE;
   /* Opt-in actual SR-step fixture: capture raw rows while old output closes.
    * Capturing is not admission or validation, and never waits for a sample. */
@@ -2005,7 +2012,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
            * Take at most the existing one prospective slot per track.
            * Recheck the original <=1 queue criterion after actual capture;
            * no discard, queue growth, retry, or extension of the hold. */
-          gboolean capture=post_reject_entry&&needs_capture&&one_triplet&&holding;
+          gboolean capture=(post_reject_entry||natural_entry)&&needs_capture&&one_triplet&&holding;
           guint64 after[3]={0};
           if(capture){
             holding=retained_input_ok(ib,sink,TRUE)&&!retained_stop(session,stop_path);
@@ -2040,7 +2047,8 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
               holding=prospective_pass&&gst_util_get_timestamp()-hold_at<240*GST_MSECOND;
               if(!holding)prospective_pass=FALSE;
             }
-            fprintf(stderr,"C545D_POST_REJECT_ENTRY_CAPTURE,before=%llu/%llu/%llu,after=%llu/%llu/%llu,owned=%u,pass=%u,elapsed_us=%llu,new_admissions=0,publication=0\n",
+            fprintf(stderr,"%s,before=%llu/%llu/%llu,after=%llu/%llu/%llu,owned=%u,pass=%u,elapsed_us=%llu,new_admissions=0,publication=0\n",
+               natural_entry?"C545D_NATURAL_ENTRY_CAPTURE":"C545D_POST_REJECT_ENTRY_CAPTURE",
               (unsigned long long)levels[0],(unsigned long long)levels[1],(unsigned long long)levels[2],
               (unsigned long long)after[0],(unsigned long long)after[1],(unsigned long long)after[2],
               prospective_mask,(guint)holding,(unsigned long long)((gst_util_get_timestamp()-hold_at)/GST_USECOND));fflush(stderr);
@@ -2958,7 +2966,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     fprintf(stderr,"C545D_WORKER_HOLD_CLOSE,pass=%u,elapsed_us=%llu,fragments=%u,output_only=1,publication=0\n",
       (guint)hold_closed,(unsigned long long)(took/GST_USECOND),split.closed);fflush(stderr);
     if(hold_closed&&transfer_trial&&(!prospective_trial||prospective_pass)){
-      transfer_result=worker_retained_output(path,stop_path,session,forward_cut?&forward_ticket.hold:&retained_handoff,ib,w,t,sink,caps,segs,&clock,last_dur,transfer_injected,&retained_old,&deferred_guard,audio_ingress,reject_rtp,attr,last_committed_raw,prospective_trial?prospective:NULL,
+      transfer_result=worker_retained_output(path,stop_path,session,forward_cut?&forward_ticket.hold:&retained_handoff,ib,w,t,sink,caps,segs,&clock,last_dur,transfer_injected,&retained_old,&deferred_guard,audio_ingress,reject_rtp,attr,last_committed_raw,(prospective_trial||(natural_entry&&prospective_mask==7&&prospective_pass))?prospective:NULL,
          early_sr_window?early_first:NULL,early_sr_window?early_second:NULL,forward_cut?&forward_ticket:NULL,forward_cut?&forward_extra:NULL);
       if(transfer_result){
         /* Keep old ledger intact for original cleanup/readback. New owner
@@ -3076,6 +3084,10 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     (unsigned long long)generation,(guint)life->phase,(unsigned long long)life->accepted[0],(unsigned long long)life->accepted[1],(unsigned long long)life->accepted[2],
     (unsigned long long)life->closed_fragments,c545d_epoch_recoverable(life)?1u:0u,ok?1u:0u);fflush(stderr);
 done:
+  /* The worker clears prospective[] when taking ownership. If the
+   * hold failed earlier, preserve the owned audio in CI isolation. */
+  if(natural_entry&&prospective[2]&&g_getenv("C545D_CI_REFUSED_PCM"))
+    refused_take(prospective[2]);
   for(guint k=0;k<3;k++){
     if(prospective[k]){gst_sample_unref(prospective[k]);prospective[k]=NULL;}
     if(early_first[k]){gst_sample_unref(early_first[k]);early_first[k]=NULL;if(capacity_reject_injected)capacity_proof_released++;}

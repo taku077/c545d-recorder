@@ -636,22 +636,28 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
      (retry_trial&&stop_trial)||((fresh_trial||cadence_trial)&&(reject_trial||(guard_trial&&!forward_guard_trial)||continue_trial||retry_trial||stop_trial))||(fresh_trial&&cadence_trial)||retained_stop(session,stop_path))goto done;
   gboolean claim_abort=!g_strcmp0(g_getenv("C545D_CI_NATURAL_CLAIM_ABORT"),"1");
   if(claim_abort&&(!natural||!restart))goto done;
-  if(restart&&(!post_reject_negative||bind_source||post_reject_entry||prospective))goto done;
+  gboolean natural_entry=natural&&restart&&!claim_abort&&
+    !g_strcmp0(g_getenv("C545D_CI_NATURAL_ENTRY"),"1");
+  if(restart&&(!post_reject_negative||bind_source||post_reject_entry||(prospective&&!natural_entry)))goto done;
   if(bind_source&&(!post_reject||post_reject_negative||post_reject_entry))goto done;
   if(post_reject_negative&&!post_reject)goto done;
   if(post_reject_entry&&(!post_reject||post_reject_negative||!prospective||
      g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_SPLIT"),"1")))goto done;
   if(post_reject&&(!reject_trial||fast_reject||fresh_trial||cadence_trial||guard_trial||
-      continue_trial||retry_trial||stop_trial||(prospective&&!post_reject_entry)||early_first||early_second||forward_ticket))
+      continue_trial||retry_trial||stop_trial||(prospective&&!post_reject_entry&&!natural_entry)||early_first||early_second||forward_ticket))
     goto done;
   /* Natural post-EOS backlog only. Before hashing/building, move the
    * snapshot prefix once, without waiting for pressure or adding slots.
    * Reserve at least one slot for genuinely post-refusal evidence. */
   if(natural){
-    if(!restart||held[2]||second_held[2]||!retained_input_ok(ib,sink,TRUE))goto done;
-    guint64 level=gst_app_sink_get_current_level_buffers(GST_APP_SINK(sink[2]));
-    if(level>=RETAIN_AUDIO_SLOTS)goto done;
-    for(guint j=0;j<level;j++){
+    guint prior=prospective?1u:0u;
+    if(!restart||second_held[2]||
+       (prior?(!natural_entry||!held[0]||!held[1]||!held[2]):held[2]!=NULL)||
+       !retained_input_ok(ib,sink,TRUE))goto done;
+    guint64 queued=gst_app_sink_get_current_level_buffers(GST_APP_SINK(sink[2]));
+    if(queued>=RETAIN_AUDIO_SLOTS-prior)goto done;
+    guint64 level=queued+prior;
+    for(guint j=prior;j<level;j++){
       if(retained_stop(session,stop_path)||gst_util_get_timestamp()>=deadline||
          !retained_input_ok(ib,sink,TRUE))goto done;
       GstSample *s=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[2]),0);
@@ -661,6 +667,8 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
       else if(j==1)second_held[2]=s;
       else if(!retained_audio_append(&restart_rows,&s)){gst_sample_unref(s);goto done;}
     }
+    if(prior)fprintf(stderr,"C545D_NATURAL_ENTRY_CARRY,preowned=1,post_eos_pulled=%u,total=%u,publication=0\n",
+      (guint)queued,(guint)level);
     fprintf(stderr,"C545D_NATURAL_CUSTODY,level=%u,first=%u,second=%u,fifo=%u,remaining=%llu,elapsed_us=%llu,publication=0\n",
       (guint)level,(guint)(held[2]!=NULL),(guint)(second_held[2]!=NULL),restart_rows.n,
       (unsigned long long)gst_app_sink_get_current_level_buffers(GST_APP_SINK(sink[2])),

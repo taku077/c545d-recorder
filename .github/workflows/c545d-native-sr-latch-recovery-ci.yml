@@ -169,6 +169,7 @@ jobs:
           C545D_SAME_INPUT_CLAIM_PAIR: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-handoff-claim-pair]') }}
           C545D_WORKER_HOLD: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-hold]') }}
           C545D_NATURAL_CUSTODY: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-natural-custody]') }}
+          C545D_NATURAL_ENTRY: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-natural-entry]') }}
           C545D_NATURAL_CLAIM_ABORT: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-natural-claim-abort]') }}
           C545D_STALE_TRACE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-stale-trace]') }}
           C545D_FINAL_START: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-final-start]') }}
@@ -538,6 +539,11 @@ jobs:
           if($naturalClaimAbort){
             if(!$naturalCustody -or !$finalStart -or !$postReject){throw 'NATURAL_CLAIM_ABORT_ISOLATED'}
             $env:C545D_CI_NATURAL_CLAIM_ABORT='1'
+          }
+          $naturalEntry=$env:C545D_NATURAL_ENTRY -ceq 'true'
+          if($naturalEntry){
+            if(!$naturalCustody -or !$finalStart -or !$postReject -or $naturalClaimAbort){throw 'NATURAL_ENTRY_ISOLATED'}
+            $env:C545D_CI_NATURAL_ENTRY='1'
           }
           $staleTrace=$env:C545D_STALE_TRACE -ceq 'true'
           if($staleTrace){
@@ -1146,6 +1152,7 @@ jobs:
                   $transferArgs=@($dir,'--ffprobe',$ffprobe.Source,'--ffmpeg',$ffmpeg.Source)
                   if($postReject){$transferArgs+='--post-reject'}
                   if($naturalCustody){$transferArgs+='--natural-custody'}
+                  if($naturalEntry){$transferArgs+='--natural-entry'}
                   if($finalStart){$transferArgs+='--final-start'}
                   if($bindSource){$transferArgs+='--bind-source'}
                   if($postRejectEntry){$transferArgs+='--post-reject-entry'}
