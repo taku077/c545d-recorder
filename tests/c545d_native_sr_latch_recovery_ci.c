@@ -1347,6 +1347,9 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   gboolean forward_unarmed=forward_pending_trial&&!g_strcmp0(g_getenv("C545D_CI_SR_FORWARD_UNARMED"),"1");
   const gchar *forward_arm_file=forward_pending_trial?g_getenv("C545D_CI_SR_FORWARD_ARM_FILE"):NULL;
   gboolean prospective_trial=transfer_trial&&!g_strcmp0(g_getenv("C545D_CI_PROSPECTIVE_EOS"),"1");
+  gboolean post_reject_entry=prospective_trial&&transfer_split&&
+    !g_strcmp0(g_getenv("C545D_CI_POST_REJECT_ENTRY"),"1")&&
+    !g_strcmp0(g_getenv("C545D_CI_POST_REJECT"),"1");
   GstSample *prospective[3]={0};guint prospective_mask=0;gboolean prospective_pass=FALSE;
   /* Opt-in actual SR-step fixture: capture raw rows while old output closes.
    * Capturing is not admission or validation, and never waits for a sample. */
@@ -1956,17 +1959,63 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         }
         if(hold_trial&&ownership_retry&&life->reason==C545D_E_AUDIO_OWNERSHIP_LOSS){
           guint64 levels[3];holding=clock.ready&&clock.seen==7&&!drain.bytes;
+          gboolean low_entry=TRUE,one_triplet=TRUE,needs_capture=FALSE;
+          if(post_reject_entry)hold_at=gst_util_get_timestamp();
           for(guint k=0;k<3;k++){
             levels[k]=gst_app_sink_get_current_level_buffers(GST_APP_SINK(sink[k]));
-            if(levels[k]>1||!GST_CLOCK_TIME_IS_VALID(clock.last_ref[k])||
+            if(levels[k]>1){low_entry=FALSE;needs_capture=TRUE;}
+            if(!levels[k]||levels[k]>2)one_triplet=FALSE;
+            if(!GST_CLOCK_TIME_IS_VALID(clock.last_ref[k])||
                !GST_CLOCK_TIME_IS_VALID(last_dur[k])||!last_dur[k]||
                last_dur[k]>=GST_CLOCK_TIME_NONE-clock.last_ref[k])holding=FALSE;
           }
-          hold_at=gst_util_get_timestamp();
+          if(!post_reject_entry)hold_at=gst_util_get_timestamp();
+          /* New opt-in custody path only, not a relaxed scalar gate.
+           * Take at most the existing one prospective slot per track.
+           * Recheck the original <=1 queue criterion after actual capture;
+           * no discard, queue growth, retry, or extension of the hold. */
+          gboolean capture=post_reject_entry&&needs_capture&&one_triplet&&holding;
+          guint64 after[3]={0};
+          if(capture){
+            holding=retained_input_ok(ib,sink,TRUE)&&!retained_stop(session,stop_path);
+            for(guint k=0;k<3&&holding;k++){
+              prospective[k]=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),0);
+              if(!prospective[k]){holding=FALSE;break;}
+              prospective_mask|=1u<<k;
+              if(k==2)audio_ingress_row(audio_ingress,1,gst_sample_get_buffer(prospective[k]));
+            }
+            for(guint k=0;k<3;k++){
+              after[k]=gst_app_sink_get_current_level_buffers(GST_APP_SINK(sink[k]));
+              if(after[k]>1)holding=FALSE;
+            }
+            if(prospective_mask!=7||gst_util_get_timestamp()-hold_at>=240*GST_MSECOND||
+               !retained_input_ok(ib,sink,TRUE)||retained_stop(session,stop_path))holding=FALSE;
+          }else if(!low_entry)holding=FALSE;
           if(holding&&transfer_trial){
             guint64 ends[3];
             for(guint k=0;k<3;k++)ends[k]=clock.last_ref[k]+last_dur[k];
             holding=handoff_begin(&retained_handoff,life,1,clock.generation,hold_at,240*GST_MSECOND,ends);
+          }
+          if(capture){
+            if(holding){
+              prospective_pass=retained_prospective(prospective,&retained_handoff,session,ib,sink,stop_path,
+                caps,segs,&clock,last_dur,transfer_injected,attr,reject_rtp,last_committed_raw);
+              /* Check again after source proof, before committing to hold.
+               * Unstable/non-atomic observations never override the gate. */
+              for(guint k=0;k<3;k++){
+                after[k]=gst_app_sink_get_current_level_buffers(GST_APP_SINK(sink[k]));
+                if(after[k]>1)prospective_pass=FALSE;
+              }
+              holding=prospective_pass&&gst_util_get_timestamp()-hold_at<240*GST_MSECOND;
+              if(!holding)prospective_pass=FALSE;
+            }
+            fprintf(stderr,"C545D_POST_REJECT_ENTRY_CAPTURE,before=%llu/%llu/%llu,after=%llu/%llu/%llu,owned=%u,pass=%u,elapsed_us=%llu,new_admissions=0,publication=0\n",
+              (unsigned long long)levels[0],(unsigned long long)levels[1],(unsigned long long)levels[2],
+              (unsigned long long)after[0],(unsigned long long)after[1],(unsigned long long)after[2],
+              prospective_mask,(guint)holding,(unsigned long long)((gst_util_get_timestamp()-hold_at)/GST_USECOND));fflush(stderr);
+            if(holding){
+              fprintf(stderr,"C545D_PROSPECTIVE_BEFORE_EOS,pass=1,mask=7,before_eos_observed=1,fixture_only=1,new_admissions=0,publication=0\n");fflush(stderr);
+            }
           }
           fprintf(stderr,"C545D_WORKER_HOLD_ENTRY,eligible=%u,levels=%llu/%llu/%llu,publication=0\n",
             (guint)holding,(unsigned long long)levels[0],(unsigned long long)levels[1],(unsigned long long)levels[2]);fflush(stderr);

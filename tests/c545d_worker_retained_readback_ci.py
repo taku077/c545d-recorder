@@ -281,6 +281,7 @@ def main():
     p.add_argument('root', type=Path)
     p.add_argument('--ffprobe', required=True)
     p.add_argument('--ffmpeg', required=True)
+    p.add_argument('--post-reject-entry', action='store_true')
     p.add_argument('--post-reject', action='store_true')
     p.add_argument('--fresh-anchor', action='store_true')
     p.add_argument('--cadence-fresh', action='store_true')
@@ -304,6 +305,7 @@ def main():
     p.add_argument('--postclaim-retry', action='store_true')
     p.add_argument('--postclaim-stop', action='store_true')
     a = p.parse_args()
+    need(not a.post_reject_entry or (a.post_reject and a.after_split), 'entry custody requires post-reject after split')
     need(not a.post_reject or not (a.fresh_anchor or a.cadence_fresh or a.file_guard or a.continue_split or a.postclaim_retry or a.postclaim_stop), 'post-rejection isolated except prior ordinary split')
     need(not a.postclaim_stop or (a.file_guard and not a.after_split and not a.continue_split and not a.postclaim_retry), 'postclaim stop requires guard only')
     need(not a.postclaim_retry or (a.file_guard and not a.after_split and not a.continue_split), 'postclaim retry requires guard only')
@@ -408,6 +410,23 @@ def main():
         six = int(one(worker, r'C545D_WORKER_CADENCE_SIX_ADMITTED,rows=6,elapsed_us=(\d+),clock_generation=2,publication=0')[1])
         need(first <= six < 240000, 'six actual admissions before hold deadline')
         need(not any(x.startswith('C545D_WORKER_TRANSFER_REJECT,') for x in worker), 'no consumed authority')
+    if a.post_reject_entry:
+        # A favorable <=1 entry is not evidence for the new custody path.
+        capture_rows = [x for x in worker if x.startswith('C545D_POST_REJECT_ENTRY_CAPTURE,')]
+        need(len(capture_rows)<=1, 'single entry capture attempt')
+        if capture_rows:
+            cap = one(worker, r'C545D_POST_REJECT_ENTRY_CAPTURE,before=([12])/([12])/([12]),after=([01])/([01])/([01]),owned=7,pass=1,elapsed_us=(\d+),new_admissions=0,publication=0')
+            levels = tuple(map(int,cap.groups()[:3]))
+            need(max(levels)==2 and 0<=int(cap[7])<=close_us, 'actual backlog and capture within hold')
+            entry = f'C545D_WORKER_HOLD_ENTRY,eligible=1,levels={levels[0]}/{levels[1]}/{levels[2]},publication=0'
+            need(worker.count(entry)==1 and worker.index(capture_rows[0])<worker.index(entry), 'actual entry census')
+        else:
+            one(worker, r'C545D_WORKER_HOLD_ENTRY,eligible=1,levels=[01]/[01]/[01],publication=0')
+        pre = 'C545D_PROSPECTIVE_BEFORE_EOS,pass=1,mask=7,before_eos_observed=1,fixture_only=1,new_admissions=0,publication=0'
+        check = 'C545D_PROSPECTIVE_RECHECK,pass=1,fixture_only=1,new_admissions=0,publication=0'
+        census = 'C545D_PROSPECTIVE_CENSUS,mask=7,pass=1,publication=0'
+        need(all(worker.count(x)==1 for x in (pre,check,census)), 'same owned triplet retained and rechecked')
+        need(worker.index(pre)<worker.index(close[0])<worker.index(check), 'pre-EOS capture and post-EOS recheck')
     if a.post_reject:
         rejection = 'C545D_WORKER_TRANSFER_REJECT,domain_mismatch=1,otherwise_eligible=1,consumed=1,old_owner_unchanged=1,new_output_null=1,new_admissions=0,publication=0'
         window = 'C545D_REJECT_FRESH_WINDOW,first=7,second=7,source_same=7,conflict_denied=1,rc=0,rows=6,inferred=0,reason=0,fixture_only=1,new_admissions=0,publication=0'
@@ -564,6 +583,9 @@ def main():
         if a.after_split:
             need(count==2 and len(hashes)==2, 'both old split files protected')
             print('C545D_POST_REJECT_AFTER_SPLIT_PASS,old_fragments=2,new_fragments=1,additional_ms=0,input_restarts=0,physical_sync_proof=0,publication=0')
+        if a.post_reject_entry:
+            print(f'C545D_POST_REJECT_ENTRY_READBACK,actual_capture={int(bool(capture_rows))},additional_ms=0,input_restarts=0,publication=0',flush=True)
+            need(bool(capture_rows), 'new backlog custody coverage not reached')
     if a.fresh_anchor:
         print('C545D_WORKER_FRESH_ANCHOR_READBACK_PASS,same_domain_fixture=1,old_cadence=1,input_restarts=0,additional_ms=0,physical_sync_proof=0,publication=0')
     if a.cadence_fresh:

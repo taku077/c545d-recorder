@@ -401,6 +401,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   gboolean fast_reject=reject_trial&&!g_strcmp0(g_getenv("C545D_CI_FAST_REJECT"),"1");
   gboolean post_reject=!g_strcmp0(g_getenv("C545D_CI_POST_REJECT"),"1");
   gboolean post_reject_negative=!g_strcmp0(g_getenv("C545D_CI_POST_REJECT_NEGATIVE"),"1");
+  gboolean post_reject_entry=!g_strcmp0(g_getenv("C545D_CI_POST_REJECT_ENTRY"),"1");
   gboolean fresh_trial=!g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_FRESH"),"1");
   gboolean cadence_trial=!g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_CADENCE"),"1"),six_complete=FALSE;
   gboolean six_mode=cadence_trial||post_reject;
@@ -430,8 +431,10 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
      (forward_guard_trial&&(!guard_trial||!forward_ticket||!cadence_trial||cadence_control))||
      (retry_trial&&stop_trial)||((fresh_trial||cadence_trial)&&(reject_trial||(guard_trial&&!forward_guard_trial)||continue_trial||retry_trial||stop_trial))||(fresh_trial&&cadence_trial)||retained_stop(session,stop_path))goto done;
   if(post_reject_negative&&!post_reject)goto done;
+  if(post_reject_entry&&(!post_reject||post_reject_negative||!prospective||
+     g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_SPLIT"),"1")))goto done;
   if(post_reject&&(!reject_trial||fast_reject||fresh_trial||cadence_trial||guard_trial||
-      continue_trial||retry_trial||stop_trial||prospective||early_first||early_second||forward_ticket))
+      continue_trial||retry_trial||stop_trial||(prospective&&!post_reject_entry)||early_first||early_second||forward_ticket))
     goto done;
   for(guint i=0;i<n;i++){
     if(guard_trial){
