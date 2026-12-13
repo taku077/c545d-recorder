@@ -1986,7 +1986,9 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         if(hold_trial&&ownership_retry&&life->reason==C545D_E_AUDIO_OWNERSHIP_LOSS){
           guint64 levels[3];holding=clock.ready&&clock.seen==7&&!drain.bytes;
           gboolean low_entry=TRUE,one_triplet=TRUE,needs_capture=FALSE;
-          if(post_reject_entry){
+          gboolean guarded_control=natural_entry&&prebuild_trial&&
+            !g_strcmp0(g_getenv("C545D_CI_GUARDED_ENTRY_CONTROL"),"1");
+          if(post_reject_entry||guarded_control){
             hold_at=gst_util_get_timestamp();
             /* Explicit hosted coverage control only. No normal-path pacing.
              * Observe actual arrivals without pulling or modifying samples.
@@ -2026,7 +2028,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
                !GST_CLOCK_TIME_IS_VALID(last_dur[k])||!last_dur[k]||
                last_dur[k]>=GST_CLOCK_TIME_NONE-clock.last_ref[k])holding=FALSE;
           }
-          if(!post_reject_entry)hold_at=gst_util_get_timestamp();
+          if(!post_reject_entry&&!guarded_control)hold_at=gst_util_get_timestamp();
           /* New opt-in custody path only, not a relaxed scalar gate.
            * Take at most the existing one prospective slot per track.
            * Recheck the original <=1 queue criterion after actual capture;

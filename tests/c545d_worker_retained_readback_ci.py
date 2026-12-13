@@ -304,10 +304,16 @@ def audit_natural_entry(a, worker, close, custody, level, rejection):
     entry_rows=[x for x in worker if x.startswith('C545D_NATURAL_ENTRY_CAPTURE,')]
     carry_rows=[x for x in worker if x.startswith('C545D_NATURAL_ENTRY_CARRY,')]
     need(len(entry_rows)==len(carry_rows) and len(entry_rows)<=1,'single entry ownership carry')
+    if a.guarded_entry_control:
+        need(entry_rows and a.file_guard and not a.claim_abort_pcm,'controlled entry requires guarded capture')
+        control=one(worker,r'C545D_POST_REJECT_ENTRY_CONTROL,initial=\d+/\d+/\d+,observed=([12])/([12])/([12]),covered=1,outside=0,elapsed_us=(\d+),publication=0')
+        need(max(map(int,control.groups()[:3]))==2 and worker.index(control[0])<worker.index(entry_rows[0]),'observed pressure before capture')
     if entry_rows:
         need(a.natural_entry,'explicit entry coverage arm')
         cap=one(worker,r'C545D_NATURAL_ENTRY_CAPTURE,before=([12])/([12])/([12]),after=([01])/([01])/([01]),owned=7,pass=1,elapsed_us=(\d+),new_admissions=0,publication=0')
         before=tuple(map(int,cap.groups()[:3]))
+        if a.guarded_entry_control:
+            need(int(control[4])<=int(cap[7]),'control time included in hold')
         need(max(before)==2 and int(cap[7])<=close_us,'original entry bound restored by actual capture')
         entry=one(worker,rf'C545D_WORKER_HOLD_ENTRY,eligible=1,levels={before[0]}/{before[1]}/{before[2]},publication=0')
         pre=one(worker,r'C545D_PROSPECTIVE_BEFORE_EOS,pass=1,mask=7,before_eos_observed=1,fixture_only=1,new_admissions=0,publication=0')
@@ -461,6 +467,7 @@ def main():
     p.add_argument('--ffmpeg', required=True)
     p.add_argument('--natural-custody', action='store_true')
     p.add_argument('--refresh-trace', action='store_true')
+    p.add_argument('--guarded-entry-control', action='store_true')
     p.add_argument('--natural-entry', action='store_true')
     p.add_argument('--claim-abort-pcm', type=Path)
     p.add_argument('--claim-expiry', action='store_true')
@@ -785,7 +792,8 @@ def main():
     if a.natural_custody:
         print(f'C545D_NATURAL_READBACK,level={level},extra_before={queued},extra_total={fresh[1]},elapsed_us={extra[1]},additional_ms=0,high_coverage={int(post_eos_level>=3)}')
         if a.natural_entry:
-            print(f'C545D_NATURAL_ENTRY_READBACK,entry_coverage={int(entry_covered)},post_eos_level={post_eos_level},owned_before_refusal={level},additional_ms=0,publication=0')
+            label='GUARDED_CONTROL' if a.guarded_entry_control else 'NATURAL'
+            print(f'C545D_{label}_ENTRY_READBACK,entry_coverage={int(entry_covered)},post_eos_level={post_eos_level},owned_before_refusal={level},additional_ms=0,publication=0')
     if a.bind_source:
         print(f'C545D_BOUND_MP4,last={mapping[injected-1][1]},cut={mapping[injected][1]},first={mapping[injected+1][1]},additional_ms=0')
     if a.file_guard:

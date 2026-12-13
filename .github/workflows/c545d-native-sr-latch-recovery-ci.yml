@@ -174,6 +174,7 @@ jobs:
           C545D_REFRESH_TRACE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-refresh-trace]') }}
           C545D_RETAINED_PREBUILD: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-retained-prebuild]') }}
           C545D_NATURAL_ENTRY: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-natural-entry]') }}
+          C545D_GUARDED_ENTRY_CONTROL: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-guarded-entry-control]') }}
           C545D_NATURAL_CLAIM_ABORT: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-natural-claim-abort]') }}
           C545D_NATURAL_PARTIAL_EXPIRY: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-natural-partial-expiry]') }}
           C545D_NATURAL_CLAIM_EXPIRY: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-natural-claim-expiry]') }}
@@ -615,6 +616,11 @@ jobs:
           if($refreshTrace){
             if(!$retainedPrebuild -or !$postGuard -or $staleTrace -or $naturalClaimAbort){throw 'REFRESH_TRACE_ISOLATED'}
             $env:C545D_CI_REFRESH_TRACE='1'
+          }
+          $guardedControl=$env:C545D_GUARDED_ENTRY_CONTROL -ceq 'true'
+          if($guardedControl){
+            if(!$retainedPrebuild -or !$postGuard -or $refreshTrace -or $naturalClaimAbort){throw 'GUARDED_ENTRY_ISOLATED'}
+            $env:C545D_CI_GUARDED_ENTRY_CONTROL='1'
           }
           $fastReject=$workerTransferReject -and $env:C545D_FAST_REJECT -ceq 'true'
           if($fastReject){$env:C545D_CI_FAST_REJECT='1'}
@@ -1116,7 +1122,7 @@ jobs:
                   New-Item -ItemType File -Path $request|Out-Null
                 }
                 if($workerTransfer -and $phase -eq 28){
-                  if($postGuard -and $naturalClaimAbort){
+                  if($postGuard -and ($naturalClaimAbort -or $guardedControl)){
                     # A pre-reservation refusal can enter the ordinary restored graph.
                     # Honor its explicit stop boundary, but never count fallback as expiry.
                     $timer=[Diagnostics.Stopwatch]::StartNew()
@@ -1131,7 +1137,7 @@ jobs:
                         $fallbackStop=$true
                       }
                     }
-                    if($fallbackStop){throw "GUARDED_EXPIRY_MISSED_FALLBACK_STOP_EXIT_$($phaseWorker.ExitCode)"}
+                    if($fallbackStop){throw "GUARDED_TRANSFER_MISSED_FALLBACK_STOP_EXIT_$($phaseWorker.ExitCode)"}
                     if($phaseServer.HasExited){throw 'WORKER_TRANSFER_EXIT'}
                   }elseif(!$phaseWorker.WaitForExit(90000) -or $phaseServer.HasExited){throw 'WORKER_TRANSFER_EXIT'}
                   $transferExit=$phaseWorker.ExitCode
@@ -1206,6 +1212,7 @@ jobs:
                   if($postReject){$transferArgs+='--post-reject'}
                   if($refreshTrace){$transferArgs+='--refresh-trace'}
                   if($naturalCustody){$transferArgs+='--natural-custody'}
+                  if($guardedControl){$transferArgs+='--guarded-entry-control'}
                   if($naturalEntry){$transferArgs+='--natural-entry'}
                   if($finalStart){$transferArgs+='--final-start'}
                   if($bindSource){$transferArgs+='--bind-source'}
