@@ -653,6 +653,7 @@ def main():
             denied = 'C545D_POST_REJECT_PROVENANCE_NEGATIVE,control=1,proposed_mask=3,accepted=0,old_unchanged=1,spent=1,output_null=1,output_empty=1,new_admissions=0,publication=0'
             if a.independent_source:
                 need(post_guard and a.natural_entry and not a.refresh_trace,'guarded independent source only')
+                one(worker,r'C545D_RETAINED_SOURCE_CONTRACT,pass=1,changed_sender=2,conflicting_sr=2,actual_rtsp=0,publication=0')
                 conflict='C545D_SECOND_SOURCE_NEGATIVE,exact_before=1,proposal_conflict=1,new_admissions=0,publication=0'
                 failed_window='C545D_REJECT_FRESH_WINDOW,first=7,second=7,source_same=3,conflict_denied=1,rc=0,rows=0,inferred=0,reason=8,fixture_only=1,new_admissions=0,publication=0'
                 denied='C545D_SOURCE_PROPOSAL_DENIED,verified_live=1,control=1,accepted=0,old_unchanged=1,spent=1,new_admissions=0,publication=0'

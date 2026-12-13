@@ -516,6 +516,19 @@ static gboolean staged_source_same(RejectSource key,RejectSource expected){
   return key.valid&&expected.valid&&key.ssrc==expected.ssrc&&
     key.session==expected.session&&key.rate==expected.rate;
 }
+/* Caller holds s->lock. A projection that matches exactly is still
+ * ambiguous if a second SR assigns a different NTP time to this same
+ * source tick. Include later evidence already present at recheck. */
+static gboolean retained_sr_unambiguous(const SrState *s,const SrRow *anchor){
+  guint64 begin=s->total>SR_CAP?s->total-SR_CAP:0;
+  for(guint64 i=begin;i<s->total;i++){
+    const SrRow *other=&s->rows[i%SR_CAP];
+    if(other->session==anchor->session&&other->ssrc==anchor->ssrc&&
+       other->tick==anchor->tick&&other->ntp!=anchor->ntp&&
+       rt_distance(other->arrival,anchor->arrival)<=10*GST_SECOND)return FALSE;
+  }
+  return TRUE;
+}
 static RejectSource reject_rtp_lookup(RejectRtpTrace *t,guint64 pts,guint64 ref,guint *verified){
   RejectSource source={0};
   guint rows=0,matches=0,exact=0,session_conflict=0,rate=0,overflow=0,lists=0,sr_invalid=0,sr_failed=0;
@@ -537,7 +550,11 @@ static RejectSource reject_rtp_lookup(RejectRtpTrace *t,guint64 pts,guint64 ref,
         if(v->ssrc!=r->ssrc||v->arrival>r->arrival||r->arrival-v->arrival>10*GST_SECOND)continue;
         if(!have){session=v->session;have=TRUE;}else if(session!=v->session)ambiguous=TRUE;
         if(!sr_project_rate(v,r->tick,r->rate,&projected))continue;
-        guint64 delta=rt_distance(ref,projected);local++;if(!delta)local_exact++;
+        guint64 delta=rt_distance(ref,projected);local++;
+        if(!delta){
+          local_exact++;
+          if(!retained_sr_unambiguous(s,v))ambiguous=TRUE;
+        }
         local_nearest=MIN(local_nearest,delta);
       }
       if(ambiguous)session_conflict++;
@@ -582,6 +599,7 @@ static RejectSource reject_video_key(Attr *a,guint64 pts,guint64 ref){
     if(!r->valid||r->pts!=pts||r->ref!=ref||!r->version||r->version<=sb||r->version>s->total)continue;
     SrRow *sr=&s->rows[(r->version-1)%SR_CAP];guint64 projected;
     if(sr->ssrc!=r->ssrc||sr->session!=r->session||!sr_project(sr,r->tick,&projected)||projected!=ref)continue;
+    if(!retained_sr_unambiguous(s,sr))mixed=TRUE;
     if(candidates&&(out.ssrc!=r->ssrc||out.session!=r->session))mixed=TRUE;
     else if(!candidates)out=(RejectSource){TRUE,r->session,r->ssrc,90000};
     candidates++;
@@ -589,6 +607,43 @@ static RejectSource reject_video_key(Attr *a,guint64 pts,guint64 ref){
   out.valid=out.valid&&!mixed&&!s->invalid&&!s->failed;
   g_mutex_unlock(&a->sr->lock);g_mutex_unlock(&a->lock);
   return out;
+}
+/* Numeric evidence contract only. Never modify a live trace or a buffer. */
+static gboolean retained_source_contract(void){
+  SrState sr={0};Attr video={0};RejectRtpTrace audio={0};
+  g_mutex_init(&sr.lock);g_mutex_init(&video.lock);g_mutex_init(&audio.lock);
+  audio.sr=video.sr=&sr;
+  guint64 ref=4*GST_SECOND;
+  sr.rows[0]=(SrRow){17,320,G_GUINT64_CONSTANT(4)<<32,100,1};
+  sr.total=1;
+  audio.n=1;audio.row[0]=(RejectRtpRow){0,ref,200,17,320,8000,TRUE,1,320,0};
+  video.total=1;video.rows[0].valid=TRUE;video.rows[0].version=1;
+  video.rows[0].ssrc=17;video.rows[0].session=1;video.rows[0].tick=320;
+  video.rows[0].ref=ref;
+  RejectSource expected={TRUE,1,17,8000};
+  guint verified=0;
+  gboolean ok=staged_source_same(reject_rtp_lookup(&audio,0,ref,&verified),expected)&&
+    reject_video_key(&video,0,ref).valid;
+  /* A second, independently valid sender must not satisfy the old key. */
+  sr.rows[0].ssrc=audio.row[0].ssrc=18;
+  for(guint i=0;i<2;i++){
+    RejectSource observed=reject_rtp_lookup(&audio,0,ref,&verified);
+    if(!observed.valid||staged_source_same(observed,expected))ok=FALSE;
+  }
+  sr.rows[0].ssrc=audio.row[0].ssrc=17;
+  sr.total=2;sr.rows[1]=sr.rows[0];sr.rows[1].arrival=250;
+  sr.rows[1].ntp+=G_GUINT64_CONSTANT(1)<<31;
+  /* One exact match cannot override another clock for the same RTP tick. */
+  for(guint i=0;i<2;i++){
+    RejectSource a=reject_rtp_lookup(&audio,0,ref,&verified),v=reject_video_key(&video,0,ref);
+    if(a.valid||v.valid)ok=FALSE;
+  }
+  sr.rows[1].ssrc=19;
+  if(!staged_source_same(reject_rtp_lookup(&audio,0,ref,&verified),expected)||
+     !reject_video_key(&video,0,ref).valid||verified!=4)ok=FALSE;
+  g_mutex_clear(&audio.lock);g_mutex_clear(&video.lock);g_mutex_clear(&sr.lock);
+  fprintf(stderr,"C545D_RETAINED_SOURCE_CONTRACT,pass=%u,changed_sender=2,conflicting_sr=2,actual_rtsp=0,publication=0\n",(guint)ok);
+  return ok;
 }
 static RejectSource reject_video_source(Attr *a,GstSample *sample){
   GstBuffer *b=sample?gst_sample_get_buffer(sample):NULL;
@@ -3822,6 +3877,7 @@ int main(int argc,char **argv){
         if(fflush(stderr)!=0)return 8;
       }
       gst_init(NULL,NULL);
+      if(!g_strcmp0(g_getenv("C545D_CI_INDEPENDENT_SOURCE"),"1")&&!retained_source_contract())return 8;
       gboolean repeat=!g_strcmp0(argv[2],"--audio-startup-repeat");
       gboolean ok=audio_recovery_trial(argv[1],repeat||!g_strcmp0(argv[2],"--audio-startup-recovery"),repeat,
         !g_strcmp0(argv[2],"--audio-ownership-recovery"));
