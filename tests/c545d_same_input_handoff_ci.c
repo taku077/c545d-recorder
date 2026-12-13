@@ -413,7 +413,55 @@ static void post_reject_selftest(bool guard_mode) {
     if(guard_mode)puts("C545D_POST_REJECT_GUARD_CONTRACT_PASS,positive=1,negative=37,mode_bound=1,one_attempt=1,old_epoch_unchanged=1,actual_guard=0,actual_rtsp=0,publication=0");
     else puts("C545D_POST_REJECT_CANDIDATE_PASS,positive=1,negative=33,one_attempt=1,old_epoch_unchanged=1,new_owner=0,actual_rtsp=0,publication=0");
 }
+static void final_snapshot_selftest(void) {
+    C545dEpochGate e={0}; Handoff h={0};
+    const uint64_t end[3]={1000,1100,1200};
+    seed(&e);
+    assert(handoff_begin(&h,&e,7,9,100,240,end));
+    finish_output(&e);
+    h.armed=false;h.consumed=true;h.outcome=HANDOFF_REJECTED_DOMAIN_PROPOSAL;
+    h.requalification_spent=true;h.rejected_guard_mode=true;
+    C545dEpochGate same_e=e; Handoff same_h=h;
+    assert(handoff_epoch_same(&e,&same_e)&&handoff_ticket_same(&h,&same_h));
+    assert(!handoff_epoch_same(NULL,&e)&&!handoff_epoch_same(&e,NULL));
+    assert(!handoff_ticket_same(NULL,&h)&&!handoff_ticket_same(&h,NULL));
+    { C545dEpochGate changed=e; ++changed.generation; assert(!handoff_epoch_same(&e,&changed)); }
+    { C545dEpochGate changed=e; ++changed.accepted[0]; assert(!handoff_epoch_same(&e,&changed)); }
+    { C545dEpochGate changed=e; ++changed.accepted[1]; assert(!handoff_epoch_same(&e,&changed)); }
+    { C545dEpochGate changed=e; ++changed.accepted[2]; assert(!handoff_epoch_same(&e,&changed)); }
+    { C545dEpochGate changed=e; ++changed.closed_fragments; assert(!handoff_epoch_same(&e,&changed)); }
+    { C545dEpochGate changed=e; ++changed.opened_fragments; assert(!handoff_epoch_same(&e,&changed)); }
+    { C545dEpochGate changed=e; ++changed.eos_mask; assert(!handoff_epoch_same(&e,&changed)); }
+    { C545dEpochGate changed=e; changed.stop_latched=!changed.stop_latched; assert(!handoff_epoch_same(&e,&changed)); }
+    { C545dEpochGate changed=e; changed.output_eos=!changed.output_eos; assert(!handoff_epoch_same(&e,&changed)); }
+    { C545dEpochGate changed=e; changed.phase=C545D_E_FAILED; assert(!handoff_epoch_same(&e,&changed)); }
+    { C545dEpochGate changed=e; changed.reason=C545D_E_DOMAIN; assert(!handoff_epoch_same(&e,&changed)); }
+    { Handoff changed=h; ++changed.generation; assert(!handoff_ticket_same(&h,&changed)); }
+    { Handoff changed=h; ++changed.input_id; assert(!handoff_ticket_same(&h,&changed)); }
+    { Handoff changed=h; ++changed.domain_id; assert(!handoff_ticket_same(&h,&changed)); }
+    { Handoff changed=h; ++changed.started; assert(!handoff_ticket_same(&h,&changed)); }
+    { Handoff changed=h; ++changed.budget; assert(!handoff_ticket_same(&h,&changed)); }
+    { Handoff changed=h; ++changed.accepted[0]; assert(!handoff_ticket_same(&h,&changed)); }
+    { Handoff changed=h; ++changed.accepted[1]; assert(!handoff_ticket_same(&h,&changed)); }
+    { Handoff changed=h; ++changed.accepted[2]; assert(!handoff_ticket_same(&h,&changed)); }
+    { Handoff changed=h; ++changed.end_ref[0]; assert(!handoff_ticket_same(&h,&changed)); }
+    { Handoff changed=h; ++changed.end_ref[1]; assert(!handoff_ticket_same(&h,&changed)); }
+    { Handoff changed=h; ++changed.end_ref[2]; assert(!handoff_ticket_same(&h,&changed)); }
+    { Handoff changed=h; changed.armed=!changed.armed; assert(!handoff_ticket_same(&h,&changed)); }
+    { Handoff changed=h; changed.consumed=!changed.consumed; assert(!handoff_ticket_same(&h,&changed)); }
+    { Handoff changed=h; changed.reason=C545D_E_DOMAIN; assert(!handoff_ticket_same(&h,&changed)); }
+    { Handoff changed=h; changed.outcome=HANDOFF_REJECTED_OTHER; assert(!handoff_ticket_same(&h,&changed)); }
+    { Handoff changed=h; ++changed.rejected_at; assert(!handoff_ticket_same(&h,&changed)); }
+    { Handoff changed=h; ++changed.rejected_fragments; assert(!handoff_ticket_same(&h,&changed)); }
+    { Handoff changed=h; ++changed.rejected_first_ref[0]; assert(!handoff_ticket_same(&h,&changed)); }
+    { Handoff changed=h; ++changed.rejected_first_ref[1]; assert(!handoff_ticket_same(&h,&changed)); }
+    { Handoff changed=h; ++changed.rejected_first_ref[2]; assert(!handoff_ticket_same(&h,&changed)); }
+    { Handoff changed=h; changed.requalification_spent=!changed.requalification_spent; assert(!handoff_ticket_same(&h,&changed)); }
+    { Handoff changed=h; changed.rejected_guard_mode=!changed.rejected_guard_mode; assert(!handoff_ticket_same(&h,&changed)); }
+    puts("C545D_FINAL_SNAPSHOT_CONTRACT_PASS,epoch_fields=11,ticket_fields=22,actual_rtsp=0,publication=0");
+}
 int main(void) {
+    final_snapshot_selftest();
     post_reject_selftest(false);
     post_reject_selftest(true);
     proposal_outcome_selftest();

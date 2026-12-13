@@ -19,6 +19,49 @@ typedef struct {
     bool requalification_spent, rejected_guard_mode;
 } Handoff;
 
+/* Snapshot equality covers EVERY named member. Struct assignment does not
+ * guarantee equal padding bytes; padding is not epoch or ticket evidence. */
+static inline bool handoff_epoch_same(const C545dEpochGate *a,const C545dEpochGate *b) {
+    return a && b &&
+        a->generation==b->generation &&
+        a->accepted[0]==b->accepted[0] &&
+        a->accepted[1]==b->accepted[1] &&
+        a->accepted[2]==b->accepted[2] &&
+        a->closed_fragments==b->closed_fragments &&
+        a->opened_fragments==b->opened_fragments &&
+        a->eos_mask==b->eos_mask &&
+        a->stop_latched==b->stop_latched &&
+        a->output_eos==b->output_eos &&
+        a->phase==b->phase &&
+        a->reason==b->reason;
+}
+static inline bool handoff_ticket_same(const Handoff *a,const Handoff *b) {
+    return a && b &&
+        a->generation==b->generation &&
+        a->input_id==b->input_id &&
+        a->domain_id==b->domain_id &&
+        a->started==b->started &&
+        a->budget==b->budget &&
+        a->accepted[0]==b->accepted[0] &&
+        a->accepted[1]==b->accepted[1] &&
+        a->accepted[2]==b->accepted[2] &&
+        a->end_ref[0]==b->end_ref[0] &&
+        a->end_ref[1]==b->end_ref[1] &&
+        a->end_ref[2]==b->end_ref[2] &&
+        a->armed==b->armed &&
+        a->consumed==b->consumed &&
+        a->reason==b->reason &&
+        a->outcome==b->outcome &&
+        a->rejected_at==b->rejected_at &&
+        a->rejected_fragments==b->rejected_fragments &&
+        a->rejected_first_ref[0]==b->rejected_first_ref[0] &&
+        a->rejected_first_ref[1]==b->rejected_first_ref[1] &&
+        a->rejected_first_ref[2]==b->rejected_first_ref[2] &&
+        a->requalification_spent==b->requalification_spent &&
+        a->rejected_guard_mode==b->rejected_guard_mode;
+}
+
+
 typedef struct {
     uint64_t input_id, domain_id, now, next_generation, first_ref[3];
     bool input_healthy, continuity_proven, output_empty, output_null;

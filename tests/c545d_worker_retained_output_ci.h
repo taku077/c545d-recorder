@@ -1041,7 +1041,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
           Handoff draft=*handoff;
           gboolean denied=!post_reject_candidate_once(&draft,&session->epoch,&v,&recheck)&&
             draft.requalification_spent&&!handoff->requalification_spent&&
-            !memcmp(&before,&session->epoch,sizeof before);
+            handoff_epoch_same(&before,&session->epoch);
           if(!denied){g_mutex_unlock(&session->lock);goto done;}
           recheck.old_source_mask|=packet_mask;
           v.now=gst_util_get_timestamp();
@@ -1059,7 +1059,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
           post_reject_candidate_once_impl(handoff,&session->epoch,&v,&recheck,post_guard);
         if(post_reject_negative){
           gboolean unchanged=session->state==C545D_SESSION_GRAPH_OWNED&&
-            !memcmp(&before,&session->epoch,sizeof before);
+            handoff_epoch_same(&before,&session->epoch);
           gboolean spent=handoff->consumed&&!handoff->armed&&handoff->requalification_spent&&
             handoff->outcome==HANDOFF_REJECTED_DOMAIN_PROPOSAL;
           g_mutex_unlock(&session->lock);
@@ -1083,13 +1083,20 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
           if(post_guard&&(!handoff->rejected_guard_mode||
              !retained_post_guard_check(guards,guard_info,n,"final")))goto done;
           g_mutex_lock(&session->lock);
-          if(session->state==C545D_SESSION_GRAPH_OWNED&&!session->stopped&&
-             !memcmp(&before,&session->epoch,sizeof before)&&!memcmp(&frozen,handoff,sizeof frozen)&&
-             gst_util_get_timestamp()<deadline){
+          gboolean owner=session->state==C545D_SESSION_GRAPH_OWNED;
+          gboolean stopped=session->stopped;
+          gboolean epoch_same=handoff_epoch_same(&before,&session->epoch);
+          gboolean ticket_same=handoff_ticket_same(&frozen,handoff);
+          guint64 reservation_now=gst_util_get_timestamp();
+          gboolean within=reservation_now>=handoff->started&&reservation_now<deadline;
+          if(owner&&!stopped&&epoch_same&&ticket_same&&within){
             *old_epoch=session->epoch;session->epoch=next;session->state=C545D_SESSION_STARTING;
             reserved=TRUE;forward_extra=&restart_rows;
           }
           g_mutex_unlock(&session->lock);
+          fprintf(stderr,"C545D_FINAL_RESERVATION,owner=%u,stopped=%u,epoch_same=%u,ticket_same=%u,within=%u,elapsed_us=%llu,reserved=%u,publication=0\n",
+             (guint)owner,(guint)stopped,(guint)epoch_same,(guint)ticket_same,(guint)within,
+             (unsigned long long)(reservation_now>=handoff->started?(reservation_now-handoff->started)/GST_USECOND:0),(guint)reserved);
           if(!reserved)goto done;
           fprintf(stderr,"C545D_FINAL_START,spent=1,extra=%u,new_packet_ns=%llu,inferred=0,publication=0\n",
              restart_rows.n,(unsigned long long)(arrival-refused));

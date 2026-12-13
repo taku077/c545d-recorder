@@ -87,7 +87,7 @@ jobs:
           node tests/c545d_fault_manifest_reopen_ci.mjs --selftest
           if($LASTEXITCODE -ne 0){throw 'TRACK_REOPEN_SELFTEST'}
   handoff-selftest:
-    if: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-handoff-selftest]') }}
+    if: ${{ github.event_name == 'push' && (contains(github.event.head_commit.message, '[c545d-handoff-selftest]') || contains(github.event.head_commit.message, '[c545d-final-reservation]')) }}
     runs-on: windows-2022
     timeout-minutes: 5
     steps:
@@ -111,6 +111,7 @@ jobs:
           if(@($rows|Where-Object {$_ -ceq 'C545D_PENDING_FORWARD_CONTRACT_PASS,positive=1,early_reject=9,late_reject=19,one_use=1,no_discard=fixture_contract,actual_rtsp=0,actual_mp4=0,publication=0'}).Count -ne 1){throw 'PENDING_FORWARD_CONTRACT_FAILED'}
           if(@($rows|Where-Object {$_ -ceq 'C545D_PENDING_FORWARD_GUARD_CONTRACT_PASS,positive=1,early_reject=9,late_reject=21,one_use=1,actual_guard=0,actual_rtsp=0,actual_mp4=0,publication=0'}).Count -ne 1){throw 'PENDING_FORWARD_GUARD_CONTRACT_FAILED'}
           if(@($rows|Where-Object {$_ -ceq 'C545D_POST_REJECT_GUARD_CONTRACT_PASS,positive=1,negative=37,mode_bound=1,one_attempt=1,old_epoch_unchanged=1,actual_guard=0,actual_rtsp=0,publication=0'}).Count -ne 1){throw 'POST_REJECT_GUARD_CONTRACT_FAILED'}
+          if(@($rows|Where-Object {$_ -ceq 'C545D_FINAL_SNAPSHOT_CONTRACT_PASS,epoch_fields=11,ticket_fields=22,actual_rtsp=0,publication=0'}).Count -ne 1){throw 'FINAL_SNAPSHOT_CONTRACT_FAILED'}
   graph:
     if: ${{ github.event_name != 'push' || (!contains(github.event.head_commit.message, '[c545d-track-selftest]') && !contains(github.event.head_commit.message, '[c545d-handoff-selftest]')) }}
     runs-on: windows-2022
