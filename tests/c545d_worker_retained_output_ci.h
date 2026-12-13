@@ -701,6 +701,10 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   guint final_extra=0,final_spent=0;
   gboolean natural_reported=FALSE;
   RetainedFirstTiming first_timing[3]={{0}};
+  /* Attribution only: fixed scalar checkpoints, emitted after terminal
+   * cleanup, never from inside the timed qualification or reservation. */
+  guint64 claim_timing[10]={0};
+  gboolean claim_timing_on=post_guard&&!g_strcmp0(g_getenv("C545D_CI_INDEPENDENT_SOURCE"),"1");
   const gchar *hold_abort=NULL;
   SplitAudit audit={0};C545dBusGate busgate={0};C545dEpochGate next={0};
   C545dEpochReason drain_reason=C545D_E_STALL;
@@ -778,6 +782,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
       fprintf(stderr,"C545D_WORKER_TRANSFER_OLD_HASH,id=%u,sha256=%s,publication=0\n",i,hashes[i]);
     }
   }
+  if(claim_timing_on)claim_timing[0]=gst_util_get_timestamp();
   stage=2;
   if(prebuilt){
     if(!post_guard||(claim_abort&&!claim_expiry)||!retained_unstarted_output(out)||
@@ -800,6 +805,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
     gst_app_src_set_max_buffers(src[k],limits[k]);gst_app_src_set_max_bytes(src[k],bytes[k]);
   }
   gst_app_src_set_caps(src[2],caps[2]);
+  if(claim_timing_on)claim_timing[1]=gst_util_get_timestamp();
   stage=3;
   guint collected=0,cadence_mask=0,processed=0;
   while(collected<3){
@@ -848,6 +854,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
     }
     if(collected<3)g_usleep(1000);
   }
+  if(claim_timing_on)claim_timing[2]=gst_util_get_timestamp();
   if(cadence_mask){
     if(cadence_mask!=4||retained!=2||gst_util_get_timestamp()>=deadline||
        retained_stop(session,stop_path)||!retained_input_ok(ib,sink,TRUE))goto done;
@@ -1056,9 +1063,11 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
         gboolean conflict=FALSE;
         gboolean isolate_sources=post_guard&&restart&&natural&&
           !g_strcmp0(g_getenv("C545D_CI_INDEPENDENT_SOURCE"),"1");
+        if(claim_timing_on)claim_timing[3]=gst_util_get_timestamp();
         gboolean mapped_window=retained_fresh_window(held,ids,attr,reject_rtp,ingress,session,stop_path,ib,sink,
              caps,segs,next.generation,deadline,&recheck.fresh,second_held,&fresh_clock,&origin,
              isolate_sources?&conflict:NULL,FALSE);
+        if(claim_timing_on)claim_timing[4]=gst_util_get_timestamp();
         if(!mapped_window){
           /* A conflicting proposal never establishes a mapping. Require
            * a separate exact lookup against the live trace, not the
@@ -1072,6 +1081,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
             caps,segs,next.generation,deadline,&recheck.fresh,second_held,&fresh_clock,&origin,NULL,TRUE);
           if(!mapped_window)goto done;
         }else if(isolate_sources)goto done; /* missing negative coverage */
+        if(claim_timing_on)claim_timing[5]=gst_util_get_timestamp();
         for(guint k=0;k<3;k++){
           if(held[k]&&held[k]==original[k])recheck.retained_first_mask|=1u<<k;
           if(second_held[k]&&second_held[k]!=held[k])recheck.retained_second_mask|=1u<<k;
@@ -1131,6 +1141,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
           post_reject_candidate_once_impl(handoff,&session->epoch,&v,&recheck,post_guard);
         if(post_reject_negative){
           guint64 refused=gst_util_get_timestamp(),arrival=0;
+          if(claim_timing_on)claim_timing[6]=refused;
           gboolean unchanged=session->state==C545D_SESSION_GRAPH_OWNED&&
             handoff_epoch_same(&before,&session->epoch);
           gboolean spent=handoff->consumed&&!handoff->armed&&handoff->requalification_spent&&
@@ -1170,6 +1181,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
             fprintf(stderr,"C545D_REFRESH_TRACE,pending=%u,total=%u,missing_ns=%llu,next_ns=%llu,spent=1,new_admissions=0,publication=0\n",
               pending,restart_rows.n,(unsigned long long)(missing-refused),(unsigned long long)(arrival-refused));
           }else if(!ready)goto done;
+          if(claim_timing_on)claim_timing[7]=gst_util_get_timestamp();
           if(retained_stop(session,stop_path)||!retained_input_ok(ib,sink,TRUE)||
              gst_element_get_state(w,&ws,NULL,0)!=GST_STATE_CHANGE_SUCCESS||ws!=GST_STATE_PLAYING||
              gst_element_get_state(t,&ts,NULL,0)!=GST_STATE_CHANGE_SUCCESS||ts!=GST_STATE_PLAYING||
@@ -1178,12 +1190,14 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
              gst_app_src_get_current_level_bytes(src[k]))goto done;
           if(post_guard&&(!handoff->rejected_guard_mode||
              !retained_post_guard_check(guards,guard_info,n,"final")))goto done;
+          if(claim_timing_on)claim_timing[8]=gst_util_get_timestamp();
           g_mutex_lock(&session->lock);
           gboolean owner=session->state==C545D_SESSION_GRAPH_OWNED;
           gboolean stopped=session->stopped;
           gboolean epoch_same=handoff_epoch_same(&before,&session->epoch);
           gboolean ticket_same=handoff_ticket_same(&frozen,handoff);
           guint64 reservation_now=gst_util_get_timestamp();
+          if(claim_timing_on)claim_timing[9]=reservation_now;
           gboolean within=reservation_now>=handoff->started&&reservation_now<deadline;
           if(owner&&!stopped&&epoch_same&&ticket_same&&within){
             *old_epoch=session->epoch;session->epoch=next;session->state=C545D_SESSION_STARTING;
@@ -1655,6 +1669,16 @@ done:
     c545d_epoch_fail(&session->epoch);
     fprintf(stderr,"C545D_WORKER_POSTCLAIM_FAILED,reason=%u,stop_latched=%u,recoverable=0,publication=0\n",
       (guint)session->epoch.reason,(guint)c545d_session_stopped(session));fflush(stderr);
+  }
+  if(claim_timing_on){
+    static const gchar *const names[]={"guards_open","output_bound","first_collected","first_window_begin",
+      "first_window_return","owned_recheck_done","refusal","independent_return","final_guard_done","reservation"};
+    for(guint i=0;i<G_N_ELEMENTS(claim_timing);i++){
+      guint64 at=claim_timing[i];
+      gboolean reached=at!=0&&at>=handoff->started;
+      fprintf(stderr,"C545D_PRECLAIM_TIMING,step=%u,name=%s,reached=%u,elapsed_us=%llu,publication=0\n",
+        i,names[i],(guint)reached,(unsigned long long)(reached?(at-handoff->started)/GST_USECOND:0));
+    }
   }
   fprintf(stderr,"C545D_WORKER_TRANSFER_RESULT,stage=%u,result=%d,retained=%u,new_audio=%llu,legacy_fallback=%u,publication=0\n",
     stage,result,retained,(unsigned long long)sent[2],(guint)!reserved);fflush(stderr);
