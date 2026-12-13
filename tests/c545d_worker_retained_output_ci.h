@@ -332,18 +332,23 @@ static gboolean retained_fresh_window(GstSample *held[3],RejectSource ids[3],Att
       gboolean from_early=proof&&second_held&&second_held[k];
       GstSample *sample=from_early?second_held[k]:gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),0);
       if(!sample)continue;
-      if(from_early)second_held[k]=NULL;
+      /* A proof borrows from the caller's slot. Failure must leave
+       * the raw sample available for isolation in original FIFO order.
+       * Only the observation-only path owns a temporary reference. */
+      if(proof)second_held[k]=sample;
       second|=1u<<k;
       GstBuffer *b=gst_sample_get_buffer(sample),*normal=NULL;
       const GstSegment *seg=gst_sample_get_segment(sample);
       GstCaps *cap=gst_sample_get_caps(sample);
       if(k==2&&!from_early)audio_ingress_row(ingress,1,b);
       if(!b||!seg||!cap||!gst_caps_is_equal(cap,caps[k])||!same_segment(seg,&segs[k])){
-        gst_sample_unref(sample);reason=7;goto finish;
+        if(!proof)gst_sample_unref(sample);
+        reason=7;goto finish;
       }
       RejectSource id=k<2?reject_video_source(&attr[k],sample):reject_rtp_held(audio,sample);
       if(!id.valid||id.ssrc!=ids[k].ssrc||id.session!=ids[k].session||id.rate!=ids[k].rate){
-        gst_sample_unref(sample);reason=8;goto finish;
+        if(!proof)gst_sample_unref(sample);
+        reason=8;goto finish;
       }
       source_same|=1u<<k;
       guint64 ref=GST_CLOCK_TIME_NONE;
@@ -352,7 +357,7 @@ static gboolean retained_fresh_window(GstSample *held[3],RejectSource ids[3],Att
       if(rc==RT_OK&&!GST_CLOCK_TIME_IS_VALID(ref))rc=RT_WAIT;
       if(rc==RT_OK)rc=start_add(&gate,k,generation,gst_util_get_timestamp(),&zero,normal);
       gst_clear_buffer(&normal);
-      if(rc==RT_OK&&proof)second_held[k]=sample;else gst_sample_unref(sample);
+      if(!proof)gst_sample_unref(sample);
       if(rc!=RT_OK){reason=4;goto finish;}
     }
     if(second!=7)g_usleep(1000);
