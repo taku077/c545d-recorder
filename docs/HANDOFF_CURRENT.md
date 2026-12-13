@@ -2,6 +2,9 @@
 
 <!-- CURRENT_HANDOFF_START: update this block, not only append to the archive -->
 
+### 2026-12-13 UTC — PR #62 second-source conflict in progress
+- [49129496632 job151128999243](https://github.com/taku077/c545d-recorder/actions/runs/49129496632/job/151128999243) b56531a4d0da8a159f3656a2ab845057553edf87 tests 31ed88e0 on Windows. After exact real second-audio source lookup, conflict only the temporary proposed SSRC. Require reason 8, unreserved cleanup, two isolated PCM markers and independent fallback media readback. No physical domain change. Check job before new work.
+
 ### 2026-12-13 UTC — PR #62 guarded entry audio pair PASS, invalid second sample custody fix
 - investigate/c545d-status-only-monitor-20261120. [49129022734 job151127475608](https://github.com/taku077/c545d-recorder/actions/runs/49129022734/job/151127475608) SUCCESS 29983f2305d03f0d93cc6e188149ef1ce3d6a441. Controlled 0/0/0 to 1/1/2 by 75496us, captured to 0/0/0 by 76791us, three exact SR matches. Old closed 197830us. Two preowned + three post-EOS = five before refusal. Final window 15769us incl pull 14577us, 10 exact lookups, reserved 217906us. Six audio blocks admitted by 224193us (15807us margin). Independent old/new MP4 1/1, 99/50 audio, intentional 40ms + additional 0ms, input restarts 0. Old SHA256 e5b433ca528e8af597281b0b1a9cdad92322cfff6ea9d43e8378bb5c21909c16, no uploaded artifact. Controlled coverage, not the original 2/2/2 or natural repeat. No causal timing claim.
 - [49129022710 job151127475502](https://github.com/taku077/c545d-recorder/actions/runs/49129022710/job/151127475502) automatic mux SUCCESS stock/private 3 files each and admitted markers, normal_av_pass=0. [Pressure traces](https://github.com/taku077/c545d-recorder/actions/runs/49129022710/artifacts/16681489575) SHA256 2ad3e4ded28962d217bb083ccd49c50af8c8afd2c9c3df632e535e70a185661d expires 2026-12-20T15:41:43Z.
