@@ -438,12 +438,12 @@ static gboolean retained_prospective(GstSample *held[3],const Handoff *h,
  * The packet spanning the deliberate cut is required too. Never infer a
  * source from the synthetic marker, or repair a conflicting source. */
 static gboolean bind_audio_span(RejectRtpTrace *trace,guint64 pts,guint64 ref,
-    GstSample *first,GstSample *second,const FreshProof *fresh){
+    GstSample *first,GstSample *second,const FreshProof *fresh,guint *verified){
   if(!trace||!first||!second)return FALSE;
-  RejectSource old=reject_rtp_key(trace,pts,ref);
+  RejectSource old=reject_rtp_lookup(trace,pts,ref,verified);
   if(!old.valid||old.rate!=8000||
-     !staged_source_same(reject_rtp_held(trace,first),old)||
-     !staged_source_same(reject_rtp_held(trace,second),old))return FALSE;
+     !staged_source_same(reject_rtp_sample(trace,first,verified),old)||
+     !staged_source_same(reject_rtp_sample(trace,second,verified),old))return FALSE;
   GstBuffer *a=gst_sample_get_buffer(first),*b=gst_sample_get_buffer(second);
   if(!a||!b)return FALSE;
   RejectRtpRow span[4]={0};guint matches=0;
@@ -476,6 +476,7 @@ static gboolean independent_start(GstSample *first[3],GstSample *second[3],
     guint64 refused,guint64 deadline,guint64 generation,gint first_id,
     RtClock *initial,guint64 *origin,RejectSource *source,guint64 *arrival,
     gboolean frozen_view,guint64 *missing_at){
+  guint verified=0;guint64 wait_ns=0;
   StartGate gate={0};StartBatch batch={0};RtClock mapped={0},base={0};
   GstSegment zero;gst_segment_init(&zero,GST_FORMAT_TIME);
   gboolean ok=FALSE;
@@ -497,7 +498,7 @@ static gboolean independent_start(GstSample *first[3],GstSample *second[3],
   start_init(&gate,generation,refused);
   for(guint k=0;k<3;k++){
     RejectSource prev=k<2?reject_video_key(&attr[k],old_pts[k],old->last_ref[k]):
-      reject_rtp_key(trace,old_pts[k],old->last_ref[k]);
+      reject_rtp_lookup(trace,old_pts[k],old->last_ref[k],&verified);
     if(!prev.valid)goto finish;
     if(k==2)*source=prev;
     for(guint j=0;j<2||(k==2&&!*arrival);j++){
@@ -509,18 +510,20 @@ static gboolean independent_start(GstSample *first[3],GstSample *second[3],
         s=extra->slot[j-2];
       }else if(j>=2){
         if(j>=RETAIN_AUDIO_SLOTS)goto finish;
+        guint64 pull_start=gst_util_get_timestamp();
         do{
           if(gst_util_get_timestamp()>=deadline||retained_stop(session,stop_path)||
              !retained_input_ok(bus,sink,TRUE))goto finish;
           s=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[2]),GST_MSECOND);
         }while(!s);
+        wait_ns+=gst_util_get_timestamp()-pull_start;
         audio_ingress_row(ingress,1,gst_sample_get_buffer(s));
         if(!retained_audio_append(extra,&s)){gst_sample_unref(s);goto finish;}
         s=extra->slot[j-2]; /* empty on entry, no retire before claim */
       }
       if(!s||!gst_sample_get_caps(s)||!gst_caps_is_equal(gst_sample_get_caps(s),caps[k])||
          !gst_sample_get_segment(s)||!same_segment(gst_sample_get_segment(s),&segs[k]))goto finish;
-      RejectSource key=k<2?reject_video_source(&attr[k],s):reject_rtp_held(trace,s);
+      RejectSource key=k<2?reject_video_source(&attr[k],s):reject_rtp_sample(trace,s,&verified);
       if(!staged_source_same(key,prev)){
         if(snapshot&&k==2&&j>=2&&!key.valid&&staged_source_same(reject_rtp_held(live,s),prev)){
           GstBuffer *raw=gst_sample_get_buffer(s);
@@ -568,7 +571,7 @@ static gboolean independent_start(GstSample *first[3],GstSample *second[3],
       if(at>refused&&at<deadline)*arrival=at;
     }
   }
-  if(!*arrival||gate.n[2]!=2+extra->n||!bind_audio_span(trace,old_pts[2],old->last_ref[2],first[2],second[2],&span)||
+  if(!*arrival||gate.n[2]!=2+extra->n||!bind_audio_span(trace,old_pts[2],old->last_ref[2],first[2],second[2],&span,&verified)||
      rt_begin(&base,generation,refs,runs,TRUE)!=RT_OK||
      start_activate(&gate,gst_util_get_timestamp(),TRUE,TRUE,&mapped,&batch)!=RT_OK||
      batch.inferred||batch.n[0]!=2||batch.n[1]!=2||batch.n[2]!=2+extra->n)goto finish;
@@ -578,6 +581,7 @@ static gboolean independent_start(GstSample *first[3],GstSample *second[3],
   ok=GST_CLOCK_TIME_IS_VALID(*origin)&&gst_util_get_timestamp()<deadline;
 finish:
   if(snapshot){g_mutex_clear(&snapshot->lock);g_free(snapshot);}
+  fprintf(stderr,"C545D_FINAL_LOOKUPS,verified=%u,pull_us=%llu,publication=0\n",verified,(unsigned long long)(wait_ns/GST_USECOND));
   fprintf(stderr,"C545D_FINAL_WINDOW,pass=%u,extra=%u,post_packet=%u,rows=%u/%u/%u,elapsed_us=%llu,publication=0\n",
     (guint)ok,extra->n,(guint)(*arrival!=0),gate.n[0],gate.n[1],gate.n[2],
     (unsigned long long)((gst_util_get_timestamp()-refused)/GST_USECOND));
@@ -1019,7 +1023,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
           recheck.old_source_mask&=~4u;
           if(recheck.old_source_mask!=3)goto done;
           if(bind_audio_span(reject_rtp,last_committed_raw[2],
-              clock->last_ref[2],held[2],second_held[2],&recheck.fresh))packet_mask=4u;
+              clock->last_ref[2],held[2],second_held[2],&recheck.fresh,NULL))packet_mask=4u;
           if(!packet_mask)goto done;
         }
         GstState ws=GST_STATE_VOID_PENDING,ts=GST_STATE_VOID_PENDING;
@@ -1061,6 +1065,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
         gboolean qualified=session->state==C545D_SESSION_GRAPH_OWNED&&
           post_reject_candidate_once_impl(handoff,&session->epoch,&v,&recheck,post_guard);
         if(post_reject_negative){
+          guint64 refused=gst_util_get_timestamp(),arrival=0;
           gboolean unchanged=session->state==C545D_SESSION_GRAPH_OWNED&&
             handoff_epoch_same(&before,&session->epoch);
           gboolean spent=handoff->consumed&&!handoff->armed&&handoff->requalification_spent&&
@@ -1072,7 +1077,6 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
           if(!restart||!control_ok||qualified||!unchanged||!spent||recheck.old_source_mask!=3)goto done;
           /* Sole terminal path. No retry of either proposal. The successful
            * disposable control only establishes the isolated fault type. */
-          guint64 refused=gst_util_get_timestamp(),arrival=0;
           Handoff frozen=*handoff;
           gboolean refresh=!g_strcmp0(g_getenv("C545D_CI_REFRESH_TRACE"),"1");
           gboolean stale=!g_strcmp0(g_getenv("C545D_CI_STALE_TRACE"),"1");

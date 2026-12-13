@@ -1116,7 +1116,24 @@ jobs:
                   New-Item -ItemType File -Path $request|Out-Null
                 }
                 if($workerTransfer -and $phase -eq 28){
-                  if(!$phaseWorker.WaitForExit(90000) -or $phaseServer.HasExited){throw 'WORKER_TRANSFER_EXIT'}
+                  if($postGuard -and $naturalClaimAbort){
+                    # A pre-reservation refusal can enter the ordinary restored graph.
+                    # Honor its explicit stop boundary, but never count fallback as expiry.
+                    $timer=[Diagnostics.Stopwatch]::StartNew()
+                    $fallbackStop=$false
+                    while(!$phaseWorker.WaitForExit(250)){
+                      if($timer.ElapsedMilliseconds -ge 90000 -or $phaseServer.HasExited){throw 'WORKER_TRANSFER_EXIT'}
+                      if($fallbackStop -or $timer.ElapsedMilliseconds -lt 6000){continue}
+                      if(!(Select-String -LiteralPath $phaseErr -SimpleMatch 'C545D_NATIVE_LIVE_CHECKPOINT,operator_stop_ready' -Quiet)){continue}
+                      $fallbackRows=Get-Content -LiteralPath $phaseErr -Raw
+                      if($fallbackRows -cmatch '(?s)C545D_WORKER_TRANSFER_RESULT,stage=\d+,result=0,[^\r\n]*legacy_fallback=1,.*?C545D_AUDIO_RECOVERY_FIRST_TRANSFER,generation=2,.*?C545D_NATIVE_LIVE_CHECKPOINT,operator_stop_ready'){
+                        New-Item -ItemType File -Path $request|Out-Null
+                        $fallbackStop=$true
+                      }
+                    }
+                    if($fallbackStop){throw "GUARDED_EXPIRY_MISSED_FALLBACK_STOP_EXIT_$($phaseWorker.ExitCode)"}
+                    if($phaseServer.HasExited){throw 'WORKER_TRANSFER_EXIT'}
+                  }elseif(!$phaseWorker.WaitForExit(90000) -or $phaseServer.HasExited){throw 'WORKER_TRANSFER_EXIT'}
                   $transferExit=$phaseWorker.ExitCode
                   if($transferExit -ne 0 -and !$forwardUnarmed -and !$naturalClaimAbort){throw 'WORKER_TRANSFER_EXIT'}
                   New-Item -ItemType File -Path $dumpRequest|Out-Null

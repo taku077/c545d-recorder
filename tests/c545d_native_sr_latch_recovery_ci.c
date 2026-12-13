@@ -516,7 +516,7 @@ static gboolean staged_source_same(RejectSource key,RejectSource expected){
   return key.valid&&expected.valid&&key.ssrc==expected.ssrc&&
     key.session==expected.session&&key.rate==expected.rate;
 }
-static RejectSource reject_rtp_key(RejectRtpTrace *t,guint64 pts,guint64 ref){
+static RejectSource reject_rtp_lookup(RejectRtpTrace *t,guint64 pts,guint64 ref,guint *verified){
   RejectSource source={0};
   guint rows=0,matches=0,exact=0,session_conflict=0,rate=0,overflow=0,lists=0,sr_invalid=0,sr_failed=0;
   guint64 nearest=GST_CLOCK_TIME_NONE;
@@ -546,18 +546,27 @@ static RejectSource reject_rtp_key(RejectRtpTrace *t,guint64 pts,guint64 ref){
     }
     g_mutex_unlock(&t->sr->lock);g_mutex_unlock(&t->lock);
   }
+  source.valid=source.valid&&rows==1&&exact==1&&!session_conflict&&!overflow&&!lists&&!sr_invalid&&!sr_failed;
+  /* Count exact matches in the deadline-bound window. Never delay
+   * startup for per-row stderr flushes. Preserve individual errors. */
+  if(verified&&source.valid){(*verified)++;return source;}
   fprintf(stderr,"C545D_REJECT_AUDIO_SR,attached=%u,held_ref=%u,packet_rows=%u,rate=%u,sr_matches=%u,exact=%u,min_delta_ns=%llu,ambiguous=%u,overflow=%u,lists=%u,sr_invalid=%u,sr_failed=%u,domain_proof=0,publication=0\n",
     t?1u:0u,valid?1u:0u,rows,rate,matches,exact,(unsigned long long)nearest,session_conflict,overflow,lists,sr_invalid,sr_failed);
   fflush(stderr);
-  source.valid=source.valid&&rows==1&&exact==1&&!session_conflict&&!overflow&&!lists&&!sr_invalid&&!sr_failed;
   return source;
 }
 
-static RejectSource reject_rtp_held(RejectRtpTrace *t,GstSample *sample){
+static RejectSource reject_rtp_key(RejectRtpTrace *t,guint64 pts,guint64 ref){
+  return reject_rtp_lookup(t,pts,ref,NULL);
+}
+static RejectSource reject_rtp_sample(RejectRtpTrace *t,GstSample *sample,guint *verified){
   GstBuffer *b=sample?gst_sample_get_buffer(sample):NULL;
   guint64 ref=GST_CLOCK_TIME_NONE;
   if(!b||start_ref(b,&ref)!=RT_OK)ref=GST_CLOCK_TIME_NONE;
-  return reject_rtp_key(t,b?GST_BUFFER_PTS(b):GST_CLOCK_TIME_NONE,ref);
+  return reject_rtp_lookup(t,b?GST_BUFFER_PTS(b):GST_CLOCK_TIME_NONE,ref,verified);
+}
+static RejectSource reject_rtp_held(RejectRtpTrace *t,GstSample *sample){
+  return reject_rtp_sample(t,sample,NULL);
 }
 
 /* Compare only packet rows whose recorded SR identity is still in the
