@@ -601,14 +601,14 @@ jobs:
             $env:C545D_CI_PROSPECTIVE_EOS='1'
           }
           if($postReject){
-            $postGuard=$workerFileGuard -and $finalStart -and $naturalCustody -and (!$naturalClaimAbort -or $naturalClaimExpiry) -and !$naturalPartialExpiry -and !$staleTrace -and !$postRejectEntry -and !$bindSource
+            $postGuard=$workerFileGuard -and $finalStart -and $naturalCustody -and (!$naturalClaimAbort -or $naturalClaimExpiry -or $naturalPartialExpiry) -and !$staleTrace -and !$postRejectEntry -and !$bindSource
             if($workerTransferReject -or $workerTransferFresh -or $workerTransferCadence -or ($workerFileGuard -and !$postGuard) -or $workerTransferContinue -or $prospectiveEos -or $postclaimRetry -or $postclaimStop){throw 'POST_REJECT_ISOLATED'}
             $env:C545D_CI_POST_REJECT='1'
             $env:C545D_CI_WORKER_TRANSFER_REJECT='1'
           }
           $retainedPrebuild=$env:C545D_RETAINED_PREBUILD -ceq 'true'
           if($retainedPrebuild){
-            if(!$postReject -or !$postGuard -or !$naturalEntry -or ($naturalClaimAbort -and !$naturalClaimExpiry)){throw 'RETAINED_PREBUILD_ISOLATED'}
+            if(!$postReject -or !$postGuard -or !$naturalEntry -or ($naturalClaimAbort -and !$naturalClaimExpiry -and !$naturalPartialExpiry)){throw 'RETAINED_PREBUILD_ISOLATED'}
             $env:C545D_CI_RETAINED_PREBUILD='1'
           }
           $refreshTrace=$env:C545D_REFRESH_TRACE -ceq 'true'

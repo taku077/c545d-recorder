@@ -687,7 +687,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   if(post_reject_negative&&!post_reject)goto done;
   if(post_reject_entry&&(!post_reject||post_reject_negative||!prospective||
      g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_SPLIT"),"1")))goto done;
-  if(post_guard&&((claim_abort&&!claim_expiry)||partial_expiry||bind_source||post_reject_entry||
+  if(post_guard&&((claim_abort&&!claim_expiry)||bind_source||post_reject_entry||
      g_getenv("C545D_CI_STALE_TRACE")))goto done;
   if(post_reject&&(!reject_trial||fast_reject||fresh_trial||cadence_trial||(guard_trial&&!post_guard)||
       continue_trial||retry_trial||stop_trial||(prospective&&!post_reject_entry&&!natural_entry)||early_first||early_second||forward_ticket))
@@ -730,7 +730,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   }
   stage=2;
   if(prebuilt){
-    if(!post_guard||(claim_abort&&!claim_expiry)||partial_expiry||!retained_unstarted_output(out)||
+    if(!post_guard||(claim_abort&&!claim_expiry)||!retained_unstarted_output(out)||
        gst_util_get_timestamp()>=deadline)goto done;
     fprintf(stderr,"C545D_RETAINED_PREBUILD_TAKE,output_null=1,queues_empty=1,elapsed_us=%llu,publication=0\n",
       (unsigned long long)((gst_util_get_timestamp()-handoff->started)/GST_USECOND));
@@ -1201,13 +1201,16 @@ claim:
   /* Reject an already expired natural reservation before claiming a graph.
    * Retain the original post-claim deadline check as well. */
   if(natural&&gst_util_get_timestamp()>=deadline){
-    guard_expired=post_guard&&claim_expiry;
+    guard_expired=post_guard;
     fprintf(stderr,"C545D_NATURAL_CLAIM_EXPIRED,reserved=1,playing=0,extra=%u,elapsed_us=%llu,new_admissions=0,publication=0\n",
       restart_rows.n,(unsigned long long)((gst_util_get_timestamp()-handoff->started)/GST_USECOND));
     goto done;
   }
-  if(!c545d_session_claim_graph(session,next.generation)||retained_stop(session,stop_path)||
-     gst_util_get_timestamp()>=deadline)goto done;
+  if(!c545d_session_claim_graph(session,next.generation)||retained_stop(session,stop_path))goto done;
+  if(gst_util_get_timestamp()>=deadline){
+    guard_expired=post_guard;
+    goto done;
+  }
   if(gst_element_set_state(out,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;
   playing=TRUE;
   if(retained_stop(session,stop_path)){hold_abort="stop_after_playing";goto drain;}
@@ -1423,6 +1426,26 @@ drain:
   }
   if(retry_cut&&retained_postclaim_input(ib,w,t,sink,&transport_proof)!=1){
     retry_cut=FALSE;closed=FALSE;
+  }
+  /* A timed-out writer is terminal even after a clean partial EOS.
+   * Keep the old guards until both graphs stop, independently of how
+   * the deadline was reached. Never promote a partial prefix to success. */
+  if(post_guard&&natural&&reserved&&playing&&closed&&!covered&&!retry_cut&&!stopped&&
+     hold_abort&&gst_util_get_timestamp()>=deadline&&
+     (!strcmp(hold_abort,"hold_deadline")||!strcmp(hold_abort,"before_enqueue")||
+      !strcmp(hold_abort,"after_fifo_enqueue")||!strcmp(hold_abort,"after_six_enqueue")||
+      !strcmp(hold_abort,"after_first_enqueue"))){
+    GstState actual=GST_STATE_VOID_PENDING;
+    if(gst_element_get_state(out,&actual,NULL,0)==GST_STATE_CHANGE_SUCCESS&&actual==GST_STATE_NULL&&
+       retained_post_guard_check(guards,guard_info,n,"expired")){
+      for(guint i=0;i<n;i++){
+        deferred->handles[i]=guards[i];deferred->info[i]=guard_info[i];
+        guards[i]=INVALID_HANDLE_VALUE;deferred->count++;
+      }
+      deferred->terminal_expiry=TRUE;
+      fprintf(stderr,"C545D_POST_REJECT_GUARD_PARTIAL_CUSTODY,count=%u,candidate_null=1,reserved=1,audio=%llu,publication=0\n",
+        deferred->count,(unsigned long long)sent[2]);
+    }
   }
   if(post_guard&&closed&&covered&&!retained_post_guard_check(guards,guard_info,n,"closed"))closed=FALSE;
   if(closed&&(covered||retry_cut||operator_cut)){
