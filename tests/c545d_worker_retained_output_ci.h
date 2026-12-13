@@ -73,7 +73,7 @@ static gchar *retained_guard_digest(HANDLE h,const BY_HANDLE_FILE_INFORMATION *b
  * EOS/NULL. It verifies content after its actual input/old output NULL. */
 typedef struct {
   guint count;
-  gboolean refused;
+  gboolean refused,terminal_expiry;
   HANDLE handles[4];
   BY_HANDLE_FILE_INFORMATION info[4];
 } RetainedGuardAudit;
@@ -607,7 +607,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   BY_HANDLE_FILE_INFORMATION guard_info[4]={{0}};
   gboolean guard_trial=!g_strcmp0(g_getenv("C545D_CI_WORKER_FILE_GUARD"),"1");
   gboolean forward_guard_trial=!g_strcmp0(g_getenv("C545D_CI_FORWARD_GUARD"),"1");
-  gboolean guard_preflight_refused=FALSE;
+  gboolean guard_preflight_refused=FALSE,guard_expired=FALSE;
   guint64 sent[3]={0},dur[3],ref[3],run[3],origin=GST_CLOCK_TIME_NONE;
   const guint64 limits[3]={8,8,64},bytes[3]={16777216,16777216,262144};
   guint64 n=session->epoch.closed_fragments,deadline=handoff->started+handoff->budget;
@@ -665,7 +665,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   if(post_reject_negative&&!post_reject)goto done;
   if(post_reject_entry&&(!post_reject||post_reject_negative||!prospective||
      g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_SPLIT"),"1")))goto done;
-  if(post_guard&&(claim_abort||claim_expiry||partial_expiry||bind_source||post_reject_entry||
+  if(post_guard&&((claim_abort&&!claim_expiry)||partial_expiry||bind_source||post_reject_entry||
      g_getenv("C545D_CI_STALE_TRACE")))goto done;
   if(post_reject&&(!reject_trial||fast_reject||fresh_trial||cadence_trial||(guard_trial&&!post_guard)||
       continue_trial||retry_trial||stop_trial||(prospective&&!post_reject_entry&&!natural_entry)||early_first||early_second||forward_ticket))
@@ -924,12 +924,14 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   v.input_id=1;v.domain_id=clock->generation;v.now=gst_util_get_timestamp();
   v.next_generation=next.generation;v.ready_mask=7;v.input_healthy=TRUE;
   v.continuity_proven=!cadence_trial;v.output_empty=TRUE;v.output_null=TRUE;
-  if(post_guard&&!retained_post_guard_check(guards,guard_info,n,"initial"))goto done;
+  if(post_guard&&(!retained_post_guard_check(guards,guard_info,n,"initial")||
+     !retained_input_ok(ib,sink,TRUE)||retained_stop(session,stop_path)))goto done;
   v.hash_verified=!guard_trial;v.closed_files_guarded=guard_trial;
   memcpy(v.first_ref,ref,sizeof ref);
   /* Same session mutex/claim as the isolated positive and stop probes. */
   g_mutex_lock(&session->lock);
   v.stop=session->stopped;
+  if(post_guard)v.now=gst_util_get_timestamp();
   if(reject_trial){
     /* Hosted negative control only: change the proposed domain evidence,
      * never the actual input clock or timestamps. The otherwise identical
@@ -1143,6 +1145,7 @@ claim:
   /* Reject an already expired natural reservation before claiming a graph.
    * Retain the original post-claim deadline check as well. */
   if(natural&&gst_util_get_timestamp()>=deadline){
+    guard_expired=post_guard&&claim_expiry;
     fprintf(stderr,"C545D_NATURAL_CLAIM_EXPIRED,reserved=1,playing=0,extra=%u,elapsed_us=%llu,new_admissions=0,publication=0\n",
       restart_rows.n,(unsigned long long)((gst_util_get_timestamp()-handoff->started)/GST_USECOND));
     goto done;
@@ -1395,6 +1398,23 @@ done:
       }
       deferred->refused=TRUE;
       fprintf(stderr,"C545D_FORWARD_GUARD_REFUSED_CUSTODY,count=%u,candidate_null=1,reserved=0,publication=0\n",deferred->count);fflush(stderr);
+    }
+  }
+  /* Only the explicitly exercised pre-PLAYING expiry transfers this
+   * terminal custody. No recovery, epoch revival or hash claim. */
+  if(guard_expired&&reserved&&!playing&&out&&deferred&&!deferred->count&&n>=1&&n<=4){
+    GstState state=GST_STATE_VOID_PENDING;
+    gboolean all=gst_element_get_state(out,&state,NULL,0)==GST_STATE_CHANGE_SUCCESS&&state==GST_STATE_NULL&&
+      !sent[0]&&!sent[1]&&!sent[2];
+    for(guint k=0;k<3;k++)if(!src[k]||gst_app_src_get_current_level_buffers(src[k])||
+      gst_app_src_get_current_level_bytes(src[k])||session->epoch.accepted[k])all=FALSE;
+    if(all&&retained_post_guard_check(guards,guard_info,n,"expired")){
+      for(guint i=0;i<n;i++){
+        deferred->handles[i]=guards[i];deferred->info[i]=guard_info[i];
+        guards[i]=INVALID_HANDLE_VALUE;deferred->count++;
+      }
+      deferred->terminal_expiry=TRUE;
+      fprintf(stderr,"C545D_POST_REJECT_GUARD_EXPIRED_CUSTODY,count=%u,candidate_null=1,reserved=1,new_admissions=0,publication=0\n",deferred->count);fflush(stderr);
     }
   }
   /* A reservation can fail before PLAYING and bypass drain altogether.

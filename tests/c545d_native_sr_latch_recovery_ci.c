@@ -3195,10 +3195,16 @@ done:
   checkpoint("cleanup_output_end");
   if(deferred_guard.count){
     gboolean refused=deferred_guard.refused;
-    gboolean disposition=refused?(forward_cut&&transfer_result==0&&
+    gboolean expired=deferred_guard.terminal_expiry;
+    gboolean disposition=expired?(!refused&&transfer_result<0&&
+      life==&retained_old&&life->output_eos&&life->eos_mask==7&&
+      life->opened_fragments==life->closed_fragments&&life->closed_fragments==deferred_guard.count&&
+      retained_handoff.consumed&&!retained_handoff.armed&&retained_handoff.requalification_spent&&
+      retained_handoff.rejected_guard_mode):refused?(forward_cut&&transfer_result==0&&
       !forward_ticket.hold.armed&&forward_ticket.hold.consumed):transfer_result>0;
     gboolean audited=retained_guard_finish(&deferred_guard,input_stopped&&tail_quiesced&&disposition);
     guard_refusal_audited=refused&&audited;
+    if(expired)fprintf(stderr,"C545D_POST_REJECT_GUARD_EXPIRED_AUDIT,pass=%u,recovery_pass=0,publication=0\n",(guint)audited);
     ok=ok&&audited;
   }
   if(startup_reject_trace){

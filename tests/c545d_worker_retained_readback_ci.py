@@ -390,7 +390,22 @@ def audit_natural_claim_abort(a, worker, source):
     need(ids==list(range(ids[0],cut)),'old accepted prefix ends before cut')
     files=sorted((a.root/'old').glob('segment-*.mp4'))
     need(len(files)==count,'old file count')
-    hashes=[re.fullmatch(r'C545D_WORKER_TRANSFER_OLD_HASH,id=(\d+),sha256=([0-9a-f]{64}),publication=0',x) for x in worker if x.startswith('C545D_WORKER_TRANSFER_OLD_HASH,')]
+    if a.file_guard:
+        need(a.claim_expiry and not a.partial_expiry,'guarded expiry only')
+        checks=[one(worker,rf'C545D_POST_REJECT_GUARD_CHECK,stage={stage},count={count},pass=1,hash_verified=0,publication=0')[0] for stage in ('initial','recheck','final','expired')]
+        guards=[one(worker,rf'C545D_WORKER_FILE_GUARD,id={j},write_denied=1,delete_denied=1,content_read=0,publication=0')[0] for j in range(count)]
+        owned=one(worker,rf'C545D_POST_REJECT_GUARD_EXPIRED_CUSTODY,count={count},candidate_null=1,reserved=1,new_admissions=0,publication=0')[0]
+        disposition=one(worker,rf'C545D_POST_REJECT_GUARD_DISPOSITION,deferred={count},local_closed=0,close_errors=0,publication=0')[0]
+        begin=one(worker,rf'C545D_WORKER_FILE_GUARD_AUDIT_BEGIN,graphs_null=1,count={count},publication=0')[0]
+        finish=one(worker,r'C545D_WORKER_FILE_GUARD_AUDIT_END,pass=1,handles_retained=0,publication=0')[0]
+        terminal=one(worker,r'C545D_POST_REJECT_GUARD_EXPIRED_AUDIT,pass=1,recovery_pass=0,publication=0')[0]
+        result=one(worker,r'C545D_WORKER_TRANSFER_RESULT,stage=5,result=-1,retained=3,new_audio=0,legacy_fallback=0,publication=0')[0]
+        need(max(worker.index(g) for g in guards)<worker.index(checks[0])<worker.index(rejection[0])<worker.index(checks[1])<worker.index(denied[0])<worker.index(checks[2])<worker.index(fresh[0])<worker.index(abort[0])<worker.index(checks[3])<worker.index(owned)<worker.index(disposition)<worker.index(result)<worker.index(begin)<worker.index(finish)<worker.index(terminal),'guarded expiry custody ordering')
+        need(not any(x.startswith('C545D_WORKER_TRANSFER_OLD_HASH,') for x in worker),'no hold hash')
+        hashes=[re.fullmatch(r'C545D_WORKER_FILE_GUARD_HASH,id=(\d+),sha256=([0-9a-f]{64}),identity_unchanged=1,publication=0',x) for x in worker if x.startswith('C545D_WORKER_FILE_GUARD_HASH,')]
+        need(all(worker.index(begin)<i<worker.index(finish) for i,x in enumerate(worker) if x.startswith('C545D_WORKER_FILE_GUARD_HASH,')),'deferred hash ordering')
+    else:
+        hashes=[re.fullmatch(r'C545D_WORKER_TRANSFER_OLD_HASH,id=(\d+),sha256=([0-9a-f]{64}),publication=0',x) for x in worker if x.startswith('C545D_WORKER_TRANSFER_OLD_HASH,')]
     need(len(hashes)==count and all(h is not None for h in hashes),'old hash census')
     for i,(path,h) in enumerate(zip(files,hashes)):
         need(int(h[1])==i and path.name==f'segment-{i:010d}.mp4' and hashlib.sha256(path.read_bytes()).hexdigest()==h[2],'old MP4 unchanged')
@@ -451,7 +466,7 @@ def main():
     need(not a.partial_expiry or (a.claim_abort_pcm is not None and not a.claim_expiry),'partial expiry isolated')
     need(not a.natural_entry or (a.natural_custody and a.final_start and a.post_reject and (not a.claim_abort_pcm or a.claim_expiry or a.partial_expiry) and not a.post_reject_entry),'natural entry isolated')
     need(not a.post_reject_entry or (a.post_reject and a.after_split), 'entry custody requires post-reject after split')
-    post_guard = a.post_reject and a.file_guard and a.final_start and a.natural_custody and not (a.claim_abort_pcm or a.post_reject_entry or a.bind_source or a.after_split)
+    post_guard = a.post_reject and a.file_guard and a.final_start and a.natural_custody and (not a.claim_abort_pcm or a.claim_expiry) and not (a.partial_expiry or a.post_reject_entry or a.bind_source or a.after_split)
     need(not a.post_reject or not (a.fresh_anchor or a.cadence_fresh or (a.file_guard and not post_guard) or a.continue_split or a.postclaim_retry or a.postclaim_stop), 'post-rejection isolated except prior ordinary split or guarded final start')
     need(not a.postclaim_stop or (a.file_guard and not a.after_split and not a.continue_split and not a.postclaim_retry), 'postclaim stop requires guard only')
     need(not a.postclaim_retry or (a.file_guard and not a.after_split and not a.continue_split), 'postclaim retry requires guard only')
