@@ -33,6 +33,24 @@ static gboolean retained_guard_open(const gchar *prefix,guint id,HANDLE *guard,B
   fprintf(stderr,"C545D_WORKER_FILE_GUARD,id=%u,write_denied=1,delete_denied=1,content_read=0,publication=0\n",id);fflush(stderr);
   return TRUE;
 }
+/* Metadata only: the same open handles must remain live, with unchanged
+ * file identity, size and write time. No content read or hash assertion. */
+static gboolean retained_post_guard_check(HANDLE guards[4],const BY_HANDLE_FILE_INFORMATION info[4],
+    guint64 n,const gchar *stage){
+  gboolean ok=n>=1&&n<=4;
+  for(guint i=0;ok&&i<n;i++){
+    BY_HANDLE_FILE_INFORMATION now={0};
+    const BY_HANDLE_FILE_INFORMATION *b=&info[i];
+    ok=guards[i]!=INVALID_HANDLE_VALUE&&GetFileInformationByHandle(guards[i],&now)&&
+      now.dwVolumeSerialNumber==b->dwVolumeSerialNumber&&
+      now.nFileIndexHigh==b->nFileIndexHigh&&now.nFileIndexLow==b->nFileIndexLow&&
+      now.nFileSizeHigh==b->nFileSizeHigh&&now.nFileSizeLow==b->nFileSizeLow&&
+      CompareFileTime(&now.ftLastWriteTime,&b->ftLastWriteTime)==0;
+  }
+  fprintf(stderr,"C545D_POST_REJECT_GUARD_CHECK,stage=%s,count=%llu,pass=%u,hash_verified=0,publication=0\n",
+    stage,(unsigned long long)n,(guint)ok);fflush(stderr);
+  return ok;
+}
 static gchar *retained_guard_digest(HANDLE h,const BY_HANDLE_FILE_INFORMATION *before){
   BY_HANDLE_FILE_INFORMATION after={0};
   GChecksum *sum=g_checksum_new(G_CHECKSUM_SHA256);if(!sum)return NULL;
@@ -602,6 +620,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   gboolean bind_source=!g_strcmp0(g_getenv("C545D_CI_BIND_SOURCE"),"1");
   gboolean post_reject_negative=!g_strcmp0(g_getenv("C545D_CI_POST_REJECT_NEGATIVE"),"1");
   gboolean post_reject_entry=!g_strcmp0(g_getenv("C545D_CI_POST_REJECT_ENTRY"),"1");
+  gboolean post_guard=guard_trial&&post_reject&&post_reject_negative&&restart&&natural;
   gboolean fresh_trial=!g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_FRESH"),"1");
   gboolean cadence_trial=!g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_CADENCE"),"1"),six_complete=FALSE;
   gboolean six_mode=cadence_trial||post_reject;
@@ -629,7 +648,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   if(!handoff->armed||injected<0||n<1||n>4||(forward_ticket&&
        (handoff!=&forward_ticket->hold||!cadence_trial||cadence_control||!forward_original||
         prospective||!early_first||!early_second||!forward_extra||forward_extra->n>RETAIN_AUDIO_SLOTS-2||
-        (forward_extra->n&&!second_held[2])))||(!forward_ticket&&forward_extra)||(guard_trial&&(reject_trial||!deferred||deferred->count))||
+        (forward_extra->n&&!second_held[2])))||(!forward_ticket&&forward_extra)||(guard_trial&&((reject_trial&&!post_guard)||!deferred||deferred->count))||
      ((retry_trial||stop_trial)&&(!guard_trial||continue_trial||reject_trial))||
      ((early_first||early_second)&&(!early_first||!early_second||!cadence_trial||prospective))||
      (forward_guard_trial&&(!guard_trial||!forward_ticket||!cadence_trial||cadence_control))||
@@ -646,7 +665,9 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   if(post_reject_negative&&!post_reject)goto done;
   if(post_reject_entry&&(!post_reject||post_reject_negative||!prospective||
      g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_SPLIT"),"1")))goto done;
-  if(post_reject&&(!reject_trial||fast_reject||fresh_trial||cadence_trial||guard_trial||
+  if(post_guard&&(claim_abort||claim_expiry||partial_expiry||bind_source||post_reject_entry||
+     g_getenv("C545D_CI_STALE_TRACE")))goto done;
+  if(post_reject&&(!reject_trial||fast_reject||fresh_trial||cadence_trial||(guard_trial&&!post_guard)||
       continue_trial||retry_trial||stop_trial||(prospective&&!post_reject_entry&&!natural_entry)||early_first||early_second||forward_ticket))
     goto done;
   /* Natural post-EOS backlog only. Before hashing/building, move the
@@ -903,6 +924,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   v.input_id=1;v.domain_id=clock->generation;v.now=gst_util_get_timestamp();
   v.next_generation=next.generation;v.ready_mask=7;v.input_healthy=TRUE;
   v.continuity_proven=!cadence_trial;v.output_empty=TRUE;v.output_null=TRUE;
+  if(post_guard&&!retained_post_guard_check(guards,guard_info,n,"initial"))goto done;
   v.hash_verified=!guard_trial;v.closed_files_guarded=guard_trial;
   memcpy(v.first_ref,ref,sizeof ref);
   /* Same session mutex/claim as the isolated positive and stop probes. */
@@ -914,9 +936,9 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
      * proposal must pass so another failed condition cannot fake coverage. */
     Handoff control=*handoff;
     gboolean eligible=session->state==C545D_SESSION_GRAPH_OWNED&&
-      handoff_take(&control,&session->epoch,&v);
+      handoff_take_impl(&control,&session->epoch,&v,post_guard);
     Evidence invalid=v;invalid.domain_id=0;
-    gboolean accepted=handoff_take(handoff,&session->epoch,&invalid);
+    gboolean accepted=handoff_take_impl(handoff,&session->epoch,&invalid,post_guard);
     gboolean unchanged=session->epoch.generation==handoff->generation&&
       session->state==C545D_SESSION_GRAPH_OWNED&&
       !memcmp(session->epoch.accepted,handoff->accepted,sizeof handoff->accepted);
@@ -984,6 +1006,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
         for(guint k=0;k<3;k++)if(sent[k]||gst_app_src_get_current_level_buffers(src[k])||
           gst_app_src_get_current_level_bytes(src[k]))v.output_empty=FALSE;
         v.continuity_proven=FALSE; /* never substitute old proof */
+        if(post_guard&&!retained_post_guard_check(guards,guard_info,n,"recheck"))goto done;
         g_mutex_lock(&session->lock);
         v.stop=session->stopped;v.now=gst_util_get_timestamp();
         gboolean control_ok=FALSE;
@@ -1003,11 +1026,11 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
            * proposed proof of audio source provenance, not the source. */
           Handoff comparison=*handoff;
           control_ok=session->state==C545D_SESSION_GRAPH_OWNED&&
-            post_reject_candidate_once(&comparison,&session->epoch,&v,&recheck);
+            post_reject_candidate_once_impl(&comparison,&session->epoch,&v,&recheck,post_guard);
           recheck.old_source_mask&=~4u;
         }
         gboolean qualified=session->state==C545D_SESSION_GRAPH_OWNED&&
-          post_reject_candidate_once(handoff,&session->epoch,&v,&recheck);
+          post_reject_candidate_once_impl(handoff,&session->epoch,&v,&recheck,post_guard);
         if(post_reject_negative){
           gboolean unchanged=session->state==C545D_SESSION_GRAPH_OWNED&&
             !memcmp(&before,&session->epoch,sizeof before);
@@ -1031,6 +1054,8 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
              gst_element_get_state(out,&state,NULL,0)!=GST_STATE_CHANGE_SUCCESS||state!=GST_STATE_NULL)goto done;
           for(guint k=0;k<3;k++)if(sent[k]||gst_app_src_get_current_level_buffers(src[k])||
              gst_app_src_get_current_level_bytes(src[k]))goto done;
+          if(post_guard&&(!handoff->rejected_guard_mode||
+             !retained_post_guard_check(guards,guard_info,n,"final")))goto done;
           g_mutex_lock(&session->lock);
           if(session->state==C545D_SESSION_GRAPH_OWNED&&!session->stopped&&
              !memcmp(&before,&session->epoch,sizeof before)&&!memcmp(&frozen,handoff,sizeof frozen)&&
@@ -1340,6 +1365,7 @@ drain:
   if(retry_cut&&retained_postclaim_input(ib,w,t,sink,&transport_proof)!=1){
     retry_cut=FALSE;closed=FALSE;
   }
+  if(post_guard&&closed&&covered&&!retained_post_guard_check(guards,guard_info,n,"closed"))closed=FALSE;
   if(closed&&(covered||retry_cut||operator_cut)){
     for(guint i=0;i<n;i++){
       if(guard_trial){
@@ -1398,7 +1424,14 @@ done:
   if(post_reject)fprintf(stderr,"C545D_POST_REJECT_CLEANUP,unadmitted_held=%u,reserved=%u,publication=0\n",cleanup_held,(guint)reserved);
   if(cadence_trial)fprintf(stderr,"C545D_WORKER_CADENCE_CLEANUP,unadmitted_held=%u,reserved=%u,publication=0\n",cleanup_held,(guint)reserved);
   if(ob)gst_object_unref(ob);if(mux)gst_object_unref(mux);if(out)gst_object_unref(out);
-  for(guint i=0;i<4;i++){if(guards[i]!=INVALID_HANDLE_VALUE)CloseHandle(guards[i]);g_free(hashes[i]);}g_free(old_prefix);g_free(old_dir);g_free(root);g_free(prefix);g_free(path);
+  guint local_closed=0,local_close_errors=0;
+  for(guint i=0;i<4;i++){
+    if(guards[i]!=INVALID_HANDLE_VALUE){if(CloseHandle(guards[i]))local_closed++;else local_close_errors++;}
+    g_free(hashes[i]);
+  }
+  if(post_guard)fprintf(stderr,"C545D_POST_REJECT_GUARD_DISPOSITION,deferred=%u,local_closed=%u,close_errors=%u,publication=0\n",
+    deferred?deferred->count:0,local_closed,local_close_errors);
+  if(local_close_errors)closed=FALSE;g_free(old_prefix);g_free(old_dir);g_free(root);g_free(prefix);g_free(path);
   gint result=reserved?(playing&&closed?((covered||operator_cut)&&session->epoch.reason==C545D_E_OPERATOR?1:retry_cut&&session->epoch.reason==C545D_E_TRANSPORT?2:-1):-1):0;
   if(result<0){
     /* No transfer retry or reuse of the old generation on unknown failures.

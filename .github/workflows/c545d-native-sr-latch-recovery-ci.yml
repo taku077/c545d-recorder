@@ -598,7 +598,8 @@ jobs:
             $env:C545D_CI_PROSPECTIVE_EOS='1'
           }
           if($postReject){
-            if($workerTransferReject -or $workerTransferFresh -or $workerTransferCadence -or $workerFileGuard -or $workerTransferContinue -or $prospectiveEos -or $postclaimRetry -or $postclaimStop){throw 'POST_REJECT_ISOLATED'}
+            $postGuard=$workerFileGuard -and $finalStart -and $naturalCustody -and !$naturalClaimAbort -and !$staleTrace -and !$postRejectEntry -and !$bindSource
+            if($workerTransferReject -or $workerTransferFresh -or $workerTransferCadence -or ($workerFileGuard -and !$postGuard) -or $workerTransferContinue -or $prospectiveEos -or $postclaimRetry -or $postclaimStop){throw 'POST_REJECT_ISOLATED'}
             $env:C545D_CI_POST_REJECT='1'
             $env:C545D_CI_WORKER_TRANSFER_REJECT='1'
           }

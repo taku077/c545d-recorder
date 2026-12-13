@@ -451,7 +451,8 @@ def main():
     need(not a.partial_expiry or (a.claim_abort_pcm is not None and not a.claim_expiry),'partial expiry isolated')
     need(not a.natural_entry or (a.natural_custody and a.final_start and a.post_reject and (not a.claim_abort_pcm or a.claim_expiry or a.partial_expiry) and not a.post_reject_entry),'natural entry isolated')
     need(not a.post_reject_entry or (a.post_reject and a.after_split), 'entry custody requires post-reject after split')
-    need(not a.post_reject or not (a.fresh_anchor or a.cadence_fresh or a.file_guard or a.continue_split or a.postclaim_retry or a.postclaim_stop), 'post-rejection isolated except prior ordinary split')
+    post_guard = a.post_reject and a.file_guard and a.final_start and a.natural_custody and not (a.claim_abort_pcm or a.post_reject_entry or a.bind_source or a.after_split)
+    need(not a.post_reject or not (a.fresh_anchor or a.cadence_fresh or (a.file_guard and not post_guard) or a.continue_split or a.postclaim_retry or a.postclaim_stop), 'post-rejection isolated except prior ordinary split or guarded final start')
     need(not a.postclaim_stop or (a.file_guard and not a.after_split and not a.continue_split and not a.postclaim_retry), 'postclaim stop requires guard only')
     need(not a.postclaim_retry or (a.file_guard and not a.after_split and not a.continue_split), 'postclaim retry requires guard only')
     need(not (a.after_split and a.continue_split), 'choose one split mode')
@@ -664,6 +665,15 @@ def main():
         for j in range(count):
             marker = f'C545D_WORKER_FILE_GUARD,id={j},write_denied=1,delete_denied=1,content_read=0,publication=0'
             need(worker.count(marker)==1 and worker.index(marker)<take_index, 'actual file guard before claim')
+        if post_guard:
+            checks = [f'C545D_POST_REJECT_GUARD_CHECK,stage={stage},count={count},pass=1,hash_verified=0,publication=0' for stage in ('initial','recheck','final','closed')]
+            need(all(worker.count(x)==1 for x in checks), 'actual same-handle metadata rechecks')
+            refused_index = next(i for i,x in enumerate(worker) if x.startswith('C545D_WORKER_TRANSFER_REJECT,'))
+            provenance_index = next(i for i,x in enumerate(worker) if x.startswith('C545D_POST_REJECT_PROVENANCE_NEGATIVE,'))
+            final_index = next(i for i,x in enumerate(worker) if x.startswith('C545D_FINAL_START,'))
+            need(max(worker.index(f'C545D_WORKER_FILE_GUARD,id={j},write_denied=1,delete_denied=1,content_read=0,publication=0') for j in range(count)) < worker.index(checks[0]) < refused_index < worker.index(checks[1]) < provenance_index < worker.index(checks[2]) < final_index < take_index < close_index < worker.index(checks[3]), 'guard/refusal/claim/close ordering')
+            disposition = f'C545D_POST_REJECT_GUARD_DISPOSITION,deferred={count},local_closed=0,close_errors=0,publication=0'
+            need(worker.count(disposition)==1 and worker.index(checks[3])<worker.index(disposition), 'guard handed to outer owner')
         need(not any(x.startswith('C545D_WORKER_TRANSFER_OLD_HASH,') for x in worker), 'guard path did full hold hash')
         result_index = next(i for i,x in enumerate(worker) if x.startswith('C545D_WORKER_TRANSFER_RESULT,'))
         begin = f'C545D_WORKER_FILE_GUARD_AUDIT_BEGIN,graphs_null=1,count={count},publication=0'
