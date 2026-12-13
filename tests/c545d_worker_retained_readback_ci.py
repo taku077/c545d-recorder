@@ -432,6 +432,7 @@ def main():
     p.add_argument('--ffprobe', required=True)
     p.add_argument('--ffmpeg', required=True)
     p.add_argument('--natural-custody', action='store_true')
+    p.add_argument('--refresh-trace', action='store_true')
     p.add_argument('--natural-entry', action='store_true')
     p.add_argument('--claim-abort-pcm', type=Path)
     p.add_argument('--claim-expiry', action='store_true')
@@ -607,6 +608,18 @@ def main():
                 need(close_us<=at<=take and worker.index(close[0])<worker.index(custody[0])<worker.index(rejection),'pre-refusal capture')
                 need(int(fresh[1])>queued,'independent packet beyond prior custody')
                 entry_covered,post_eos_level=audit_natural_entry(a,worker,close,custody,level,rejection)
+            if a.refresh_trace:
+                need(a.natural_entry and post_guard,'guarded refresh only')
+                miss=one(worker,r'C545D_STALE_EVIDENCE,reason=missing_packet,live_exact=1,extra=([1-5]),delta_ns=(\d+),publication=0')
+                refresh=one(worker,r'C545D_REFRESH_TRACE,pending=(\d+),total=(\d+),missing_ns=(\d+),next_ns=(\d+),spent=1,new_admissions=0,publication=0')
+                pending,total,failed_at,arrived=map(int,refresh.groups())
+                need(queued<pending==int(miss[1])<total==int(fresh[1])<=6,'bounded ownership through evidence gap')
+                need(0<int(miss[2])<=failed_at<arrived==int(fresh[2])<240000000,'distinct post-miss packet')
+                windows=[x for x in worker if x.startswith('C545D_FINAL_WINDOW,')]
+                need(len(windows)==2 and windows[0].startswith(f'C545D_FINAL_WINDOW,pass=0,extra={pending},post_packet=0,') and windows[1].startswith(f'C545D_FINAL_WINDOW,pass=1,extra={total},post_packet=1,'),'incomplete then independently qualified')
+                order=[denied,miss[0],*windows,refresh[0],fresh[0]]
+                need(all(worker.index(x)<worker.index(y) for x,y in zip(order,order[1:])), 'refresh before reservation')
+                need(not any(x.startswith(('C545D_AUDIO_ID_ADMITTED,generation=2,','C545D_VIDEO_ID_ADMITTED,generation=2,')) for x in worker[:worker.index(fresh[0])]),'no premature admission')
             candidate = fresh[0]
             need(worker.index(window)<worker.index(denied)<worker.index(candidate) and int(fresh[2])<240000000, 'new evidence after spent authority')
             extra = one(worker,rf'C545D_FINAL_ADMIT,extra={fresh[1]},elapsed_us=(\d+),spent=1,publication=0')

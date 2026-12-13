@@ -474,7 +474,8 @@ static gboolean independent_start(GstSample *first[3],GstSample *second[3],
     const guint64 old_pts[3],const RtClock *old,GstCaps *caps[3],GstSegment segs[3],
     C545dSession *session,const gchar *stop_path,GstBus *bus,GstElement *sink[3],
     guint64 refused,guint64 deadline,guint64 generation,gint first_id,
-    RtClock *initial,guint64 *origin,RejectSource *source,guint64 *arrival){
+    RtClock *initial,guint64 *origin,RejectSource *source,guint64 *arrival,
+    gboolean frozen_view,guint64 *missing_at){
   StartGate gate={0};StartBatch batch={0};RtClock mapped={0},base={0};
   GstSegment zero;gst_segment_init(&zero,GST_FORMAT_TIME);
   gboolean ok=FALSE;
@@ -483,7 +484,7 @@ static gboolean independent_start(GstSample *first[3],GstSample *second[3],
    * refusal boundary. Keep the live receiver and its trace untouched.
    * A live lookup below is an audit only and cannot authorize startup. */
   RejectRtpTrace *snapshot=NULL,*live=trace;
-  if(!g_strcmp0(g_getenv("C545D_CI_STALE_TRACE"),"1")){
+  if(frozen_view){
     snapshot=g_new0(RejectRtpTrace,1);
     g_mutex_init(&snapshot->lock);
     g_mutex_lock(&live->lock);
@@ -532,9 +533,11 @@ static gboolean independent_start(GstSample *first[3],GstSample *second[3],
             }
             g_mutex_unlock(&live->lock);
           }
-          if(n==1&&at>refused&&at<deadline)
+          if(n==1&&at>refused&&at<deadline){
+            *missing_at=gst_util_get_timestamp();
             fprintf(stderr,"C545D_STALE_EVIDENCE,reason=missing_packet,live_exact=1,extra=%u,delta_ns=%llu,publication=0\n",
               extra->n,(unsigned long long)(at-refused));
+          }
         }
         goto finish;
       }
@@ -1071,9 +1074,31 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
            * disposable control only establishes the isolated fault type. */
           guint64 refused=gst_util_get_timestamp(),arrival=0;
           Handoff frozen=*handoff;
-          if(!independent_start(held,second_held,&restart_rows,reject_rtp,attr,ingress,
+          gboolean refresh=!g_strcmp0(g_getenv("C545D_CI_REFRESH_TRACE"),"1");
+          gboolean stale=!g_strcmp0(g_getenv("C545D_CI_STALE_TRACE"),"1");
+          guint64 missing=0;
+          gboolean ready=independent_start(held,second_held,&restart_rows,reject_rtp,attr,ingress,
                last_committed_raw,clock,caps,segs,session,stop_path,ib,sink,refused,deadline,
-               next.generation,first_audio_id,&fresh_clock,&origin,&forward_source,&arrival))goto done;
+               next.generation,first_audio_id,&fresh_clock,&origin,&forward_source,&arrival,
+               stale||refresh,&missing);
+          if(refresh){
+            /* Only a missing post-cut observation can leave qualification
+             * pending. No claim, no replay of an accepted row, no new
+             * ticket. Require another packet AFTER the failed lookup.
+             * Rebuild on the same raw FIFO, with the original deadline. */
+            guint pending=restart_rows.n;
+            if(stale||!post_guard||ready||arrival||missing<=refused||missing>=deadline||
+               !pending||pending>=RETAIN_AUDIO_SLOTS-2||restart_rows.retired||restart_rows.discarded||
+               !handoff_ticket_same(&frozen,handoff)||retained_stop(session,stop_path)||
+               !retained_input_ok(ib,sink,TRUE))goto done;
+            guint64 unused=0;
+            if(!independent_start(held,second_held,&restart_rows,reject_rtp,attr,ingress,
+                 last_committed_raw,clock,caps,segs,session,stop_path,ib,sink,missing,deadline,
+                 next.generation,first_audio_id,&fresh_clock,&origin,&forward_source,&arrival,
+                 FALSE,&unused)||arrival<=missing||restart_rows.n<=pending||unused)goto done;
+            fprintf(stderr,"C545D_REFRESH_TRACE,pending=%u,total=%u,missing_ns=%llu,next_ns=%llu,spent=1,new_admissions=0,publication=0\n",
+              pending,restart_rows.n,(unsigned long long)(missing-refused),(unsigned long long)(arrival-refused));
+          }else if(!ready)goto done;
           if(retained_stop(session,stop_path)||!retained_input_ok(ib,sink,TRUE)||
              gst_element_get_state(w,&ws,NULL,0)!=GST_STATE_CHANGE_SUCCESS||ws!=GST_STATE_PLAYING||
              gst_element_get_state(t,&ts,NULL,0)!=GST_STATE_CHANGE_SUCCESS||ts!=GST_STATE_PLAYING||

@@ -171,6 +171,7 @@ jobs:
           C545D_SAME_INPUT_CLAIM_PAIR: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-handoff-claim-pair]') }}
           C545D_WORKER_HOLD: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-hold]') }}
           C545D_NATURAL_CUSTODY: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-natural-custody]') }}
+          C545D_REFRESH_TRACE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-refresh-trace]') }}
           C545D_RETAINED_PREBUILD: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-retained-prebuild]') }}
           C545D_NATURAL_ENTRY: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-natural-entry]') }}
           C545D_NATURAL_CLAIM_ABORT: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-natural-claim-abort]') }}
@@ -609,6 +610,11 @@ jobs:
           if($retainedPrebuild){
             if(!$postReject -or !$postGuard -or !$naturalEntry -or $naturalClaimAbort){throw 'RETAINED_PREBUILD_ISOLATED'}
             $env:C545D_CI_RETAINED_PREBUILD='1'
+          }
+          $refreshTrace=$env:C545D_REFRESH_TRACE -ceq 'true'
+          if($refreshTrace){
+            if(!$retainedPrebuild -or !$postGuard -or $staleTrace -or $naturalClaimAbort){throw 'REFRESH_TRACE_ISOLATED'}
+            $env:C545D_CI_REFRESH_TRACE='1'
           }
           $fastReject=$workerTransferReject -and $env:C545D_FAST_REJECT -ceq 'true'
           if($fastReject){$env:C545D_CI_FAST_REJECT='1'}
@@ -1181,6 +1187,7 @@ jobs:
                   }
                   $transferArgs=@($dir,'--ffprobe',$ffprobe.Source,'--ffmpeg',$ffmpeg.Source)
                   if($postReject){$transferArgs+='--post-reject'}
+                  if($refreshTrace){$transferArgs+='--refresh-trace'}
                   if($naturalCustody){$transferArgs+='--natural-custody'}
                   if($naturalEntry){$transferArgs+='--natural-entry'}
                   if($finalStart){$transferArgs+='--final-start'}
