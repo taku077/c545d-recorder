@@ -1,5 +1,9 @@
 # 成果・証拠台帳 — concise baseline for Codex
 
+### 2026-12-13 UTC — PR #62 second sample ownership verified, fallback gap FAIL
+- b56531a4d0da8a159f3656a2ab845057553edf87 [49129496632 job151128999243](https://github.com/taku077/c545d-recorder/actions/runs/49129496632/job/151128999243) Windows SUCCESS negative control. Valid live join followed by conflicting proposed SSRC, reason 8 second=7 source_same=3, no reservation, six held, PID 3236 graphs 2. PCM refs99/100 isolated 80ms SHA256 a1f70cf28cd8173c7967c4da40305e2a32d316aa27e33e6f8bcd8aa375a89c0d. Old SHA256 c207463f550b5aff3911f78275567df1fa109c037f0d753be186d9e1b33083cb. No uploaded artifacts. Linux marker checks 7 valid / 42 invalid passed. Actual old/new independent MP4 endpoints 97/108, cut98 intentional 40ms, additional 360ms (200ms old-mapped incl isolated PCM, 160ms unmapped). Not a recovery pass. Old pad 102 vs pulled 100; local 100/101 refs101/102 at pad without pulls. No claim of physical domain change.
+- 36f39e9803a8e11c1e8cab60f97c3e30f9ff5cb9 [49129851833](https://github.com/taku077/c545d-recorder/actions/runs/49129851833) pending. Isolate only queued tail in original 8-block budget on negative path. No wait, no reuse, unchanged MP4 gap accounting.
+
 ### 2026-12-13 UTC — PR #62 second-source conflict in progress
 - [49129496632 job151128999243](https://github.com/taku077/c545d-recorder/actions/runs/49129496632/job/151128999243) b56531a4d0da8a159f3656a2ab845057553edf87 tests 31ed88e0 on Windows. After exact real second-audio source lookup, conflict only the temporary proposed SSRC. Require reason 8, unreserved cleanup, two isolated PCM markers and independent fallback media readback. No physical domain change. Check job before new work.
 
