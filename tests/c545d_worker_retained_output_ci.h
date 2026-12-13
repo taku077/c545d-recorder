@@ -648,6 +648,47 @@ static void retained_first_timing_report(const RetainedFirstTiming rows[3]){
       (unsigned long long)r->last_return_us,(unsigned long long)r->identity_done_us);
   }
 }
+/* Capture actual admitted identity before releasing the sample, but do not
+ * perform diagnostic stderr I/O during the original hold. Only the
+ * independent-source fixture uses this bounded numeric journal.
+ * Two rows per video and at most RETAIN_AUDIO_SLOTS audio rows. */
+typedef struct {
+  guint k,phase;
+  gint id;
+  guint64 generation,row,pts,duration;
+} RetainedIdentityRow;
+typedef struct {
+  RetainedIdentityRow row[RETAIN_AUDIO_SLOTS+4];
+  guint n;
+} RetainedIdentityJournal;
+static void retained_identity_capture(RetainedIdentityJournal *j,GstSample *sample,
+    GstCaps *cap,guint k,guint64 generation,guint64 row,guint64 pts){
+  GstBuffer *b=gst_sample_get_buffer(sample);
+  RetainedIdentityRow *r=&j->row[j->n++];
+  r->k=k;r->phase=row?1:0;r->id=-1;r->generation=generation;
+  r->row=row;r->pts=pts;r->duration=GST_BUFFER_DURATION(b);
+  if(k==2)r->id=retained_audio_id(sample);
+  else{
+    guint v=0;
+    GstSample *probe=b&&cap?gst_sample_new(b,cap,NULL,NULL):NULL;
+    if(probe){
+      if(barcode(probe,k,&v))r->id=(gint)(v-k*512);
+      gst_sample_unref(probe);
+    }
+  }
+}
+static void retained_identity_flush(RetainedIdentityJournal *j){
+  for(guint i=0;i<j->n;i++){
+    const RetainedIdentityRow *r=&j->row[i];
+    if(r->k==2)fprintf(stderr,"C545D_AUDIO_ID_ADMITTED,generation=%llu,row=%llu,phase=%u,id=%d,pts_ns=%llu,duration_ns=%llu\n",
+      (unsigned long long)r->generation,(unsigned long long)r->row,r->phase,r->id,
+      (unsigned long long)r->pts,(unsigned long long)r->duration);
+    else fprintf(stderr,"C545D_VIDEO_ID_ADMITTED,generation=%llu,track=%u,row=%llu,phase=%u,id=%d,pts_ns=%llu\n",
+      (unsigned long long)r->generation,r->k,(unsigned long long)r->row,r->phase,r->id,(unsigned long long)r->pts);
+  }
+  if(j->n)fflush(stderr);
+  j->n=0;
+}
 static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
     C545dSession *session,Handoff *handoff,GstBus *ib,GstElement *w,GstElement *t,GstElement *sink[3],
     GstCaps *caps[3],GstSegment segs[3],RtClock *clock,const guint64 old_dur[3],
@@ -705,6 +746,8 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
    * cleanup, never from inside the timed qualification or reservation. */
   guint64 claim_timing[10]={0};
   gboolean claim_timing_on=post_guard&&!g_strcmp0(g_getenv("C545D_CI_INDEPENDENT_SOURCE"),"1");
+  RetainedIdentityJournal identity_journal={0};
+  gboolean journal_identity=claim_timing_on&&!g_strcmp0(g_getenv("C545D_CI_AUDIO_IDENTITY"),"1");
   const gchar *hold_abort=NULL;
   SplitAudit audit={0};C545dBusGate busgate={0};C545dEpochGate next={0};
   C545dEpochReason drain_reason=C545D_E_STALL;
@@ -1374,6 +1417,11 @@ claim:
         }
       }
       RetainedFirstTiming *timing=natural&&!sent[k]&&!first_triplet?&first_timing[k]:NULL;
+      gboolean defer_identity=journal_identity&&(!first_triplet||(six_mode&&!six_complete)||(forward_extra&&forward_extra->n));
+      /* Check the fixed evidence capacity BEFORE enqueue. Ordinary live
+       * rows after the held FIFO use the unmodified diagnostic path. */
+      if(defer_identity&&(identity_journal.n>=G_N_ELEMENTS(identity_journal.row)||
+         (k==2?sent[k]>=RETAIN_AUDIO_SLOTS:sent[k]>=2))){hold_abort="identity_capacity";goto drain;}
       guint64 before=0;
       if(!first_triplet||(six_mode&&!six_complete)||(forward_extra&&forward_extra->n)){
         before=gst_util_get_timestamp();
@@ -1396,8 +1444,14 @@ claim:
         if(ar==C545D_RT_REJECT)drain_reason=C545D_E_DOMAIN;
         goto drain;
       }
-      if(k==2)audio_identity_admitted(buf,next.generation,sent[k],sent[k]?1:0,live_clock->last_run[k]-origin,GST_BUFFER_DURATION(buf));
-      else video_identity_admitted(buf,caps[k],k,next.generation,sent[k],sent[k]?1:0,live_clock->last_run[k]-origin);
+      if(defer_identity)retained_identity_capture(&identity_journal,sample,caps[k],k,next.generation,sent[k],live_clock->last_run[k]-origin);
+      else{
+        /* Preserve actual admission order even if the loop reaches a
+         * live video row immediately after retiring the final held audio. */
+        retained_identity_flush(&identity_journal);
+        if(k==2)audio_identity_admitted(buf,next.generation,sent[k],sent[k]?1:0,live_clock->last_run[k]-origin,GST_BUFFER_DURATION(buf));
+        else video_identity_admitted(buf,caps[k],k,next.generation,sent[k],sent[k]?1:0,live_clock->last_run[k]-origin);
+      }
       if(timing){
         timing->accepted=1;
         timing->identity_done_us=(gst_util_get_timestamp()-handoff->started)/GST_USECOND;
@@ -1454,6 +1508,7 @@ claim:
     /* Emit captured timestamps after all held rows retire, not between
      * first triplet, six-row admission and the last FIFO enqueue. */
     if(natural&&!natural_reported&&first_triplet&&six_complete&&forward_extra&&!forward_extra->n){
+      retained_identity_flush(&identity_journal);
       fprintf(stderr,"C545D_WORKER_TRANSFER_TAKE,old=1,new=2,elapsed_us=%llu,clock_generation=%llu,publication=0\n",
         (unsigned long long)take_us,(unsigned long long)live_clock->generation);
       fprintf(stderr,"C545D_WORKER_TRANSFER_FIRST_TRIPLET,elapsed_us=%llu,clock_generation=%llu,publication=0\n",
@@ -1469,6 +1524,7 @@ claim:
   }
   covered=!retry_trial&&!stop_trial&&first_triplet&&(!six_mode||six_complete)&&sent[0]>=20&&sent[1]>=20&&sent[2]==target_audio&&!held[0]&&!held[1]&&!held[2]&&(!forward_extra||(!forward_extra->n&&forward_extra->received==forward_extra->retired));
 drain:
+  retained_identity_flush(&identity_journal);
   stage=6;
   if(natural&&!covered){
     if(!natural_reported)retained_first_timing_report(first_timing);
@@ -1572,6 +1628,7 @@ drain:
   if(closed&&(covered||retry_cut||operator_cut))for(guint k=0;k<3;k++)
     fprintf(stderr,"C545D_WORKER_NEXT_QUEUE,track=%u,startup=1,cursor=1,sent=%llu,eos=1,level=0,bytes=0,pending=0\n",k,(unsigned long long)sent[k]);
 done:
+  retained_identity_flush(&identity_journal);
   if(out)gst_element_set_state(out,GST_STATE_NULL);
   /* Keep the old closed-file guards through terminal audit even when the
    * final FIFO preflight refuses. This is not a new owner or a retry.
