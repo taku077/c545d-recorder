@@ -518,14 +518,26 @@ static gboolean staged_source_same(RejectSource key,RejectSource expected){
 }
 /* Caller holds s->lock. A projection that matches exactly is still
  * ambiguous if a second SR assigns a different NTP time to this same
- * source tick. Include later evidence already present at recheck. */
-static gboolean retained_sr_unambiguous(const SrState *s,const SrRow *anchor){
+ * source tick. Include later evidence already present at recheck.
+ * For independent shared-clock fixture only, also compare distinct ticks
+ * on the existing nominal projection and START_TOL. This is not a
+ * general sender drift model or proof of physical time synchronization.
+ * Keep the deliberate forward-SR correction arm unchanged. */
+static gboolean retained_sr_unambiguous(const SrState *s,const SrRow *anchor,
+    guint rate,gboolean cross_tick){
   guint64 begin=s->total>SR_CAP?s->total-SR_CAP:0;
   for(guint64 i=begin;i<s->total;i++){
     const SrRow *other=&s->rows[i%SR_CAP];
-    if(other->session==anchor->session&&other->ssrc==anchor->ssrc&&
-       other->tick==anchor->tick&&other->ntp!=anchor->ntp&&
-       rt_distance(other->arrival,anchor->arrival)<=10*GST_SECOND)return FALSE;
+    if(other->session!=anchor->session||other->ssrc!=anchor->ssrc||
+       rt_distance(other->arrival,anchor->arrival)>10*GST_SECOND)continue;
+    if(other->tick==anchor->tick){
+      if(other->ntp!=anchor->ntp)return FALSE;
+    }else if(cross_tick){
+      guint64 a=0,b=0;
+      if(!sr_project_rate(anchor,other->tick,rate,&a)||
+         !sr_project_rate(other,other->tick,rate,&b)||
+         rt_distance(a,b)>START_TOL)return FALSE;
+    }
   }
   return TRUE;
 }
@@ -534,6 +546,7 @@ static RejectSource reject_rtp_lookup(RejectRtpTrace *t,guint64 pts,guint64 ref,
   guint rows=0,matches=0,exact=0,session_conflict=0,rate=0,overflow=0,lists=0,sr_invalid=0,sr_failed=0;
   guint64 nearest=GST_CLOCK_TIME_NONE;
   gboolean valid=GST_CLOCK_TIME_IS_VALID(ref)&&GST_CLOCK_TIME_IS_VALID(pts);
+  gboolean cross_tick=!g_strcmp0(g_getenv("C545D_CI_INDEPENDENT_SOURCE"),"1");
   if(t){
     g_mutex_lock(&t->lock);
     overflow=t->overflow;lists=t->lists;
@@ -553,7 +566,7 @@ static RejectSource reject_rtp_lookup(RejectRtpTrace *t,guint64 pts,guint64 ref,
         guint64 delta=rt_distance(ref,projected);local++;
         if(!delta){
           local_exact++;
-          if(!retained_sr_unambiguous(s,v))ambiguous=TRUE;
+          if(!retained_sr_unambiguous(s,v,r->rate,cross_tick))ambiguous=TRUE;
         }
         local_nearest=MIN(local_nearest,delta);
       }
@@ -590,6 +603,7 @@ static RejectSource reject_rtp_held(RejectRtpTrace *t,GstSample *sample){
  * existing ring. Do not infer missing packet identities or clock truth. */
 static RejectSource reject_video_key(Attr *a,guint64 pts,guint64 ref){
   RejectSource out={0};guint candidates=0;gboolean mixed=FALSE;
+  gboolean cross_tick=!g_strcmp0(g_getenv("C545D_CI_INDEPENDENT_SOURCE"),"1");
   if(!GST_CLOCK_TIME_IS_VALID(ref)||!GST_CLOCK_TIME_IS_VALID(pts))return out;
   g_mutex_lock(&a->lock);g_mutex_lock(&a->sr->lock);
   guint64 begin=a->total>ATTR_CAP?a->total-ATTR_CAP:0;
@@ -599,7 +613,7 @@ static RejectSource reject_video_key(Attr *a,guint64 pts,guint64 ref){
     if(!r->valid||r->pts!=pts||r->ref!=ref||!r->version||r->version<=sb||r->version>s->total)continue;
     SrRow *sr=&s->rows[(r->version-1)%SR_CAP];guint64 projected;
     if(sr->ssrc!=r->ssrc||sr->session!=r->session||!sr_project(sr,r->tick,&projected)||projected!=ref)continue;
-    if(!retained_sr_unambiguous(s,sr))mixed=TRUE;
+    if(!retained_sr_unambiguous(s,sr,90000,cross_tick))mixed=TRUE;
     if(candidates&&(out.ssrc!=r->ssrc||out.session!=r->session))mixed=TRUE;
     else if(!candidates)out=(RejectSource){TRUE,r->session,r->ssrc,90000};
     candidates++;
@@ -641,6 +655,42 @@ static gboolean retained_source_contract(void){
   sr.rows[1].ssrc=19;
   if(!staged_source_same(reject_rtp_lookup(&audio,0,ref,&verified),expected)||
      !reject_video_key(&video,0,ref).valid||verified!=4)ok=FALSE;
+  /* Later reports cannot be selected as the original packet anchor.
+   * Check each track rate separately; a compatible later SR preserves
+   * the old exact match, a conflicting one must invalidate it. */
+  guint positive=0,negative=0;
+  for(guint k=0;k<2;k++){
+    guint rate=k?90000u:8000u;
+    sr.rows[1]=sr.rows[0];sr.rows[1].arrival=250;
+    sr.rows[1].tick+=rate;
+    sr.rows[1].ntp+=G_GUINT64_CONSTANT(1)<<32;
+    gboolean good=k?reject_video_key(&video,0,ref).valid:
+      reject_rtp_lookup(&audio,0,ref,&verified).valid;
+    if(good)positive++;else ok=FALSE;
+    /* Both forward and backward half-second errors, same source. */
+    for(guint n=0;n<2;n++){
+      sr.rows[1].ntp=sr.rows[0].ntp+(G_GUINT64_CONSTANT(1)<<32);
+      if(n)sr.rows[1].ntp-=G_GUINT64_CONSTANT(1)<<31;
+      else sr.rows[1].ntp+=G_GUINT64_CONSTANT(1)<<31;
+      good=k?reject_video_key(&video,0,ref).valid:
+        reject_rtp_lookup(&audio,0,ref,&verified).valid;
+      if(!good)negative++;else ok=FALSE;
+    }
+    /* Different session and out-of-horizon reports do not supply
+     * evidence of a change in the selected source's bounded mapping. */
+    sr.rows[1].session=2;
+    good=k?reject_video_key(&video,0,ref).valid:
+      reject_rtp_lookup(&audio,0,ref,&verified).valid;
+    if(good)positive++;else ok=FALSE;
+    sr.rows[1].session=1;
+    sr.rows[1].arrival=sr.rows[0].arrival+10*GST_SECOND+1;
+    good=k?reject_video_key(&video,0,ref).valid:
+      reject_rtp_lookup(&audio,0,ref,&verified).valid;
+    if(good)positive++;else ok=FALSE;
+  }
+  ok=ok&&positive==6&&negative==4;
+  fprintf(stderr,"C545D_RETAINED_DISTINCT_SR_CONTRACT,pass=%u,positive=%u,negative=%u,actual_rtsp=0,publication=0\n",
+    (guint)(positive==6&&negative==4),positive,negative);
   g_mutex_clear(&audio.lock);g_mutex_clear(&video.lock);g_mutex_clear(&sr.lock);
   fprintf(stderr,"C545D_RETAINED_SOURCE_CONTRACT,pass=%u,changed_sender=2,conflicting_sr=2,actual_rtsp=0,publication=0\n",(guint)ok);
   return ok;
