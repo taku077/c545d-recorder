@@ -632,6 +632,22 @@ static gboolean retained_unstarted_output(GstElement *out){
  * 2: qualified transport cut, accepted prefix drained; outer owner must
  * prove NULL and seal before the ordinary session retry may run;
  * -1: ownership changed but trial failed (no automatic legacy retry). */
+/* Fixed-size, first-triplet timing only. No media refs, no I/O until the
+ * original hold has completed or the worker has already declined it. */
+typedef struct {
+  guint attempts,full,accepted;
+  gint result;
+  guint64 first_attempt_us,last_attempt_us,last_return_us,identity_done_us;
+} RetainedFirstTiming;
+static void retained_first_timing_report(const RetainedFirstTiming rows[3]){
+  for(guint k=0;k<3;k++){
+    const RetainedFirstTiming *r=&rows[k];
+    fprintf(stderr,"C545D_NATURAL_FIRST_TIMING,track=%u,attempts=%u,full=%u,accepted=%u,result=%d,first_attempt_us=%llu,last_attempt_us=%llu,last_return_us=%llu,identity_done_us=%llu,publication=0\n",
+      k,r->attempts,r->full,r->accepted,r->result,
+      (unsigned long long)r->first_attempt_us,(unsigned long long)r->last_attempt_us,
+      (unsigned long long)r->last_return_us,(unsigned long long)r->identity_done_us);
+  }
+}
 static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
     C545dSession *session,Handoff *handoff,GstBus *ib,GstElement *w,GstElement *t,GstElement *sink[3],
     GstCaps *caps[3],GstSegment segs[3],RtClock *clock,const guint64 old_dur[3],
@@ -684,6 +700,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   guint64 take_us=0,first_us=0,six_us=0,final_us=0;
   guint final_extra=0,final_spent=0;
   gboolean natural_reported=FALSE;
+  RetainedFirstTiming first_timing[3]={{0}};
   const gchar *hold_abort=NULL;
   SplitAudit audit={0};C545dBusGate busgate={0};C545dEpochGate next={0};
   C545dEpochReason drain_reason=C545D_E_STALL;
@@ -1342,9 +1359,24 @@ claim:
           drain_reason=C545D_E_DOMAIN;goto drain;
         }
       }
-      if((!first_triplet||(six_mode&&!six_complete)||(forward_extra&&forward_extra->n))&&gst_util_get_timestamp()>=deadline){hold_abort="before_enqueue";goto drain;}
+      RetainedFirstTiming *timing=natural&&!sent[k]&&!first_triplet?&first_timing[k]:NULL;
+      guint64 before=0;
+      if(!first_triplet||(six_mode&&!six_complete)||(forward_extra&&forward_extra->n)){
+        before=gst_util_get_timestamp();
+        if(before>=deadline){hold_abort="before_enqueue";goto drain;}
+      }
+      if(timing){
+        timing->last_attempt_us=(before-handoff->started)/GST_USECOND;
+        if(!timing->attempts)timing->first_attempt_us=timing->last_attempt_us;
+        timing->attempts++;
+      }
       GstBuffer *buf=gst_sample_get_buffer(sample);RtResult why;GstFlowReturn flow;
       C545dRtAdmission ar=c545d_retime_admit(live_clock,k,live_clock->generation,&segs[k],buf,origin,src[k],limits[k],bytes[k],&why,&flow);
+      if(timing){
+        timing->last_return_us=(gst_util_get_timestamp()-handoff->started)/GST_USECOND;
+        timing->result=(gint)ar;
+        if(ar==C545D_RT_FULL)timing->full++;
+      }
       if(ar==C545D_RT_FULL)continue;
       if(ar!=C545D_RT_PUSHED||!c545d_epoch_accept(&session->epoch,next.generation,k)){
         if(ar==C545D_RT_REJECT)drain_reason=C545D_E_DOMAIN;
@@ -1352,6 +1384,10 @@ claim:
       }
       if(k==2)audio_identity_admitted(buf,next.generation,sent[k],sent[k]?1:0,live_clock->last_run[k]-origin,GST_BUFFER_DURATION(buf));
       else video_identity_admitted(buf,caps[k],k,next.generation,sent[k],sent[k]?1:0,live_clock->last_run[k]-origin);
+      if(timing){
+        timing->accepted=1;
+        timing->identity_done_us=(gst_util_get_timestamp()-handoff->started)/GST_USECOND;
+      }
       dur[k]=GST_BUFFER_DURATION(buf);sent[k]++;
       if(extra_head){
         if(!retained_audio_retire(forward_extra,extra_head,ar))goto drain;
@@ -1412,6 +1448,7 @@ claim:
         (unsigned long long)six_us,(unsigned long long)live_clock->generation);
       fprintf(stderr,"C545D_FINAL_ADMIT,extra=%u,elapsed_us=%llu,spent=%u,publication=0\n",
         final_extra,(unsigned long long)final_us,final_spent);
+      retained_first_timing_report(first_timing);
       natural_reported=TRUE;fflush(stderr);
     }
     if(!progress)g_usleep(1000);
@@ -1420,6 +1457,7 @@ claim:
 drain:
   stage=6;
   if(natural&&!covered){
+    if(!natural_reported)retained_first_timing_report(first_timing);
     fprintf(stderr,"C545D_NATURAL_ABORT_POINT,point=%s,take_us=%llu,first_us=%llu,six_us=%llu,final_us=%llu,sent=%llu/%llu/%llu,reported=%u,publication=0\n",
       hold_abort?hold_abort:"other",(unsigned long long)take_us,(unsigned long long)first_us,
       (unsigned long long)six_us,(unsigned long long)final_us,(unsigned long long)sent[0],
