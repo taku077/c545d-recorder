@@ -1,5 +1,9 @@
 # 実行計画 / milestone plan v1.0
 
+### 2026-12-13 UTC — PR #62 guarded entry race
+- 3524192336c41c4e8a3bf8d397cd55c6fe7e3d31 [49128628132 job151126210246](https://github.com/taku077/c545d-recorder/actions/runs/49128628132/job/151126210246) FAIL WORKER_TRANSFER_EXIT. Control observed 2/2/2 at 77us. After triplet capture 1/1/2 at 15730us, mask 7 but residual audio >1 so hold refused. Cannot locate arrival within those checks. One PCM block isolated per worker (118e4e612cec13505ef3619c3f82a29b134de92e0b2ae8a5923c523e394fdbcd), no independent gap or artifact. Reconnect reached stop-ready without transfer-result marker. [49128628139](https://github.com/taku077/c545d-recorder/actions/runs/49128628139) automatic mux SUCCESS stock/private 3 files each, normal_av_pass=0. Artifact 16682187495 SHA256 d4f3272cbc8ea16ec5335dfd9879c0ef627b83ba265084af0123679d929f0d5e expires 2026-12-20T15:38:38Z.
+- 29983f2305d03f0d93cc6e188149ef1ce3d6a441 [49129022734](https://github.com/taku077/c545d-recorder/actions/runs/49129022734) + automatic mux 49129022710 pending. Reuse second audio slot before EOS for natural entry when two queued, bind exact packet/SR span, carry both without repull, isolate both on decline. Hosted control requires audio level 2. Include hold-declined fallback in stop handshake. No capacity, deadline or admission relaxation.
+
 ### 2026-12-13 UTC — PR #62 bounded entry pressure trial in progress
 - 3524192336c41c4e8a3bf8d397cd55c6fe7e3d31 [49128628132](https://github.com/taku077/c545d-recorder/actions/runs/49128628132) and automatic mux [49128628139](https://github.com/taku077/c545d-recorder/actions/runs/49128628139). Reuse existing controlled arrival wait within original hold, require actual pre-EOS triplet and guarded post-EOS requalification. Distinct from natural post-EOS level 5. Check actual jobs first.
 
