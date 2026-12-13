@@ -1,5 +1,9 @@
 # 実行計画 / milestone plan v1.0
 
+### 2026-12-13 UTC — PR #62 admission interference after valid independent proof
+- [49130437462 job151132011570](https://github.com/taku077/c545d-recorder/actions/runs/49130437462/job/151132011570) 43a6fc4dad3a2e21bfff011e08612b860377504d FAIL WORKER_TRANSFER_EXIT. Hosted conflict reason8, matching six raw samples on separate verification, spent live proposal, fresh post-denial packet 17.5655ms, reservation 139.443ms. First triplet 170.002ms, six 217.008ms. Extra audio row2 then live video track0 row2 before held audio row3. before_enqueue deadline, drain 263.844ms sent 3/2/3; no restart. Partial guard audit PASS old SHA256 df01dab9f8fee271e7d3e6177c60b901878d452567dd766d79397e63b0a2f873, isolated 1 SHA256 4f3b52960e979f975b558967b2e5853905cb955e17bfc1f4524024a5025093d7. No uploaded artifact or independent completed media readback. Linux second-row mock 48 combinations passed.
+- [49130763921](https://github.com/taku077/c545d-recorder/actions/runs/49130763921) ee46c72dbf8a40fff2128300e989f7464cccdbcd pending. Defer new video pulls until all previously held audio has retired after mandatory six; same bounded queues and deadline. Linux order checks 6 positive /18 negative. One correction, no blind retry. Does not assume cause of host scheduling delay.
+
 ### 2026-12-13 UTC — PR #62 conflict and independent startup under test
 - [49130437462 job151132011570](https://github.com/taku077/c545d-recorder/actions/runs/49130437462/job/151132011570) 43a6fc4dad3a2e21bfff011e08612b860377504d in progress. Same proposed SSRC fault as negative control, require live raw match, full owned six-row replay without repull, consume bad proposal and require another later packet on an independent startup gate. No actual source contradiction allowed. Original file guards, 8 slots and 240ms apply.
 
