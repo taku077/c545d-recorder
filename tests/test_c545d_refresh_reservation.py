@@ -1,7 +1,7 @@
 """Offline tamper checks using the guarded level-five trace from run 49127111387."""
 import unittest
 
-from c545d_worker_retained_readback_ci import audit_refresh, audit_reservation, one
+from c545d_worker_retained_readback_ci import audit_fifo_order, audit_refresh, audit_reservation, one
 
 
 TRACE = (
@@ -22,6 +22,18 @@ def check(rows):
 
 
 class RefreshTest(unittest.TestCase):
+    def test_fifo_before_new_video(self):
+        video = [f'C545D_VIDEO_ID_ADMITTED,generation=2,track={track},row={row},'
+                 for row in range(3) for track in range(2)]
+        for extra in range(1, 7):
+            last = f'C545D_AUDIO_ID_ADMITTED,generation=2,row={extra+1},'
+            with self.subTest(extra=extra):
+                audit_fifo_order(video[:4] + [last] + video[4:], extra)
+                # Missing audio, live video preemption, incomplete held video.
+                for bad in (video, video[:5] + [last], video[1:4] + [last]):
+                    with self.assertRaises(ValueError):
+                        audit_fifo_order(bad, extra)
+
     def test_actual(self):
         check(TRACE)
 
