@@ -608,7 +608,7 @@ jobs:
           }
           $retainedPrebuild=$env:C545D_RETAINED_PREBUILD -ceq 'true'
           if($retainedPrebuild){
-            if(!$postReject -or !$postGuard -or !$naturalEntry -or $naturalClaimAbort){throw 'RETAINED_PREBUILD_ISOLATED'}
+            if(!$postReject -or !$postGuard -or !$naturalEntry -or ($naturalClaimAbort -and !$naturalClaimExpiry)){throw 'RETAINED_PREBUILD_ISOLATED'}
             $env:C545D_CI_RETAINED_PREBUILD='1'
           }
           $refreshTrace=$env:C545D_REFRESH_TRACE -ceq 'true'
@@ -1125,6 +1125,12 @@ jobs:
                     if($phaseServer.HasExited -or [DateTime]::UtcNow -ge $dumpDeadline){throw 'WORKER_TRANSFER_DUMP'}
                     Start-Sleep -Milliseconds 50
                   }
+                  if($retainedPrebuild){
+                    $prebuildRows=@(Get-Content -LiteralPath $phaseErr)
+                    $created=@($prebuildRows|Where-Object {$_ -cmatch '^C545D_RETAINED_PREBUILD,output_null=1,queues_empty=1,elapsed_us=\d+,publication=0$'})
+                    $taken=@($prebuildRows|Where-Object {$_ -cmatch '^C545D_RETAINED_PREBUILD_TAKE,output_null=1,queues_empty=1,elapsed_us=\d+,publication=0$'})
+                    if($created.Count -ne 1 -or $taken.Count -ne 1 -or [array]::IndexOf($prebuildRows,$created[0]) -ge [array]::IndexOf($prebuildRows,$taken[0]) -or @($prebuildRows|Where-Object {$_ -cmatch '^C545D_RETAINED_PREBUILD_UNUSED_RELEASE,'}).Count){throw 'RETAINED_PREBUILD_CUSTODY'}
+                  }
                   if($naturalClaimAbort){
                     if($transferExit -ne 8){throw 'NATURAL_CLAIM_ABORT_EXIT'}
                     $abortArgs=@($dir,'--ffprobe',$ffprobe.Source,'--ffmpeg',$ffmpeg.Source,'--post-reject','--final-start','--natural-custody','--claim-abort-pcm',$env:C545D_CI_REFUSED_PCM)
@@ -1179,12 +1185,6 @@ jobs:
                     if((Get-StallInventoryStatus $file) -cne 'av'){throw 'WORKER_TRANSFER_AV_DECODE'}
                   }
                   if(@(Get-Content -LiteralPath $phaseErr|Where-Object {$_ -ceq 'C545D_NATIVE_GRAPH_BINDING_PROBE,pass=1,invalid_cases=4,fixture_auth_cleared=1,publication=0'}).Count -ne 1){throw 'GRAPH_BINDING_PROBE'}
-                  if($retainedPrebuild){
-                    $prebuildRows=@(Get-Content -LiteralPath $phaseErr)
-                    $created=@($prebuildRows|Where-Object {$_ -cmatch '^C545D_RETAINED_PREBUILD,output_null=1,queues_empty=1,elapsed_us=\d+,publication=0$'})
-                    $taken=@($prebuildRows|Where-Object {$_ -cmatch '^C545D_RETAINED_PREBUILD_TAKE,output_null=1,queues_empty=1,elapsed_us=\d+,publication=0$'})
-                    if($created.Count -ne 1 -or $taken.Count -ne 1 -or [array]::IndexOf($prebuildRows,$created[0]) -ge [array]::IndexOf($prebuildRows,$taken[0]) -or @($prebuildRows|Where-Object {$_ -cmatch '^C545D_RETAINED_PREBUILD_UNUSED_RELEASE,'}).Count){throw 'RETAINED_PREBUILD_CUSTODY'}
-                  }
                   $transferArgs=@($dir,'--ffprobe',$ffprobe.Source,'--ffmpeg',$ffmpeg.Source)
                   if($postReject){$transferArgs+='--post-reject'}
                   if($refreshTrace){$transferArgs+='--refresh-trace'}

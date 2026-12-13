@@ -730,7 +730,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   }
   stage=2;
   if(prebuilt){
-    if(!post_guard||claim_abort||partial_expiry||!retained_unstarted_output(out)||
+    if(!post_guard||(claim_abort&&!claim_expiry)||partial_expiry||!retained_unstarted_output(out)||
        gst_util_get_timestamp()>=deadline)goto done;
     fprintf(stderr,"C545D_RETAINED_PREBUILD_TAKE,output_null=1,queues_empty=1,elapsed_us=%llu,publication=0\n",
       (unsigned long long)((gst_util_get_timestamp()-handoff->started)/GST_USECOND));
