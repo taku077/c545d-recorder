@@ -21,6 +21,28 @@ def one(lines, pattern):
     return m[0]
 
 
+def audit_reservation(worker, denied, fresh, custody_us, limit_us):
+    rows=[x for x in worker if x.startswith('C545D_FINAL_RESERVATION,')]
+    need(len(rows)==1,'one reservation attempt')
+    claim=one(rows,r'C545D_FINAL_RESERVATION,owner=1,stopped=0,epoch_same=1,ticket_same=1,within=1,elapsed_us=(\d+),reserved=1,publication=0')
+    need(custody_us<=int(claim[1])<=limit_us<240000,'reservation inside original hold')
+    need(worker.index(denied)<worker.index(claim[0])<worker.index(fresh),'reservation after refusal before start')
+    return claim[0]
+
+
+def audit_refresh(worker, denied, fresh, queued, reservation):
+    miss=one(worker,r'C545D_STALE_EVIDENCE,reason=missing_packet,live_exact=1,extra=([1-5]),delta_ns=(\d+),publication=0')
+    refresh=one(worker,r'C545D_REFRESH_TRACE,pending=(\d+),total=(\d+),missing_ns=(\d+),next_ns=(\d+),spent=1,new_admissions=0,publication=0')
+    pending,total,failed_at,arrived=map(int,refresh.groups())
+    need(queued<pending==int(miss[1])<total==int(fresh[1])<=6,'bounded ownership through evidence gap')
+    need(0<int(miss[2])<=failed_at<arrived==int(fresh[2])<240000000,'distinct post-miss packet')
+    windows=[x for x in worker if x.startswith('C545D_FINAL_WINDOW,')]
+    need(len(windows)==2 and windows[0].startswith(f'C545D_FINAL_WINDOW,pass=0,extra={pending},post_packet=0,') and windows[1].startswith(f'C545D_FINAL_WINDOW,pass=1,extra={total},post_packet=1,'),'incomplete then independently qualified')
+    order=[denied,miss[0],*windows,refresh[0],reservation,fresh[0]]
+    need(all(worker.index(x)<worker.index(y) for x,y in zip(order,order[1:])), 'refresh before reservation')
+    need(not any(x.startswith(('C545D_AUDIO_ID_ADMITTED,generation=2,','C545D_VIDEO_ID_ADMITTED,generation=2,')) for x in worker[:worker.index(fresh[0])]),'no premature admission')
+
+
 def verify_wire_step(source, worker, injected, forward=False, unarmed=False, missed=False, capacity=False, staged_reject=False, limit_reject=False, limit_levels=None, unpaced=False):
     """Join decoded references to actual sender RTP and received wire SR."""
     one(source, r'C545D_SOURCE_AUDIO_SR_ATTACH,session=1,attached=1,interval_ns=1000000000')
@@ -378,6 +400,8 @@ def audit_natural_claim_abort(a, worker, source):
         close_us=int(one(worker,r'C545D_WORKER_HOLD_CLOSE,pass=1,elapsed_us=(\d+),fragments=[1-4],output_only=1,publication=0')[1])
         need(one_owned==(level>0) and two_owned==(level>1) and queued==max(0,level-2),'natural ownership balance')
         need(close_us<=at<int(arm[1]) and worker.index(close[0])<worker.index(custody[0])<worker.index(rejection[0]),'pre-refusal capture')
+        if a.file_guard:
+            audit_reservation(worker,denied[0],fresh[0],at,int(arm[1]))
         need(extra>queued,'independent packet beyond prior custody')
         entry_covered,post_eos_level=audit_natural_entry(a,worker,close,custody,level,rejection[0])
         print(f'C545D_NATURAL_EXPIRY_ENTRY_CENSUS,entry_coverage={int(entry_covered)},post_eos_level={post_eos_level},owned_before_refusal={level},publication=0',flush=True)
@@ -612,18 +636,11 @@ def main():
                 need(close_us<=at<=take and worker.index(close[0])<worker.index(custody[0])<worker.index(rejection),'pre-refusal capture')
                 need(int(fresh[1])>queued,'independent packet beyond prior custody')
                 entry_covered,post_eos_level=audit_natural_entry(a,worker,close,custody,level,rejection)
+            if post_guard:
+                reservation=audit_reservation(worker,denied,fresh[0],at,take)
             if a.refresh_trace:
                 need(a.natural_entry and post_guard,'guarded refresh only')
-                miss=one(worker,r'C545D_STALE_EVIDENCE,reason=missing_packet,live_exact=1,extra=([1-5]),delta_ns=(\d+),publication=0')
-                refresh=one(worker,r'C545D_REFRESH_TRACE,pending=(\d+),total=(\d+),missing_ns=(\d+),next_ns=(\d+),spent=1,new_admissions=0,publication=0')
-                pending,total,failed_at,arrived=map(int,refresh.groups())
-                need(queued<pending==int(miss[1])<total==int(fresh[1])<=6,'bounded ownership through evidence gap')
-                need(0<int(miss[2])<=failed_at<arrived==int(fresh[2])<240000000,'distinct post-miss packet')
-                windows=[x for x in worker if x.startswith('C545D_FINAL_WINDOW,')]
-                need(len(windows)==2 and windows[0].startswith(f'C545D_FINAL_WINDOW,pass=0,extra={pending},post_packet=0,') and windows[1].startswith(f'C545D_FINAL_WINDOW,pass=1,extra={total},post_packet=1,'),'incomplete then independently qualified')
-                order=[denied,miss[0],*windows,refresh[0],fresh[0]]
-                need(all(worker.index(x)<worker.index(y) for x,y in zip(order,order[1:])), 'refresh before reservation')
-                need(not any(x.startswith(('C545D_AUDIO_ID_ADMITTED,generation=2,','C545D_VIDEO_ID_ADMITTED,generation=2,')) for x in worker[:worker.index(fresh[0])]),'no premature admission')
+                audit_refresh(worker,denied,fresh,queued,reservation)
             candidate = fresh[0]
             need(worker.index(window)<worker.index(denied)<worker.index(candidate) and int(fresh[2])<240000000, 'new evidence after spent authority')
             extra = one(worker,rf'C545D_FINAL_ADMIT,extra={fresh[1]},elapsed_us=(\d+),spent=1,publication=0')
