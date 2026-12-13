@@ -346,6 +346,13 @@ static gboolean retained_fresh_window(GstSample *held[3],RejectSource ids[3],Att
         reason=7;goto finish;
       }
       RejectSource id=k<2?reject_video_source(&attr[k],sample):reject_rtp_held(audio,sample);
+      /* Hosted negative only. Change the proposed identity in a local
+       * copy after a real exact join, never the packet, SR or sample. */
+      if(k==2&&proof&&staged_source_same(id,ids[k])&&
+         !g_strcmp0(g_getenv("C545D_CI_SECOND_SOURCE_NEGATIVE"),"1")){
+        id.ssrc^=1u;
+        fprintf(stderr,"C545D_SECOND_SOURCE_NEGATIVE,exact_before=1,proposal_conflict=1,new_admissions=0,publication=0\n");
+      }
       if(!id.valid||id.ssrc!=ids[k].ssrc||id.session!=ids[k].session||id.rate!=ids[k].rate){
         if(!proof)gst_sample_unref(sample);
         reason=8;goto finish;

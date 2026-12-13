@@ -182,6 +182,7 @@ jobs:
           C545D_FINAL_START: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-final-start]') }}
           C545D_BIND_SOURCE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-bind-source]') }}
           C545D_POST_REJECT_NEGATIVE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-post-reject-negative]') }}
+          C545D_SECOND_SOURCE_NEGATIVE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-second-source-negative]') }}
           C545D_POST_REJECT_ENTRY: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-post-reject-entry]') }}
           C545D_POST_REJECT: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-post-reject]') }}
           C545D_WORKER_TRANSFER: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer]') }}
@@ -591,6 +592,11 @@ jobs:
           $workerHold=($env:C545D_WORKER_HOLD -ceq 'true') -or $workerTransfer -or $workerTransferReject
           if($workerTransfer -or $workerTransferReject){$env:C545D_CI_WORKER_TRANSFER='1'}
           if($workerTransferReject){$env:C545D_CI_WORKER_TRANSFER_REJECT='1'}
+          $secondSourceNegative=$env:C545D_SECOND_SOURCE_NEGATIVE -ceq 'true'
+          if($secondSourceNegative){
+            if(!$postRejectNegative -or $staleTrace -or $finalStart){throw 'SECOND_SOURCE_ISOLATED'}
+            $env:C545D_CI_SECOND_SOURCE_NEGATIVE='1'
+          }
           if($postRejectNegative){
             $env:C545D_CI_POST_REJECT='1'
             $env:C545D_CI_POST_REJECT_NEGATIVE='1'
@@ -1332,6 +1338,17 @@ jobs:
                           'C545D_POST_REJECT_CLEANUP,unadmitted_held=6,reserved=0,publication=0',
                           'C545D_WORKER_TRANSFER_RESULT,stage=4,result=0,retained=3,new_audio=0,legacy_fallback=1,publication=0'
                         )
+                        if($secondSourceNegative){
+                          $failed=@($oldDiag|Where-Object {$_ -cmatch '^C545D_REJECT_FRESH_WINDOW,'})
+                          if($failed.Count -ne 1 -or $failed[0] -cnotmatch '^C545D_REJECT_FRESH_WINDOW,first=7,second=([4-7]),source_same=([0-3]),conflict_denied=1,rc=0,rows=0,inferred=0,reason=8,fixture_only=1,new_admissions=0,publication=0$'){throw 'SECOND_SOURCE_WINDOW'}
+                          $videos=[int]$Matches[2]
+                          if([int]$Matches[1] -ne (4+$videos)){throw 'SECOND_SOURCE_MASK'}
+                          $held=4+($videos -band 1)+(($videos -shr 1) -band 1)
+                          $ordered[1]='C545D_SECOND_SOURCE_NEGATIVE,exact_before=1,proposal_conflict=1,new_admissions=0,publication=0'
+                          $ordered[2]=$failed[0]
+                          $ordered[3]="C545D_POST_REJECT_CLEANUP,unadmitted_held=$held,reserved=0,publication=0"
+                          if(@($oldDiag|Where-Object {$_ -cmatch '^C545D_(FINAL_(START|RESERVATION|ADMIT)|POST_REJECT_PROVENANCE_NEGATIVE),'}).Count){throw 'SECOND_SOURCE_REUSED'}
+                        }
                         $lastIndex=-1
                         foreach($required in $ordered){
                           $index=[array]::IndexOf($oldDiag,$required)
