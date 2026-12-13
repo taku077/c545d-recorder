@@ -1367,7 +1367,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     !g_strcmp0(g_getenv("C545D_CI_FINAL_START"),"1")&&
     (g_strcmp0(g_getenv("C545D_CI_NATURAL_CLAIM_ABORT"),"1")||
      !g_strcmp0(g_getenv("C545D_CI_NATURAL_CLAIM_EXPIRY"),"1"));
-  GstSample *prospective[3]={0};guint prospective_mask=0;gboolean prospective_pass=FALSE;
+  GstSample *prospective[3]={0},*entry_audio=NULL;guint prospective_mask=0;gboolean prospective_pass=FALSE;
   /* Opt-in actual SR-step fixture: capture raw rows while old output closes.
    * Capturing is not admission or validation, and never waits for a sample. */
   gboolean early_sr_window=source_sr_trial&&!g_strcmp0(g_getenv("C545D_CI_SR_EARLY_WINDOW"),"1");
@@ -2010,7 +2010,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
                 if(observed[k]>2)outside=TRUE;
               }
               first=FALSE;
-              covered=all&&any_two&&!outside;
+              covered=all&&any_two&&!outside&&(!guarded_control||observed[2]==2);
               if(covered||outside||gst_util_get_timestamp()-hold_at>=80*GST_MSECOND)break;
               g_usleep(1000);
             }
@@ -2030,7 +2030,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
           }
           if(!post_reject_entry&&!guarded_control)hold_at=gst_util_get_timestamp();
           /* New opt-in custody path only, not a relaxed scalar gate.
-           * Take at most the existing one prospective slot per track.
+           * Use the existing first triplet and, for audio, the second slot.
            * Recheck the original <=1 queue criterion after actual capture;
            * no discard, queue growth, retry, or extension of the hold. */
           gboolean capture=(post_reject_entry||natural_entry)&&needs_capture&&one_triplet&&holding;
@@ -2042,6 +2042,15 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
               if(!prospective[k]){holding=FALSE;break;}
               prospective_mask|=1u<<k;
               if(k==2)audio_ingress_row(audio_ingress,1,gst_sample_get_buffer(prospective[k]));
+            }
+            /* Move the second already-queued audio sample now, instead of
+             * waiting for old EOS while another audio packet can arrive. */
+            if(holding&&natural_entry&&levels[2]==2){
+              if(retained_stop(session,stop_path)||gst_util_get_timestamp()-hold_at>=240*GST_MSECOND)
+                holding=FALSE;
+              else entry_audio=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[2]),0);
+              if(!entry_audio)holding=FALSE;
+              else audio_ingress_row(audio_ingress,1,gst_sample_get_buffer(entry_audio));
             }
             for(guint k=0;k<3;k++){
               after[k]=gst_app_sink_get_current_level_buffers(GST_APP_SINK(sink[k]));
@@ -2059,6 +2068,17 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
             if(holding){
               prospective_pass=retained_prospective(prospective,&retained_handoff,session,ib,sink,stop_path,
                 caps,segs,&clock,last_dur,transfer_injected,attr,reject_rtp,last_committed_raw);
+              if(prospective_pass&&entry_audio){
+                FreshProof prefix={0};guint64 run=0;guint verified=0;
+                prospective_pass=retained_audio_id(entry_audio)==transfer_injected+2&&
+                  start_ref(gst_sample_get_buffer(prospective[2]),&prefix.ref[2][0])==RT_OK&&
+                  retained_validate(entry_audio,2,caps,segs,&clock,last_dur[2]+80*GST_MSECOND,
+                    &prefix.ref[2][1],&run,NULL)&&
+                  bind_audio_span(reject_rtp,last_committed_raw[2],clock.last_ref[2],
+                    prospective[2],entry_audio,&prefix,&verified)&&verified==3;
+                fprintf(stderr,"C545D_ENTRY_AUDIO_PAIR,verified=%u,pass=%u,new_admissions=0,publication=0\n",
+                  verified,(guint)prospective_pass);
+              }
               /* Check again after source proof, before committing to hold.
                * Unstable/non-atomic observations never override the gate. */
               for(guint k=0;k<3;k++){
@@ -2988,7 +3008,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
       (guint)hold_closed,(unsigned long long)(took/GST_USECOND),split.closed);fflush(stderr);
     if(hold_closed&&transfer_trial&&(!prospective_trial||prospective_pass)){
       transfer_result=worker_retained_output(path,stop_path,session,forward_cut?&forward_ticket.hold:&retained_handoff,ib,w,t,sink,caps,segs,&clock,last_dur,transfer_injected,&retained_old,&deferred_guard,&prepared_output,audio_ingress,reject_rtp,attr,last_committed_raw,(prospective_trial||(natural_entry&&prospective_mask==7&&prospective_pass))?prospective:NULL,
-         early_sr_window?early_first:NULL,early_sr_window?early_second:NULL,forward_cut?&forward_ticket:NULL,forward_cut?&forward_extra:NULL);
+         &entry_audio,early_sr_window?early_first:NULL,early_sr_window?early_second:NULL,forward_cut?&forward_ticket:NULL,forward_cut?&forward_extra:NULL);
       if(transfer_result){
         /* Keep old ledger intact for original cleanup/readback. New owner
          * is finalized only after actual input and both outputs are NULL. */
@@ -3114,6 +3134,10 @@ done:
    * hold failed earlier, preserve the owned audio in CI isolation. */
   if(natural_entry&&prospective[2]&&g_getenv("C545D_CI_REFUSED_PCM"))
     refused_take(prospective[2]);
+  if(entry_audio){
+    if(g_getenv("C545D_CI_REFUSED_PCM"))refused_take(entry_audio);
+    gst_sample_unref(entry_audio);entry_audio=NULL;
+  }
   for(guint k=0;k<3;k++){
     if(prospective[k]){gst_sample_unref(prospective[k]);prospective[k]=NULL;}
     if(early_first[k]){gst_sample_unref(early_first[k]);early_first[k]=NULL;if(capacity_reject_injected)capacity_proof_released++;}

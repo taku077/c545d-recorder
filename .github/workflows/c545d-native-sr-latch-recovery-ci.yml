@@ -1132,7 +1132,7 @@ jobs:
                       if($fallbackStop -or $timer.ElapsedMilliseconds -lt 6000){continue}
                       if(!(Select-String -LiteralPath $phaseErr -SimpleMatch 'C545D_NATIVE_LIVE_CHECKPOINT,operator_stop_ready' -Quiet)){continue}
                       $fallbackRows=Get-Content -LiteralPath $phaseErr -Raw
-                      if($fallbackRows -cmatch '(?s)C545D_WORKER_TRANSFER_RESULT,stage=\d+,result=0,[^\r\n]*legacy_fallback=1,.*?C545D_AUDIO_RECOVERY_FIRST_TRANSFER,generation=2,.*?C545D_NATIVE_LIVE_CHECKPOINT,operator_stop_ready'){
+                      if($fallbackRows -cmatch '(?s)(?:C545D_WORKER_TRANSFER_RESULT,stage=\d+,result=0,[^\r\n]*legacy_fallback=1,|C545D_WORKER_HOLD_RESULT,closed=0,reject=\d+,legacy_reconnect=1,).*?C545D_AUDIO_RECOVERY_FIRST_TRANSFER,generation=2,.*?C545D_NATIVE_LIVE_CHECKPOINT,operator_stop_ready'){
                         New-Item -ItemType File -Path $request|Out-Null
                         $fallbackStop=$true
                       }

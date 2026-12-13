@@ -307,20 +307,26 @@ def audit_natural_entry(a, worker, close, custody, level, rejection):
     if a.guarded_entry_control:
         need(entry_rows and a.file_guard and not a.claim_abort_pcm,'controlled entry requires guarded capture')
         control=one(worker,r'C545D_POST_REJECT_ENTRY_CONTROL,initial=\d+/\d+/\d+,observed=([12])/([12])/([12]),covered=1,outside=0,elapsed_us=(\d+),publication=0')
-        need(max(map(int,control.groups()[:3]))==2 and worker.index(control[0])<worker.index(entry_rows[0]),'observed pressure before capture')
+        need(int(control[3])==2 and worker.index(control[0])<worker.index(entry_rows[0]),'observed pressure before capture')
     if entry_rows:
         need(a.natural_entry,'explicit entry coverage arm')
         cap=one(worker,r'C545D_NATURAL_ENTRY_CAPTURE,before=([12])/([12])/([12]),after=([01])/([01])/([01]),owned=7,pass=1,elapsed_us=(\d+),new_admissions=0,publication=0')
         before=tuple(map(int,cap.groups()[:3]))
         if a.guarded_entry_control:
-            need(int(control[4])<=int(cap[7]),'control time included in hold')
+            need(before[2]==2 and int(control[4])<=int(cap[7]),'control time included in hold')
         need(max(before)==2 and int(cap[7])<=close_us,'original entry bound restored by actual capture')
         entry=one(worker,rf'C545D_WORKER_HOLD_ENTRY,eligible=1,levels={before[0]}/{before[1]}/{before[2]},publication=0')
         pre=one(worker,r'C545D_PROSPECTIVE_BEFORE_EOS,pass=1,mask=7,before_eos_observed=1,fixture_only=1,new_admissions=0,publication=0')
         check=one(worker,r'C545D_PROSPECTIVE_RECHECK,pass=1,fixture_only=1,new_admissions=0,publication=0')
-        carry=one(worker,r'C545D_NATURAL_ENTRY_CARRY,preowned=1,post_eos_pulled=([0-6]),total=([1-7]),publication=0')
-        post_eos_level=int(carry[1])
-        need(int(carry[2])==level==post_eos_level+1,'no duplicate first sample or extra slot')
+        carry=one(worker,r'C545D_NATURAL_ENTRY_CARRY,preowned=([12]),post_eos_pulled=([0-6]),total=([1-7]),publication=0')
+        prior,post_eos_level,total=map(int,carry.groups())
+        need(prior==before[2],'audio entry ownership')
+        if prior==2:
+            pair=one(worker,r'C545D_ENTRY_AUDIO_PAIR,verified=3,pass=1,new_admissions=0,publication=0')
+            need(worker.index(pair[0])<worker.index(cap[0]),'pair proven before closure')
+        else:
+            need(not any(x.startswith('C545D_ENTRY_AUDIO_PAIR,') for x in worker),'no unexpected pair')
+        need(total==level==post_eos_level+prior,'no duplicate first sample or extra slot')
         order=[cap[0],pre[0],entry[0],close[0],carry[0],custody[0],check[0],rejection]
         need([worker.index(x) for x in order]==sorted(worker.index(x) for x in order),'actual capture, closure, recheck and refusal order')
     else:

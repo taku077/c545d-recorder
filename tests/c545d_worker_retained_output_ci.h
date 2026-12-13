@@ -614,7 +614,7 @@ static gboolean retained_unstarted_output(GstElement *out){
 static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
     C545dSession *session,Handoff *handoff,GstBus *ib,GstElement *w,GstElement *t,GstElement *sink[3],
     GstCaps *caps[3],GstSegment segs[3],RtClock *clock,const guint64 old_dur[3],
-    gint injected,C545dEpochGate *old_epoch,RetainedGuardAudit *deferred,GstElement **prepared,AudioIngressTrace *ingress,RejectRtpTrace *reject_rtp,Attr attr[2],const guint64 last_committed_raw[3],GstSample *prospective[3],GstSample *early_first[3],GstSample *early_second[3],PendingForwardHandoff *forward_ticket,RetainedAudioFifo *forward_extra){
+    gint injected,C545dEpochGate *old_epoch,RetainedGuardAudit *deferred,GstElement **prepared,AudioIngressTrace *ingress,RejectRtpTrace *reject_rtp,Attr attr[2],const guint64 last_committed_raw[3],GstSample *prospective[3],GstSample **entry_audio,GstSample *early_first[3],GstSample *early_second[3],PendingForwardHandoff *forward_ticket,RetainedAudioFifo *forward_extra){
   GstElement *out=NULL,*mux=NULL;GstBus *ob=NULL;GstAppSrc *src[3]={0};
   gboolean prebuilt=prepared&&*prepared;
   if(prebuilt){out=*prepared;*prepared=NULL;}
@@ -701,7 +701,12 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
    * Reserve at least one slot for genuinely post-refusal evidence. */
   if(natural){
     guint prior=prospective?1u:0u;
-    if(!restart||second_held[2]||
+    if(entry_audio&&*entry_audio){
+      if(!prior||!natural_entry||second_held[2])goto done;
+      second_held[2]=*entry_audio;*entry_audio=NULL;
+      prior=2;
+    }
+    if(!restart||(second_held[2]&&prior!=2)||
        (prior?(!natural_entry||!held[0]||!held[1]||!held[2]):held[2]!=NULL)||
        !retained_input_ok(ib,sink,TRUE))goto done;
     guint64 queued=gst_app_sink_get_current_level_buffers(GST_APP_SINK(sink[2]));
@@ -717,8 +722,8 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
       else if(j==1)second_held[2]=s;
       else if(!retained_audio_append(&restart_rows,&s)){gst_sample_unref(s);goto done;}
     }
-    if(prior)fprintf(stderr,"C545D_NATURAL_ENTRY_CARRY,preowned=1,post_eos_pulled=%u,total=%u,publication=0\n",
-      (guint)queued,(guint)level);
+    if(prior)fprintf(stderr,"C545D_NATURAL_ENTRY_CARRY,preowned=%u,post_eos_pulled=%u,total=%u,publication=0\n",
+      prior,(guint)queued,(guint)level);
     fprintf(stderr,"C545D_NATURAL_CUSTODY,level=%u,first=%u,second=%u,fifo=%u,remaining=%llu,elapsed_us=%llu,publication=0\n",
       (guint)level,(guint)(held[2]!=NULL),(guint)(second_held[2]!=NULL),restart_rows.n,
       (unsigned long long)gst_app_sink_get_current_level_buffers(GST_APP_SINK(sink[2])),
