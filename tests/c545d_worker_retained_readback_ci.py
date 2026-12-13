@@ -472,6 +472,7 @@ def main():
     p.add_argument('--ffprobe', required=True)
     p.add_argument('--ffmpeg', required=True)
     p.add_argument('--natural-custody', action='store_true')
+    p.add_argument('--independent-source', action='store_true')
     p.add_argument('--refresh-trace', action='store_true')
     p.add_argument('--guarded-entry-control', action='store_true')
     p.add_argument('--natural-entry', action='store_true')
@@ -640,6 +641,12 @@ def main():
         candidate = 'C545D_POST_REJECT_ACTUAL_CANDIDATE,pass=1,old_source=7,first=7,second=7,receiver=1,consumed=1,spent=1,new_admissions=0,publication=0'
         if a.final_start:
             denied = 'C545D_POST_REJECT_PROVENANCE_NEGATIVE,control=1,proposed_mask=3,accepted=0,old_unchanged=1,spent=1,output_null=1,output_empty=1,new_admissions=0,publication=0'
+            if a.independent_source:
+                need(post_guard and a.natural_entry and not a.refresh_trace,'guarded independent source only')
+                conflict='C545D_SECOND_SOURCE_NEGATIVE,exact_before=1,proposal_conflict=1,new_admissions=0,publication=0'
+                failed_window='C545D_REJECT_FRESH_WINDOW,first=7,second=7,source_same=3,conflict_denied=1,rc=0,rows=0,inferred=0,reason=8,fixture_only=1,new_admissions=0,publication=0'
+                denied='C545D_SOURCE_PROPOSAL_DENIED,verified_live=1,control=1,accepted=0,old_unchanged=1,spent=1,new_admissions=0,publication=0'
+                need(worker.count(conflict)==worker.count(failed_window)==1 and worker.index(rejection)<worker.index(conflict)<worker.index(failed_window)<worker.index(window),'second audio identity conflict')
             need(worker.count(denied)==1 and not any(x.startswith(('C545D_BOUND_SOURCE,','C545D_POST_REJECT_ACTUAL_CANDIDATE,')) for x in worker), 'real terminal rejection only')
             fresh = one(worker,r'C545D_FINAL_START,spent=1,extra=([1-6]),new_packet_ns=([1-9]\d*),inferred=0,publication=0')
             if a.natural_custody:
@@ -651,6 +658,11 @@ def main():
                 entry_covered,post_eos_level=audit_natural_entry(a,worker,close,custody,level,rejection)
             if post_guard:
                 reservation=audit_reservation(worker,denied,fresh[0],at,take)
+            if a.independent_source:
+                later=one(worker,rf'C545D_FINAL_WINDOW,pass=1,extra={fresh[1]},post_packet=1,rows=0/0/0,elapsed_us=(\d+),publication=0')
+                need(worker.index(denied)<worker.index(later[0])<worker.index(reservation),'new proof before claim')
+                need(0<int(fresh[2])<240000000 and int(later[1])<240000,'post-refusal packet within budget')
+                need(sum(x.startswith('C545D_FINAL_WINDOW,') for x in worker)==1 and not any(x.startswith(('C545D_AUDIO_ID_ADMITTED,generation=2,','C545D_VIDEO_ID_ADMITTED,generation=2,')) for x in worker[:worker.index(fresh[0])]),'one window and no premature acceptance')
             if a.refresh_trace:
                 need(a.natural_entry and post_guard,'guarded refresh only')
                 audit_refresh(worker,denied,fresh,queued,reservation)
@@ -731,7 +743,7 @@ def main():
             checks = [f'C545D_POST_REJECT_GUARD_CHECK,stage={stage},count={count},pass=1,hash_verified=0,publication=0' for stage in ('initial','recheck','final','closed')]
             need(all(worker.count(x)==1 for x in checks), 'actual same-handle metadata rechecks')
             refused_index = next(i for i,x in enumerate(worker) if x.startswith('C545D_WORKER_TRANSFER_REJECT,'))
-            provenance_index = next(i for i,x in enumerate(worker) if x.startswith('C545D_POST_REJECT_PROVENANCE_NEGATIVE,'))
+            provenance_index = worker.index(denied)
             final_index = next(i for i,x in enumerate(worker) if x.startswith('C545D_FINAL_START,'))
             need(max(worker.index(f'C545D_WORKER_FILE_GUARD,id={j},write_denied=1,delete_denied=1,content_read=0,publication=0') for j in range(count)) < worker.index(checks[0]) < refused_index < worker.index(checks[1]) < provenance_index < worker.index(checks[2]) < final_index < take_index < close_index < worker.index(checks[3]), 'guard/refusal/claim/close ordering')
             disposition = f'C545D_POST_REJECT_GUARD_DISPOSITION,deferred={count},local_closed=0,close_errors=0,publication=0'

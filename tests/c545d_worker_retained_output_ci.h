@@ -296,7 +296,7 @@ static void retained_fresh_preflight(GstSample *held[3],guint64 generation){
 static gboolean retained_fresh_window(GstSample *held[3],RejectSource ids[3],Attr attr[2],
     RejectRtpTrace *audio,AudioIngressTrace *ingress,C545dSession *session,const gchar *stop_path,
     GstBus *ib,GstElement *sink[3],GstCaps *caps[3],GstSegment segs[3],guint64 generation,guint64 deadline,
-    FreshProof *proof,GstSample *second_held[3],RtClock *initial,guint64 *new_origin){
+    FreshProof *proof,GstSample *second_held[3],RtClock *initial,guint64 *new_origin,gboolean *audio_conflict,gboolean verify_raw){
   StartGate gate={0};StartBatch batch={0};RtClock fresh={0};GstSegment zero;
   guint mask=0,second=0,source_same=0,rows=0,inferred=0,reason=0,conflict_denied=0;
   RtResult rc=RT_WAIT;
@@ -331,7 +331,11 @@ static gboolean retained_fresh_window(GstSample *held[3],RejectSource ids[3],Att
     for(guint k=0;k<3;k++)if(!(second&(1u<<k))){
       if(gst_util_get_timestamp()>=deadline){reason=1;goto finish;}
       if(retained_stop(session,stop_path)){reason=2;goto finish;}
+      /* Require both second video rows before evaluating the audio
+       * proposal on the guarded independent-start path. */
+      if(audio_conflict&&k==2&&(second&3)!=3)continue;
       gboolean from_early=proof&&second_held&&second_held[k];
+      if(verify_raw&&!from_early){reason=11;goto finish;}
       GstSample *sample=from_early?second_held[k]:gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),0);
       if(!sample)continue;
       /* A proof borrows from the caller's slot. Failure must leave
@@ -350,13 +354,16 @@ static gboolean retained_fresh_window(GstSample *held[3],RejectSource ids[3],Att
       RejectSource id=k<2?reject_video_source(&attr[k],sample):reject_rtp_held(audio,sample);
       /* Hosted negative only. Change the proposed identity in a local
        * copy after a real exact join, never the packet, SR or sample. */
-      if(k==2&&proof&&staged_source_same(id,ids[k])&&
+      if(!verify_raw&&k==2&&proof&&staged_source_same(id,ids[k])&&
          !g_strcmp0(g_getenv("C545D_CI_SECOND_SOURCE_NEGATIVE"),"1")){
         id.ssrc^=1u;
         fprintf(stderr,"C545D_SECOND_SOURCE_NEGATIVE,exact_before=1,proposal_conflict=1,new_admissions=0,publication=0\n");
       }
       if(!id.valid||id.ssrc!=ids[k].ssrc||id.session!=ids[k].session||id.rate!=ids[k].rate){
         if(!proof)gst_sample_unref(sample);
+        if(audio_conflict&&k==2&&source_same==3&&id.valid&&ids[k].valid&&
+           id.rate==ids[k].rate&&id.session==ids[k].session&&id.ssrc!=ids[k].ssrc)
+          *audio_conflict=TRUE;
         reason=8;goto finish;
       }
       source_same|=1u<<k;
@@ -856,12 +863,12 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
          * Source IDs must be independently matched on each of both rows. */
         proof.fixture_only=TRUE;proof.domain_verified=TRUE;
         if(!retained_fresh_window(held,ids,attr,reject_rtp,ingress,session,stop_path,ib,sink,caps,segs,proof.generation,deadline,
-            &proof,second_held,&fresh_clock,&origin))goto done;
+            &proof,second_held,&fresh_clock,&origin,NULL,FALSE))goto done;
         if(retained_audio_id(second_held[2])!=first_audio_id+1)goto done;
         if(forward_ticket)forward_source=ids[2];
         retained=3; /* complete first triplet; second separately accounted */
         fprintf(stderr,"C545D_WORKER_CADENCE_PREPARED,old_cadence_mask=4,rows=6,source_same=7,inferred=0,fixture_only=1,new_admissions=0,publication=0\n");fflush(stderr);
-      }else retained_fresh_window(held,ids,attr,reject_rtp,ingress,session,stop_path,ib,sink,caps,segs,handoff->generation+1,deadline,NULL,NULL,NULL,NULL);
+      }else retained_fresh_window(held,ids,attr,reject_rtp,ingress,session,stop_path,ib,sink,caps,segs,handoff->generation+1,deadline,NULL,NULL,NULL,NULL,NULL,FALSE);
     }
     if(!cadence_trial||retained!=3)goto done;
   }else if(cadence_trial){
@@ -1026,8 +1033,25 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
         /* Only the already-owned loopback shared-clock fixture. Exact
          * old and both new source joins are mandatory, not clock truth. */
         recheck.fresh.fixture_only=TRUE;recheck.fresh.domain_verified=TRUE;
-        if(!retained_fresh_window(held,ids,attr,reject_rtp,ingress,session,stop_path,ib,sink,
-             caps,segs,next.generation,deadline,&recheck.fresh,second_held,&fresh_clock,&origin))goto done;
+        gboolean conflict=FALSE;
+        gboolean isolate_sources=post_guard&&restart&&natural&&
+          !g_strcmp0(g_getenv("C545D_CI_INDEPENDENT_SOURCE"),"1");
+        gboolean mapped_window=retained_fresh_window(held,ids,attr,reject_rtp,ingress,session,stop_path,ib,sink,
+             caps,segs,next.generation,deadline,&recheck.fresh,second_held,&fresh_clock,&origin,
+             isolate_sources?&conflict:NULL,FALSE);
+        if(!mapped_window){
+          /* A conflicting proposal never establishes a mapping. Require
+           * a separate exact lookup against the live trace, not the
+           * proposed key. Actual source changes fail here. */
+          if(!conflict||!isolate_sources||!second_held[2]||
+             !staged_source_same(reject_rtp_held(reject_rtp,second_held[2]),ids[2]))goto done;
+          /* Rebuild all six rows on a clean gate using only the owned
+           * samples. The comparison below must still prove every original
+           * candidate condition. No authority or admission from this pass. */
+          mapped_window=retained_fresh_window(held,ids,attr,reject_rtp,ingress,session,stop_path,ib,sink,
+            caps,segs,next.generation,deadline,&recheck.fresh,second_held,&fresh_clock,&origin,NULL,TRUE);
+          if(!mapped_window)goto done;
+        }else if(isolate_sources)goto done; /* missing negative coverage */
         for(guint k=0;k<3;k++){
           if(held[k]&&held[k]==original[k])recheck.retained_first_mask|=1u<<k;
           if(second_held[k]&&second_held[k]!=held[k])recheck.retained_second_mask|=1u<<k;
@@ -1049,7 +1073,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
         recheck.receiver_unchanged=w&&t&&
           gst_element_get_state(w,&ws,NULL,0)==GST_STATE_CHANGE_SUCCESS&&ws==GST_STATE_PLAYING&&
           gst_element_get_state(t,&ts,NULL,0)==GST_STATE_CHANGE_SUCCESS&&ts==GST_STATE_PLAYING;
-        recheck.fresh_mapping_verified=TRUE; /* exact six-row replay above */
+        recheck.fresh_mapping_verified=mapped_window;
         recheck.checked_at=gst_util_get_timestamp();
         if(retained_stop(session,stop_path))goto done;
         v.input_healthy=retained_input_ok(ib,sink,TRUE);
@@ -1072,6 +1096,8 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
           recheck.old_source_mask|=packet_mask;
           v.now=gst_util_get_timestamp();
         }
+        if(conflict&&(!recheck.receiver_unchanged||!v.input_healthy||!v.output_null||
+           !v.output_empty||v.pressure||v.stop||v.now>=deadline)){g_mutex_unlock(&session->lock);goto done;}
         if(post_reject_negative){
           /* Paired comparison on a disposable copy only. No actual media,
            * sender metadata or clock alteration. Reject the subsequent
@@ -1090,7 +1116,9 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
           gboolean spent=handoff->consumed&&!handoff->armed&&handoff->requalification_spent&&
             handoff->outcome==HANDOFF_REJECTED_DOMAIN_PROPOSAL;
           g_mutex_unlock(&session->lock);
-          fprintf(stderr,"C545D_POST_REJECT_PROVENANCE_NEGATIVE,control=%u,proposed_mask=%u,accepted=%u,old_unchanged=%u,spent=%u,output_null=%u,output_empty=%u,new_admissions=0,publication=0\n",
+          if(conflict)fprintf(stderr,"C545D_SOURCE_PROPOSAL_DENIED,verified_live=1,control=%u,accepted=%u,old_unchanged=%u,spent=%u,new_admissions=0,publication=0\n",
+            (guint)control_ok,(guint)qualified,(guint)unchanged,(guint)spent);
+          else fprintf(stderr,"C545D_POST_REJECT_PROVENANCE_NEGATIVE,control=%u,proposed_mask=%u,accepted=%u,old_unchanged=%u,spent=%u,output_null=%u,output_empty=%u,new_admissions=0,publication=0\n",
             (guint)control_ok,recheck.old_source_mask,(guint)qualified,(guint)unchanged,(guint)spent,
             (guint)v.output_null,(guint)v.output_empty);fflush(stderr);
           if(!restart||!control_ok||qualified||!unchanged||!spent||recheck.old_source_mask!=3)goto done;
@@ -1167,7 +1195,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
       }else{
         retained_fresh_preflight(held,next.generation);
         RejectSource ids[3]={0};reject_triplet_cname(attr,reject_rtp,held,ids);
-        retained_fresh_window(held,ids,attr,reject_rtp,ingress,session,stop_path,ib,sink,caps,segs,next.generation,deadline,NULL,NULL,NULL,NULL);
+        retained_fresh_window(held,ids,attr,reject_rtp,ingress,session,stop_path,ib,sink,caps,segs,next.generation,deadline,NULL,NULL,NULL,NULL,NULL,FALSE);
       }
       fflush(stderr);
     }
