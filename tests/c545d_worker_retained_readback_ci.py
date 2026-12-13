@@ -330,6 +330,9 @@ def audit_natural_entry(a, worker, close, custody, level, rejection):
         check=one(worker,r'C545D_PROSPECTIVE_RECHECK,pass=1,fixture_only=1,new_admissions=0,publication=0')
         carry=one(worker,r'C545D_NATURAL_ENTRY_CARRY,preowned=([12]),post_eos_pulled=([0-6]),total=([1-7]),publication=0')
         prior,post_eos_level,total=map(int,carry.groups())
+        mask=sum(1<<k for k,n in enumerate(before) if n==2)
+        transfer=one(worker,rf'C545D_ENTRY_PAIR_TRANSFER,mask={mask},new_admissions=0,publication=0')
+        need(worker.index(close[0])<worker.index(transfer[0])<worker.index(carry[0]),'second slot transfer after closure')
         need(prior==before[2],'audio entry ownership')
         if prior==2:
             pair=one(worker,r'C545D_ENTRY_AUDIO_PAIR,verified=3,pass=1,new_admissions=0,publication=0')

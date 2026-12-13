@@ -635,7 +635,7 @@ static gboolean retained_unstarted_output(GstElement *out){
 static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
     C545dSession *session,Handoff *handoff,GstBus *ib,GstElement *w,GstElement *t,GstElement *sink[3],
     GstCaps *caps[3],GstSegment segs[3],RtClock *clock,const guint64 old_dur[3],
-    gint injected,C545dEpochGate *old_epoch,RetainedGuardAudit *deferred,GstElement **prepared,AudioIngressTrace *ingress,RejectRtpTrace *reject_rtp,Attr attr[2],const guint64 last_committed_raw[3],GstSample *prospective[3],GstSample **entry_audio,GstSample *early_first[3],GstSample *early_second[3],PendingForwardHandoff *forward_ticket,RetainedAudioFifo *forward_extra){
+    gint injected,C545dEpochGate *old_epoch,RetainedGuardAudit *deferred,GstElement **prepared,AudioIngressTrace *ingress,RejectRtpTrace *reject_rtp,Attr attr[2],const guint64 last_committed_raw[3],GstSample *prospective[3],GstSample *entry_second[3],GstSample *early_first[3],GstSample *early_second[3],PendingForwardHandoff *forward_ticket,RetainedAudioFifo *forward_extra){
   GstElement *out=NULL,*mux=NULL;GstBus *ob=NULL;GstAppSrc *src[3]={0};
   gboolean prebuilt=prepared&&*prepared;
   if(prebuilt){out=*prepared;*prepared=NULL;}
@@ -722,11 +722,14 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
    * Reserve at least one slot for genuinely post-refusal evidence. */
   if(natural){
     guint prior=prospective?1u:0u;
-    if(entry_audio&&*entry_audio){
-      if(!prior||!natural_entry||second_held[2])goto done;
-      second_held[2]=*entry_audio;*entry_audio=NULL;
-      prior=2;
+    guint pair_mask=0;
+    if(entry_second)for(guint k=0;k<3;k++)if(entry_second[k]){
+      if(!prior||!natural_entry||second_held[k])goto done;
+      second_held[k]=entry_second[k];entry_second[k]=NULL;
+      pair_mask|=1u<<k;
+      if(k==2)prior=2;
     }
+    if(pair_mask)fprintf(stderr,"C545D_ENTRY_PAIR_TRANSFER,mask=%u,new_admissions=0,publication=0\n",pair_mask);
     if(!restart||(second_held[2]&&prior!=2)||
        (prior?(!natural_entry||!held[0]||!held[1]||!held[2]):held[2]!=NULL)||
        !retained_input_ok(ib,sink,TRUE))goto done;
