@@ -1316,6 +1316,10 @@ claim:
       guint k=natural&&holding_rows?(slot+2)%3:slot;
       if(k==2&&sent[2]>=target_audio)continue;
       if(six_mode&&!six_complete&&sent[k]>=2)continue;
+      /* A third live video pull must not preempt already-owned audio.
+       * Leave it at appsink until this bounded FIFO retires. The next
+       * iteration still checks stop, deadline, input and output buses. */
+      if(natural&&six_complete&&k!=2&&forward_extra&&forward_extra->n)continue;
       if(six_mode&&sent[k]==1&&!held[k]&&second_held[k]){held[k]=second_held[k];second_held[k]=NULL;}
       /* Extra FIFO owns its samples until successful enqueue AND epoch accounting.
        * First/second proof rows retain their existing ownership and ordering. */

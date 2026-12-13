@@ -30,6 +30,16 @@ def audit_reservation(worker, denied, fresh, custody_us, limit_us):
     return claim[0]
 
 
+def audit_fifo_order(worker, extra):
+    last=f'C545D_AUDIO_ID_ADMITTED,generation=2,row={extra+1},'
+    end=next((i for i,x in enumerate(worker) if x.startswith(last)),None)
+    need(end is not None,'last owned audio admitted')
+    for track in range(2):
+        prefix=f'C545D_VIDEO_ID_ADMITTED,generation=2,track={track},row='
+        rows=[x.split(prefix)[1].split(',')[0] for x in worker[:end] if x.startswith(prefix)]
+        need(rows==['0','1'],'only the two held video samples may precede the FIFO tail')
+
+
 def audit_refresh(worker, denied, fresh, queued, reservation):
     miss=one(worker,r'C545D_STALE_EVIDENCE,reason=missing_packet,live_exact=1,extra=([1-5]),delta_ns=(\d+),publication=0')
     refresh=one(worker,r'C545D_REFRESH_TRACE,pending=(\d+),total=(\d+),missing_ns=(\d+),next_ns=(\d+),spent=1,new_admissions=0,publication=0')
@@ -659,6 +669,7 @@ def main():
             if post_guard:
                 reservation=audit_reservation(worker,denied,fresh[0],at,take)
             if a.independent_source:
+                audit_fifo_order(worker,int(fresh[1]))
                 later=one(worker,rf'C545D_FINAL_WINDOW,pass=1,extra={fresh[1]},post_packet=1,rows=0/0/0,elapsed_us=(\d+),publication=0')
                 need(worker.index(denied)<worker.index(later[0])<worker.index(reservation),'new proof before claim')
                 need(0<int(fresh[2])<240000000 and int(later[1])<240000,'post-refusal packet within budget')
