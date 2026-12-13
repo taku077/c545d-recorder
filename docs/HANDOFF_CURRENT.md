@@ -2,6 +2,9 @@
 
 <!-- CURRENT_HANDOFF_START: update this block, not only append to the archive -->
 
+### 2026-12-13 UTC — PR #62 bounded entry pressure trial in progress
+- 3524192336c41c4e8a3bf8d397cd55c6fe7e3d31 [49128628132](https://github.com/taku077/c545d-recorder/actions/runs/49128628132) and automatic mux [49128628139](https://github.com/taku077/c545d-recorder/actions/runs/49128628139). Reuse existing controlled arrival wait within original hold, require actual pre-EOS triplet and guarded post-EOS requalification. Distinct from natural post-EOS level 5. Check actual jobs first.
+
 ### 2026-12-13 UTC — PR #62 guarded pre-PLAYING expiry reached, terminal safety PASS only
 - [49128018660 job151124265592](https://github.com/taku077/c545d-recorder/actions/runs/49128018660/job/151124265592) SUCCESS c40bf0e438928fb2bf9aed2a1230ca50d4cc6f7d. Natural level2 (entry coverage 0), custody 91.397ms. 8 exact lookups, pull 14.952ms within 30.885ms window. Reservation 170.336ms, expiry observed 248.200ms, no new admission or restart. Independent old audio 92, old SHA256 04403e9501cf6184aa84064b0385bedca43fd238b1f75ad4e6b9f6884b71c657, isolated 4 blocks/160ms SHA256 aa163341975d827b1123d1b53a07955af62ba543bba949bdc2a43a93749a1b67. No artifact upload. Not a level4 rerun or proof of cause. Fallback stop branch matched prior logs offline, not exercised live.
 - 73416be99d50af8a1704d35deac957fcc2e8ca77 reader only, Linux replay of reservation rows from all three positive jobs + 15 tampered negatives PASS. Run python -B tests/test_c545d_refresh_reservation.py. No Windows rerun for log parser. Earlier pending labels below superseded by these results.
