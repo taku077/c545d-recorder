@@ -245,6 +245,8 @@ static gboolean refused_finish(void){
   g_free(digest);
   gboolean stale=!g_strcmp0(g_getenv("C545D_CI_STALE_TRACE"),"1");
   if(!g_strcmp0(g_getenv("C545D_CI_NATURAL_CUSTODY"),"1"))return FALSE; /* any isolated row fails recovery */
+  if(!g_strcmp0(g_getenv("C545D_CI_REFUSED_TAIL"),"1"))
+    return saved&&!refused_pcm.failed&&refused_pcm.count>2&&refused_pcm.count<=RETAIN_AUDIO_SLOTS;
   return saved&&!refused_pcm.failed&&(stale?refused_pcm.count>=3:refused_pcm.count==2);
 }
 /* Rejection-only preflight: actual held raw samples, new EMPTY clock.
@@ -1534,6 +1536,27 @@ done:
     refused_take(second_held[2]);
     for(guint i=0;i<restart_rows.n;i++)
       refused_take(restart_rows.slot[(restart_rows.head+i)%RETAIN_AUDIO_SLOTS]);
+    /* Rejected evidence cannot authorize recording. Before input teardown,
+     * isolate only the already queued prefix, never wait for another block.
+     * This is the existing PCM budget, not extra admission capacity. */
+    if(!g_strcmp0(g_getenv("C545D_CI_REFUSED_TAIL"),"1")&&
+       !restart&&refused_pcm.count==2&&!refused_pcm.failed&&sink[2]){
+      guint64 queued=gst_app_sink_get_current_level_buffers(GST_APP_SINK(sink[2]));
+      guint limit=(guint)MIN(queued,(guint64)(RETAIN_AUDIO_SLOTS-refused_pcm.count));
+      guint taken=0;
+      while(taken<limit&&!retained_stop(session,stop_path)&&gst_util_get_timestamp()<deadline){
+        GstSample *tail=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[2]),0);
+        if(!tail)break;
+        GstBuffer *raw=gst_sample_get_buffer(tail);
+        if(raw)audio_ingress_row(ingress,1,raw);
+        refused_take(tail);
+        gst_sample_unref(tail);
+        if(refused_pcm.failed)break;
+        taken++;
+      }
+      fprintf(stderr,"C545D_REFUSED_TAIL,queued=%llu,taken=%u,total=%u,new_admissions=0,publication=0\n",
+        (unsigned long long)queued,taken,refused_pcm.count);
+    }
   }
   retained_audio_clear(&restart_rows);
   if(restart&&!reserved)fprintf(stderr,"C545D_FINAL_DECLINE,received=%u,retired=%u,released=%u,isolated=%u,spent=%u,publication=0\n",

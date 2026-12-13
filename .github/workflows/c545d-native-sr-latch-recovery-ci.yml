@@ -183,6 +183,7 @@ jobs:
           C545D_BIND_SOURCE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-bind-source]') }}
           C545D_POST_REJECT_NEGATIVE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-post-reject-negative]') }}
           C545D_SECOND_SOURCE_NEGATIVE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-second-source-negative]') }}
+          C545D_REFUSED_TAIL: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-refused-tail]') }}
           C545D_POST_REJECT_ENTRY: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-post-reject-entry]') }}
           C545D_POST_REJECT: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-post-reject]') }}
           C545D_WORKER_TRANSFER: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-transfer]') }}
@@ -593,6 +594,11 @@ jobs:
           if($workerTransfer -or $workerTransferReject){$env:C545D_CI_WORKER_TRANSFER='1'}
           if($workerTransferReject){$env:C545D_CI_WORKER_TRANSFER_REJECT='1'}
           $secondSourceNegative=$env:C545D_SECOND_SOURCE_NEGATIVE -ceq 'true'
+          $refusedTail=$env:C545D_REFUSED_TAIL -ceq 'true'
+          if($refusedTail){
+            if(!$secondSourceNegative){throw 'REFUSED_TAIL_ISOLATED'}
+            $env:C545D_CI_REFUSED_TAIL='1'
+          }
           if($secondSourceNegative){
             if(!$postRejectNegative -or $staleTrace -or $finalStart){throw 'SECOND_SOURCE_ISOLATED'}
             $env:C545D_CI_SECOND_SOURCE_NEGATIVE='1'
@@ -1539,6 +1545,14 @@ jobs:
                           if($ix -le $prev){throw 'STALE_ORDER'}
                           $prev=$ix
                         }
+                      }
+                      if($refusedTail){
+                        $tails=@($phaseDiag|Where-Object {$_ -cmatch '^C545D_REFUSED_TAIL,'})
+                        if($tails.Count -ne 1 -or $tails[0] -cnotmatch '^C545D_REFUSED_TAIL,queued=([1-9][0-9]*),taken=([1-6]),total=([3-8]),new_admissions=0,publication=0$'){throw 'REFUSED_TAIL_COVERAGE'}
+                        $blocks=[int]$Matches[3]
+                        if([int]$Matches[2] -ne [Math]::Min([long]6,[long]$Matches[1]) -or $blocks -ne (2+[int]$Matches[2])){throw 'REFUSED_TAIL_BALANCE'}
+                        $ix=[array]::IndexOf($phaseDiag,$tails[0])
+                        if($ix -le [array]::IndexOf($phaseDiag,$ordered[2]) -or $ix -ge [array]::IndexOf($phaseDiag,$ordered[3])){throw 'REFUSED_TAIL_ORDER'}
                       }
                       $proof=@($phaseDiag|Where-Object {$_ -cmatch '^C545D_REFUSED_PCM,'})
                       if($proof.Count -ne 1 -or $proof[0] -cnotmatch "^C545D_REFUSED_PCM,blocks=$blocks,saved=1,error=0,sha256=([0-9a-f]{64}),admitted=0,publication=0$"){throw 'REFUSED_PCM_CAPTURE'}
