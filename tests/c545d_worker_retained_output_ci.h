@@ -581,6 +581,23 @@ finish:
   start_batch_clear(&batch);start_clear(&gate);return ok;
 }
 
+/* A prepared graph is only a NULL, empty object tree, never a writer.
+ * The owner moves its single reference into the worker, or destroys it unused. */
+static gboolean retained_unstarted_output(GstElement *out){
+  GstState state=GST_STATE_VOID_PENDING,pending=GST_STATE_VOID_PENDING;
+  if(!out||gst_element_get_state(out,&state,&pending,0)!=GST_STATE_CHANGE_SUCCESS||
+     state!=GST_STATE_NULL||pending!=GST_STATE_VOID_PENDING)return FALSE;
+  const gchar *names[3]={"o0","o1","o2"};
+  for(guint k=0;k<3;k++){
+    GstElement *e=gst_bin_get_by_name(GST_BIN(out),names[k]);
+    if(!e)return FALSE;
+    gboolean empty=GST_IS_APP_SRC(e)&&!gst_app_src_get_current_level_buffers(GST_APP_SRC(e))&&
+      !gst_app_src_get_current_level_bytes(GST_APP_SRC(e));
+    gst_object_unref(e);if(!empty)return FALSE;
+  }
+  return TRUE;
+}
+
 /* Return 0: declined before ownership change (legacy fallback);
  * 1: new owner, actual AV output EOS/NULL and exact finite coverage;
  * guarded content audit remains mandatory in the outer cleanup;
@@ -590,8 +607,10 @@ finish:
 static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
     C545dSession *session,Handoff *handoff,GstBus *ib,GstElement *w,GstElement *t,GstElement *sink[3],
     GstCaps *caps[3],GstSegment segs[3],RtClock *clock,const guint64 old_dur[3],
-    gint injected,C545dEpochGate *old_epoch,RetainedGuardAudit *deferred,AudioIngressTrace *ingress,RejectRtpTrace *reject_rtp,Attr attr[2],const guint64 last_committed_raw[3],GstSample *prospective[3],GstSample *early_first[3],GstSample *early_second[3],PendingForwardHandoff *forward_ticket,RetainedAudioFifo *forward_extra){
+    gint injected,C545dEpochGate *old_epoch,RetainedGuardAudit *deferred,GstElement **prepared,AudioIngressTrace *ingress,RejectRtpTrace *reject_rtp,Attr attr[2],const guint64 last_committed_raw[3],GstSample *prospective[3],GstSample *early_first[3],GstSample *early_second[3],PendingForwardHandoff *forward_ticket,RetainedAudioFifo *forward_extra){
   GstElement *out=NULL,*mux=NULL;GstBus *ob=NULL;GstAppSrc *src[3]={0};
+  gboolean prebuilt=prepared&&*prepared;
+  if(prebuilt){out=*prepared;*prepared=NULL;}
   GstSample *held[3]={0},*second_held[3]={0};gchar *hashes[4]={0};
   if(prospective)for(guint k=0;k<3;k++){held[k]=prospective[k];prospective[k]=NULL;}
   if(early_first&&early_second&&!prospective)for(guint k=0;k<3;k++){
@@ -707,7 +726,12 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
     }
   }
   stage=2;
-  out=build_output();if(!out)goto done;
+  if(prebuilt){
+    if(!post_guard||claim_abort||partial_expiry||!retained_unstarted_output(out)||
+       gst_util_get_timestamp()>=deadline)goto done;
+    fprintf(stderr,"C545D_RETAINED_PREBUILD_TAKE,output_null=1,queues_empty=1,elapsed_us=%llu,publication=0\n",
+      (unsigned long long)((gst_util_get_timestamp()-handoff->started)/GST_USECOND));
+  }else{out=build_output();if(!out)goto done;}
   mux=gst_bin_get_by_name(GST_BIN(out),"mux");ob=gst_element_get_bus(out);
   if(!mux||!ob)goto done;
   if(continue_trial){

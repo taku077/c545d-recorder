@@ -1381,6 +1381,8 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   guint64 backlog_level=0,backlog_us=0;guint backlog_after_eos=0;
   guint early_mask=0,early_second_mask=0;
   RetainedGuardAudit deferred_guard={0};
+  GstElement *prepared_output=NULL;
+  gboolean prebuild_trial=transfer_trial&&!g_strcmp0(g_getenv("C545D_CI_RETAINED_PREBUILD"),"1");
   gboolean guard_refusal_audited=FALSE;
   gboolean audio_restored=stop_phase==AUDIO_LOSS_RESTORED&&(generation==2||generation==3);
   gboolean startup_retry=stop_phase==AUDIO_STARTUP_RETRY&&(generation==1||session->audio_episode),startup_retry_deadline=FALSE;
@@ -1531,6 +1533,13 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   for(guint k=0;k<2;k++){g_mutex_init(&tr[k].lock);g_mutex_init(&au[k].lock);}
   gst_segment_init(&zero,GST_FORMAT_TIME);
   checkpoint("construct_end");if(!in||(!receive_first&&!out))goto done;
+  if(prebuild_trial){
+    guint64 begin=gst_util_get_timestamp();
+    prepared_output=build_output();
+    if(!prepared_output||!retained_unstarted_output(prepared_output))goto done;
+    fprintf(stderr,"C545D_RETAINED_PREBUILD,output_null=1,queues_empty=1,elapsed_us=%llu,publication=0\n",
+      (unsigned long long)((gst_util_get_timestamp()-begin)/GST_USECOND));fflush(stderr);
+  }
   w=gst_bin_get_by_name(GST_BIN(in),"w");t=gst_bin_get_by_name(GST_BIN(in),"t");
   if(!w||!t)goto done;
   if(audio_restored&&generation==2&&!g_strcmp0(g_getenv("C545D_CI_SKIP_TELE_AUDIO"),"1")){
@@ -2967,7 +2976,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     fprintf(stderr,"C545D_WORKER_HOLD_CLOSE,pass=%u,elapsed_us=%llu,fragments=%u,output_only=1,publication=0\n",
       (guint)hold_closed,(unsigned long long)(took/GST_USECOND),split.closed);fflush(stderr);
     if(hold_closed&&transfer_trial&&(!prospective_trial||prospective_pass)){
-      transfer_result=worker_retained_output(path,stop_path,session,forward_cut?&forward_ticket.hold:&retained_handoff,ib,w,t,sink,caps,segs,&clock,last_dur,transfer_injected,&retained_old,&deferred_guard,audio_ingress,reject_rtp,attr,last_committed_raw,(prospective_trial||(natural_entry&&prospective_mask==7&&prospective_pass))?prospective:NULL,
+      transfer_result=worker_retained_output(path,stop_path,session,forward_cut?&forward_ticket.hold:&retained_handoff,ib,w,t,sink,caps,segs,&clock,last_dur,transfer_injected,&retained_old,&deferred_guard,&prepared_output,audio_ingress,reject_rtp,attr,last_committed_raw,(prospective_trial||(natural_entry&&prospective_mask==7&&prospective_pass))?prospective:NULL,
          early_sr_window?early_first:NULL,early_sr_window?early_second:NULL,forward_cut?&forward_ticket:NULL,forward_cut?&forward_extra:NULL);
       if(transfer_result){
         /* Keep old ledger intact for original cleanup/readback. New owner
@@ -3085,6 +3094,11 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     (unsigned long long)generation,(guint)life->phase,(unsigned long long)life->accepted[0],(unsigned long long)life->accepted[1],(unsigned long long)life->accepted[2],
     (unsigned long long)life->closed_fragments,c545d_epoch_recoverable(life)?1u:0u,ok?1u:0u);fflush(stderr);
 done:
+  if(prepared_output){
+    gst_element_set_state(prepared_output,GST_STATE_NULL);
+    gst_object_unref(prepared_output);prepared_output=NULL;
+    fprintf(stderr,"C545D_RETAINED_PREBUILD_UNUSED_RELEASE,publication=0\n");
+  }
   /* The worker clears prospective[] when taking ownership. If the
    * hold failed earlier, preserve the owned audio in CI isolation. */
   if(natural_entry&&prospective[2]&&g_getenv("C545D_CI_REFUSED_PCM"))
