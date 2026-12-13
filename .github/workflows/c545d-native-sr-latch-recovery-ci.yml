@@ -176,6 +176,7 @@ jobs:
           C545D_RETAINED_PREBUILD: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-retained-prebuild]') }}
           C545D_NATURAL_ENTRY: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-natural-entry]') }}
           C545D_GUARDED_ENTRY_CONTROL: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-guarded-entry-control]') }}
+          C545D_GUARDED_FULL_ENTRY: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-guarded-full-entry]') }}
           C545D_NATURAL_CLAIM_ABORT: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-natural-claim-abort]') }}
           C545D_NATURAL_PARTIAL_EXPIRY: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-natural-partial-expiry]') }}
           C545D_NATURAL_CLAIM_EXPIRY: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-natural-claim-expiry]') }}
@@ -634,6 +635,11 @@ jobs:
           if($guardedControl){
             if(!$retainedPrebuild -or !$postGuard -or $refreshTrace -or $naturalClaimAbort){throw 'GUARDED_ENTRY_ISOLATED'}
             $env:C545D_CI_GUARDED_ENTRY_CONTROL='1'
+          }
+          $guardedFullEntry=$env:C545D_GUARDED_FULL_ENTRY -ceq 'true'
+          if($guardedFullEntry){
+            if(!$guardedControl){throw 'GUARDED_FULL_ENTRY_ISOLATED'}
+            $env:C545D_CI_GUARDED_FULL_ENTRY='1'
           }
           $independentSource=$env:C545D_INDEPENDENT_SOURCE -ceq 'true'
           if($independentSource){
@@ -1233,6 +1239,7 @@ jobs:
                   if($refreshTrace){$transferArgs+='--refresh-trace'}
                   if($naturalCustody){$transferArgs+='--natural-custody'}
                   if($guardedControl){$transferArgs+='--guarded-entry-control'}
+                  if($guardedFullEntry){$transferArgs+='--guarded-full-entry'}
                   if($naturalEntry){$transferArgs+='--natural-entry'}
                   if($finalStart){$transferArgs+='--final-start'}
                   if($bindSource){$transferArgs+='--bind-source'}

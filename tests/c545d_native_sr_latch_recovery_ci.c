@@ -2043,6 +2043,8 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
           gboolean low_entry=TRUE,one_triplet=TRUE,needs_capture=FALSE;
           gboolean guarded_control=natural_entry&&prebuild_trial&&
             !g_strcmp0(g_getenv("C545D_CI_GUARDED_ENTRY_CONTROL"),"1");
+          gboolean full_entry=guarded_control&&
+            !g_strcmp0(g_getenv("C545D_CI_GUARDED_FULL_ENTRY"),"1");
           if(post_reject_entry||guarded_control){
             hold_at=gst_util_get_timestamp();
             /* Explicit hosted coverage control only. No normal-path pacing.
@@ -2065,7 +2067,8 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
                 if(observed[k]>2)outside=TRUE;
               }
               first=FALSE;
-              covered=all&&any_two&&!outside&&(!guarded_control||observed[2]==2);
+              covered=all&&any_two&&!outside&&(!guarded_control||observed[2]==2)&&
+                (!full_entry||(observed[0]==2&&observed[1]==2&&observed[2]==2));
               if(covered||outside||gst_util_get_timestamp()-hold_at>=80*GST_MSECOND)break;
               g_usleep(1000);
             }
@@ -2073,7 +2076,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
               (unsigned long long)initial[0],(unsigned long long)initial[1],(unsigned long long)initial[2],
               (unsigned long long)observed[0],(unsigned long long)observed[1],(unsigned long long)observed[2],
               (guint)covered,(guint)outside,(unsigned long long)((gst_util_get_timestamp()-hold_at)/GST_USECOND));fflush(stderr);
-            if(outside)holding=FALSE;
+            if(outside||(full_entry&&!covered))holding=FALSE;
           }
           for(guint k=0;k<3;k++){
             levels[k]=gst_app_sink_get_current_level_buffers(GST_APP_SINK(sink[k]));
@@ -2083,6 +2086,9 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
                !GST_CLOCK_TIME_IS_VALID(last_dur[k])||!last_dur[k]||
                last_dur[k]>=GST_CLOCK_TIME_NONE-clock.last_ref[k])holding=FALSE;
           }
+          /* A lighter entry or a changed observation cannot pass the
+           * full-coverage fixture. Normal capture remains unchanged. */
+          if(full_entry&&(levels[0]!=2||levels[1]!=2||levels[2]!=2))holding=FALSE;
           if(!post_reject_entry&&!guarded_control)hold_at=gst_util_get_timestamp();
           /* New opt-in custody path only, not a relaxed scalar gate.
            * Use only the existing first and second triplet slots.

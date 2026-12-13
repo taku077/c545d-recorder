@@ -314,14 +314,21 @@ def audit_natural_entry(a, worker, close, custody, level, rejection):
     entry_rows=[x for x in worker if x.startswith('C545D_NATURAL_ENTRY_CAPTURE,')]
     carry_rows=[x for x in worker if x.startswith('C545D_NATURAL_ENTRY_CARRY,')]
     need(len(entry_rows)==len(carry_rows) and len(entry_rows)<=1,'single entry ownership carry')
+    full_entry=getattr(a,'guarded_full_entry',False)
+    if full_entry:
+        need(a.guarded_entry_control,'full entry requires controlled capture')
     if a.guarded_entry_control:
         need(entry_rows and a.file_guard and not a.claim_abort_pcm,'controlled entry requires guarded capture')
         control=one(worker,r'C545D_POST_REJECT_ENTRY_CONTROL,initial=\d+/\d+/\d+,observed=([12])/([12])/([12]),covered=1,outside=0,elapsed_us=(\d+),publication=0')
         need(int(control[3])==2 and worker.index(control[0])<worker.index(entry_rows[0]),'observed pressure before capture')
+        if full_entry:
+            need(tuple(map(int,control.groups()[:3]))==(2,2,2),'full observed pressure required')
     if entry_rows:
         need(a.natural_entry,'explicit entry coverage arm')
         cap=one(worker,r'C545D_NATURAL_ENTRY_CAPTURE,before=([12])/([12])/([12]),after=([01])/([01])/([01]),owned=7,pass=1,elapsed_us=(\d+),new_admissions=0,publication=0')
         before=tuple(map(int,cap.groups()[:3]))
+        if full_entry:
+            need(before==(2,2,2),'full capture required')
         if a.guarded_entry_control:
             need(before[2]==2 and int(control[4])<=int(cap[7]),'control time included in hold')
         need(max(before)==2 and int(cap[7])<=close_us,'original entry bound restored by actual capture')
@@ -488,6 +495,7 @@ def main():
     p.add_argument('--independent-source', action='store_true')
     p.add_argument('--refresh-trace', action='store_true')
     p.add_argument('--guarded-entry-control', action='store_true')
+    p.add_argument('--guarded-full-entry', action='store_true')
     p.add_argument('--natural-entry', action='store_true')
     p.add_argument('--claim-abort-pcm', type=Path)
     p.add_argument('--claim-expiry', action='store_true')
