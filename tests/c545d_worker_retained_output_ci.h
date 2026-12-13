@@ -643,7 +643,7 @@ static void retained_first_timing_report(const RetainedFirstTiming rows[3]){
   for(guint k=0;k<3;k++){
     const RetainedFirstTiming *r=&rows[k];
     fprintf(stderr,"C545D_NATURAL_FIRST_TIMING,track=%u,attempts=%u,full=%u,accepted=%u,result=%d,first_attempt_us=%llu,last_attempt_us=%llu,last_return_us=%llu,identity_done_us=%llu,publication=0\n",
-      k,r->attempts,r->full,r->accepted,r->result,
+      k,r->attempts,r->full,r->accepted,r->attempts?r->result:-1,
       (unsigned long long)r->first_attempt_us,(unsigned long long)r->last_attempt_us,
       (unsigned long long)r->last_return_us,(unsigned long long)r->identity_done_us);
   }
