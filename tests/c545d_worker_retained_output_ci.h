@@ -325,6 +325,7 @@ static gboolean retained_fresh_window(GstSample *held[3],RejectSource ids[3],Att
   }
   if(!conflict_denied){reason=5;goto finish;}
   while(second!=7){
+    gboolean waited=FALSE;
     if(gst_util_get_timestamp()>=deadline){reason=1;goto finish;}
     if(retained_stop(session,stop_path)){reason=2;goto finish;}
     if(!retained_input_ok(ib,sink,TRUE)){reason=6;goto finish;}
@@ -336,7 +337,18 @@ static gboolean retained_fresh_window(GstSample *held[3],RejectSource ids[3],Att
       if(audio_conflict&&k==2&&(second&3)!=3)continue;
       gboolean from_early=proof&&second_held&&second_held[k];
       if(verify_raw&&!from_early){reason=11;goto finish;}
-      GstSample *sample=from_early?second_held[k]:gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),0);
+      /* In the guarded independent-source first window, wait on the
+       * missing appsink itself, not on a separate Windows sleep. At most
+       * one timed pull per sweep; all other pulls stay nonblocking.
+       * Already owned rows and the owned-only recheck never wait. */
+      guint64 timeout=0;
+      if(audio_conflict&&!verify_raw&&!from_early&&!waited){
+        guint64 now=gst_util_get_timestamp();
+        if(now>=deadline){reason=1;goto finish;}
+        timeout=MIN(GST_MSECOND,deadline-now);
+        waited=TRUE;
+      }
+      GstSample *sample=from_early?second_held[k]:gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),timeout);
       if(!sample)continue;
       /* A proof borrows from the caller's slot. Failure must leave
        * the raw sample available for isolation in original FIFO order.
@@ -376,7 +388,7 @@ static gboolean retained_fresh_window(GstSample *held[3],RejectSource ids[3],Att
       if(!proof)gst_sample_unref(sample);
       if(rc!=RT_OK){reason=4;goto finish;}
     }
-    if(second!=7)g_usleep(1000);
+    if(second!=7&&!waited)g_usleep(1000);
   }
   if(gst_util_get_timestamp()>=deadline){reason=1;goto finish;}
   if(retained_stop(session,stop_path)){reason=2;goto finish;}
