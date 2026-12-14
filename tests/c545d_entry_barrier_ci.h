@@ -8,7 +8,7 @@ typedef struct {
   GCond changed;
   GstAppSink *track[3];
   gint64 until;
-  guint parked;
+  guint parked,target;
   gboolean released,failed;
 } EntryBarrier;
 
@@ -27,14 +27,15 @@ static GstFlowReturn entry_arrival(GstAppSink *sink,gpointer data){
   g_mutex_lock(&b->lock);
   if(!b->released&&!b->failed){
     guint64 level=gst_app_sink_get_current_level_buffers(sink);
-    if(level>=2){
+    guint target=b->target;
+    if(level>=target){
       guint k=0;
       while(k<3&&sink!=b->track[k])k++;
-      if(level!=2||k==3||(b->parked&(1u<<k)))b->failed=TRUE;
+      if(level!=target||k==3||(b->parked&(1u<<k)))b->failed=TRUE;
       else b->parked|=1u<<k;
       g_cond_broadcast(&b->changed);
-      while(!b->released&&!b->failed){
-        if(!g_cond_wait_until(&b->changed,&b->lock,b->until)&&!b->released){
+      while(!b->released&&!b->failed&&target==b->target){
+        if(!g_cond_wait_until(&b->changed,&b->lock,b->until)&&!b->released&&target==b->target){
           b->failed=TRUE;
           g_cond_broadcast(&b->changed);
         }
@@ -51,6 +52,7 @@ static EntryBarrier *entry_barrier_arm(GstElement *sink[3]){
   cb.new_sample=entry_arrival;
   g_mutex_init(&b->lock);
   g_cond_init(&b->changed);
+  b->target=1;
   b->until=g_get_monotonic_time()+240000;
   for(guint k=0;k<3;k++)b->track[k]=GST_APP_SINK(sink[k]);
   for(guint k=0;k<3;k++)
@@ -70,11 +72,35 @@ static gboolean entry_barrier_release(EntryBarrier **slot){
   EntryBarrier *b=*slot;
   *slot=NULL;
   g_mutex_lock(&b->lock);
-  gboolean ok=b->parked==7&&!b->failed&&g_get_monotonic_time()<b->until;
+  gboolean ok=b->target==2&&b->parked==7&&!b->failed&&g_get_monotonic_time()<b->until;
   b->released=TRUE;
   g_cond_broadcast(&b->changed);
   g_mutex_unlock(&b->lock);
   fprintf(stderr,"C545D_ENTRY_BARRIER,parked=%u,pass=%u,publication=0\n",b->parked,(guint)ok);
   entry_barrier_unref(b);
+  return ok;
+}
+
+/* One pre-fault rendezvous. The prospective injection is still a normal
+ * pending owner. No fault, discarded sample or handoff clock yet. */
+static gboolean entry_barrier_prime(EntryBarrier *b,guint64 levels[3]){
+  gint64 start=g_get_monotonic_time();
+  gboolean ok=entry_barrier_wait(b,start+80000);
+  for(guint k=0;k<3;k++){
+    levels[k]=gst_app_sink_get_current_level_buffers(b->track[k]);
+    if(levels[k]!=1)ok=FALSE;
+  }
+  g_mutex_lock(&b->lock);
+  gint64 elapsed=g_get_monotonic_time()-start;
+  ok=ok&&!b->failed&&b->target==1&&elapsed<80000;
+  guint mask=b->parked;
+  if(ok){
+    b->parked=0;
+    b->target=2;
+    g_cond_broadcast(&b->changed);
+  }
+  g_mutex_unlock(&b->lock);
+  fprintf(stderr,"C545D_ENTRY_PRIME,mask=%u,pass=%u,elapsed_us=%llu,publication=0\n",
+    mask,(guint)ok,(unsigned long long)elapsed);
   return ok;
 }

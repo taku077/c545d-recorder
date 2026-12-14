@@ -334,6 +334,9 @@ def audit_natural_entry(a, worker, close, custody, level, rejection):
         cap=one(worker,r'C545D_NATURAL_ENTRY_CAPTURE,before=([12])/([12])/([12]),after=([01])/([01])/([01]),owned=7,pass=1,elapsed_us=(\d+),new_admissions=0,publication=0')
         before=tuple(map(int,cap.groups()[:3]))
         if full_entry:
+            prime=one(worker,r'C545D_ENTRY_PRIME,mask=7,pass=1,elapsed_us=(\d+),publication=0')
+            ready=one(worker,r'C545D_WORKER_HOLD_READY,old_audio=\d+,levels=0/0/0,low_us=\d+,publication=0')
+            need(int(prime[1])<80000 and worker.index(prime[0])<worker.index(ready[0])<worker.index(control[0]),'single pre-fault prime')
             barrier=one(worker,r'C545D_ENTRY_BARRIER,parked=7,pass=1,publication=0')
             need(worker.index(control[0])<worker.index(barrier[0])<worker.index(cap[0]),'barrier release before proof')
             need(before==(2,2,2) and cap.groups()[3:6]==('0','0','0') and int(control[4])<80000,'full capture required')

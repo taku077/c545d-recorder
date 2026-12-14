@@ -1450,7 +1450,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
    * No retained-sample transfer or new output ownership in this arm. */
   gboolean hold_trial=ownership_recovery&&!g_strcmp0(g_getenv("C545D_CI_WORKER_HOLD"),"1");
   gboolean holding=FALSE,hold_closed=FALSE;guint64 hold_at=0,hold_low_since=0;
-  EntryBarrier *barrier=NULL;
+  EntryBarrier *barrier=NULL;gboolean prime_attempted=FALSE;
   guint hold_reject=0;
   gboolean transfer_trial=hold_trial&&!g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER"),"1");
   gboolean transfer_split=transfer_trial&&!g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_SPLIT"),"1");
@@ -2612,7 +2612,21 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
               id,(unsigned long long)levels[0],(unsigned long long)levels[1],(unsigned long long)levels[2],(unsigned long long)sent[2]);fflush(stderr);
             break;
           }
-          if((hold_ready||capacity_ready)&&source_step_ready&&(!matched_cut||(target_path?(fence&&id==(gint)target_local):id>=(pre_ticket_trial?89:90)))){
+          gboolean cut_ready=source_step_ready&&(!matched_cut||(target_path?(fence&&id==(gint)target_local):id>=(pre_ticket_trial?89:90)));
+          if(full_entry&&hold_ready&&cut_ready){
+            /* Keep serving ordinary samples until an empty starting point.
+             * A missed single prime disarms injection, never retry it. */
+            if(prime_attempted||levels[0]||levels[1]||levels[2])hold_ready=FALSE;
+            else{
+              prime_attempted=TRUE;
+              guint64 primed[3];
+              barrier=entry_barrier_arm(sink);
+              hold_ready=entry_barrier_prime(barrier,primed)&&
+                retained_input_ok(ib,sink,TRUE)&&!retained_stop(session,stop_path);
+              if(!hold_ready)entry_barrier_release(&barrier);
+            }
+          }
+          if((hold_ready||capacity_ready)&&cut_ready){
             if(hold_trial&&hold_ready){
               fprintf(stderr,"C545D_WORKER_HOLD_READY,old_audio=%llu,levels=%llu/%llu/%llu,low_us=%llu,publication=0\n",
                 (unsigned long long)sent[2],(unsigned long long)levels[0],(unsigned long long)levels[1],
@@ -2731,7 +2745,6 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
                 (unsigned long long)levels[0],(unsigned long long)levels[1],(unsigned long long)levels[2]);fflush(stderr);
               break;
             }
-            if(full_entry)barrier=entry_barrier_arm(sink);
             memcpy(stall_baseline,sent,sizeof sent);stall_injected=TRUE;
             fprintf(stderr,"C545D_NATIVE_STALL_INJECTED,track=2\n");
             fprintf(stderr,"C545D_AUDIO_ISOLATED_WINDOW,generation=%llu,video_pending=0,audio_previous_pending=0,full_since=0,local_id=%d,duration_ns=40000000,publication=0\n",
