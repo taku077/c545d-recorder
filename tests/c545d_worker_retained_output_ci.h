@@ -717,6 +717,63 @@ static void retained_reservation_flush(RetainedReservationLog *r){
     r->extra,(unsigned long long)r->packet_ns);
   r->pending=FALSE;
 }
+/* Explicit wire audit only. Use actual receiver packet and SR rows under
+ * their existing locks; no synthetic timestamp or change to clock authority.
+ * The legacy controlled cadence arm and strict independent-source policy
+ * remain separate. An absent/ambiguous anchor is not a contradiction pass. */
+typedef struct {
+  guint exact[2],legacy_mask,strict_denied_mask;
+  guint64 residual_ns,arrival_delta_ns;
+  gboolean compared,pass;
+} RetainedWireCrossAudit;
+static RetainedWireCrossAudit retained_wire_cross_audit(RejectRtpTrace *t,
+    guint64 old_pts,guint64 old_ref,GstSample *held,RejectSource expected){
+  RetainedWireCrossAudit a={0};
+  GstBuffer *b=held?gst_sample_get_buffer(held):NULL;
+  guint64 refs[2]={old_ref,GST_CLOCK_TIME_NONE};
+  guint64 pts[2]={old_pts,b?GST_BUFFER_PTS(b):GST_CLOCK_TIME_NONE};
+  if(!t||!t->sr||!b||!expected.valid||expected.session!=1||expected.rate!=8000||
+     start_ref(b,&refs[1])!=RT_OK||!GST_CLOCK_TIME_IS_VALID(refs[0])||
+     !GST_CLOCK_TIME_IS_VALID(refs[1])||!GST_CLOCK_TIME_IS_VALID(pts[0])||
+     !GST_CLOCK_TIME_IS_VALID(pts[1]))return a;
+  g_mutex_lock(&t->lock);g_mutex_lock(&t->sr->lock);
+  SrState *s=t->sr;
+  if(t->overflow||t->lists||s->invalid||s->failed||s->total>SR_CAP)goto finish;
+  const SrRow *anchor[2]={0};
+  for(guint k=0;k<2;k++){
+    const RejectRtpRow *packet=NULL;guint packets=0;
+    for(guint j=0;j<t->n;j++){
+      const RejectRtpRow *r=&t->row[j];
+      if(r->valid&&r->pts==pts[k]&&r->ref==refs[k]){packet=r;packets++;}
+    }
+    if(packets!=1||packet->ssrc!=expected.ssrc||packet->rate!=8000)goto finish;
+    gboolean mixed=FALSE;
+    for(guint64 i=0;i<s->total;i++){
+      const SrRow *v=&s->rows[i];guint64 projected=0;
+      if(v->ssrc!=packet->ssrc||v->arrival>packet->arrival||
+         packet->arrival-v->arrival>10*GST_SECOND)continue;
+      if(v->session!=expected.session){mixed=TRUE;continue;}
+      if(sr_project_rate(v,packet->tick,packet->rate,&projected)&&projected==refs[k]){
+        anchor[k]=v;a.exact[k]++;
+      }
+    }
+    if(mixed||a.exact[k]!=1)goto finish;
+    if(retained_sr_unambiguous(s,anchor[k],8000,FALSE))a.legacy_mask|=1u<<k;
+    if(!retained_sr_unambiguous(s,anchor[k],8000,TRUE))a.strict_denied_mask|=1u<<k;
+  }
+  if(anchor[0]->tick!=anchor[1]->tick&&anchor[0]->arrival<=anchor[1]->arrival){
+    guint64 p=0,q=0;
+    a.arrival_delta_ns=anchor[1]->arrival-anchor[0]->arrival;
+    a.compared=a.arrival_delta_ns<=10*GST_SECOND&&
+      sr_project_rate(anchor[0],anchor[1]->tick,8000,&p)&&
+      sr_project_rate(anchor[1],anchor[1]->tick,8000,&q);
+    if(a.compared)a.residual_ns=rt_distance(p,q);
+  }
+  a.pass=a.compared&&a.residual_ns>START_TOL&&a.legacy_mask==3&&a.strict_denied_mask==3;
+finish:
+  g_mutex_unlock(&t->sr->lock);g_mutex_unlock(&t->lock);
+  return a;
+}
 static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
     C545dSession *session,Handoff *handoff,GstBus *ib,GstElement *w,GstElement *t,GstElement *sink[3],
     GstCaps *caps[3],GstSegment segs[3],RtClock *clock,const guint64 old_dur[3],
@@ -776,6 +833,8 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   gboolean claim_timing_on=post_guard&&!g_strcmp0(g_getenv("C545D_CI_INDEPENDENT_SOURCE"),"1");
   RetainedIdentityJournal identity_journal={0};
   RetainedReservationLog reservation_log={0};
+  gboolean wire_cross_trial=!g_strcmp0(g_getenv("C545D_CI_WIRE_CROSS_AUDIT"),"1");
+  RetainedWireCrossAudit wire_cross={0};
   gboolean journal_identity=claim_timing_on&&!g_strcmp0(g_getenv("C545D_CI_AUDIO_IDENTITY"),"1");
   const gchar *hold_abort=NULL;
   SplitAudit audit={0};C545dBusGate busgate={0};C545dEpochGate next={0};
@@ -956,6 +1015,12 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
         }
         fprintf(stderr,"C545D_WORKER_CADENCE_OLD_SOURCE,old=%u,same=%u,exact_key=1,clock_truth=0,publication=0\n",old_mask,same_mask);fflush(stderr);
         if(old_mask!=7||same_mask!=7||gst_util_get_timestamp()>=deadline)goto done;
+        if(wire_cross_trial){
+          if(cadence_control||forward_ticket||g_strcmp0(g_getenv("C545D_CI_WORKER_SR_STEP"),"1"))goto done;
+          wire_cross=retained_wire_cross_audit(reject_rtp,last_committed_raw[2],clock->last_ref[2],held[2],ids[2]);
+          /* Audit result never grants or changes recording ownership. The
+           * parent requires it separately from the existing media oracle. */
+        }
         proof.input_id=handoff->input_id;proof.domain_id=handoff->domain_id;
         proof.generation=handoff->generation+1;proof.old_cadence_mask=cadence_mask;
         /* Only the already-established owned shared-clock loopback fixture.
@@ -1771,6 +1836,9 @@ done:
     fprintf(stderr,"C545D_WORKER_POSTCLAIM_FAILED,reason=%u,stop_latched=%u,recoverable=0,publication=0\n",
       (guint)session->epoch.reason,(guint)c545d_session_stopped(session));fflush(stderr);
   }
+  if(wire_cross_trial)fprintf(stderr,"C545D_WIRE_CROSS_AUDIT,exact=%u/%u,legacy_mask=%u,strict_denied_mask=%u,compared=%u,residual_ns=%llu,arrival_delta_ns=%llu,pass=%u,audit_only=1,publication=0\n",
+    wire_cross.exact[0],wire_cross.exact[1],wire_cross.legacy_mask,wire_cross.strict_denied_mask,(guint)wire_cross.compared,
+    (unsigned long long)wire_cross.residual_ns,(unsigned long long)wire_cross.arrival_delta_ns,(guint)wire_cross.pass);
   if(claim_timing_on){
     static const gchar *const names[]={"guards_open","output_bound","first_collected","first_window_begin",
       "first_window_return","owned_recheck_done","refusal","independent_return","final_guard_done","reservation"};
