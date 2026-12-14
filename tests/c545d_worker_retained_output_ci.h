@@ -689,6 +689,22 @@ static void retained_identity_flush(RetainedIdentityJournal *j){
   if(j->n)fflush(stderr);
   j->n=0;
 }
+/* Successful ordinary independent reservation has a fixed two-line
+ * diagnostic record. Its emission must not consume the remaining hold.
+ * The actual decision, elapsed time and packet delta are immutable here. */
+typedef struct {
+  gboolean pending;
+  guint extra;
+  guint64 elapsed_us,packet_ns;
+} RetainedReservationLog;
+static void retained_reservation_flush(RetainedReservationLog *r){
+  if(!r->pending)return;
+  fprintf(stderr,"C545D_FINAL_RESERVATION,owner=1,stopped=0,epoch_same=1,ticket_same=1,within=1,elapsed_us=%llu,reserved=1,publication=0\n",
+    (unsigned long long)r->elapsed_us);
+  fprintf(stderr,"C545D_FINAL_START,spent=1,extra=%u,new_packet_ns=%llu,inferred=0,publication=0\n",
+    r->extra,(unsigned long long)r->packet_ns);
+  r->pending=FALSE;
+}
 static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
     C545dSession *session,Handoff *handoff,GstBus *ib,GstElement *w,GstElement *t,GstElement *sink[3],
     GstCaps *caps[3],GstSegment segs[3],RtClock *clock,const guint64 old_dur[3],
@@ -747,6 +763,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   guint64 claim_timing[10]={0};
   gboolean claim_timing_on=post_guard&&!g_strcmp0(g_getenv("C545D_CI_INDEPENDENT_SOURCE"),"1");
   RetainedIdentityJournal identity_journal={0};
+  RetainedReservationLog reservation_log={0};
   gboolean journal_identity=claim_timing_on&&!g_strcmp0(g_getenv("C545D_CI_AUDIO_IDENTITY"),"1");
   const gchar *hold_abort=NULL;
   SplitAudit audit={0};C545dBusGate busgate={0};C545dEpochGate next={0};
@@ -1247,6 +1264,16 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
             reserved=TRUE;forward_extra=&restart_rows;
           }
           g_mutex_unlock(&session->lock);
+          /* Keep negative/explicit expiry controls on their original
+           * immediate diagnostic path. Only a real successful reservation
+           * with the bounded held identity journal may defer these rows. */
+          if(reserved&&journal_identity&&!claim_abort&&!partial_expiry){
+            reservation_log.pending=TRUE;
+            reservation_log.extra=restart_rows.n;
+            reservation_log.elapsed_us=(reservation_now-handoff->started)/GST_USECOND;
+            reservation_log.packet_ns=arrival-refused;
+            goto claim;
+          }
           fprintf(stderr,"C545D_FINAL_RESERVATION,owner=%u,stopped=%u,epoch_same=%u,ticket_same=%u,within=%u,elapsed_us=%llu,reserved=%u,publication=0\n",
              (guint)owner,(guint)stopped,(guint)epoch_same,(guint)ticket_same,(guint)within,
              (unsigned long long)(reservation_now>=handoff->started?(reservation_now-handoff->started)/GST_USECOND:0),(guint)reserved);
@@ -1330,6 +1357,7 @@ claim:
    * Retain the original post-claim deadline check as well. */
   if(natural&&gst_util_get_timestamp()>=deadline){
     guard_expired=post_guard;
+    retained_reservation_flush(&reservation_log);
     fprintf(stderr,"C545D_NATURAL_CLAIM_EXPIRED,reserved=1,playing=0,extra=%u,elapsed_us=%llu,new_admissions=0,publication=0\n",
       restart_rows.n,(unsigned long long)((gst_util_get_timestamp()-handoff->started)/GST_USECOND));
     goto done;
@@ -1448,6 +1476,7 @@ claim:
       else{
         /* Preserve actual admission order even if the loop reaches a
          * live video row immediately after retiring the final held audio. */
+        retained_reservation_flush(&reservation_log);
         retained_identity_flush(&identity_journal);
         if(k==2)audio_identity_admitted(buf,next.generation,sent[k],sent[k]?1:0,live_clock->last_run[k]-origin,GST_BUFFER_DURATION(buf));
         else video_identity_admitted(buf,caps[k],k,next.generation,sent[k],sent[k]?1:0,live_clock->last_run[k]-origin);
@@ -1508,6 +1537,7 @@ claim:
     /* Emit captured timestamps after all held rows retire, not between
      * first triplet, six-row admission and the last FIFO enqueue. */
     if(natural&&!natural_reported&&first_triplet&&six_complete&&forward_extra&&!forward_extra->n){
+      retained_reservation_flush(&reservation_log);
       retained_identity_flush(&identity_journal);
       fprintf(stderr,"C545D_WORKER_TRANSFER_TAKE,old=1,new=2,elapsed_us=%llu,clock_generation=%llu,publication=0\n",
         (unsigned long long)take_us,(unsigned long long)live_clock->generation);
@@ -1524,6 +1554,7 @@ claim:
   }
   covered=!retry_trial&&!stop_trial&&first_triplet&&(!six_mode||six_complete)&&sent[0]>=20&&sent[1]>=20&&sent[2]==target_audio&&!held[0]&&!held[1]&&!held[2]&&(!forward_extra||(!forward_extra->n&&forward_extra->received==forward_extra->retired));
 drain:
+  retained_reservation_flush(&reservation_log);
   retained_identity_flush(&identity_journal);
   stage=6;
   if(natural&&!covered){
@@ -1628,6 +1659,7 @@ drain:
   if(closed&&(covered||retry_cut||operator_cut))for(guint k=0;k<3;k++)
     fprintf(stderr,"C545D_WORKER_NEXT_QUEUE,track=%u,startup=1,cursor=1,sent=%llu,eos=1,level=0,bytes=0,pending=0\n",k,(unsigned long long)sent[k]);
 done:
+  retained_reservation_flush(&reservation_log);
   retained_identity_flush(&identity_journal);
   if(out)gst_element_set_state(out,GST_STATE_NULL);
   /* Keep the old closed-file guards through terminal audit even when the
