@@ -575,7 +575,11 @@ def main():
     need(not a.partial_expiry or (a.claim_abort_pcm is not None and not a.claim_expiry),'partial expiry isolated')
     need(not a.natural_entry or (a.natural_custody and a.final_start and a.post_reject and (not a.claim_abort_pcm or a.claim_expiry or a.partial_expiry) and not a.post_reject_entry),'natural entry isolated')
     need(not a.post_reject_entry or (a.post_reject and a.after_split), 'entry custody requires post-reject after split')
-    post_guard = a.post_reject and a.file_guard and a.final_start and a.natural_custody and (not a.claim_abort_pcm or a.claim_expiry or a.partial_expiry) and not (a.post_reject_entry or a.bind_source or a.after_split)
+    # Independent-source plus an actual prior split is a distinct guarded
+    # fixture. Require the existing after-split census and both file guards;
+    # do not waive any ownership, deadline or independent media check.
+    guarded_independent_split = (a.after_split and a.independent_source and a.file_guard and a.natural_custody and a.natural_entry and not (a.claim_abort_pcm or a.refresh_trace or a.guarded_entry_control or a.guarded_full_entry))
+    post_guard = a.post_reject and a.file_guard and a.final_start and a.natural_custody and (not a.claim_abort_pcm or a.claim_expiry or a.partial_expiry) and not (a.post_reject_entry or a.bind_source or (a.after_split and not guarded_independent_split))
     need(not a.post_reject or not (a.fresh_anchor or a.cadence_fresh or (a.file_guard and not post_guard) or a.continue_split or a.postclaim_retry or a.postclaim_stop), 'post-rejection isolated except prior ordinary split or guarded final start')
     need(not a.postclaim_stop or (a.file_guard and not a.after_split and not a.continue_split and not a.postclaim_retry), 'postclaim stop requires guard only')
     need(not a.postclaim_retry or (a.file_guard and not a.after_split and not a.continue_split), 'postclaim retry requires guard only')

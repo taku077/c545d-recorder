@@ -583,8 +583,12 @@ jobs:
             $env:C545D_CI_STALE_TRACE='1'
             $env:C545D_CI_FINAL_START='1'
           }
+          # Only the strict guarded independent-source fixture may combine
+          # final-start with an actual already-open second fragment. Existing
+          # split-window readiness and all media/guard checks remain mandatory.
+          $guardedIndependentSplit=$workerTransferSplit -and $env:C545D_INDEPENDENT_SOURCE -ceq 'true' -and $workerFileGuard -and $naturalCustody -and $naturalEntry -and !$naturalClaimAbort -and $env:C545D_REFRESH_TRACE -cne 'true' -and $env:C545D_GUARDED_ENTRY_CONTROL -cne 'true'
           if($finalStart){
-            if(!$postReject -or $bindSource -or $postRejectNegative -or $postRejectEntry -or $workerTransferSplit){throw 'FINAL_START_ISOLATED'}
+            if(!$postReject -or $bindSource -or $postRejectNegative -or $postRejectEntry -or ($workerTransferSplit -and !$guardedIndependentSplit)){throw 'FINAL_START_ISOLATED'}
             $env:C545D_CI_FINAL_START='1'
             $env:C545D_CI_POST_REJECT_NEGATIVE='1'
           }
