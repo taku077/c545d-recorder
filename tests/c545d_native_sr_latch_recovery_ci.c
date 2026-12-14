@@ -1450,6 +1450,11 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
    * No retained-sample transfer or new output ownership in this arm. */
   gboolean hold_trial=ownership_recovery&&!g_strcmp0(g_getenv("C545D_CI_WORKER_HOLD"),"1");
   gboolean holding=FALSE,hold_closed=FALSE;guint64 hold_at=0,hold_low_since=0;
+  /* Hosted attribution only: timestamps in the existing hold clock, emitted
+   * at done, after transfer/fallback decision. No change to drain policy. */
+  const gboolean hold_close_timing=hold_trial&&!g_strcmp0(g_getenv("C545D_CI_INDEPENDENT_SOURCE"),"1");
+  guint64 close_timing[6]={0},close_fragment_at[4]={0};
+  guint64 close_initial_fragments=0;gboolean close_timing_started=FALSE,close_timing_overflow=FALSE;
   EntryBarrier *barrier=NULL;gboolean prime_attempted=FALSE;
   guint hold_reject=0;
   gboolean transfer_trial=hold_trial&&!g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER"),"1");
@@ -3079,6 +3084,10 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     stage=active?(drain.bytes?5:6):4;reason=RT_WAIT;goto done;
   }
   stage=7;
+  if(hold_close_timing&&holding){
+    close_timing_started=TRUE;close_timing[0]=gst_util_get_timestamp();
+    close_initial_fragments=split.closed;
+  }
   /* A finite normal trial may close one track while others still admit.
    * Reflect the common drain boundary only after all actual EOS calls. */
   if(!domain_stop&&!fault&&!watchdog_stop&&!forward_cut&&!capacity_declined&&!split.refusal&&!c545d_epoch_request(life,C545D_E_OPERATOR))goto done;
@@ -3087,6 +3096,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
        !c545d_epoch_track_eos(life,generation,k))goto done;
   }
   if(!holding){checkpoint("input_stop_begin");if(gst_element_set_state(in,GST_STATE_NULL)==GST_STATE_CHANGE_FAILURE)goto done;checkpoint("input_stop_end");}
+  if(close_timing_started)close_timing[1]=gst_util_get_timestamp();
   checkpoint("output_eos_wait_begin");
   guint64 eos_deadline=gst_util_get_timestamp()+60*GST_SECOND;
   while((!split.eos||(holding&&forward_cut&&forward_backlog_trial&&forward_extra.n<3))&&
@@ -3154,13 +3164,23 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     }
     if(!split.eos){
       msg=gst_bus_timed_pop(ob,holding?GST_MSECOND:GST_SECOND);
-      if(msg){gboolean good=output_trial_message(msg,&split,life,&busgate,&output_trial);gst_message_unref(msg);msg=NULL;if(!good)goto done;}
+      if(msg){
+        guint64 prior_closed=split.closed;
+        gboolean good=output_trial_message(msg,&split,life,&busgate,&output_trial);gst_message_unref(msg);msg=NULL;
+        if(close_timing_started&&split.closed!=prior_closed){
+          if(split.closed==prior_closed+1&&split.closed<=G_N_ELEMENTS(close_fragment_at))
+            close_fragment_at[split.closed-1]=gst_util_get_timestamp();
+          else close_timing_overflow=TRUE;
+        }
+        if(!good)goto done;
+      }
       if(split.eos&&forward_cut&&forward_backlog_trial){
         fprintf(stderr,"C545D_FORWARD_BACKLOG_OLD_EOS,elapsed_us=%llu,publication=0\n",
           (unsigned long long)((gst_util_get_timestamp()-hold_at)/GST_USECOND));fflush(stderr);
       }
     }else if(holding)g_usleep(1000);
   }
+  if(close_timing_started&&split.eos)close_timing[2]=gst_util_get_timestamp();
   if(ownership_recovery&&split.eos){
         fprintf(stderr,"C545D_OWNERSHIP_TIMING,generation=%llu,stage=output_eos,tick_ms=%llu,publication=0\n",
           (unsigned long long)generation,(unsigned long long)GetTickCount64());fflush(stderr);
@@ -3173,9 +3193,14 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     if(forward_cut&&forward_backlog_trial&&(!backlog_released||forward_extra.n<3))hold_closed=FALSE;
     for(guint k=0;k<3;k++)if(pending[k]||gst_app_src_get_current_level_buffers(src[k])||
        gst_app_src_get_current_level_bytes(src[k]))hold_closed=FALSE;
-    if(hold_closed)hold_closed=gst_element_set_state(out,GST_STATE_NULL)!=GST_STATE_CHANGE_FAILURE&&
-      gst_element_get_state(out,NULL,NULL,0)==GST_STATE_CHANGE_SUCCESS;
+    if(hold_closed){
+      if(close_timing_started)close_timing[3]=gst_util_get_timestamp();
+      hold_closed=gst_element_set_state(out,GST_STATE_NULL)!=GST_STATE_CHANGE_FAILURE&&
+        gst_element_get_state(out,NULL,NULL,0)==GST_STATE_CHANGE_SUCCESS;
+      if(close_timing_started)close_timing[4]=gst_util_get_timestamp();
+    }
     guint64 took=gst_util_get_timestamp()-hold_at;
+    if(close_timing_started)close_timing[5]=hold_at+took;
     GstMessage *late=gst_bus_pop_filtered(ib,GST_MESSAGE_ERROR|GST_MESSAGE_EOS);
     if(late){gst_message_unref(late);hold_closed=FALSE;}
     if(took>=240*GST_MSECOND||(stop_path&&g_file_test(stop_path,G_FILE_TEST_EXISTS))||
@@ -3308,6 +3333,19 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     (unsigned long long)generation,(guint)life->phase,(unsigned long long)life->accepted[0],(unsigned long long)life->accepted[1],(unsigned long long)life->accepted[2],
     (unsigned long long)life->closed_fragments,c545d_epoch_recoverable(life)?1u:0u,ok?1u:0u);fflush(stderr);
 done:
+  if(close_timing_started){
+    static const gchar *const stages[]={"drain_gate_begin","bus_wait_begin","bus_eos_observed","null_begin","null_return","hold_close"};
+    for(guint i=0;i<G_N_ELEMENTS(close_timing);i++){
+      guint64 at=close_timing[i];gboolean reached=at!=0&&at>=hold_at;
+      fprintf(stderr,"C545D_OLD_CLOSE_TIMING,step=%u,name=%s,reached=%u,elapsed_us=%llu,publication=0\n",
+        i,stages[i],(guint)reached,(unsigned long long)(reached?(at-hold_at)/GST_USECOND:0));
+    }
+    fprintf(stderr,"C545D_OLD_CLOSE_CENSUS,initial=%llu,final=%llu,overflow=%u,publication=0\n",
+      (unsigned long long)close_initial_fragments,(unsigned long long)split.closed,(guint)close_timing_overflow);
+    for(guint i=0;i<G_N_ELEMENTS(close_fragment_at);i++)if(close_fragment_at[i]>=hold_at&&close_fragment_at[i])
+      fprintf(stderr,"C545D_OLD_CLOSE_FRAGMENT,id=%u,elapsed_us=%llu,publication=0\n",
+        i,(unsigned long long)((close_fragment_at[i]-hold_at)/GST_USECOND));
+  }
   if(barrier)entry_barrier_release(&barrier);
   if(prepared_output){
     gst_element_set_state(prepared_output,GST_STATE_NULL);
