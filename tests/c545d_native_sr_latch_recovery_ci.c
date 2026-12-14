@@ -2102,6 +2102,20 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
           gboolean low_entry=TRUE,one_triplet=TRUE,needs_capture=FALSE;
           if(post_reject_entry||guarded_control){
             hold_at=gst_util_get_timestamp();
+            /* Admission already froze at the ownership cutoff. Send EOS
+             * only for the exact accepted prefix while collecting input.
+             * This is NOT bus EOS, fragment closure or permission to claim.
+             * The common drain helper skips each already submitted EOS. */
+            if(full_entry&&holding){
+              if(life->phase!=C545D_E_DRAINING||life->generation!=generation||
+                 life->eos_mask||life->output_eos||split.eos)goto done;
+              for(guint k=0;k<3;k++)
+                if(pending[k]||eos[k]||drain.cursor[k]!=startup[k]||
+                   startup[k]!=batch.n[k]||life->accepted[k]!=sent[k])goto done;
+              if(c545d_drain_finish_eos(&drain,&batch,src,pending,eos)!=C545D_DRAIN_DONE)goto done;
+              fprintf(stderr,"C545D_ENTRY_OUTPUT_EOS,submitted=7,observed=0,elapsed_us=%llu,publication=0\n",
+                (unsigned long long)((gst_util_get_timestamp()-hold_at)/GST_USECOND));
+            }
             /* Explicit hosted coverage control only. No normal-path pacing.
              * Observe actual arrivals without pulling or modifying samples.
              * Two fixture audio intervals (80ms) bound this observation;
@@ -2192,7 +2206,16 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
             if(prospective_mask!=7||gst_util_get_timestamp()-hold_at>=240*GST_MSECOND||
                !retained_input_ok(ib,sink,TRUE)||retained_stop(session,stop_path))holding=FALSE;
           }else if(!low_entry)holding=FALSE;
-          if(barrier&&!entry_barrier_release(&barrier))holding=FALSE;
+          if(barrier){
+            /* Snapshot before resuming producers. The later capture row
+             * measures refill after source checks and still requires <=1. */
+            gboolean empty=capture&&holding&&prospective_mask==7&&
+              entry_second[0]&&entry_second[1]&&entry_second[2]&&
+              !after[0]&&!after[1]&&!after[2];
+            if(!entry_barrier_release(&barrier)||!empty)holding=FALSE;
+            fprintf(stderr,"C545D_ENTRY_DRAINED,all_six=%u,empty=%u,publication=0\n",
+              (guint)empty,(guint)(!after[0]&&!after[1]&&!after[2]));
+          }
           if(holding&&transfer_trial){
             guint64 ends[3];
             for(guint k=0;k<3;k++)ends[k]=clock.last_ref[k]+last_dur[k];

@@ -339,7 +339,11 @@ def audit_natural_entry(a, worker, close, custody, level, rejection):
             need(int(prime[1])<80000 and worker.index(prime[0])<worker.index(ready[0])<worker.index(control[0]),'single pre-fault prime')
             barrier=one(worker,r'C545D_ENTRY_BARRIER,parked=7,pass=1,publication=0')
             need(worker.index(control[0])<worker.index(barrier[0])<worker.index(cap[0]),'barrier release before proof')
-            need(before==(2,2,2) and cap.groups()[3:6]==('0','0','0') and int(control[4])<80000,'full capture required')
+            eos=one(worker,r'C545D_ENTRY_OUTPUT_EOS,submitted=7,observed=0,elapsed_us=(\d+),publication=0')
+            drained=one(worker,r'C545D_ENTRY_DRAINED,all_six=1,empty=1,publication=0')
+            need(worker.index(ready[0])<worker.index(eos[0])<worker.index(control[0]),'old output draining before capture')
+            need(worker.index(barrier[0])<worker.index(drained[0])<worker.index(cap[0]),'empty at release before refill')
+            need(before==(2,2,2) and int(eos[1])<=int(control[4])<80000,'full capture required')
         if a.guarded_entry_control:
             need(before[2]==2 and int(control[4])<=int(cap[7]),'control time included in hold')
         need(max(before)==2 and int(cap[7])<=close_us,'original entry bound restored by actual capture')
