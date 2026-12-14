@@ -2812,6 +2812,22 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
             (unsigned long long)delta,(unsigned long long)distance,(unsigned long long)START_TOL,
             (guint)(previous&&run<=previous_run));fflush(stderr);
         }
+        /* A guarded transfer may fail before startup activation. Record the
+         * actual terminal capacity predicate and already-owned anchor census;
+         * do not alter startup limits, consume samples or retry admission. */
+        if(hold_close_timing&&reason==RT_RANGE){
+          guint anchors[3]={0};
+          for(guint j=0;j<3;j++)
+            for(guint i=0;i<gate.n[j];i++)
+              if(GST_CLOCK_TIME_IS_VALID(gate.rows[j][i].ref))anchors[j]++;
+          guint64 dur=GST_BUFFER_DURATION(normalized),size=gst_buffer_get_size(normalized);
+          fprintf(stderr,"C545D_GUARDED_STARTUP_RANGE,track=%u,rows=%u/%u/%u,anchors=%u/%u/%u,media_ns=%llu/%llu/%llu,age_ns=%llu,next_ns=%llu,bytes=%llu,next_bytes=%llu,row_limit=%u,time_limit=%u,byte_limit=%u,publication=0\n",
+            k,gate.n[0],gate.n[1],gate.n[2],anchors[0],anchors[1],anchors[2],
+            (unsigned long long)gate.duration[0],(unsigned long long)gate.duration[1],(unsigned long long)gate.duration[2],
+            (unsigned long long)(add_now>=gate.started?add_now-gate.started:GST_CLOCK_TIME_NONE),
+            (unsigned long long)dur,(unsigned long long)gate.bytes,(unsigned long long)size,
+            (guint)(gate.n[k]>=START_ROWS),(guint)(dur>START_TIME-gate.duration[k]),(guint)(size>START_BYTES-gate.bytes));fflush(stderr);
+        }
         if(startup_manager_required&&reason==RT_RANGE){
           guint64 dur=GST_BUFFER_DURATION(normalized),size=gst_buffer_get_size(normalized);
           fprintf(stderr,"C545D_STARTUP_RANGE_BOUND,generation=%llu,track=%u,rows=%u,media_ns=%llu,next_ns=%llu,bytes=%llu,next_bytes=%llu,row_limit=%u,time_limit=%u,byte_limit=%u,publication=0\n",
