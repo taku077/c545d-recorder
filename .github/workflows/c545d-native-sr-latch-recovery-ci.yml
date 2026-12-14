@@ -206,6 +206,7 @@ jobs:
           C545D_WORKER_SR_STEP: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-worker-sr-step]') }}
           C545D_SR_EARLY_WINDOW: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-sr-early-window]') }}
           C545D_WIRE_CROSS_AUDIT: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-wire-cross-audit]') }}
+          C545D_WIRE_CROSS_REFUSE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-wire-cross-refuse]') }}
           C545D_SR_FORWARD_PENDING: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-sr-forward-pending]') }}
           C545D_SR_FORWARD_UNARMED: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-sr-forward-unarmed]') }}
           C545D_FORWARD_BACKLOG: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-forward-backlog]') }}
@@ -499,6 +500,12 @@ jobs:
           }
           $forwardPending=$env:C545D_SR_FORWARD_PENDING -ceq 'true'
           $wireCrossAudit=$env:C545D_WIRE_CROSS_AUDIT -ceq 'true'
+          $wireCrossRefuse=$env:C545D_WIRE_CROSS_REFUSE -ceq 'true'
+          if($wireCrossRefuse){
+            if(!$wireCrossAudit){throw 'WIRE_REFUSE_REQUIRES_AUDIT'}
+            $env:C545D_CI_WIRE_CROSS_REFUSE='1'
+            $env:C545D_CI_REFUSED_PCM=Join-Path $env:RUNNER_TEMP ('wire-refused-'+[guid]::NewGuid().ToString()+'.pcm')
+          }
           if($wireCrossAudit){
             if(!$workerSrStep -or !$srEarlyWindow -or $forwardPending){throw 'WIRE_CROSS_REQUIRES_BACKWARD_STEP_EARLY'}
             $env:C545D_CI_WIRE_CROSS_AUDIT='1'
@@ -1172,7 +1179,7 @@ jobs:
                     if($phaseServer.HasExited){throw 'WORKER_TRANSFER_EXIT'}
                   }elseif(!$phaseWorker.WaitForExit(90000) -or $phaseServer.HasExited){throw 'WORKER_TRANSFER_EXIT'}
                   $transferExit=$phaseWorker.ExitCode
-                  if($transferExit -ne 0 -and !$forwardUnarmed -and !$naturalClaimAbort){throw 'WORKER_TRANSFER_EXIT'}
+                  if($transferExit -ne 0 -and !$forwardUnarmed -and !$naturalClaimAbort -and !$wireCrossRefuse){throw 'WORKER_TRANSFER_EXIT'}
                   New-Item -ItemType File -Path $dumpRequest|Out-Null
                   $dumpDeadline=[DateTime]::UtcNow.AddSeconds(15)
                   while(!(Select-String -LiteralPath $phaseSource -SimpleMatch 'C545D_CONTINUOUS_DUMP_DONE,rows=256,publication=0' -Quiet)){
@@ -1184,6 +1191,13 @@ jobs:
                     $created=@($prebuildRows|Where-Object {$_ -cmatch '^C545D_RETAINED_PREBUILD,output_null=1,queues_empty=1,elapsed_us=\d+,publication=0$'})
                     $taken=@($prebuildRows|Where-Object {$_ -cmatch '^C545D_RETAINED_PREBUILD_TAKE,output_null=1,queues_empty=1,elapsed_us=\d+,publication=0$'})
                     if($created.Count -ne 1 -or $taken.Count -ne 1 -or [array]::IndexOf($prebuildRows,$created[0]) -ge [array]::IndexOf($prebuildRows,$taken[0]) -or @($prebuildRows|Where-Object {$_ -cmatch '^C545D_RETAINED_PREBUILD_UNUSED_RELEASE,'}).Count){throw 'RETAINED_PREBUILD_CUSTODY'}
+                  }
+                  if($wireCrossRefuse){
+                    if($transferExit -ne 8){throw 'WIRE_CROSS_REFUSAL_EXIT'}
+                    python tests/c545d_worker_retained_readback_ci.py $dir --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source --cadence-fresh --sr-step --wire-cross-refuse-pcm $env:C545D_CI_REFUSED_PCM
+                    if($LASTEXITCODE -ne 0){throw 'WIRE_CROSS_REFUSAL_READBACK'}
+                    Remove-Item -LiteralPath $env:C545D_CI_REFUSED_PCM -Force
+                    continue
                   }
                   if($naturalClaimAbort){
                     if($transferExit -ne 8){throw 'NATURAL_CLAIM_ABORT_EXIT'}
@@ -2329,6 +2343,7 @@ jobs:
               if($naturalPartialExpiry){Write-Output 'C545D_NATURAL_PARTIAL_EXPIRY_INTEGRATION_PASS,recovery_pass=0,fixture_only=1,publication=0'}
               elseif($naturalClaimExpiry){Write-Output 'C545D_NATURAL_CLAIM_EXPIRY_INTEGRATION_PASS,recovery_pass=0,fixture_only=1,publication=0'}
               elseif($naturalClaimAbort){Write-Output 'C545D_NATURAL_CLAIM_ABORT_INTEGRATION_PASS,recovery_pass=0,fixture_only=1,publication=0'}
+              elseif($wireCrossRefuse){Write-Output 'C545D_WIRE_CROSS_REFUSAL_INTEGRATION_PASS,recovery_pass=0,publication=0'}
               elseif($postRejectNegative){Write-Output 'C545D_POST_REJECT_NEGATIVE_INTEGRATION_PASS,recovery_pass=0,fixture_only=1,publication=0'}
               elseif($workerTransferReject){Write-Output 'C545D_WORKER_TRANSFER_REJECT_FALLBACK_PASS,domain_mismatch_fixture=1,legacy_reconnect=1,publication=0'}
               elseif($capacityReject -or $capacityLimit -or $preflightReject){Write-Output 'C545D_FORWARD_CAPACITY_REFUSAL_ONLY,recovery_pass=0,publication=0'}

@@ -1455,6 +1455,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     !g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_CADENCE"),"1")&&
     g_strcmp0(g_getenv("C545D_CI_WORKER_CADENCE_CONTROL"),"1");
   Handoff retained_handoff={0};C545dEpochGate retained_old={0};gint transfer_result=0,transfer_injected=-1;
+  gboolean wire_cross_refuse=source_sr_trial&&!g_strcmp0(g_getenv("C545D_CI_WIRE_CROSS_REFUSE"),"1");
   gboolean forward_pending_trial=source_sr_trial&&!g_strcmp0(g_getenv("C545D_CI_SR_FORWARD_PENDING"),"1");
   PendingForwardHandoff forward_ticket={0};
   gboolean forward_cut=FALSE,forward_arm_sent=FALSE;gint last_live_audio_id=-1;
@@ -3144,13 +3145,15 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         life=&retained_old;ok=transfer_result>0;goto done;
       }
     }
+    /* A strict wire contradiction control must never enter fallback. */
+    if(wire_cross_refuse){ok=FALSE;goto done;}
     /* Declined before reservation: retain the existing reconnect path. */
     holding=FALSE;
     if(gst_element_set_state(in,GST_STATE_NULL)==GST_STATE_CHANGE_FAILURE)goto done;
         fprintf(stderr,"C545D_OWNERSHIP_TIMING,generation=%llu,stage=input_null_return,tick_ms=%llu,publication=0\n",
           (unsigned long long)generation,(unsigned long long)GetTickCount64());fflush(stderr);
   }
-  if(capacity_declined)goto done;
+  if(capacity_declined||wire_cross_refuse)goto done;
   if(forward_cut){
     /* Never turn a declined forward ticket into ownership-loss reconnect.
      * Old accepted prefix was drained; report failure, retain no authority. */
@@ -3497,6 +3500,20 @@ done:
     return transferred;
   }
   gboolean clean=retry_clean||c545d_session_finish_graph(session,ok);
+  if(wire_cross_refuse){
+    gboolean prefix=hold_closed&&split.eos&&life->output_eos&&life->eos_mask==7&&split.closed>0&&
+      split.closed==split.opened&&life->closed_fragments==split.closed&&
+      life->opened_fragments==split.opened&&!drain.bytes&&
+      !memcmp(life->accepted,retained_handoff.accepted,sizeof life->accepted)&&
+      !memcmp(life->accepted,sent,sizeof life->accepted);
+    gboolean denied=!clean&&session->state==C545D_SESSION_FAILED&&life->generation==1&&
+      !c545d_epoch_recoverable(life)&&!transfer_result&&
+      retained_handoff.consumed&&!retained_handoff.armed;
+    fprintf(stderr,"C545D_WIRE_CROSS_TERMINAL,denied=%u,prefix=%u,graphs_null=%u,closed=%u,pass=%u,recovery_pass=0,publication=0\n",
+      (guint)denied,(guint)prefix,(guint)(input_stopped&&tail_quiesced),split.closed,
+      (guint)(denied&&prefix&&input_stopped&&tail_quiesced));fflush(stderr);
+    return FALSE;
+  }
   if(capacity_declined){
     gboolean prefix=split.eos&&life->output_eos&&life->eos_mask==7&&split.closed>0&&
       split.closed==split.opened&&life->closed_fragments==split.closed&&

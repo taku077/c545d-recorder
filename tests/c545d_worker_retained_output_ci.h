@@ -243,6 +243,8 @@ static gboolean refused_finish(void){
   fprintf(stderr,"C545D_REFUSED_PCM,blocks=%u,saved=%u,error=%u,sha256=%s,admitted=0,publication=0\n",
     refused_pcm.count,(guint)saved,(guint)refused_pcm.failed,digest);
   g_free(digest);
+  if(!g_strcmp0(g_getenv("C545D_CI_WIRE_CROSS_REFUSE"),"1"))
+    return saved&&!refused_pcm.failed&&refused_pcm.count>=1&&refused_pcm.count<=2;
   gboolean stale=!g_strcmp0(g_getenv("C545D_CI_STALE_TRACE"),"1");
   if(!g_strcmp0(g_getenv("C545D_CI_NATURAL_CUSTODY"),"1"))return FALSE; /* any isolated row fails recovery */
   if(!g_strcmp0(g_getenv("C545D_CI_REFUSED_TAIL"),"1"))
@@ -835,6 +837,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   RetainedReservationLog reservation_log={0};
   gboolean wire_cross_trial=!g_strcmp0(g_getenv("C545D_CI_WIRE_CROSS_AUDIT"),"1");
   RetainedWireCrossAudit wire_cross={0};
+  gboolean wire_cross_refuse=!g_strcmp0(g_getenv("C545D_CI_WIRE_CROSS_REFUSE"),"1"),wire_denied=FALSE;
   gboolean journal_identity=claim_timing_on&&!g_strcmp0(g_getenv("C545D_CI_AUDIO_IDENTITY"),"1");
   const gchar *hold_abort=NULL;
   SplitAudit audit={0};C545dBusGate busgate={0};C545dEpochGate next={0};
@@ -1018,6 +1021,20 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
         if(wire_cross_trial){
           if(cadence_control||forward_ticket||g_strcmp0(g_getenv("C545D_CI_WORKER_SR_STEP"),"1"))goto done;
           wire_cross=retained_wire_cross_audit(reject_rtp,last_committed_raw[2],clock->last_ref[2],held[2],ids[2]);
+          /* Explicit terminal control: missing evidence also stops, but
+           * cannot qualify the strict contradiction refusal. */
+          if(wire_cross_refuse){
+            gboolean qualified=wire_cross.pass&&gst_util_get_timestamp()<deadline&&
+              !retained_stop(session,stop_path)&&retained_input_ok(ib,sink,TRUE);
+            g_mutex_lock(&session->lock);
+            wire_denied=qualified&&session->state==C545D_SESSION_GRAPH_OWNED&&
+              !session->stopped&&handoff->armed&&!handoff->consumed&&
+              session->epoch.generation==handoff->generation&&
+              !memcmp(session->epoch.accepted,handoff->accepted,sizeof handoff->accepted);
+            handoff->armed=FALSE;handoff->consumed=TRUE;
+            g_mutex_unlock(&session->lock);
+            goto done;
+          }
           /* Audit result never grants or changes recording ownership. The
            * parent requires it separately from the existing media oracle. */
         }
@@ -1783,6 +1800,20 @@ done:
     fprintf(stderr,"C545D_NATURAL_EARLY_CLEANUP,owned=%u,isolated=%u,sent=%llu,publication=0\n",
       (guint)(held[2]!=NULL)+(guint)(second_held[2]!=NULL)+restart_rows.n,
       refused_pcm.count-before_count,(unsigned long long)sent[2]);
+  }
+  if(wire_cross_refuse){
+    GstState actual=GST_STATE_VOID_PENDING;
+    gboolean candidate_null=out&&gst_element_get_state(out,&actual,NULL,0)==GST_STATE_CHANGE_SUCCESS&&actual==GST_STATE_NULL;
+    gboolean no_admissions=!reserved&&!playing&&!sent[0]&&!sent[1]&&!sent[2];
+    guint owned=(guint)(held[2]!=NULL)+(guint)(second_held[2]!=NULL),prior=refused_pcm.count;
+    for(guint k=0;k<3;k++)if(!src[k]||gst_app_src_get_current_level_buffers(src[k])||
+      gst_app_src_get_current_level_bytes(src[k]))no_admissions=FALSE;
+    if(no_admissions&&g_getenv("C545D_CI_REFUSED_PCM")){
+      refused_take(held[2]);refused_take(second_held[2]);
+    }
+    fprintf(stderr,"C545D_WIRE_CROSS_REFUSAL,denied=%u,candidate_null=%u,new_admissions=%u,owned=%u,isolated=%u,consumed=%u,publication=0\n",
+      (guint)wire_denied,(guint)candidate_null,(guint)!no_admissions,owned,refused_pcm.count-prior,
+      (guint)(handoff->consumed&&!handoff->armed));
   }
   if(post_reject_negative&&!reserved&&g_getenv("C545D_CI_REFUSED_PCM")){
     refused_take(held[2]);

@@ -53,12 +53,12 @@ def audit_refresh(worker, denied, fresh, queued, reservation):
     need(not any(x.startswith(('C545D_AUDIO_ID_ADMITTED,generation=2,','C545D_VIDEO_ID_ADMITTED,generation=2,')) for x in worker[:worker.index(fresh[0])]),'no premature admission')
 
 
-def verify_wire_step(source, worker, injected, forward=False, unarmed=False, missed=False, capacity=False, staged_reject=False, limit_reject=False, limit_levels=None, unpaced=False):
+def verify_wire_step(source, worker, injected, forward=False, unarmed=False, missed=False, capacity=False, staged_reject=False, limit_reject=False, limit_levels=None, unpaced=False, wire_refuse_blocks=0):
     """Join decoded references to actual sender RTP and received wire SR."""
     one(source, r'C545D_SOURCE_AUDIO_SR_ATTACH,session=1,attached=1,interval_ns=1000000000')
     need(not any(x.startswith('C545D_SOURCE_AUDIO_SR_ERROR,') for x in source), 'source SR errors')
     packets = audio.rows(source, re.compile(r'C545D_SOURCE_AUDIO_SR_RTP,id=(\d+),ssrc=(\d+),tick=(\d+),seq=(\d+)'), 'C545D_SOURCE_AUDIO_SR_RTP,')
-    need((89 if capacity or limit_reject or unpaced else 90) <= injected and injected+2 < len(packets) <= 256, 'source RTP coverage')
+    need((89 if capacity or limit_reject or unpaced else 90) <= injected and injected+(wire_refuse_blocks or 2) < len(packets) <= 256, 'source RTP coverage')
     need([x[0] for x in packets] == list(range(len(packets))), 'source RTP IDs')
     need(all(y[1] == x[1] and (y[2]-x[2]) % 2**32 == 320 and (y[3]-x[3]) % 2**16 == 1 for x,y in zip(packets,packets[1:])), 'source RTP continuity')
     reports = audio.rows(source, re.compile(r'C545D_SOURCE_AUDIO_SR_REPORT,index=(\d+),packets=(\d+),ssrc=(\d+),tick=(\d+),original=(\d+),wire=(\d+)'), 'C545D_SOURCE_AUDIO_SR_REPORT,')
@@ -83,7 +83,7 @@ def verify_wire_step(source, worker, injected, forward=False, unarmed=False, mis
     need(any(x[4]==x[5] for x in joined) and any(x[4]!=x[5] for x in joined), 'old and shifted SR received')
     rows = [tuple(map(int,m.groups())) for line in worker if (m := re.fullmatch(r'C545D_AUDIO_INGRESS_ROW,generation=1,stage=1,row=\d+,id=(\d+),flags=0,pts_ns=(\d+),duration_ns=40000000,ref_valid=1,ref_ns=(\d+),tick_ms=\d+,publication=0',line))]
     refs = []
-    for ident in range(injected-1,injected+(1 if limit_reject else 3 if staged_reject else 2 if forward else 3)):
+    for ident in range(injected-1,injected+(1+wire_refuse_blocks if wire_refuse_blocks else 1 if limit_reject else 3 if staged_reject else 2 if forward else 3)):
         hits = [x for x in rows if x[0] == ident]
         need(len(hits)==1, 'actual decoded pull identity')
         row = hits[0]
@@ -122,6 +122,9 @@ def verify_wire_step(source, worker, injected, forward=False, unarmed=False, mis
         return refs
     expected = 40000000 if forward else 80000000
     refusal=one(worker,rf'C545D_REJECT_OLD_CADENCE,track=2,delta_ns=(\d+),expected_ns={expected},nonoverlap=1,old_accept=0,publication=0')
+    if wire_refuse_blocks:
+        need(not forward and int(refusal[1])==refs[2]-refs[0] and 0<refs[1]-refs[0]<35000000 and all(abs(y-x-40000000)<=5000000 for x,y in zip(refs[2:],refs[3:])), 'actual wire refusal boundary')
+        return refs
     if forward:
         held=one(worker,rf'C545D_WORKER_FORWARD_PENDING,id={injected},previous={injected-1},ref_ns=(\d+),old_end_ns=(\d+),held=1,admitted=0,discarded=0,publication=0')
         need(int(held[1])==refs[1] and int(held[2])==refs[0]+40000000, 'pending identity and actual old reference end')
@@ -277,7 +280,7 @@ def audit_preflight_reject(a,worker,source):
     print(f'C545D_FORWARD_PREFLIGHT_NEGATIVE_READBACK_PASS,rows={count},recovery_pass=0,publication=0',flush=True)
 
 
-def audit_capacity_prefix(a,worker,source,cut,closed,limit,preflight=False):
+def audit_capacity_prefix(a,worker,source,cut,closed,limit,preflight=False,wire_refusal=False):
     one(worker,r'C545D_AUDIO_RECOVERY_TERMINAL,pid=\d+,graphs=1,pass=0')
     forbidden=('C545D_WORKER_TRANSFER_TAKE,','C545D_NATIVE_RECONNECT_ATTEMPT,','C545D_AUDIO_ID_ADMITTED,generation=2,','C545D_VIDEO_ID_ADMITTED,generation=2,')
     if not preflight:
@@ -304,6 +307,9 @@ def audit_capacity_prefix(a,worker,source,cut,closed,limit,preflight=False):
     for k,n in enumerate((len(actual[0]),len(actual[1]),len(ids))):
         q=one(worker,rf'C545D_NATIVE_LIVE_QUEUE,track={k},startup=(\d+),cursor=(\d+),sent={n},eos=1,level=0,bytes=0,pending=0')
         need(q[1]==q[2],'all old queues retired')
+    if wire_refusal:
+        print(f'C545D_WIRE_CROSS_PREFIX_READBACK_PASS,old_audio={cut},video0={len(actual[0])},video1={len(actual[1])},fragments={len(fragments)},recovery_pass=0,publication=0')
+        return
     label='PREFLIGHT_PREFIX' if preflight else 'LIMIT' if limit else 'NEGATIVE'
     print(f'C545D_FORWARD_CAPACITY_{label}_READBACK_PASS,old_audio={cut},video0={len(actual[0])},video1={len(actual[1])},fragments={len(fragments)},recovery_pass=0,publication=0')
 
@@ -486,6 +492,35 @@ def audit_natural_claim_abort(a, worker, source):
     print(f'C545D_NATURAL_CLAIM_{label}_READBACK_PASS,old_audio={len(ids)},isolated_blocks={blocks},isolated_ms={blocks*40},old_immutable=1,recovery_pass=0,publication=0',flush=True)
 
 
+def audit_wire_cross_refusal(a,worker,source):
+    import struct
+    from c545d_audio_marker_oracle_ci import classify
+    cut=int(one(worker,r'C545D_AUDIO_OWNERSHIP_INJECTED,generation=1,local_id=(\d+),duration_ns=40000000,publication=0')[1])
+    audit=one(worker,r'C545D_WIRE_CROSS_AUDIT,exact=1/1,legacy_mask=3,strict_denied_mask=3,compared=1,residual_ns=(\d+),arrival_delta_ns=(\d+),pass=1,audit_only=1,publication=0')
+    need(int(audit[1])>5000000 and int(audit[2])<=10000000000,'actual distinct-tick contradiction')
+    denial=one(worker,r'C545D_WIRE_CROSS_REFUSAL,denied=1,candidate_null=1,new_admissions=0,owned=([12]),isolated=([12]),consumed=1,publication=0')
+    blocks=int(denial[1])
+    need(int(denial[2])==blocks,'all owned audio isolated')
+    result=one(worker,r'C545D_WORKER_TRANSFER_RESULT,stage=\d+,result=0,retained=\d+,new_audio=0,legacy_fallback=1,publication=0')
+    terminal=one(worker,r'C545D_WIRE_CROSS_TERMINAL,denied=1,prefix=1,graphs_null=1,closed=([1-4]),pass=1,recovery_pass=0,publication=0')
+    close=one(worker,r'C545D_WORKER_HOLD_CLOSE,pass=1,elapsed_us=(\d+),fragments=([1-4]),output_only=1,publication=0')
+    count=int(close[2])
+    need(count==int(terminal[1]) and int(close[1])<240000 and worker.index(close[0])<worker.index(denial[0])<worker.index(audit[0])<worker.index(result[0])<worker.index(terminal[0]),'actual closure, refusal and terminal order')
+    need(not any(x.startswith(('C545D_WORKER_CADENCE_PREPARED,','C545D_WORKER_CADENCE_SIX_ADMITTED,','C545D_AUDIO_RECOVERY_GRAPH,generation=2,','C545D_WORKER_HOLD_RESULT,')) for x in worker),'no grant, graph restart or legacy reconnect')
+    verify_wire_step(source,worker,cut,wire_refuse_blocks=blocks)
+    capture=one(worker,rf'C545D_REFUSED_PCM,blocks={blocks},saved=1,error=0,sha256=([0-9a-f]{{64}}),admitted=0,publication=0')
+    data=a.wire_cross_refuse_pcm.read_bytes()
+    need(len(data)==blocks*640 and hashlib.sha256(data).hexdigest()==capture[1],'isolated PCM extent and hash')
+    need(all(classify(struct.unpack_from('<160h',data,i*640+160))==cut+1+i for i in range(blocks)),'independent isolated PCM identities')
+    files=sorted((a.root/'old').glob('segment-*.mp4'))
+    hashes=[re.fullmatch(r'C545D_WORKER_TRANSFER_OLD_HASH,id=(\d+),sha256=([0-9a-f]{64}),publication=0',x) for x in worker if x.startswith('C545D_WORKER_TRANSFER_OLD_HASH,')]
+    need(len(files)==len(hashes)==count and all(h is not None for h in hashes),'old hash census')
+    for i,(path,h) in enumerate(zip(files,hashes)):
+        need(int(h[1])==i and path.name==f'segment-{i:010d}.mp4' and hashlib.sha256(path.read_bytes()).hexdigest()==h[2],'old MP4 unchanged')
+    audit_capacity_prefix(a,worker,source,cut,count,True,preflight=True,wire_refusal=True)
+    print(f'C545D_WIRE_CROSS_REFUSAL_READBACK_PASS,isolated_blocks={blocks},isolated_ms={blocks*40},old_immutable=1,recovery_pass=0,publication=0')
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('root', type=Path)
@@ -508,6 +543,7 @@ def main():
     p.add_argument('--cadence-fresh', action='store_true')
     p.add_argument('--cadence-control', action='store_true')
     p.add_argument('--sr-step', action='store_true')
+    p.add_argument('--wire-cross-refuse-pcm', type=Path)
     p.add_argument('--forward-pending', action='store_true')
     p.add_argument('--forward-unarmed', action='store_true')
     p.add_argument('--forward-backlog', action='store_true')
@@ -549,6 +585,10 @@ def main():
     target_fragments = 2 if a.continue_split else 1
     worker = (a.root / 'worker.stderr').read_text(encoding='utf-8-sig').splitlines()
     source = (a.root / 'server.stdout').read_text(encoding='utf-8-sig').splitlines()
+    if a.wire_cross_refuse_pcm:
+        need(a.cadence_fresh and a.sr_step and not a.forward_pending and not a.post_reject and not a.claim_abort_pcm, "wire refusal isolated")
+        audit_wire_cross_refusal(a,worker,source)
+        return
     if a.claim_abort_pcm:
         need(a.natural_custody and a.final_start and a.post_reject,'claim abort isolated')
         audit_natural_claim_abort(a,worker,source)
