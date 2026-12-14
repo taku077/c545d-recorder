@@ -1931,6 +1931,52 @@ done:
     fprintf(stderr,"C545D_RESERVATION_SR,rows=%u,versions=%llu/%llu,current=%u,reserved=%u,publication=0\n",
       rejoined,(unsigned long long)sr_proof.version[0],(unsigned long long)sr_proof.version[1],
       (guint)sr_current,(guint)reserved);
+    /* Audit only, after cleanup. The first successful push is bracketed
+     * by the existing attempt/return timestamps, not the triplet marker.
+     * SR arrival is the observer's locked insertion time, not NIC time.
+     * Snapshot at this point may precede the outer terminal SR census. */
+    if(reserved&&sr_current&&sr_proof.sr[0]&&sr_proof.sr[1]){
+      guint64 first_begin=G_MAXUINT64,first_end=0;
+      guint first_track=3;
+      for(guint k=0;k<3;k++){
+        const RetainedFirstTiming *t=&first_timing[k];
+        if(t->accepted&&t->last_attempt_us<=t->last_return_us&&
+           t->last_attempt_us<first_begin){
+          first_begin=t->last_attempt_us;first_end=t->last_return_us;first_track=k;
+        }
+      }
+      for(guint k=0;k<2;k++){
+        SrState *s=sr_proof.sr[k];
+        SrRow rows[SR_CAP];
+        guint64 total,begin;guint count=0,invalid,failed;
+        g_mutex_lock(&s->lock);
+        total=s->total;invalid=s->invalid;failed=s->failed;
+        begin=total>SR_CAP?total-SR_CAP:0;
+        guint64 from=MAX(begin,sr_proof.version[k]);
+        for(guint64 i=from;i<total;i++)rows[count++]=s->rows[i%SR_CAP];
+        g_mutex_unlock(&s->lock);
+        gboolean complete=total>=sr_proof.version[k]&&begin<=sr_proof.version[k]&&!invalid&&!failed;
+        fprintf(stderr,"C545D_POST_RESERVATION_SR_WINDOW,track=%u,version=%llu,snapshot=%llu,rows=%u,complete=%u,first_track=%u,first_begin_us=%llu,first_end_us=%llu,publication=0\n",
+          k,(unsigned long long)sr_proof.version[k],(unsigned long long)total,count,(guint)complete,first_track,
+          (unsigned long long)(first_track<3?first_begin:0),(unsigned long long)first_end);
+        for(guint j=0;j<count;j++){
+          const SrRow *row=&rows[j];
+          /* Compare in ns before converting to diagnostic microseconds.
+           * A boundary tie or incomplete first admission remains unknown.
+           * 1: before attempt, 2: after return, 0: overlapping/unknown. */
+          guint relation=0;
+          if(first_track<3&&row->arrival>=handoff->started&&
+             row->arrival>=claim_timing[9]){
+            guint64 delta=row->arrival-handoff->started;
+            if(delta/GST_USECOND<first_begin)relation=1;
+            else if(delta/GST_USECOND>first_end)relation=2;
+          }
+          fprintf(stderr,"C545D_POST_RESERVATION_SR_ROW,track=%u,version=%llu,session=%u,ssrc=%u,tick=%u,ntp=%llu,arrival_ns=%llu,relation=%u,publication=0\n",
+            k,(unsigned long long)(from+j+1),row->session,row->ssrc,row->tick,(unsigned long long)row->ntp,
+            (unsigned long long)(row->arrival>=handoff->started?row->arrival-handoff->started:0),relation);
+        }
+      }
+    }
     static const gchar *const names[]={"guards_open","output_bound","first_collected","first_window_begin",
       "first_window_return","owned_recheck_done","refusal","independent_return","final_guard_done","reservation"};
     for(guint i=0;i<G_N_ELEMENTS(claim_timing);i++){
