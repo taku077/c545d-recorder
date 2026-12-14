@@ -1439,6 +1439,8 @@ static gboolean start_recording_input(GstElement *in,gboolean restored,guint64 g
   checkpoint("input_play_end");
   return TRUE;
 }
+#include "c545d_entry_barrier_ci.h"
+
 static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C545dSession *session,gboolean multi,const gchar *stop_path,StopPhase stop_phase){
   C545dEpochGate *life=&session->epoch;
   gboolean audio_recovery=stop_phase==AUDIO_LOSS_RECOVER&&generation==1;
@@ -1448,6 +1450,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
    * No retained-sample transfer or new output ownership in this arm. */
   gboolean hold_trial=ownership_recovery&&!g_strcmp0(g_getenv("C545D_CI_WORKER_HOLD"),"1");
   gboolean holding=FALSE,hold_closed=FALSE;guint64 hold_at=0,hold_low_since=0;
+  EntryBarrier *barrier=NULL;
   guint hold_reject=0;
   gboolean transfer_trial=hold_trial&&!g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER"),"1");
   gboolean transfer_split=transfer_trial&&!g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_SPLIT"),"1");
@@ -1498,6 +1501,11 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
   RetainedGuardAudit deferred_guard={0};
   GstElement *prepared_output=NULL;
   gboolean prebuild_trial=transfer_trial&&!g_strcmp0(g_getenv("C545D_CI_RETAINED_PREBUILD"),"1");
+  gboolean guarded_control=natural_entry&&prebuild_trial&&
+    !g_strcmp0(g_getenv("C545D_CI_GUARDED_ENTRY_CONTROL"),"1");
+  gboolean full_entry=guarded_control&&
+    !g_strcmp0(g_getenv("C545D_CI_GUARDED_FULL_ENTRY"),"1");
+
   gboolean guard_refusal_audited=FALSE;
   gboolean audio_restored=stop_phase==AUDIO_LOSS_RESTORED&&(generation==2||generation==3);
   gboolean startup_retry=stop_phase==AUDIO_STARTUP_RETRY&&(generation==1||session->audio_episode),startup_retry_deadline=FALSE;
@@ -2092,10 +2100,6 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
         if(hold_trial&&ownership_retry&&life->reason==C545D_E_AUDIO_OWNERSHIP_LOSS){
           guint64 levels[3];holding=clock.ready&&clock.seen==7&&!drain.bytes;
           gboolean low_entry=TRUE,one_triplet=TRUE,needs_capture=FALSE;
-          gboolean guarded_control=natural_entry&&prebuild_trial&&
-            !g_strcmp0(g_getenv("C545D_CI_GUARDED_ENTRY_CONTROL"),"1");
-          gboolean full_entry=guarded_control&&
-            !g_strcmp0(g_getenv("C545D_CI_GUARDED_FULL_ENTRY"),"1");
           if(post_reject_entry||guarded_control){
             hold_at=gst_util_get_timestamp();
             /* Explicit hosted coverage control only. No normal-path pacing.
@@ -2104,6 +2108,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
              * the original 240ms hold starts BEFORE it, never resets.
              * Do not wait for a full queue or expand the custody envelope. */
             guint64 initial[3]={0}, observed[3]={0};
+            gint64 observation_end=g_get_monotonic_time()+80000;
             gboolean first=TRUE,covered=FALSE,outside=FALSE;
             while(holding){
               if(!retained_input_ok(ib,sink,TRUE)||retained_stop(session,stop_path)){
@@ -2117,10 +2122,18 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
                 if(observed[k]==2)any_two=TRUE;
                 if(observed[k]>2)outside=TRUE;
               }
+              if(first&&full_entry&&!outside){
+                first=FALSE;
+                if(!barrier||!entry_barrier_wait(barrier,observation_end)){
+                  holding=FALSE;break;
+                }
+                continue;
+              }
               first=FALSE;
               covered=all&&any_two&&!outside&&(!guarded_control||observed[2]==2)&&
                 (!full_entry||(observed[0]==2&&observed[1]==2&&observed[2]==2));
-              if(covered||outside||gst_util_get_timestamp()-hold_at>=80*GST_MSECOND)break;
+              if(full_entry&&gst_util_get_timestamp()-hold_at>=80*GST_MSECOND)covered=FALSE;
+              if(full_entry||covered||outside||gst_util_get_timestamp()-hold_at>=80*GST_MSECOND)break;
               g_usleep(1000);
             }
             fprintf(stderr,"C545D_POST_REJECT_ENTRY_CONTROL,initial=%llu/%llu/%llu,observed=%llu/%llu/%llu,covered=%u,outside=%u,elapsed_us=%llu,publication=0\n",
@@ -2179,6 +2192,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
             if(prospective_mask!=7||gst_util_get_timestamp()-hold_at>=240*GST_MSECOND||
                !retained_input_ok(ib,sink,TRUE)||retained_stop(session,stop_path))holding=FALSE;
           }else if(!low_entry)holding=FALSE;
+          if(barrier&&!entry_barrier_release(&barrier))holding=FALSE;
           if(holding&&transfer_trial){
             guint64 ends[3];
             for(guint k=0;k<3;k++)ends[k]=clock.last_ref[k]+last_dur[k];
@@ -2717,6 +2731,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
                 (unsigned long long)levels[0],(unsigned long long)levels[1],(unsigned long long)levels[2]);fflush(stderr);
               break;
             }
+            if(full_entry)barrier=entry_barrier_arm(sink);
             memcpy(stall_baseline,sent,sizeof sent);stall_injected=TRUE;
             fprintf(stderr,"C545D_NATIVE_STALL_INJECTED,track=2\n");
             fprintf(stderr,"C545D_AUDIO_ISOLATED_WINDOW,generation=%llu,video_pending=0,audio_previous_pending=0,full_since=0,local_id=%d,duration_ns=40000000,publication=0\n",
@@ -3257,6 +3272,7 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     (unsigned long long)generation,(guint)life->phase,(unsigned long long)life->accepted[0],(unsigned long long)life->accepted[1],(unsigned long long)life->accepted[2],
     (unsigned long long)life->closed_fragments,c545d_epoch_recoverable(life)?1u:0u,ok?1u:0u);fflush(stderr);
 done:
+  if(barrier)entry_barrier_release(&barrier);
   if(prepared_output){
     gst_element_set_state(prepared_output,GST_STATE_NULL);
     gst_object_unref(prepared_output);prepared_output=NULL;

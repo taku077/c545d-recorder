@@ -334,7 +334,9 @@ def audit_natural_entry(a, worker, close, custody, level, rejection):
         cap=one(worker,r'C545D_NATURAL_ENTRY_CAPTURE,before=([12])/([12])/([12]),after=([01])/([01])/([01]),owned=7,pass=1,elapsed_us=(\d+),new_admissions=0,publication=0')
         before=tuple(map(int,cap.groups()[:3]))
         if full_entry:
-            need(before==(2,2,2),'full capture required')
+            barrier=one(worker,r'C545D_ENTRY_BARRIER,parked=7,pass=1,publication=0')
+            need(worker.index(control[0])<worker.index(barrier[0])<worker.index(cap[0]),'barrier release before proof')
+            need(before==(2,2,2) and cap.groups()[3:6]==('0','0','0') and int(control[4])<80000,'full capture required')
         if a.guarded_entry_control:
             need(before[2]==2 and int(control[4])<=int(cap[7]),'control time included in hold')
         need(max(before)==2 and int(cap[7])<=close_us,'original entry bound restored by actual capture')
