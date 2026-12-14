@@ -876,6 +876,12 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
    * cleanup, never from inside the timed qualification or reservation. */
   guint64 claim_timing[10]={0};
   gboolean claim_timing_on=post_guard&&!g_strcmp0(g_getenv("C545D_CI_INDEPENDENT_SOURCE"),"1");
+  /* Only the light-entry independent-source fixture may import these
+   * existing video proof slots. Audio custody remains the original path. */
+  gboolean early_video=claim_timing_on&&early_first&&early_second&&!prospective&&
+    !cadence_trial&&!forward_ticket&&!held[2]&&!second_held[2]&&
+    (!second_held[0]||held[0])&&(!second_held[1]||held[1])&&
+    (held[0]||held[1]);
   RetainedIdentityJournal identity_journal={0};
   RetainedReservationLog reservation_log={0};
   gboolean wire_cross_trial=!g_strcmp0(g_getenv("C545D_CI_WIRE_CROSS_AUDIT"),"1");
@@ -895,7 +901,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
         prospective||!early_first||!early_second||!forward_extra||forward_extra->n>RETAIN_AUDIO_SLOTS-2||
         (forward_extra->n&&!second_held[2])))||(!forward_ticket&&forward_extra)||(guard_trial&&((reject_trial&&!post_guard)||!deferred||deferred->count))||
      ((retry_trial||stop_trial)&&(!guard_trial||continue_trial||reject_trial))||
-     ((early_first||early_second)&&(!early_first||!early_second||!cadence_trial||prospective))||
+     ((early_first||early_second)&&!early_video&&(!early_first||!early_second||!cadence_trial||prospective))||
      (forward_guard_trial&&(!guard_trial||!forward_ticket||!cadence_trial||cadence_control))||
      (retry_trial&&stop_trial)||((fresh_trial||cadence_trial)&&(reject_trial||(guard_trial&&!forward_guard_trial)||continue_trial||retry_trial||stop_trial))||(fresh_trial&&cadence_trial)||retained_stop(session,stop_path))goto done;
   gboolean claim_abort=!g_strcmp0(g_getenv("C545D_CI_NATURAL_CLAIM_ABORT"),"1");
@@ -913,7 +919,8 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   if(post_guard&&((claim_abort&&!claim_expiry)||bind_source||post_reject_entry||
      g_getenv("C545D_CI_STALE_TRACE")))goto done;
   if(post_reject&&(!reject_trial||fast_reject||fresh_trial||cadence_trial||(guard_trial&&!post_guard)||
-      continue_trial||retry_trial||stop_trial||(prospective&&!post_reject_entry&&!natural_entry)||early_first||early_second||forward_ticket))
+      continue_trial||retry_trial||stop_trial||(prospective&&!post_reject_entry&&!natural_entry)||
+      ((early_first||early_second)&&!early_video)||forward_ticket))
     goto done;
   /* Natural post-EOS backlog only. Before hashing/building, move the
    * snapshot prefix once, without waiting for pressure or adding slots.

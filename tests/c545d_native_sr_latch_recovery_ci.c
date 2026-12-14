@@ -1510,6 +1510,12 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     !g_strcmp0(g_getenv("C545D_CI_GUARDED_ENTRY_CONTROL"),"1");
   gboolean full_entry=guarded_control&&
     !g_strcmp0(g_getenv("C545D_CI_GUARDED_FULL_ENTRY"),"1");
+  /* Independent-source light entry only: overlap custody of the two video
+   * proof rows with the existing old EOS wait. No audio pull or admission. */
+  gboolean independent_early_video=natural_entry&&prebuild_trial&&!guarded_control&&
+    !source_sr_trial&&!early_sr_window&&
+    !g_strcmp0(g_getenv("C545D_CI_INDEPENDENT_SOURCE"),"1");
+  gboolean early_video_handed=FALSE;
 
   gboolean guard_refusal_audited=FALSE;
   gboolean audio_restored=stop_phase==AUDIO_LOSS_RESTORED&&(generation==2||generation==3);
@@ -3123,6 +3129,16 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
       /* Nonblocking sample capture; stress arm defers only audio pulls until
        * four queued samples actually exist. Continue observing old EOS.
        * Do not count post-EOS pulls as pre-EOS proof. */
+      if(!hold_reject&&independent_early_video&&!prospective_mask&&!split.eos){
+        for(guint k=0;k<2;k++){
+          if(early_first[k]&&early_second[k])continue;
+          if(gst_util_get_timestamp()-hold_at>=240*GST_MSECOND)break;
+          GstSample *sample=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),0);
+          if(!sample)continue;
+          if(!early_first[k]){early_first[k]=sample;early_mask|=1u<<k;}
+          else{early_second[k]=sample;early_second_mask|=1u<<k;}
+        }
+      }
       if(!hold_reject&&early_sr_window){
         for(guint k=0;k<3;k++){
           if(forward_cut&&forward_backlog_trial&&k==2&&!backlog_released)continue;
@@ -3213,8 +3229,9 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     fprintf(stderr,"C545D_WORKER_HOLD_CLOSE,pass=%u,elapsed_us=%llu,fragments=%u,output_only=1,publication=0\n",
       (guint)hold_closed,(unsigned long long)(took/GST_USECOND),split.closed);fflush(stderr);
     if(hold_closed&&transfer_trial&&(!prospective_trial||prospective_pass)){
+      early_video_handed=independent_early_video&&!prospective_mask&&early_mask!=0;
       transfer_result=worker_retained_output(path,stop_path,session,forward_cut?&forward_ticket.hold:&retained_handoff,ib,w,t,sink,caps,segs,&clock,last_dur,transfer_injected,&retained_old,&deferred_guard,&prepared_output,audio_ingress,reject_rtp,attr,last_committed_raw,(prospective_trial||(natural_entry&&prospective_mask==7&&prospective_pass))?prospective:NULL,
-         entry_second,early_sr_window?early_first:NULL,early_sr_window?early_second:NULL,forward_cut?&forward_ticket:NULL,forward_cut?&forward_extra:NULL);
+         entry_second,(early_sr_window||early_video_handed)?early_first:NULL,(early_sr_window||early_video_handed)?early_second:NULL,forward_cut?&forward_ticket:NULL,forward_cut?&forward_extra:NULL);
       if(transfer_result){
         /* Keep old ledger intact for original cleanup/readback. New owner
          * is finalized only after actual input and both outputs are NULL. */
@@ -3375,6 +3392,7 @@ done:
       forward_extra.received,forward_extra.retired,forward_extra.discarded,remaining);fflush(stderr);
   }
   if(early_sr_window)fprintf(stderr,"C545D_SR_EARLY_WINDOW,first=%u,second=%u,pre_eos_observed=1,admission=0,publication=0\n",early_mask,early_second_mask);
+  if(independent_early_video)fprintf(stderr,"C545D_INDEPENDENT_EARLY_VIDEO,first=%u,second=%u,handed=%u,pre_eos_observed=1,admission=0,publication=0\n",early_mask,early_second_mask,(guint)early_video_handed);
   if(prospective_trial)fprintf(stderr,"C545D_PROSPECTIVE_CENSUS,mask=%u,pass=%u,publication=0\n",prospective_mask,(guint)prospective_pass);
   if(hold_trial&&!stall_injected&&!forward_cut){
     fprintf(stderr,"C545D_WORKER_HOLD_NOT_READY,active=%u,old_audio=%llu,publication=0\n",
