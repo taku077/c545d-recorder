@@ -3486,7 +3486,8 @@ done:
   if(deferred_guard.count){
     gboolean refused=deferred_guard.refused;
     gboolean expired=deferred_guard.terminal_expiry;
-    gboolean disposition=expired?(!refused&&transfer_result<0&&
+    gboolean sr_refused=deferred_guard.terminal_sr_refusal;
+    gboolean disposition=(expired||sr_refused)?(!refused&&transfer_result<0&&
       life==&retained_old&&life->output_eos&&life->eos_mask==7&&
       life->opened_fragments==life->closed_fragments&&life->closed_fragments==deferred_guard.count&&
       retained_handoff.consumed&&!retained_handoff.armed&&retained_handoff.requalification_spent&&
@@ -3495,6 +3496,7 @@ done:
     gboolean audited=retained_guard_finish(&deferred_guard,input_stopped&&tail_quiesced&&disposition);
     guard_refusal_audited=refused&&audited;
     if(expired)fprintf(stderr,"C545D_POST_REJECT_GUARD_EXPIRED_AUDIT,pass=%u,recovery_pass=0,publication=0\n",(guint)audited);
+    if(sr_refused)fprintf(stderr,"C545D_POST_REJECT_GUARD_SR_REFUSED_AUDIT,pass=%u,recovery_pass=0,publication=0\n",(guint)audited);
     ok=ok&&audited;
   }
   if(startup_reject_trace){

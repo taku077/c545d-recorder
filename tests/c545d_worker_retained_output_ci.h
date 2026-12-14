@@ -73,7 +73,7 @@ static gchar *retained_guard_digest(HANDLE h,const BY_HANDLE_FILE_INFORMATION *b
  * EOS/NULL. It verifies content after its actual input/old output NULL. */
 typedef struct {
   guint count;
-  gboolean refused,terminal_expiry;
+  gboolean refused,terminal_expiry,terminal_sr_refusal;
   HANDLE handles[4];
   BY_HANDLE_FILE_INFORMATION info[4];
 } RetainedGuardAudit;
@@ -541,6 +541,18 @@ static gboolean reservation_sr_current(const ReservationSr *proof){
   return TRUE;
 }
 
+/* Snapshot currentness under the same lock order as reservation. Do not
+ * hold observer locks over GStreamer state transitions or buffer pushes. */
+static gboolean reservation_sr_snapshot_current(const ReservationSr *proof){
+  if(!proof->sr[0]||!proof->sr[1]||proof->sr[0]==proof->sr[1])return FALSE;
+  g_mutex_lock(&proof->sr[0]->lock);
+  g_mutex_lock(&proof->sr[1]->lock);
+  gboolean current=reservation_sr_current(proof);
+  g_mutex_unlock(&proof->sr[1]->lock);
+  g_mutex_unlock(&proof->sr[0]->lock);
+  return current;
+}
+
 /* Fixture only. The proposal and its single recheck are both terminal.
  * Start from raw samples, including a packet observed AFTER final refusal.
  * Nothing in this routine accepts or mutates a Handoff. */
@@ -838,7 +850,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   BY_HANDLE_FILE_INFORMATION guard_info[4]={{0}};
   gboolean guard_trial=!g_strcmp0(g_getenv("C545D_CI_WORKER_FILE_GUARD"),"1");
   gboolean forward_guard_trial=!g_strcmp0(g_getenv("C545D_CI_FORWARD_GUARD"),"1");
-  gboolean guard_preflight_refused=FALSE,guard_expired=FALSE;
+  gboolean guard_preflight_refused=FALSE,guard_expired=FALSE,guard_sr_refused=FALSE;
   guint64 sent[3]={0},dur[3],ref[3],run[3],origin=GST_CLOCK_TIME_NONE;
   const guint64 limits[3]={8,8,64},bytes[3]={16777216,16777216,262144};
   guint64 n=session->epoch.closed_fragments,deadline=handoff->started+handoff->budget;
@@ -846,7 +858,9 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   gboolean fast_reject=reject_trial&&!g_strcmp0(g_getenv("C545D_CI_FAST_REJECT"),"1");
   gboolean post_reject=!g_strcmp0(g_getenv("C545D_CI_POST_REJECT"),"1");
   RetainedAudioFifo restart_rows={0};
-  ReservationSr sr_proof={0};
+  ReservationSr sr_proof={0},preplay_proof={0};
+  RejectSource reservation_ids[3]={0};
+  guint preplay_sr_result=0;gboolean preplay_sr_checked=FALSE;
   guint rejoined=0;
   gboolean sr_current=FALSE;
   gboolean natural=!g_strcmp0(g_getenv("C545D_CI_NATURAL_CUSTODY"),"1");
@@ -1416,6 +1430,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
           if(owner&&!stopped&&epoch_same&&ticket_same&&within&&(!isolate_sources||sr_current)){
             *old_epoch=session->epoch;session->epoch=next;session->state=C545D_SESSION_STARTING;
             reserved=TRUE;forward_extra=&restart_rows;
+            if(isolate_sources)memcpy(reservation_ids,ids,sizeof reservation_ids);
           }
           if(isolate_sources){
             g_mutex_unlock(&sr_proof.sr[1]->lock);
@@ -1524,6 +1539,19 @@ claim:
   if(gst_util_get_timestamp()>=deadline){
     guard_expired=post_guard;
     goto done;
+  }
+  /* Check again after graph claim, while all source proof samples are
+   * still owned and the output is NULL. A changed revision is not itself
+   * a contradiction: permit one full exact rejoin against current evidence.
+   * This is a pre-PLAYING check, NOT atomic with subsequent enqueue. */
+  if(claim_timing_on&&sr_current){
+    preplay_sr_checked=TRUE;preplay_proof=sr_proof;
+    if(reservation_sr_snapshot_current(&preplay_proof))preplay_sr_result=1;
+    else if(reservation_rejoin(&preplay_proof,attr,reject_rtp,last_committed_raw,clock,
+             reservation_ids,held,second_held,&restart_rows)&&
+            reservation_sr_snapshot_current(&preplay_proof))preplay_sr_result=2;
+    if(!preplay_sr_result){guard_sr_refused=TRUE;goto done;}
+    if(gst_util_get_timestamp()>=deadline){guard_expired=post_guard;goto done;}
   }
   if(gst_element_set_state(out,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;
   playing=TRUE;
@@ -1838,19 +1866,21 @@ done:
   }
   /* Only the explicitly exercised pre-PLAYING expiry transfers this
    * terminal custody. No recovery, epoch revival or hash claim. */
-  if(guard_expired&&reserved&&!playing&&out&&deferred&&!deferred->count&&n>=1&&n<=4){
+  if((guard_expired||guard_sr_refused)&&reserved&&!playing&&out&&deferred&&!deferred->count&&n>=1&&n<=4){
     GstState state=GST_STATE_VOID_PENDING;
     gboolean all=gst_element_get_state(out,&state,NULL,0)==GST_STATE_CHANGE_SUCCESS&&state==GST_STATE_NULL&&
       !sent[0]&&!sent[1]&&!sent[2];
     for(guint k=0;k<3;k++)if(!src[k]||gst_app_src_get_current_level_buffers(src[k])||
       gst_app_src_get_current_level_bytes(src[k])||session->epoch.accepted[k])all=FALSE;
-    if(all&&retained_post_guard_check(guards,guard_info,n,"expired")){
+    if(all&&retained_post_guard_check(guards,guard_info,n,guard_sr_refused?"sr_refused":"expired")){
       for(guint i=0;i<n;i++){
         deferred->handles[i]=guards[i];deferred->info[i]=guard_info[i];
         guards[i]=INVALID_HANDLE_VALUE;deferred->count++;
       }
-      deferred->terminal_expiry=TRUE;
-      fprintf(stderr,"C545D_POST_REJECT_GUARD_EXPIRED_CUSTODY,count=%u,candidate_null=1,reserved=1,new_admissions=0,publication=0\n",deferred->count);fflush(stderr);
+      deferred->terminal_sr_refusal=guard_sr_refused;
+      deferred->terminal_expiry=!guard_sr_refused;
+      fprintf(stderr,"%s,count=%u,candidate_null=1,reserved=1,new_admissions=0,publication=0\n",
+        guard_sr_refused?"C545D_POST_REJECT_GUARD_SR_REFUSED_CUSTODY":"C545D_POST_REJECT_GUARD_EXPIRED_CUSTODY",deferred->count);fflush(stderr);
     }
   }
   /* A reservation can fail before PLAYING and bypass drain altogether.
@@ -1935,6 +1965,10 @@ done:
     wire_cross.exact[0],wire_cross.exact[1],wire_cross.legacy_mask,wire_cross.strict_denied_mask,(guint)wire_cross.compared,
     (unsigned long long)wire_cross.residual_ns,(unsigned long long)wire_cross.arrival_delta_ns,(guint)wire_cross.pass);
   if(claim_timing_on){
+    fprintf(stderr,"C545D_PREPLAY_SR,checked=%u,result=%u,versions=%llu/%llu,playing=%u,sent=%llu/%llu/%llu,publication=0\n",
+      (guint)preplay_sr_checked,preplay_sr_result,(unsigned long long)preplay_proof.version[0],
+      (unsigned long long)preplay_proof.version[1],(guint)playing,
+      (unsigned long long)sent[0],(unsigned long long)sent[1],(unsigned long long)sent[2]);
     fprintf(stderr,"C545D_RESERVATION_SR,rows=%u,versions=%llu/%llu,current=%u,reserved=%u,publication=0\n",
       rejoined,(unsigned long long)sr_proof.version[0],(unsigned long long)sr_proof.version[1],
       (guint)sr_current,(guint)reserved);

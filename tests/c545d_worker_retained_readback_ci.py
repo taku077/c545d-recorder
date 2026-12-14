@@ -735,6 +735,7 @@ def main():
                 reservation=audit_reservation(worker,denied,fresh[0],at,take)
             if a.independent_source:
                 one(worker,rf'C545D_RESERVATION_SR,rows={9+int(fresh[1])},versions=[1-9]\d*/[1-9]\d*,current=1,reserved=1,publication=0')
+                one(worker,r'C545D_PREPLAY_SR,checked=1,result=[12],versions=[1-9]\d*/[1-9]\d*,playing=1,sent=[1-9]\d*/[1-9]\d*/[1-9]\d*,publication=0')
                 audit_fifo_order(worker,int(fresh[1]))
                 later=one(worker,rf'C545D_FINAL_WINDOW,pass=1,extra={fresh[1]},post_packet=1,rows=0/0/0,elapsed_us=(\d+),publication=0')
                 need(worker.index(denied)<worker.index(later[0])<worker.index(reservation),'new proof before claim')
