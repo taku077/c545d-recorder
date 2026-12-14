@@ -501,6 +501,46 @@ static gboolean bind_audio_span(RejectRtpTrace *trace,guint64 pts,guint64 ref,
   return TRUE;
 }
 
+/* Strict source trial only. Earlier lookups can straddle a blocking audio
+ * pull and the file guards. Rejoin the entire owned prefix to the live SR
+ * history after both, then pin both SR revisions across the epoch swap.
+ * No sample pulls, session calls or I/O while both SR locks are held. */
+typedef struct { SrState *sr[2]; guint64 version[2]; } ReservationSr;
+
+static gboolean reservation_rejoin(ReservationSr *proof,Attr attr[2],RejectRtpTrace *trace,
+    const guint64 old_pts[3],const RtClock *old,RejectSource expected[3],
+    GstSample *first[3],GstSample *second[3],RetainedAudioFifo *extra){
+  if(!trace||!attr[0].sr||!attr[1].sr||trace->sr!=attr[0].sr||
+     attr[0].sr==attr[1].sr||!extra->n||extra->n>RETAIN_AUDIO_SLOTS-2||
+     extra->head||extra->retired||extra->discarded)return FALSE;
+  for(guint k=0;k<2;k++){
+    SrState *s=proof->sr[k]=attr[k].sr;
+    g_mutex_lock(&s->lock);
+    proof->version[k]=s->total;
+    g_mutex_unlock(&s->lock);
+  }
+  guint verified=0;
+  for(guint k=0;k<3;k++){
+    RejectSource prev=k<2?reject_video_key(&attr[k],old_pts[k],old->last_ref[k]):
+      reject_rtp_lookup(trace,old_pts[k],old->last_ref[k],&verified);
+    if(!staged_source_same(prev,expected[k]))return FALSE;
+    for(guint j=0;j<2u+(k==2?extra->n:0u);j++){
+      GstSample *sample=j==0?first[k]:j==1?second[k]:extra->slot[j-2];
+      RejectSource key=k<2?reject_video_source(&attr[k],sample):reject_rtp_sample(trace,sample,&verified);
+      if(!staged_source_same(key,prev))return FALSE;
+    }
+  }
+  return verified==3u+extra->n;
+}
+
+static gboolean reservation_sr_current(const ReservationSr *proof){
+  for(guint k=0;k<2;k++){
+    const SrState *s=proof->sr[k];
+    if(!s->total||s->total!=proof->version[k]||s->failed||s->invalid)return FALSE;
+  }
+  return TRUE;
+}
+
 /* Fixture only. The proposal and its single recheck are both terminal.
  * Start from raw samples, including a packet observed AFTER final refusal.
  * Nothing in this routine accepts or mutates a Handoff. */
@@ -806,6 +846,9 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   gboolean fast_reject=reject_trial&&!g_strcmp0(g_getenv("C545D_CI_FAST_REJECT"),"1");
   gboolean post_reject=!g_strcmp0(g_getenv("C545D_CI_POST_REJECT"),"1");
   RetainedAudioFifo restart_rows={0};
+  ReservationSr sr_proof={0};
+  guint rejoined=0;
+  gboolean sr_current=FALSE;
   gboolean natural=!g_strcmp0(g_getenv("C545D_CI_NATURAL_CUSTODY"),"1");
   gboolean restart=!g_strcmp0(g_getenv("C545D_CI_FINAL_START"),"1");
   gboolean bind_source=!g_strcmp0(g_getenv("C545D_CI_BIND_SOURCE"),"1");
@@ -1345,17 +1388,31 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
           if(post_guard&&(!handoff->rejected_guard_mode||
              !retained_post_guard_check(guards,guard_info,n,"final")))goto done;
           if(claim_timing_on)claim_timing[8]=gst_util_get_timestamp();
+          if(isolate_sources){
+            if(!reservation_rejoin(&sr_proof,attr,reject_rtp,last_committed_raw,clock,ids,
+                 held,second_held,&restart_rows))goto done;
+            rejoined=9u+restart_rows.n;
+          }
           g_mutex_lock(&session->lock);
           gboolean owner=session->state==C545D_SESSION_GRAPH_OWNED;
           gboolean stopped=session->stopped;
           gboolean epoch_same=handoff_epoch_same(&before,&session->epoch);
           gboolean ticket_same=handoff_ticket_same(&frozen,handoff);
+          if(isolate_sources){
+            g_mutex_lock(&sr_proof.sr[0]->lock);
+            g_mutex_lock(&sr_proof.sr[1]->lock);
+            sr_current=reservation_sr_current(&sr_proof);
+          }
           guint64 reservation_now=gst_util_get_timestamp();
           if(claim_timing_on)claim_timing[9]=reservation_now;
           gboolean within=reservation_now>=handoff->started&&reservation_now<deadline;
-          if(owner&&!stopped&&epoch_same&&ticket_same&&within){
+          if(owner&&!stopped&&epoch_same&&ticket_same&&within&&(!isolate_sources||sr_current)){
             *old_epoch=session->epoch;session->epoch=next;session->state=C545D_SESSION_STARTING;
             reserved=TRUE;forward_extra=&restart_rows;
+          }
+          if(isolate_sources){
+            g_mutex_unlock(&sr_proof.sr[1]->lock);
+            g_mutex_unlock(&sr_proof.sr[0]->lock);
           }
           g_mutex_unlock(&session->lock);
           /* Keep negative/explicit expiry controls on their original
@@ -1871,6 +1928,9 @@ done:
     wire_cross.exact[0],wire_cross.exact[1],wire_cross.legacy_mask,wire_cross.strict_denied_mask,(guint)wire_cross.compared,
     (unsigned long long)wire_cross.residual_ns,(unsigned long long)wire_cross.arrival_delta_ns,(guint)wire_cross.pass);
   if(claim_timing_on){
+    fprintf(stderr,"C545D_RESERVATION_SR,rows=%u,versions=%llu/%llu,current=%u,reserved=%u,publication=0\n",
+      rejoined,(unsigned long long)sr_proof.version[0],(unsigned long long)sr_proof.version[1],
+      (guint)sr_current,(guint)reserved);
     static const gchar *const names[]={"guards_open","output_bound","first_collected","first_window_begin",
       "first_window_return","owned_recheck_done","refusal","independent_return","final_guard_done","reservation"};
     for(guint i=0;i<G_N_ELEMENTS(claim_timing);i++){
