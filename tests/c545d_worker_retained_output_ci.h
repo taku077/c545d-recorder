@@ -35,8 +35,8 @@ static gboolean retained_guard_open(const gchar *prefix,guint id,HANDLE *guard,B
 }
 /* Metadata only: the same open handles must remain live, with unchanged
  * file identity, size and write time. No content read or hash assertion. */
-static gboolean retained_post_guard_check(HANDLE guards[4],const BY_HANDLE_FILE_INFORMATION info[4],
-    guint64 n,const gchar *stage){
+static gboolean retained_post_guard_metadata(HANDLE guards[4],const BY_HANDLE_FILE_INFORMATION info[4],
+    guint64 n){
   gboolean ok=n>=1&&n<=4;
   for(guint i=0;ok&&i<n;i++){
     BY_HANDLE_FILE_INFORMATION now={0};
@@ -47,8 +47,16 @@ static gboolean retained_post_guard_check(HANDLE guards[4],const BY_HANDLE_FILE_
       now.nFileSizeHigh==b->nFileSizeHigh&&now.nFileSizeLow==b->nFileSizeLow&&
       CompareFileTime(&now.ftLastWriteTime,&b->ftLastWriteTime)==0;
   }
+  return ok;
+}
+static void retained_post_guard_report(guint64 n,const gchar *stage,gboolean ok){
   fprintf(stderr,"C545D_POST_REJECT_GUARD_CHECK,stage=%s,count=%llu,pass=%u,hash_verified=0,publication=0\n",
     stage,(unsigned long long)n,(guint)ok);fflush(stderr);
+}
+static gboolean retained_post_guard_check(HANDLE guards[4],const BY_HANDLE_FILE_INFORMATION info[4],
+    guint64 n,const gchar *stage){
+  gboolean ok=retained_post_guard_metadata(guards,info,n);
+  retained_post_guard_report(n,stage,ok);
   return ok;
 }
 static gchar *retained_guard_digest(HANDLE h,const BY_HANDLE_FILE_INFORMATION *before){
@@ -948,6 +956,9 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   gboolean postact_wire=!g_strcmp0(g_getenv("C545D_CI_POSTACTIVATION_WIRE_REFUSE"),"1");
   gboolean partial_wire=!g_strcmp0(g_getenv("C545D_CI_PARTIAL_WIRE_REFUSE"),"1");
   gboolean partial_wire_denied=FALSE,partial_wire_current=TRUE;
+  gboolean partial_final_guard_pending=FALSE,partial_final_guard_ok=FALSE;
+  guint partial_arm_fifo=0;
+  guint64 partial_health_done=0,partial_levels_done=0,partial_guard_done=0,partial_request_return=0;
   ReservationSr postact_proof={0};
   gboolean postact_checked=FALSE,postact_initial_current=FALSE,postact_abort=FALSE,postact_zero=FALSE;
   guint postact_result=0;
@@ -1511,10 +1522,21 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
              gst_element_get_state(w,&ws,NULL,0)!=GST_STATE_CHANGE_SUCCESS||ws!=GST_STATE_PLAYING||
              gst_element_get_state(t,&ts,NULL,0)!=GST_STATE_CHANGE_SUCCESS||ts!=GST_STATE_PLAYING||
              gst_element_get_state(out,&state,NULL,0)!=GST_STATE_CHANGE_SUCCESS||state!=GST_STATE_NULL)goto done;
+          if(partial_wire)partial_health_done=gst_util_get_timestamp();
           for(guint k=0;k<3;k++)if(sent[k]||gst_app_src_get_current_level_buffers(src[k])||
              gst_app_src_get_current_level_bytes(src[k]))goto done;
-          if(post_guard&&(!handoff->rejected_guard_mode||
-             !retained_post_guard_check(guards,guard_info,n,"final")))goto done;
+          if(partial_wire)partial_levels_done=gst_util_get_timestamp();
+          if(post_guard){
+            if(!handoff->rejected_guard_mode)goto done;
+            if(partial_wire){
+              /* Same metadata predicate and handles, but no synchronous
+               * diagnostic I/O between final health check and admission. */
+              partial_final_guard_ok=retained_post_guard_metadata(guards,guard_info,n);
+              partial_guard_done=gst_util_get_timestamp();
+              partial_final_guard_pending=TRUE;
+              if(!partial_final_guard_ok)goto done;
+            }else if(!retained_post_guard_check(guards,guard_info,n,"final"))goto done;
+          }
           if(claim_timing_on)claim_timing[8]=gst_util_get_timestamp();
           if(isolate_sources){
             if(!reservation_rejoin(&sr_proof,attr,reject_rtp,last_committed_raw,clock,ids,
@@ -1876,10 +1898,13 @@ claim:
              !reservation_sr_snapshot_current(&postact_proof))goto drain;
           late_sr_request_time=gst_util_get_timestamp();
           guint64 limit=MIN(deadline,late_sr_request_time+40*GST_MSECOND);
-          fprintf(stderr,"C545D_PARTIAL_WIRE_ARM,take_us=%llu,first_us=%llu,six_us=%llu,sent=2/2/2,fifo=%u,publication=0\n",
-            (unsigned long long)take_us,(unsigned long long)first_us,(unsigned long long)six_us,forward_extra->n);
+          /* Freeze the arm evidence before request publication; emit it
+           * only after the terminal decision. Keep the original timestamp
+           * and deadline (publication itself counts toward the window). */
+          partial_arm_fifo=forward_extra->n;
           late_sr_requested=!g_file_test(late_sr_path,G_FILE_TEST_EXISTS)&&
             g_file_set_contents(late_sr_path,"1",1,NULL);
+          partial_request_return=gst_util_get_timestamp();
           while(late_sr_requested&&gst_util_get_timestamp()<limit&&
                 !retained_stop(session,stop_path)&&retained_input_ok(ib,sink,TRUE)){
             if(late_sr_conflict(&postact_proof,reservation_ids[2],late_sr_request_time,limit,
@@ -1894,8 +1919,6 @@ claim:
             !partial_wire_current&&!retained_stop(session,stop_path);
           late_sr_decision_time=gst_util_get_timestamp();
           partial_wire_denied=partial_wire_denied&&late_sr_decision_time<deadline;
-          fprintf(stderr,"C545D_PARTIAL_WIRE_DECISION,denied=%u,sent=2/2/2,fifo=%u,publication=0\n",
-            (guint)partial_wire_denied,forward_extra->n);
           hold_abort="partial_wire";drain_reason=C545D_E_DOMAIN;goto drain;
         }
         /* Hosted-only expiry after a real accepted prefix, before any
@@ -1950,6 +1973,16 @@ claim:
   }
   covered=!retry_trial&&!stop_trial&&first_triplet&&(!six_mode||six_complete)&&sent[0]>=20&&sent[1]>=20&&sent[2]==target_audio&&!held[0]&&!held[1]&&!held[2]&&(!forward_extra||(!forward_extra->n&&forward_extra->received==forward_extra->retired));
 drain:
+  if(partial_final_guard_pending){
+    retained_post_guard_report(n,"final",partial_final_guard_ok);
+    partial_final_guard_pending=FALSE;
+  }
+  if(partial_arm_fifo){
+    fprintf(stderr,"C545D_PARTIAL_WIRE_ARM,take_us=%llu,first_us=%llu,six_us=%llu,sent=2/2/2,fifo=%u,publication=0\n",
+      (unsigned long long)take_us,(unsigned long long)first_us,(unsigned long long)six_us,partial_arm_fifo);
+    fprintf(stderr,"C545D_PARTIAL_WIRE_DECISION,denied=%u,sent=2/2/2,fifo=%u,publication=0\n",
+      (guint)partial_wire_denied,partial_arm_fifo);
+  }
   retained_reservation_flush(&reservation_log);
   retained_identity_flush(&identity_journal);
   stage=6;
@@ -2069,6 +2102,12 @@ drain:
   if(closed&&(covered||retry_cut||operator_cut))for(guint k=0;k<3;k++)
     fprintf(stderr,"C545D_WORKER_NEXT_QUEUE,track=%u,startup=1,cursor=1,sent=%llu,eos=1,level=0,bytes=0,pending=0\n",k,(unsigned long long)sent[k]);
 done:
+  if(partial_final_guard_pending)
+    retained_post_guard_report(n,"final",partial_final_guard_ok);
+  if(partial_wire)fprintf(stderr,"C545D_PARTIAL_TIMING_DETAIL,hold_ns=%llu,health_done_ns=%llu,levels_done_ns=%llu,guard_done_ns=%llu,request_return_ns=%llu,publication=0\n",
+    (unsigned long long)handoff->started,(unsigned long long)partial_health_done,
+    (unsigned long long)partial_levels_done,(unsigned long long)partial_guard_done,
+    (unsigned long long)partial_request_return);
   retained_reservation_flush(&reservation_log);
   retained_identity_flush(&identity_journal);
   /* Capture zero accepted/queued evidence BEFORE NULL can flush queues.
