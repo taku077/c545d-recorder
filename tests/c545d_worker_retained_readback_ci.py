@@ -754,7 +754,20 @@ def audit_rolling_sr(worker,extra,final_us):
     hold=int(one(worker,r'C545D_PARTIAL_TIMING_DETAIL,hold_ns=(\d+),health_done_ns=\d+,levels_done_ns=\d+,guard_done_ns=\d+,request_return_ns=\d+,publication=0')[1])
     summary=one(worker,r'C545D_ROLLING_SR_SUMMARY,rows=(\d+),changes=(\d+),crossed=0,versions=(\d+)/(\d+),publication=0')
     total,changes,v0,v1=map(int,summary.groups())
-    need(total==110-6-extra and changes>0,'actual post-FIFO admissions and revision coverage')
+    # Derive the census from the drained queues and actual accepted row IDs.
+    # The video count depends on finite fixture scheduling, not a fixed 30.
+    sent=[]
+    for k in range(3):
+        q=one(worker,rf'C545D_WORKER_NEXT_QUEUE,track={k},startup=1,cursor=1,sent=(\d+),eos=1,level=0,bytes=0,pending=0')
+        n=int(q[1])
+        prefix=('C545D_AUDIO_ID_ADMITTED,generation=2,row=' if k==2 else
+                f'C545D_VIDEO_ID_ADMITTED,generation=2,track={k},row=')
+        admitted=[re.match(r'(\d+),',x[len(prefix):]) for x in worker if x.startswith(prefix)]
+        need(n>=(2+extra if k==2 else 2) and len(admitted)==n and all(admitted),
+             'complete rolling accepted track census')
+        need([int(m[1]) for m in admitted]==list(range(n)),'contiguous rolling accepted rows')
+        sent.append(n)
+    need(total==sum(sent)-6-extra and changes>0,'actual post-FIFO admissions and revision coverage')
     pattern=r'C545D_ROLLING_SR_REJOIN,track=([012]),row=(\d+),old=(\d+)/(\d+),new=(\d+)/(\d+),checked=4,check_ns=(\d+),return_ns=(\d+),stable=1,publication=0'
     rows=[re.fullmatch(pattern,x) for x in worker if x.startswith('C545D_ROLLING_SR_REJOIN,')]
     need(len(rows)==changes and all(rows),'complete rolling rejoin census')
