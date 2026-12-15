@@ -612,7 +612,12 @@ def audit_preplay_wire_refuse(a,worker,source):
         take,first,six=map(int,arm.groups())
         need(hold+int(reservation[1])*1000<=int(activation[1])<=hold+take*1000+999 and take<=first<=six<240000 and hold+six*1000<=request,'actual six admissions before wire request')
         decision_row=one(worker,rf'C545D_PARTIAL_WIRE_DECISION,denied=1,sent=2/2/2,fifo={extra},publication=0')
-        need(worker.index(arm[0])<worker.index(decision_row[0])<worker.index(report[0]),'partial wire decision before cleanup report')
+        proof=one(worker,rf'C545D_PARTIAL_REJOIN,baseline=1,checked={9+extra},versions=(\d+)/(\d+),at_ns=(\d+),recheck=0,rechecked=7,bad=2/0,new_versions=(\d+)/(\d+),after_ns=(\d+),publication=0')
+        bv0,bv1,bat,av0,av1,aat=map(int,proof.groups())
+        reservation_sr=one(worker,rf'C545D_RESERVATION_SR,rows={9+extra},versions={old_version}/([1-9]\d*),current=1,reserved=1,publication=0')
+        need(bv0==old_version and bv1==int(reservation_sr[1]) and av0>=new_version and av1>=bv1 and av0<=32 and av1<=32,'same original evidence and later stable revision')
+        need(hold+six*1000<=bat<=request<=na<=checked<=aat<=decision,'actual accepted-prefix rejoin and denial ordering')
+        need(worker.index(arm[0])<worker.index(decision_row[0])<worker.index(proof[0])<worker.index(report[0]),'partial wire decision before cleanup report')
         blocks=extra
     elif a.postactivation_wire_refuse:
         one(worker,r'C545D_PREPLAY_SR,checked=1,result=1,versions=[1-9]\d*/[1-9]\d*,playing=1,sent=0/0/0,publication=0')

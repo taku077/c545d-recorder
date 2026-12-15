@@ -589,6 +589,58 @@ static gboolean reservation_sr_snapshot_current(const ReservationSr *proof){
   return current;
 }
 
+/* Numeric provenance of the actual accepted prefix plus still-owned rows.
+ * No retained media reference, no replay and no authorization of a new clock. */
+typedef struct {guint64 pts,ref;} PartialSrRow;
+typedef struct {
+  PartialSrRow row[3][RETAIN_AUDIO_SLOTS+1];
+  guint n[3];
+} PartialSrWitness;
+typedef struct {
+  ReservationSr snapshot;
+  guint checked,bad_track,bad_row;
+  gint result; /* 1 complete, 0 stable source denial, -1 incomplete/changed */
+  guint64 at;
+} PartialSrAudit;
+static gboolean partial_sr_sample(PartialSrRow *row,GstSample *sample){
+  GstBuffer *b=sample?gst_sample_get_buffer(sample):NULL;
+  guint64 ref=GST_CLOCK_TIME_NONE;
+  if(!b||!GST_CLOCK_TIME_IS_VALID(GST_BUFFER_PTS(b))||
+     start_ref(b,&ref)!=RT_OK||!GST_CLOCK_TIME_IS_VALID(ref))return FALSE;
+  *row=(PartialSrRow){GST_BUFFER_PTS(b),ref};
+  return TRUE;
+}
+static void partial_sr_rejoin(PartialSrAudit *a,const PartialSrWitness *w,
+    const ReservationSr *prior,Attr attr[2],RejectRtpTrace *trace,
+    const RejectSource expected[3]){
+  a->result=-1;a->checked=0;a->bad_track=3;a->bad_row=0;
+  a->snapshot=*prior;
+  if(!trace||!attr[0].sr||!attr[1].sr||trace->sr!=attr[0].sr||
+     prior->sr[0]!=attr[0].sr||prior->sr[1]!=attr[1].sr||
+     prior->sr[0]==prior->sr[1]||w->n[0]!=3||w->n[1]!=3||
+     w->n[2]<4||w->n[2]>RETAIN_AUDIO_SLOTS+1)goto finish;
+  for(guint k=0;k<2;k++){
+    SrState *s=a->snapshot.sr[k];
+    g_mutex_lock(&s->lock);a->snapshot.version[k]=s->total;g_mutex_unlock(&s->lock);
+  }
+  for(guint k=0;k<3;k++)for(guint j=0;j<w->n[k];j++){
+    const PartialSrRow *row=&w->row[k][j];
+    if(!GST_CLOCK_TIME_IS_VALID(row->pts)||!GST_CLOCK_TIME_IS_VALID(row->ref))goto finish;
+    guint verified=0;
+    RejectSource key=k<2?reject_video_key(&attr[k],row->pts,row->ref):
+      reject_rtp_lookup(trace,row->pts,row->ref,&verified);
+    a->checked++;
+    if(!staged_source_same(key,expected[k])){
+      a->bad_track=k;a->bad_row=j;
+      if(reservation_sr_snapshot_current(&a->snapshot))a->result=0;
+      goto finish;
+    }
+  }
+  if(reservation_sr_snapshot_current(&a->snapshot))a->result=1;
+ finish:
+  a->at=gst_util_get_timestamp();
+}
+
 /* Actual new audio SR relative to the reserved observer revision.
  * No SR synthesis or edit here. A sender request is not evidence. */
 static gboolean late_sr_conflict(const ReservationSr *p,RejectSource id,guint64 requested,
@@ -956,6 +1008,9 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   gboolean postact_wire=!g_strcmp0(g_getenv("C545D_CI_POSTACTIVATION_WIRE_REFUSE"),"1");
   gboolean partial_wire=!g_strcmp0(g_getenv("C545D_CI_PARTIAL_WIRE_REFUSE"),"1");
   gboolean partial_wire_denied=FALSE,partial_wire_current=TRUE;
+  PartialSrWitness partial_witness={0};
+  PartialSrAudit partial_before={0},partial_after={0};
+  partial_before.result=partial_after.result=-1;
   gboolean partial_final_guard_pending=FALSE,partial_final_guard_ok=FALSE;
   guint partial_arm_fifo=0;
   guint64 partial_health_done=0,partial_levels_done=0,partial_guard_done=0,partial_request_return=0;
@@ -1845,6 +1900,13 @@ claim:
         timing->attempts++;
       }
       GstBuffer *buf=gst_sample_get_buffer(sample);RtResult why;GstFlowReturn flow;
+      /* Record the exact raw key of each proposed first/second sample.
+       * A slot counts only after the existing actual enqueue/epoch accept.
+       * FULL can overwrite its own still-unaccepted slot on retry. */
+      if(partial_wire&&(sent[k]>=2||
+          !partial_sr_sample(&partial_witness.row[k][sent[k]+1],sample))){
+        hold_abort="partial_witness";goto drain;
+      }
       C545dRtAdmission ar=c545d_retime_admit(live_clock,k,live_clock->generation,&segs[k],buf,origin,src[k],limits[k],bytes[k],&why,&flow);
       if(timing){
         timing->last_return_us=(gst_util_get_timestamp()-handoff->started)/GST_USECOND;
@@ -1896,6 +1958,24 @@ claim:
              forward_extra->retired||held[0]||held[1]||held[2]||
              second_held[0]||second_held[1]||second_held[2]||
              !reservation_sr_snapshot_current(&postact_proof))goto drain;
+          /* The original old clock is distinct from the fresh live clock.
+           * Complete the witness with old endpoints and untouched FIFO. */
+          for(guint j=0;j<3;j++){
+            partial_witness.row[j][0]=(PartialSrRow){last_committed_raw[j],clock->last_ref[j]};
+            partial_witness.n[j]=3;
+          }
+          if(forward_extra->head||forward_extra->discarded||
+             forward_extra->n>RETAIN_AUDIO_SLOTS-2)goto drain;
+          for(guint j=0;j<forward_extra->n;j++){
+            if(!partial_sr_sample(&partial_witness.row[2][j+3],forward_extra->slot[j]))goto drain;
+            partial_witness.n[2]++;
+          }
+          partial_sr_rejoin(&partial_before,&partial_witness,&postact_proof,attr,reject_rtp,reservation_ids);
+          if(partial_before.result!=1||partial_before.checked!=9+forward_extra->n||
+             partial_before.snapshot.version[0]!=postact_proof.version[0]||
+             partial_before.snapshot.version[1]!=postact_proof.version[1]||
+             retained_stop(session,stop_path)||!retained_input_ok(ib,sink,TRUE)||
+             gst_util_get_timestamp()>=deadline)goto drain;
           late_sr_request_time=gst_util_get_timestamp();
           guint64 limit=MIN(deadline,late_sr_request_time+40*GST_MSECOND);
           /* Freeze the arm evidence before request publication; emit it
@@ -1915,8 +1995,16 @@ claim:
           }
           late_sr_check_time=gst_util_get_timestamp();
           partial_wire_current=reservation_sr_snapshot_current(&postact_proof);
+          if(late_sr_found&&late_sr_check_time<limit&&!partial_wire_current)
+            partial_sr_rejoin(&partial_after,&partial_witness,&postact_proof,attr,reject_rtp,reservation_ids);
+          /* A changed revision alone cannot establish denial. Require a
+           * stable rejoin failure at the same previously qualified old
+           * audio key, after both video prefixes have joined. */
           partial_wire_denied=late_sr_found&&late_sr_check_time<limit&&
-            !partial_wire_current&&!retained_stop(session,stop_path);
+            !partial_wire_current&&partial_after.result==0&&partial_after.checked==7&&
+            partial_after.bad_track==2&&partial_after.bad_row==0&&
+            partial_after.snapshot.version[0]>=late_sr_version&&
+            !retained_stop(session,stop_path);
           late_sr_decision_time=gst_util_get_timestamp();
           partial_wire_denied=partial_wire_denied&&late_sr_decision_time<deadline;
           hold_abort="partial_wire";drain_reason=C545D_E_DOMAIN;goto drain;
@@ -2104,6 +2192,12 @@ drain:
 done:
   if(partial_final_guard_pending)
     retained_post_guard_report(n,"final",partial_final_guard_ok);
+  if(partial_wire)fprintf(stderr,"C545D_PARTIAL_REJOIN,baseline=%d,checked=%u,versions=%llu/%llu,at_ns=%llu,recheck=%d,rechecked=%u,bad=%u/%u,new_versions=%llu/%llu,after_ns=%llu,publication=0\n",
+    partial_before.result,partial_before.checked,(unsigned long long)partial_before.snapshot.version[0],
+    (unsigned long long)partial_before.snapshot.version[1],(unsigned long long)partial_before.at,
+    partial_after.result,partial_after.checked,partial_after.bad_track,partial_after.bad_row,
+    (unsigned long long)partial_after.snapshot.version[0],(unsigned long long)partial_after.snapshot.version[1],
+    (unsigned long long)partial_after.at);
   if(partial_wire)fprintf(stderr,"C545D_PARTIAL_TIMING_DETAIL,hold_ns=%llu,health_done_ns=%llu,levels_done_ns=%llu,guard_done_ns=%llu,request_return_ns=%llu,publication=0\n",
     (unsigned long long)handoff->started,(unsigned long long)partial_health_done,
     (unsigned long long)partial_levels_done,(unsigned long long)partial_guard_done,
