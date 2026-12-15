@@ -13,12 +13,17 @@ struct SrState {
   GMutex lock;SrRow rows[SR_CAP];guint64 total;
   SrTap taps[SR_PADS];guint n,failed,invalid;GstElement *manager;
   gulong pad_added,new_manager;
+  /* Optional borrowed waiter, installed/removed under lock by the
+   * explicit finite partial-wire fixture only. Never owns a reference. */
+  GCond *revision_waiter;
 };
 static void sr_receive(SrTap *tap,GstBuffer *b){
   SrState *s=tap->owner;GstRTCPBuffer r=GST_RTCP_BUFFER_INIT;
   GstRTCPPacket p;
   if(!gst_rtcp_buffer_validate(b)||!gst_rtcp_buffer_map(b,GST_MAP_READ,&r)){
-    g_mutex_lock(&s->lock);s->invalid++;g_mutex_unlock(&s->lock);return;
+    g_mutex_lock(&s->lock);s->invalid++;
+    if(s->revision_waiter)g_cond_signal(s->revision_waiter);
+    g_mutex_unlock(&s->lock);return;
   }
   if(gst_rtcp_buffer_get_first_packet(&r,&p))do{
     if(gst_rtcp_packet_get_type(&p)==GST_RTCP_TYPE_SR){
@@ -28,6 +33,7 @@ static void sr_receive(SrTap *tap,GstBuffer *b){
       if(ntp){SrRow row={ssrc,tick,ntp,gst_util_get_timestamp(),tap->session};
         s->rows[s->total%SR_CAP]=row;s->total++;}
       else s->invalid++;
+      if(s->revision_waiter)g_cond_signal(s->revision_waiter);
       g_mutex_unlock(&s->lock);
     }
   }while(gst_rtcp_packet_move_to_next(&p));

@@ -1008,6 +1008,8 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   gboolean postact_wire=!g_strcmp0(g_getenv("C545D_CI_POSTACTIVATION_WIRE_REFUSE"),"1");
   gboolean partial_wire=!g_strcmp0(g_getenv("C545D_CI_PARTIAL_WIRE_REFUSE"),"1");
   gboolean partial_wire_denied=FALSE,partial_wire_current=TRUE;
+  guint partial_waits=0,partial_wakes=0;
+  gboolean partial_wait_installed=FALSE;
   PartialSrWitness partial_witness={0};
   PartialSrAudit partial_before={0},partial_after={0};
   partial_before.result=partial_after.result=-1;
@@ -1985,15 +1987,49 @@ claim:
           late_sr_requested=!g_file_test(late_sr_path,G_FILE_TEST_EXISTS)&&
             g_file_set_contents(late_sr_path,"1",1,NULL);
           partial_request_return=gst_util_get_timestamp();
-          while(late_sr_requested&&gst_util_get_timestamp()<limit&&
+          /* Wake on actual receiver-ring insertion instead of relying
+           * on a Windows sleep tick. The original request deadline stays
+           * absolute; the 1ms slice still bounds nominal health polling.
+           * Snapshot BEFORE lookup and compare under lock before waiting
+           * so a revision arriving between lookup and wait cannot be lost. */
+          SrState *wait_sr=postact_proof.sr[0];
+          GCond revision_cond;g_cond_init(&revision_cond);
+          gboolean installed=FALSE;
+          g_mutex_lock(&wait_sr->lock);
+          if(!wait_sr->revision_waiter){
+            wait_sr->revision_waiter=&revision_cond;installed=TRUE;
+          }
+          g_mutex_unlock(&wait_sr->lock);
+          guint waits=0,wakes=0;
+          while(installed&&late_sr_requested&&gst_util_get_timestamp()<limit&&
                 !retained_stop(session,stop_path)&&retained_input_ok(ib,sink,TRUE)){
+            guint64 observed;
+            g_mutex_lock(&wait_sr->lock);
+            observed=wait_sr->total;
+            gboolean valid=!wait_sr->invalid&&!wait_sr->failed;
+            g_mutex_unlock(&wait_sr->lock);
+            if(!valid)break;
             if(late_sr_conflict(&postact_proof,reservation_ids[2],late_sr_request_time,limit,
                  &late_sr_old,&late_sr_new,&late_sr_version,&late_sr_residual)){
               late_sr_found=TRUE;break;
             }
-            g_usleep(1000);
+            g_mutex_lock(&wait_sr->lock);
+            guint64 now=gst_util_get_timestamp();
+            if(wait_sr->total==observed&&!wait_sr->invalid&&!wait_sr->failed&&now<limit){
+              /* Use a relative bounded duration to form the GLib clock
+               * deadline; no assumption that clock epochs are identical. */
+              gint64 until=g_get_monotonic_time()+(gint64)((MIN(GST_MSECOND,limit-now)+999)/1000);
+              waits++;
+              if(g_cond_wait_until(&revision_cond,&wait_sr->lock,until))wakes++;
+            }
+            g_mutex_unlock(&wait_sr->lock);
           }
           late_sr_check_time=gst_util_get_timestamp();
+          g_mutex_lock(&wait_sr->lock);
+          if(installed)wait_sr->revision_waiter=NULL;
+          g_mutex_unlock(&wait_sr->lock);
+          g_cond_clear(&revision_cond);
+          partial_waits=waits;partial_wakes=wakes;partial_wait_installed=installed;
           partial_wire_current=reservation_sr_snapshot_current(&postact_proof);
           if(late_sr_found&&late_sr_check_time<limit&&!partial_wire_current)
             partial_sr_rejoin(&partial_after,&partial_witness,&postact_proof,attr,reject_rtp,reservation_ids);
@@ -2192,6 +2228,8 @@ drain:
 done:
   if(partial_final_guard_pending)
     retained_post_guard_report(n,"final",partial_final_guard_ok);
+  if(partial_wire)fprintf(stderr,"C545D_PARTIAL_REVISION_WAIT,installed=%u,waits=%u,wakes=%u,publication=0\n",
+    (guint)partial_wait_installed,partial_waits,partial_wakes);
   if(partial_wire)fprintf(stderr,"C545D_PARTIAL_REJOIN,baseline=%d,checked=%u,versions=%llu/%llu,at_ns=%llu,recheck=%d,rechecked=%u,bad=%u/%u,new_versions=%llu/%llu,after_ns=%llu,publication=0\n",
     partial_before.result,partial_before.checked,(unsigned long long)partial_before.snapshot.version[0],
     (unsigned long long)partial_before.snapshot.version[1],(unsigned long long)partial_before.at,
