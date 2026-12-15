@@ -1111,6 +1111,9 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   /* Attribution only: fixed scalar checkpoints, emitted after terminal
    * cleanup, never from inside the timed qualification or reservation. */
   guint64 claim_timing[10]={0};
+  /* Deferred diagnostic: record only already-evaluated predicates. */
+  guint observation_gate=0,observation_proposal=0,observation_outcomes=0;
+  guint observation_old=0,observation_new=0,observation_same=0;
   gboolean claim_timing_on=post_guard&&!g_strcmp0(g_getenv("C545D_CI_INDEPENDENT_SOURCE"),"1");
   /* Only the light-entry independent-source fixture may import these
    * existing video proof slots. Audio custody remains the original path. */
@@ -1459,8 +1462,10 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   v.input_id=1;v.domain_id=clock->generation;v.now=gst_util_get_timestamp();
   v.next_generation=next.generation;v.ready_mask=7;v.input_healthy=TRUE;
   v.continuity_proven=!cadence_trial;v.output_empty=TRUE;v.output_null=TRUE;
-  if(post_guard&&(!retained_post_guard_check(guards,guard_info,n,"initial")||
-     !retained_input_ok(ib,sink,TRUE)||retained_stop(session,stop_path)))goto done;
+  if(post_guard&&((observation_gate=1,!retained_post_guard_check(guards,guard_info,n,"initial"))||
+     (observation_gate=2,!retained_input_ok(ib,sink,TRUE))||
+     (observation_gate=3,retained_stop(session,stop_path))))goto done;
+  observation_gate=4;
   v.hash_verified=!guard_trial;v.closed_files_guarded=guard_trial;
   memcpy(v.first_ref,ref,sizeof ref);
   /* Same session mutex/claim as the isolated positive and stop probes. */
@@ -1484,7 +1489,12 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
     gboolean empty=gst_element_get_state(out,&state,NULL,0)==GST_STATE_CHANGE_SUCCESS&&state==GST_STATE_NULL;
     for(guint k=0;k<3;k++)if(sent[k]||gst_app_src_get_current_level_buffers(src[k])||
        gst_app_src_get_current_level_bytes(src[k]))empty=FALSE;
+    observation_gate=5;
+    observation_proposal=(eligible?1u:0u)|(accepted?2u:0u)|(handoff->consumed?4u:0u)|
+      (unchanged?8u:0u)|(empty?16u:0u)|(v.stop?32u:0u);
+    observation_outcomes=((guint)control.outcome&255u)|(((guint)handoff->outcome&255u)<<8);
     if(eligible&&!accepted&&handoff->consumed&&unchanged&&empty){
+      observation_gate=6;
       fprintf(stderr,"C545D_WORKER_TRANSFER_REJECT,domain_mismatch=1,otherwise_eligible=1,consumed=1,old_owner_unchanged=1,new_output_null=1,new_admissions=0,publication=0\n");
       fprintf(stderr,"C545D_WORKER_REJECT_HELD_AUDIO,generation=%llu,id=%d,validated=1,admitted=0,tick_ms=%llu,publication=0\n",
         (unsigned long long)session->epoch.generation,retained_audio_id(held[2]),(unsigned long long)GetTickCount64());
@@ -1492,19 +1502,27 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
         /* The rejected token stays consumed. Same serialized receiver and
          * original owned triplet; qualify a new mapping only in this
          * shared-clock hosted fixture. No real changed-domain recovery. */
-        if(handoff->outcome!=HANDOFF_REJECTED_DOMAIN_PROPOSAL||
-           gst_util_get_timestamp()>=deadline||retained_stop(session,stop_path)||
-           !retained_input_ok(ib,sink,TRUE))goto done;
+        if((observation_gate=7,handoff->outcome!=HANDOFF_REJECTED_DOMAIN_PROPOSAL)||
+           (observation_gate=8,gst_util_get_timestamp()>=deadline)||
+           (observation_gate=9,retained_stop(session,stop_path))||
+           (observation_gate=10,!retained_input_ok(ib,sink,TRUE)))goto done;
+        observation_gate=11;
         PostRejectProof recheck={0};
         GstSample *original[3]={held[0],held[1],held[2]};
         RejectSource ids[3]={0};reject_triplet_cname(attr,reject_rtp,held,ids);
         for(guint k=0;k<3;k++){
           RejectSource prev=k<2?reject_video_key(&attr[k],last_committed_raw[k],clock->last_ref[k]):
             reject_rtp_key(reject_rtp,last_committed_raw[k],clock->last_ref[k]);
+          if(rolling_observe){
+            if(prev.valid)observation_old|=1u<<k;
+            if(ids[k].valid)observation_new|=1u<<k;
+          }
           if(prev.valid&&ids[k].valid&&prev.session==ids[k].session&&
              prev.ssrc==ids[k].ssrc&&prev.rate==ids[k].rate)recheck.old_source_mask|=1u<<k;
         }
+        observation_same=recheck.old_source_mask;
         if(recheck.old_source_mask!=7)goto done;
+        observation_gate=12;
         recheck.fresh.input_id=handoff->input_id;
         recheck.fresh.domain_id=handoff->domain_id;
         recheck.fresh.generation=next.generation;
@@ -2490,6 +2508,8 @@ drain:
   if(closed&&(covered||retry_cut||operator_cut))for(guint k=0;k<3;k++)
     fprintf(stderr,"C545D_WORKER_NEXT_QUEUE,track=%u,startup=1,cursor=1,sent=%llu,eos=1,level=0,bytes=0,pending=0\n",k,(unsigned long long)sent[k]);
 done:
+  if(rolling_observe)fprintf(stderr,"C545D_OBSERVE_STAGE4_GATE,gate=%u,proposal_bits=%u,outcomes=%u,old_valid=%u,new_valid=%u,same=%u,publication=0\n",
+    observation_gate,observation_proposal,observation_outcomes,observation_old,observation_new,observation_same);
   if(partial_final_guard_pending)
     retained_post_guard_report(n,"final",partial_final_guard_ok);
   if(rolling_sr)fprintf(stderr,"C545D_ROLLING_SR_SUMMARY,rows=%u,changes=%u,crossed=%u,versions=%llu/%llu,publication=0\n",
