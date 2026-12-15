@@ -33,9 +33,13 @@ def decoded_intervals(frames, time_base, kind):
             require(0 < n <= 4096, 'audio frame samples')
             duration = Fraction(n, 48000)
         else:
-            # Expected 15 fps fixture; use actual duration if present.
-            ticks = row.get('duration', row.get('pkt_duration'))
-            duration = int(ticks) * time_base if ticks not in (None, 'N/A') else Fraction(1, 15)
+            # Nominal fps cannot prove the last frame reaches the next fragment.
+            # ffprobe versions expose frame duration under either field name.
+            ticks = [int(str(row[k])) for k in ('duration', 'pkt_duration')
+                     if row.get(k) not in (None, 'N/A')]
+            require(bool(ticks), 'missing video frame duration')
+            require(len(set(ticks)) == 1, 'conflicting video frame duration')
+            duration = ticks[0] * time_base
             require(0 < duration <= Fraction(1, 10), 'video frame duration')
         require(-1 <= pts < 30 and pts + duration <= 31, 'decoded frame timing')
         require(not intervals or pts > intervals[-1][0], 'decoded PTS order')
@@ -208,6 +212,22 @@ def track_continuity_selftest():
     both = [(0,dict(video=[(q(0),q(4))],audio=[(q(0),q(4))])),
             (4000000000,dict(video=[(q(0),q(4))],audio=[(q(0),q(4))]))]
     assert track_continuity_candidate(equal,both)
+    # Same 4s video boundary, including the last frame at 59/15 s.
+    frames = [dict(pts=i*1024, duration=1024) for i in range(60)]
+    for fields in (dict(duration=1024), dict(pkt_duration=1024),
+                   dict(duration='N/A', pkt_duration='1024')):
+        frames[-1] = dict(pts=60416, **fields)
+        video = decoded_intervals(frames, q(1,15360), 'video')
+        assert track_continuity_candidate(equal, [(0, dict(both[0][1], video=video)), both[1]])
+    for fields in ({}, dict(duration='N/A'), dict(duration=1024.5),
+                   dict(duration=1024, pkt_duration=1023)):
+        frames[-1] = dict(pts=60416, **fields)
+        try:
+            decoded_intervals(frames, q(1,15360), 'video')
+        except ValueError:
+            continue
+        raise AssertionError('unproven terminal video duration accepted')
+    print('C545D_VIDEO_DURATION_SELFTEST_PASS,positive=3,negative=4,publication=0')
     import copy
     negative = []
     for shift in (q(1,48000), -q(1,48000)):
@@ -651,11 +671,11 @@ def selftest():
     assert decoded_interval([], Fraction(1,48000), 'audio') is None
     assert decoded_interval([dict(pts=0,nb_samples=1024),dict(pts=1024,nb_samples=1024)],
                             Fraction(1,48000), 'audio') == (0,Fraction(2048,48000),0,0)
-    assert decoded_interval([dict(pts=0),dict(pts=2)], Fraction(1,15), 'video') == (0,Fraction(1,5),Fraction(1,15),0)
+    assert decoded_interval([dict(pts=0,duration=1),dict(pts=2,pkt_duration=1)], Fraction(1,15), 'video') == (0,Fraction(1,5),Fraction(1,15),0)
     assert decoded_interval([dict(pts=0,nb_samples=1024),dict(pts=512,nb_samples=1024)],
                             Fraction(1,48000), 'audio')[3] == Fraction(512,48000)
     for frames, tb, kind in (([dict(pts=0,nb_samples=0)],Fraction(1,48000),'audio'),
-                             ([dict(pts=1),dict(pts=1)],Fraction(1,15),'video'),
+                             ([dict(pts=1,duration=1),dict(pts=1,duration=1)],Fraction(1,15),'video'),
                              ([dict(pts=0,duration=2)],Fraction(1,15),'video')):
         try:
             decoded_interval(frames,tb,kind)
