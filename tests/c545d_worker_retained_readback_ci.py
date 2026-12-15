@@ -898,6 +898,39 @@ def audit_rolling_refuse(a,worker,source,old_count,extra,final_us):
         digest=one(worker,rf'C545D_WORKER_FILE_GUARD_HASH,id={j},sha256=([0-9a-f]{{64}}),identity_unchanged=1,publication=0')
         need(worker.index(begin[0])<worker.index(digest[0])<worker.index(finish[0]) and path.name==f'segment-{j:010d}.mp4' and hashlib.sha256(path.read_bytes()).hexdigest()==digest[1],'protected old digest')
     audit_capacity_prefix(a,old_worker,source,cut,2,True,preflight=True,wire_refusal=True,preplay_wire=True,partial_wire=True,rolling_wire=True)
+    if a.rolling_sr_observe:
+        observation=one(worker,r'C545D_ROLLING_SR_OBSERVATION,reason=([12]),healthy=1,samples=([1-9]\d*),arrival_ns=(\d+),decision_ns=(\d+),begin_ns=(\d+),end_ns=(\d+),limit_ns=(\d+),version=(\d+)/(\d+),initial=(\d+)/(\d+)/(\d+),levels=(\d+)/(\d+)/(\d+),peak=(\d+)/(\d+)/(\d+),isolated=([01]),pulled=0,pushed=0,publication=0')
+        reason,polls,arrival,dec,beg,end,limit,first,last,*counts=map(int,observation.groups())
+        initial,levels,peak,isolated=counts[:3],counts[3:6],counts[6:9],counts[9]
+        need(arrival==na and dec==decision and first==version and isolated==blocks and first<=last<=32,'observation anchored to actual refusal')
+        need(na<=decision<=beg<limit==na+240000000 and beg<=end and polls>=1,'bounded terminal observation actually entered')
+        need(all(0<=x<=y<=z<=8 for x,y,z in zip(initial,levels,peak)),'bounded existing queue occupancy')
+        need((reason==1 and end>=limit) or (reason==2 and (max(levels[:2])>=8 or levels[2]+isolated>=8)),'explicit terminal observation stop')
+        need(worker.index(closure[0])<worker.index(custody[0])<worker.index(observation[0])<worker.index(result[0]),'no observation before closure or after terminal result')
+        # Use only complete numeric receiver-ring rows, with absolute
+        # insertion times. No sender scheduling time substitutes for receipt.
+        reports=[]
+        for v in range(first,last+1):
+            m=one(worker,rf'C545D_POST_RESERVATION_SR_ROW,track=0,version={v},session=(\d+),ssrc=(\d+),tick=(\d+),ntp=(\d+),arrival_ns=(\d+),relation=2,publication=0')
+            sess,ss,tick,ntp,relative=map(int,m.groups())
+            when=hold+relative
+            need(when<=end,'observed SR before snapshot completion')
+            if sess==1 and ss==ssrc:
+                one(worker,rf'C545D_RECEIVER_SR,track=0,ssrc={ssrc},tick={tick},ntp={ntp},session=1')
+                one(source,rf'C545D_SOURCE_AUDIO_SR_REPORT,index=\d+,packets=\d+,ssrc={ssrc},tick={tick},original=\d+,wire={ntp}')
+                reports.append((tick,ntp,when))
+        need(reports and reports[0]==(nt,nn,na) and all(x[2]<=y[2] for x,y in zip(reports,reports[1:])),'exact contradictory and subsequent same-source SRs')
+        from c545d_sr_pattern_ci import classify_sr_pattern
+        # Only a diagnostic of the old anchor plus observed later rows;
+        # not a fresh-domain proof and not a clock-truth assertion.
+        within=[(t,n) for t,n,when in reports if when<=min(end,limit)]
+        pattern=classify_sr_pattern([(ot,on),*within],8000)
+        subsequent=[when-na for _,_,when in reports[1:] if when<=min(end,limit)]
+        within100=sum(delta<=100000000 for delta in subsequent)
+        measured=min(end,limit)-na
+        print(f'C545D_ROLLING_SR_OBSERVATION_READBACK_PASS,covered_ns={measured},reason={reason},later_sr={len(subsequent)},within100={within100},pattern={pattern["pattern"]},audio_queue={levels[2]},recovery_pass=0,publication=0',flush=True)
+    else:
+        need(not any(x.startswith('C545D_ROLLING_SR_OBSERVATION,') for x in worker),'observation mode isolated')
     if a.rolling_sr_natural:
         print(f'C545D_ROLLING_SR_NATURAL_READBACK_PASS,arm_to_arrival_ns={na-request},arrival_to_decision_ns={decision-na},recovery_pass=0,publication=0',flush=True)
     print(f'C545D_ROLLING_SR_REFUSE_READBACK_PASS,old_audio={cut},new_audio={sent[2]},new_video={sent[0]}/{sent[1]},isolated={blocks},crossed=0,recovery_pass=0,publication=0',flush=True)
@@ -918,6 +951,7 @@ def main():
     p.add_argument('--rolling-sr', action='store_true')
     p.add_argument('--rolling-sr-refuse-pcm', type=Path)
     p.add_argument('--rolling-sr-natural', action='store_true')
+    p.add_argument('--rolling-sr-observe', action='store_true')
     p.add_argument('--refresh-trace', action='store_true')
     p.add_argument('--guarded-entry-control', action='store_true')
     p.add_argument('--guarded-full-entry', action='store_true')
@@ -985,6 +1019,7 @@ def main():
     need(not a.rolling_sr or a.partial_wire_compatible,'rolling SR fixture isolated')
     need(not a.rolling_sr_refuse_pcm or (a.rolling_sr and guarded_independent_split and not a.preplay_wire_refuse_pcm),'rolling refusal isolated')
     need(not a.rolling_sr_natural or a.rolling_sr_refuse_pcm,'natural SR refusal isolated')
+    need(not a.rolling_sr_observe or a.rolling_sr_natural,'terminal observation isolated')
     need(not a.partial_wire_compatible or (guarded_independent_split and a.final_start and a.post_reject and not (a.preplay_wire_refuse_pcm or a.partial_wire_refuse or a.preplay_rejoin_control or a.sr_step)), 'compatible wire arm isolated')
     if a.preplay_wire_refuse_pcm:
         need(guarded_independent_split and a.final_start and a.post_reject and not a.preplay_rejoin_control,'late wire refusal isolated')

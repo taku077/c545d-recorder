@@ -1058,6 +1058,8 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   guint rolling_rows=0,rolling_changes=0,rolling_crossed=0;
   gboolean rolling_refuse=rolling_sr&&!g_strcmp0(g_getenv("C545D_CI_ROLLING_SR_REFUSE"),"1");
   gboolean rolling_natural=rolling_refuse&&!g_strcmp0(g_getenv("C545D_CI_ROLLING_SR_NATURAL"),"1");
+  gboolean rolling_observe=rolling_natural&&!g_strcmp0(g_getenv("C545D_CI_ROLLING_SR_OBSERVE"),"1");
+  guint64 rolling_fault_arrival=0,rolling_fault_decision=0,rolling_fault_version=0;
   const gchar *rolling_path=g_getenv("C545D_CI_ROLLING_SR_REQUEST");
   ReservationSr rolling_arm_snapshot={0};
   guint64 rolling_request=0,rolling_request_return=0;
@@ -1968,6 +1970,11 @@ claim:
               reservation_sr_snapshot_current(&rolling_next)&&!rolling_crossed&&
               !retained_stop(session,stop_path)&&
               decided<(rolling_natural?wire_new.arrival:rolling_request)+100*GST_MSECOND;
+            if(rolling_denied){
+              rolling_fault_arrival=wire_new.arrival;
+              rolling_fault_decision=decided;
+              rolling_fault_version=wire_version;
+            }
             if(rolling_natural)fprintf(stderr,"C545D_ROLLING_SR_NATURAL_DECISION,arrival_ns=%llu,decision_ns=%llu,publication=0\n",
               (unsigned long long)wire_new.arrival,(unsigned long long)decided);
             fprintf(stderr,"C545D_ROLLING_SR_WIRE_DENIAL,qualified=%u,request_ns=%llu,decision_ns=%llu,version=%llu,ssrc=%u,old_tick=%u,old_ntp=%llu,old_arrival_ns=%llu,new_tick=%u,new_ntp=%llu,new_arrival_ns=%llu,residual_ns=%llu,publication=0\n",
@@ -2417,6 +2424,46 @@ drain:
       fprintf(stderr,"C545D_ROLLING_SR_CUSTODY,count=%u,candidate_null=1,reserved=1,sent=%llu/%llu/%llu,publication=0\n",
         deferred->count,(unsigned long long)sent[0],(unsigned long long)sent[1],(unsigned long long)sent[2]);
     }
+  }
+  /* Hosted observation only AFTER clean terminal closure and custody.
+   * Never pull, enqueue, reopen, or alter timestamps. Use existing input
+   * queues, not extra media storage; stop at observed capacity or budget.
+   * A late or missing SR supplies no recovery authorization. */
+  if(rolling_observe&&rolling_denied&&deferred&&deferred->terminal_sr_refusal&&
+     rolling_fault_arrival&&rolling_fault_version&&rolling_snapshot.sr[0]){
+    SrState *s=rolling_snapshot.sr[0];
+    guint64 began=gst_util_get_timestamp(),ended=began;
+    guint64 limit=rolling_fault_arrival+240*GST_MSECOND;
+    guint64 initial[3]={0},levels[3]={0},peak[3]={0},version=0;
+    guint samples=0,reason=0;
+    gboolean healthy=FALSE;
+    do{
+      for(guint k=0;k<3;k++){
+        levels[k]=gst_app_sink_get_current_level_buffers(GST_APP_SINK(sink[k]));
+        if(!samples)initial[k]=levels[k];
+        peak[k]=MAX(peak[k],levels[k]);
+      }
+      samples++;
+      healthy=retained_input_ok(ib,sink,FALSE);
+      g_mutex_lock(&s->lock);
+      version=s->total;
+      gboolean valid=!s->invalid&&!s->failed&&version>=rolling_fault_version&&
+        version-rolling_fault_version<SR_CAP;
+      g_mutex_unlock(&s->lock);
+      ended=gst_util_get_timestamp();
+      if(retained_stop(session,stop_path)){reason=3;break;}
+      if(!healthy||!valid){reason=4;break;}
+      if(levels[0]>=8||levels[1]>=8||levels[2]+refused_pcm.count>=8){reason=2;break;}
+      if(ended>=limit){reason=1;break;}
+      g_usleep((gulong)MIN(G_GUINT64_CONSTANT(1000),(limit-ended+GST_USECOND-1)/GST_USECOND));
+    }while(TRUE);
+    fprintf(stderr,"C545D_ROLLING_SR_OBSERVATION,reason=%u,healthy=%u,samples=%u,arrival_ns=%llu,decision_ns=%llu,begin_ns=%llu,end_ns=%llu,limit_ns=%llu,version=%llu/%llu,initial=%llu/%llu/%llu,levels=%llu/%llu/%llu,peak=%llu/%llu/%llu,isolated=%u,pulled=0,pushed=0,publication=0\n",
+      reason,(guint)healthy,samples,(unsigned long long)rolling_fault_arrival,
+      (unsigned long long)rolling_fault_decision,(unsigned long long)began,(unsigned long long)ended,
+      (unsigned long long)limit,(unsigned long long)rolling_fault_version,(unsigned long long)version,
+      (unsigned long long)initial[0],(unsigned long long)initial[1],(unsigned long long)initial[2],
+      (unsigned long long)levels[0],(unsigned long long)levels[1],(unsigned long long)levels[2],
+      (unsigned long long)peak[0],(unsigned long long)peak[1],(unsigned long long)peak[2],refused_pcm.count);
   }
   if(post_guard&&closed&&covered&&!retained_post_guard_check(guards,guard_info,n,"closed"))closed=FALSE;
   if(closed&&(covered||retry_cut||operator_cut)){
