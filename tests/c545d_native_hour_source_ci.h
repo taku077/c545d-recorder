@@ -597,7 +597,11 @@ static gboolean source_step_report(GObject *session,GstBuffer *b,gboolean early,
     }
     gboolean late=g_getenv("C545D_CI_LATE_SR_REQUEST")!=NULL;
     gboolean compatible=late&&!g_strcmp0(g_getenv("C545D_CI_PARTIAL_WIRE_COMPATIBLE"),"1");
-    guint64 shift=!compatible&&index&&source_step_packets>=90&&
+    /* The separate second request alone enables a rolling wire fault.
+     * The initial compatible request must never change the first SR. */
+    gboolean rolling_fault=compatible&&g_getenv("C545D_CI_ROLLING_SR_REQUEST")&&
+      g_atomic_int_get(&late_sr_armed)==2;
+    guint64 shift=(!compatible||rolling_fault)&&index&&source_step_packets>=90&&
       (late?g_atomic_int_get(&late_sr_armed)!=0:(!forward||unarmed||source_step_arm_id>=0))?
       gst_util_uint64_scale(G_GUINT64_CONSTANT(12111000),G_GUINT64_CONSTANT(1)<<32,GST_SECOND):0;
     if(index>=32||ntp<=shift||(forward&&shift>G_MAXUINT64-ntp)){g_print("C545D_SOURCE_AUDIO_SR_ERROR,report=%u\n",index);continue;}
@@ -614,25 +618,35 @@ done:fflush(stdout);g_mutex_unlock(&source_step_lock);return FALSE;
 }
 /* CI-only one-shot request on the actual sender RTP session. Scheduling
  * success is not wire proof. The fixture timer owns a bounded session ref. */
-typedef struct {GObject *session;gint64 until;} LateSrRequest;
+typedef struct {GObject *session;gint64 until;gboolean second;} LateSrRequest;
 static void late_sr_request_free(gpointer data){
   LateSrRequest *r=data;g_object_unref(r->session);g_free(r);
 }
 static gboolean late_sr_request_poll(gpointer data){
-  LateSrRequest *r=data;const gchar *path=g_getenv("C545D_CI_LATE_SR_REQUEST");
+  LateSrRequest *r=data;const gchar *path=g_getenv(r->second?"C545D_CI_ROLLING_SR_REQUEST":"C545D_CI_LATE_SR_REQUEST");
   if(!path||g_get_monotonic_time()>=r->until)return G_SOURCE_REMOVE;
   if(!g_file_test(path,G_FILE_TEST_EXISTS))return G_SOURCE_CONTINUE;
   gchar *value=NULL;gsize n=0;
   gboolean valid=g_file_get_contents(path,&value,&n,NULL)&&n==1&&value[0]=='1';
   g_free(value);
-  if(!valid||!g_signal_lookup("send-rtcp-full",G_OBJECT_TYPE(r->session))){
-    g_print("C545D_SOURCE_LATE_SR_REQUEST,valid=0,scheduled=0,publication=0\n");fflush(stdout);
+  const gchar *label=r->second?"C545D_SOURCE_ROLLING_SR_REQUEST":"C545D_SOURCE_LATE_SR_REQUEST";
+  if(!valid||!g_signal_lookup("send-rtcp-full",G_OBJECT_TYPE(r->session))||
+     (r->second&&(g_strcmp0(g_getenv("C545D_CI_PARTIAL_WIRE_COMPATIBLE"),"1")||
+       g_atomic_int_get(&late_sr_armed)!=1))){
+    g_print("%s,valid=0,scheduled=0,publication=0\n",label);fflush(stdout);
     return G_SOURCE_REMOVE;
   }
-  g_atomic_int_set(&late_sr_armed,1);
+  if(r->second){
+    /* Serialize the exact first altered report index with the sender's
+     * existing SR lock. Never hold it while requesting an RTCP send. */
+    g_mutex_lock(&source_step_lock);
+    g_print("C545D_SOURCE_ROLLING_SR_ARM,index=%u,packets=%u,publication=0\n",source_step_reports,source_step_packets);
+    g_atomic_int_set(&late_sr_armed,2);
+    fflush(stdout);g_mutex_unlock(&source_step_lock);
+  }else g_atomic_int_set(&late_sr_armed,1);
   gboolean scheduled=FALSE;
   g_signal_emit_by_name(r->session,"send-rtcp-full",(guint64)(20*GST_MSECOND),&scheduled);
-  g_print("C545D_SOURCE_LATE_SR_REQUEST,valid=1,scheduled=%u,publication=0\n",(guint)scheduled);fflush(stdout);
+  g_print("%s,valid=1,scheduled=%u,publication=0\n",label,(guint)scheduled);fflush(stdout);
   return G_SOURCE_REMOVE;
 }
 static void source_step_prepared_cb(GstRTSPMedia *media,gpointer unused){
@@ -655,6 +669,11 @@ static void source_step_prepared_cb(GstRTSPMedia *media,gpointer unused){
     LateSrRequest *request=g_new0(LateSrRequest,1);
     request->session=g_object_ref(session);request->until=g_get_monotonic_time()+15000000;
     g_timeout_add_full(G_PRIORITY_DEFAULT,5,late_sr_request_poll,request,late_sr_request_free);
+    if(g_getenv("C545D_CI_ROLLING_SR_REQUEST")){
+      LateSrRequest *second=g_new0(LateSrRequest,1);
+      second->session=g_object_ref(session);second->until=g_get_monotonic_time()+15000000;second->second=TRUE;
+      g_timeout_add_full(G_PRIORITY_DEFAULT,5,late_sr_request_poll,second,late_sr_request_free);
+    }
   }
   if(session)g_object_unref(session);
 }

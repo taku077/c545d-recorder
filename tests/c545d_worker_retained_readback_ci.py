@@ -280,7 +280,7 @@ def audit_preflight_reject(a,worker,source):
     print(f'C545D_FORWARD_PREFLIGHT_NEGATIVE_READBACK_PASS,rows={count},recovery_pass=0,publication=0',flush=True)
 
 
-def partition_partial_media(worker):
+def partition_partial_media(worker, expected_new=7):
     """Partition only fully parsed media rows; preserve all other evidence."""
     patterns = (
         ('C545D_AUDIO_ID_ADMITTED,', audio.ADMIT),
@@ -299,13 +299,13 @@ def partition_partial_media(worker):
     # Exactly two admissions on each track and one closed fragment. The
     # per-generation readers still validate row order, IDs, timing, decode,
     # and all original queue/guard/source/terminal evidence.
-    need(len(new)==7, 'partial media row census')
+    need(len(new)==expected_new, 'partial media row census')
     return old, new
 
 
-def audit_capacity_prefix(a,worker,source,cut,closed,limit,preflight=False,wire_refusal=False,preplay_wire=False,partial_wire=False):
+def audit_capacity_prefix(a,worker,source,cut,closed,limit,preflight=False,wire_refusal=False,preplay_wire=False,partial_wire=False,rolling_wire=False):
     one(worker,r'C545D_AUDIO_RECOVERY_TERMINAL,pid=\d+,graphs=1,pass=0')
-    forbidden=('C545D_WORKER_TRANSFER_TAKE,','C545D_NATIVE_RECONNECT_ATTEMPT,')
+    forbidden=('C545D_NATIVE_RECONNECT_ATTEMPT,',) if rolling_wire else ('C545D_WORKER_TRANSFER_TAKE,','C545D_NATIVE_RECONNECT_ATTEMPT,')
     if not partial_wire:
         forbidden+=('C545D_AUDIO_ID_ADMITTED,generation=2,','C545D_VIDEO_ID_ADMITTED,generation=2,')
     if not preflight:
@@ -718,7 +718,7 @@ def audit_preplay_wire_refuse(a,worker,source):
     print(f'{label},old_audio={cut},isolated_blocks={blocks},old_immutable=1,new_admissions={6 if partial else 0},recovery_pass=0,publication=0',flush=True)
 
 
-def audit_partial_compatible(worker,source,extra,final_us):
+def audit_partial_compatible(worker,source,extra,final_us,rolling_refuse=False):
     report=one(worker,r'C545D_PARTIAL_WIRE_COMPATIBLE,requested=1,observed=1,initial_current=0,result=1,hold_ns=(\d+),request_ns=(\d+),check_ns=(\d+),decision_ns=(\d+),old_version=(\d+),new_version=(\d+),session=1,ssrc=(\d+),old_tick=(\d+),old_ntp=(\d+),old_arrival_ns=(\d+),new_tick=(\d+),new_ntp=(\d+),new_arrival_ns=(\d+),residual_ns=(\d+),publication=0')
     hold,request,checked,decision,ov,nv,ssrc,ot,on,oa,nt,nn,na,residual=map(int,report.groups())
     need(0<ov<nv<=32 and oa<request<=na<=checked<=decision<min(hold+240000000,request+40000000) and na-oa<=10000000000,'compatible real wire deadline')
@@ -737,7 +737,17 @@ def audit_partial_compatible(worker,source,extra,final_us):
         one(source,rf'C545D_SOURCE_AUDIO_SR_CLOCK_BIND,stream={stream},same=1,publication=0')
     need(not any(x.startswith('C545D_SOURCE_AUDIO_SR_ERROR,') for x in source),'valid sender evidence')
     reports=[re.fullmatch(r'C545D_SOURCE_AUDIO_SR_REPORT,index=\d+,packets=\d+,ssrc=\d+,tick=\d+,original=(\d+),wire=(\d+)',x) for x in source if x.startswith('C545D_SOURCE_AUDIO_SR_REPORT,')]
-    need(reports and all(m and m[1]==m[2] for m in reports),'no sender SR mutation')
+    if rolling_refuse:
+        arm_source=one(source,r'C545D_SOURCE_ROLLING_SR_ARM,index=(\d+),packets=(\d+),publication=0')
+        first_shift,packets=map(int,arm_source.groups())
+        one(source,r'C545D_SOURCE_ROLLING_SR_REQUEST,valid=1,scheduled=[01],publication=0')
+        full=audio.rows(source,re.compile(r'C545D_SOURCE_AUDIO_SR_REPORT,index=(\d+),packets=(\d+),ssrc=(\d+),tick=(\d+),original=(\d+),wire=(\d+)'),'C545D_SOURCE_AUDIO_SR_REPORT,')
+        need(0<first_shift<len(full)<=32 and packets>=90 and packets<=full[first_shift][1] and [x[0] for x in full]==list(range(len(full))),'second sender arm and report census')
+        shift=12111000*(1<<32)//1000000000
+        need(all(x[4]-x[5]==(shift if x[0]>=first_shift else 0) for x in full),'only second arm shifts actual wire SR')
+        need(source.index(arm_source[0])<next(i for i,x in enumerate(source) if x.startswith(f'C545D_SOURCE_AUDIO_SR_REPORT,index={first_shift},')),'sender arm before first altered report')
+    else:
+        need(reports and all(m and m[1]==m[2] for m in reports),'no sender SR mutation')
     for tick,ntp in ((ot,on),(nt,nn)):
         one(source,rf'C545D_SOURCE_AUDIO_SR_REPORT,index=\d+,packets=\d+,ssrc={ssrc},tick={tick},original={ntp},wire={ntp}')
         one(worker,rf'C545D_RECEIVER_SR,track=0,ssrc={ssrc},tick={tick},ntp={ntp},session=1')
@@ -748,7 +758,7 @@ def audit_partial_compatible(worker,source,extra,final_us):
     need(abs(projected-nn*1000000000//(1<<32))==residual<=5000000,'independent compatible projection')
 
 
-def audit_rolling_sr(worker,extra,final_us):
+def audit_rolling_sr(worker,extra,final_us,terminal=False):
     partial=one(worker,rf'C545D_PARTIAL_REJOIN,baseline=1,checked={9+extra},versions=\d+/\d+,at_ns=\d+,recheck=1,rechecked={9+extra},bad=3/0,new_versions=(\d+)/(\d+),after_ns=\d+,publication=0')
     prior=tuple(map(int,partial.groups()))
     hold=int(one(worker,r'C545D_PARTIAL_TIMING_DETAIL,hold_ns=(\d+),health_done_ns=\d+,levels_done_ns=\d+,guard_done_ns=\d+,request_return_ns=\d+,publication=0')[1])
@@ -758,8 +768,10 @@ def audit_rolling_sr(worker,extra,final_us):
     # The video count depends on finite fixture scheduling, not a fixed 30.
     sent=[]
     for k in range(3):
-        q=one(worker,rf'C545D_WORKER_NEXT_QUEUE,track={k},startup=1,cursor=1,sent=(\d+),eos=1,level=0,bytes=0,pending=0')
+        q=one(worker,rf'C545D_PARTIAL_QUEUE,track={k},sent=(\d+),accepted=(\d+),level=0,bytes=0,publication=0' if terminal else rf'C545D_WORKER_NEXT_QUEUE,track={k},startup=1,cursor=1,sent=(\d+),eos=1,level=0,bytes=0,pending=0')
         n=int(q[1])
+        if terminal:
+            need(n==int(q[2]),'terminal actual accepted queue census')
         prefix=('C545D_AUDIO_ID_ADMITTED,generation=2,row=' if k==2 else
                 f'C545D_VIDEO_ID_ADMITTED,generation=2,track={k},row=')
         admitted=[re.match(r'(\d+),',x[len(prefix):]) for x in worker if x.startswith(prefix)]
@@ -767,7 +779,7 @@ def audit_rolling_sr(worker,extra,final_us):
              'complete rolling accepted track census')
         need([int(m[1]) for m in admitted]==list(range(n)),'contiguous rolling accepted rows')
         sent.append(n)
-    need(total==sum(sent)-6-extra and changes>0,'actual post-FIFO admissions and revision coverage')
+    need(total==sum(sent)-6-extra and (total>=10 if terminal else changes>0),'actual post-FIFO admissions and revision coverage')
     pattern=r'C545D_ROLLING_SR_REJOIN,track=([012]),row=(\d+),old=(\d+)/(\d+),new=(\d+)/(\d+),checked=4,check_ns=(\d+),return_ns=(\d+),stable=1,publication=0'
     rows=[re.fullmatch(pattern,x) for x in worker if x.startswith('C545D_ROLLING_SR_REJOIN,')]
     need(len(rows)==changes and all(rows),'complete rolling rejoin census')
@@ -786,6 +798,100 @@ def audit_rolling_sr(worker,extra,final_us):
         need(len(admitted)==1 and worker.index(m[0])<worker.index(admitted[0]),'rejoin bound to actual accepted row')
         prior=(n0,n1);last=returned
     need(prior==(v0,v1),'final rolling snapshot')
+    return sent
+
+
+def audit_rolling_refuse(a,worker,source,old_count,extra,final_us):
+    sent=audit_rolling_sr(worker,extra,final_us,terminal=True)
+    total=sum(sent)-6-extra
+    hold=int(one(worker,r'C545D_PARTIAL_TIMING_DETAIL,hold_ns=(\d+),health_done_ns=\d+,levels_done_ns=\d+,guard_done_ns=\d+,request_return_ns=\d+,publication=0')[1])
+    arm=one(worker,r'C545D_ROLLING_SR_ARM,published=1,rows=(\d+),sent=(\d+)/(\d+)/(\d+),versions=(\d+)/(\d+),request_ns=(\d+),return_ns=(\d+),publication=0')
+    rows_at,al,ar,aa,av0,av1,request,published=map(int,arm.groups())
+    need(10<=rows_at<=total and al>2 and ar>2 and aa>2+extra and rows_at==al+ar+aa-6-extra and hold+final_us*1000<=request<=published,'post-FIFO actual accepted arm')
+    wire=one(worker,r'C545D_ROLLING_SR_WIRE_DENIAL,qualified=1,request_ns=(\d+),decision_ns=(\d+),version=(\d+),ssrc=(\d+),old_tick=(\d+),old_ntp=(\d+),old_arrival_ns=(\d+),new_tick=(\d+),new_ntp=(\d+),new_arrival_ns=(\d+),residual_ns=(\d+),publication=0')
+    req,decision,version,ssrc,ot,on,oa,nt,nn,na,residual=map(int,wire.groups())
+    need(req==request and oa<request<=na<request+40000000 and max(na,published)<=decision<request+100000000 and av0<version<=32,'actual post-FIFO wire contradiction timing')
+    receiver=one(worker,rf'C545D_POST_RESERVATION_SR_ROW,track=0,version={version},session=1,ssrc={ssrc},tick={nt},ntp={nn},arrival_ns=(\d+),relation=2,publication=0')
+    need(hold+int(receiver[1])==na,'actual receiver insertion and version')
+    one(source,rf'C545D_SOURCE_AUDIO_SR_REPORT,index=\d+,packets=\d+,ssrc={ssrc},tick={ot},original={on},wire={on}')
+    report=one(source,rf'C545D_SOURCE_AUDIO_SR_REPORT,index=\d+,packets=\d+,ssrc={ssrc},tick={nt},original=(\d+),wire={nn}')
+    need(int(report[1])-nn==12111000*(1<<32)//1000000000,'exact actual wire shift')
+    for tick,ntp in ((ot,on),(nt,nn)):
+        one(worker,rf'C545D_RECEIVER_SR,track=0,ssrc={ssrc},tick={tick},ntp={ntp},session=1')
+    d=(nt-ot+2**31)%2**32-2**31
+    need(0<abs(d)<=80000 and abs(on*1000000000//(1<<32)+d*125000-nn*1000000000//(1<<32))==residual>5000000,'independent signed RTP/SR projection contradiction')
+    reject=one(worker,r'C545D_ROLLING_SR_REFUSED,track=([012]),row=(\d+),result=0,checked=(\d+),bad=2/([23]),old=(\d+)/(\d+),new=(\d+)/(\d+),at_ns=(\d+),pushed=0,publication=0')
+    k,row,checked,bad,o0,o1,n0,n1,at=map(int,reject.groups())
+    summary=one(worker,r'C545D_ROLLING_SR_SUMMARY,rows=\d+,changes=\d+,crossed=0,versions=(\d+)/(\d+),publication=0')
+    need(row==sent[k] and checked==bad+1 and (bad==2 or k==2) and (o0,o1)==tuple(map(int,summary.groups())) and av0<=o0<n0<=32 and av1<=o1<=n1<=32 and version<=n0 and na<=at<=decision,'stable failed exact frontier lookup before candidate push')
+    trace=[re.fullmatch(r'C545D_ROLLING_SR_ACCEPTED,track=([012]),row=(\d+),versions=(\d+)/(\d+),check_ns=(\d+),return_ns=(\d+),stable=1,publication=0',x) for x in worker if x.startswith('C545D_ROLLING_SR_ACCEPTED,')]
+    need(len(trace)==total and all(trace),'all actual post-FIFO enqueue brackets')
+    cursor=[2,2,2+extra]
+    last=hold+final_us*1000
+    for i,m in enumerate(trace):
+        track,r,v0,v1,begin,end=map(int,m.groups())
+        need(r==cursor[track] and last<=begin<=end<=na and v0<version,'no accepted row overlaps or follows contradictory insertion')
+        prefix=f'C545D_AUDIO_ID_ADMITTED,generation=2,row={r},' if track==2 else f'C545D_VIDEO_ID_ADMITTED,generation=2,track={track},row={r},'
+        identity=[x for x in worker if x.startswith(prefix)]
+        need(len(identity)==1 and worker.index(m[0])<worker.index(identity[0])<worker.index(reject[0]),'actual accepted row before refusal')
+        cursor[track]+=1;last=end
+        if i+1==rows_at:
+            need(cursor==[al,ar,aa] and (v0,v1)==(av0,av1) and end<=request,'actual prefix when second request published')
+    need(cursor==sent and worker.index(arm[0])<worker.index(wire[0])<worker.index(reject[0]),'actual admission and refusal order')
+    need(not any(x.startswith(('C545D_ROLLING_SR_CROSS_STOP,','C545D_NATIVE_RECONNECT_ATTEMPT,','C545D_AUDIO_RECOVERY_GRAPH,generation=3,','C545D_AUDIO_ID_ADMITTED_OVERFLOW,','C545D_VIDEO_ID_ADMITTED_OVERFLOW,')) for x in worker),'no crossing/reconnect/overflow')
+    cut=int(one(worker,r'C545D_AUDIO_OWNERSHIP_INJECTED,generation=1,local_id=(\d+),duration_ns=40000000,publication=0')[1])
+    need(cut==old_count and 2+extra<sent[2]<50,'actual finite accepted prefix, not full recovery')
+    drain=one(worker,rf'C545D_NATURAL_DRAIN,expired=[01],elapsed_us=(\d+),audio_sent={sent[2]},isolated=([01]),publication=0')
+    blocks=int(drain[2])
+    need(hold+int(drain[1])*1000+999>=decision,'drain follows qualified decision')
+    pending=int(one(worker,r'C545D_WORKER_POSTCLAIM_DRAIN,reason=2,operator_latched=0,target_reached=0,unadmitted=([1-3]),publication=0')[1])
+    need(blocks<=pending,'unadmitted owned audio census')
+    closure=one(worker,r'C545D_PARTIAL_CLOSURE,closed=1,eos=1,opened=1,fragments=1,null=1,publication=0')
+    for stage in ('initial','recheck','final','sr_refused'):
+        one(worker,rf'C545D_POST_REJECT_GUARD_CHECK,stage={stage},count=2,pass=1,hash_verified=0,publication=0')
+    custody=one(worker,rf'C545D_ROLLING_SR_CUSTODY,count=2,candidate_null=1,reserved=1,sent={sent[0]}/{sent[1]}/{sent[2]},publication=0')
+    one(worker,r'C545D_POST_REJECT_GUARD_DISPOSITION,deferred=2,local_closed=0,close_errors=0,publication=0')
+    result=one(worker,rf'C545D_WORKER_TRANSFER_RESULT,stage=6,result=-1,retained=3,new_audio={sent[2]},legacy_fallback=0,publication=0')
+    one(worker,r'C545D_WORKER_TRANSFER_TERMINAL,pass=0,input_null=1,old_output_null=1,input_restarts=0,publication=0')
+    begin=one(worker,r'C545D_WORKER_FILE_GUARD_AUDIT_BEGIN,graphs_null=1,count=2,publication=0')
+    finish=one(worker,r'C545D_WORKER_FILE_GUARD_AUDIT_END,pass=1,handles_retained=0,publication=0')
+    terminal=one(worker,r'C545D_POST_REJECT_GUARD_SR_REFUSED_AUDIT,pass=1,recovery_pass=0,publication=0')
+    order=[reject[0],drain[0],closure[0],custody[0],result[0],begin[0],finish[0],terminal[0]]
+    need([worker.index(x) for x in order]==sorted(worker.index(x) for x in order),'qualified drain and terminal custody order')
+    pcm=a.rolling_sr_refuse_pcm
+    if blocks:
+        import struct
+        from c545d_audio_marker_oracle_ci import classify
+        m=one(worker,r'C545D_REFUSED_PCM,blocks=1,saved=1,error=0,sha256=([0-9a-f]{64}),admitted=0,publication=0')
+        data=pcm.read_bytes()
+        need(len(data)==640 and hashlib.sha256(data).hexdigest()==m[1] and classify(struct.unpack_from('<160h',data,160))==cut+1+sent[2],'isolated next unadmitted audio identity and digest')
+    else:
+        need(not pcm.exists() and not any(x.startswith('C545D_REFUSED_PCM,') for x in worker),'no owned audio to isolate')
+    old_worker,new=partition_partial_media(worker,sum(sent)+1)
+    new += [f'C545D_NATIVE_LIVE_QUEUE,track={k},startup=1,cursor=1,sent={n},eos=1,level=0,bytes=0,pending=0' for k,n in enumerate(sent)]
+    new_src,new_admitted,new_fragments=audio.evidence(source,new,generation=2)
+    need(all(x[2]==1 for x in new_src) and [x[3] for x in new_admitted]==list(range(cut+1,cut+1+sent[2])) and len(new_fragments)==1,'exact new accepted audio prefix')
+    restored=sorted((a.root/'restored').glob('*.mp4'))
+    need(len(restored)==1 and restored[0].name=='segment-0000000000.mp4','one independently sealed new MP4')
+    samples,_,overlaps=audio.read_parts(a.root/'restored',new_fragments,a.ffprobe,a.ffmpeg)
+    need(samples and not overlaps and max(samples)-min(samples)+1==len(samples),'new audio extent')
+    inspected=audio.inspect_windows(new_admitted,samples)
+    need(inspected['matched']==sent[2] and not any(inspected[k] for k in ('missing_windows','unknown_windows','mismatches')),'all accepted audio independently decoded')
+    expected,_,actual=video.evidence(new,exact=True,generation=2)
+    need(expected==sent[:2] and video.census([video.read_video(restored[0],a.ffprobe,a.ffmpeg)],expected,actual_ids=actual)['admitted_id_coverage_pass']==1,'all accepted video independently decoded')
+    mapping=audio.rows(source,re.compile(r'C545D_CONTINUOUS_SOURCE_MAP,local_id=(\d+),reference_id=(\d+)'),'C545D_CONTINUOUS_SOURCE_MAP,')
+    end=cut+sent[2]+blocks
+    need(end<len(mapping),'source coverage of accepted and isolated prefix')
+    refs=[mapping[i][1] for i in range(cut-1,end+1)]
+    need(refs==list(range(refs[0],refs[0]+len(refs))),'continuous source identities across cut and isolated tail')
+    files=sorted((a.root/'old').glob('segment-*.mp4'))
+    need(len(files)==2,'both old MP4')
+    for j,path in enumerate(files):
+        one(worker,rf'C545D_WORKER_FILE_GUARD,id={j},write_denied=1,delete_denied=1,content_read=0,publication=0')
+        digest=one(worker,rf'C545D_WORKER_FILE_GUARD_HASH,id={j},sha256=([0-9a-f]{{64}}),identity_unchanged=1,publication=0')
+        need(worker.index(begin[0])<worker.index(digest[0])<worker.index(finish[0]) and path.name==f'segment-{j:010d}.mp4' and hashlib.sha256(path.read_bytes()).hexdigest()==digest[1],'protected old digest')
+    audit_capacity_prefix(a,old_worker,source,cut,2,True,preflight=True,wire_refusal=True,preplay_wire=True,partial_wire=True,rolling_wire=True)
+    print(f'C545D_ROLLING_SR_REFUSE_READBACK_PASS,old_audio={cut},new_audio={sent[2]},new_video={sent[0]}/{sent[1]},isolated={blocks},crossed=0,recovery_pass=0,publication=0',flush=True)
 
 
 def main():
@@ -801,6 +907,7 @@ def main():
     p.add_argument('--partial-wire-refuse', action='store_true')
     p.add_argument('--partial-wire-compatible', action='store_true')
     p.add_argument('--rolling-sr', action='store_true')
+    p.add_argument('--rolling-sr-refuse-pcm', type=Path)
     p.add_argument('--refresh-trace', action='store_true')
     p.add_argument('--guarded-entry-control', action='store_true')
     p.add_argument('--guarded-full-entry', action='store_true')
@@ -866,6 +973,7 @@ def main():
     need(not a.postactivation_wire_refuse or a.preplay_wire_refuse_pcm,'post-activation wire arm requires independent PCM audit')
     need(not a.partial_wire_refuse or (a.preplay_wire_refuse_pcm and not a.postactivation_wire_refuse),'partial wire arm isolated')
     need(not a.rolling_sr or a.partial_wire_compatible,'rolling SR fixture isolated')
+    need(not a.rolling_sr_refuse_pcm or (a.rolling_sr and guarded_independent_split and not a.preplay_wire_refuse_pcm),'rolling refusal isolated')
     need(not a.partial_wire_compatible or (guarded_independent_split and a.final_start and a.post_reject and not (a.preplay_wire_refuse_pcm or a.partial_wire_refuse or a.preplay_rejoin_control or a.sr_step)), 'compatible wire arm isolated')
     if a.preplay_wire_refuse_pcm:
         need(guarded_independent_split and a.final_start and a.post_reject and not a.preplay_rejoin_control,'late wire refusal isolated')
@@ -1032,8 +1140,8 @@ def main():
             extra = one(worker,rf'C545D_FINAL_ADMIT,extra={fresh[1]},elapsed_us=(\d+),spent=1,publication=0')
             need(first<=int(extra[1])<240000,'complete independent startup under original deadline')
             if a.partial_wire_compatible:
-                audit_partial_compatible(worker,source,int(fresh[1]),int(extra[1]))
-                if a.rolling_sr:
+                audit_partial_compatible(worker,source,int(fresh[1]),int(extra[1]),bool(a.rolling_sr_refuse_pcm))
+                if a.rolling_sr and not a.rolling_sr_refuse_pcm:
                     audit_rolling_sr(worker,int(fresh[1]),int(extra[1]))
         need(all(worker.count(x)==1 for x in (rejection,window,candidate)), 'actual refused proposal and retained fresh proof')
         if a.bind_source:
@@ -1045,6 +1153,9 @@ def main():
         need(first <= six < 240000, 'six actual fresh admissions within original hold')
         one(worker, r'C545D_POST_REJECT_CLEANUP,unadmitted_held=0,reserved=1,publication=0')
         need(not any(x.startswith('C545D_FAST_REJECT_FALLBACK,') for x in worker), 'no legacy fallback')
+    if a.rolling_sr_refuse_pcm:
+        audit_rolling_refuse(a,worker,source,old_count,int(fresh[1]),int(extra[1]))
+        return
     result_code = 2 if a.postclaim_retry else 1
     one(worker, rf'C545D_WORKER_TRANSFER_RESULT,stage=6,result={result_code},retained=3,new_audio={target_audio},legacy_fallback=0,publication=0')
     terminal_prefix = 'C545D_WORKER_TRANSFER_TERMINAL,'

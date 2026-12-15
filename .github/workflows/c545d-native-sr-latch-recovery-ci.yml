@@ -179,6 +179,7 @@ jobs:
           C545D_PARTIAL_WIRE_REFUSE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-partial-wire-refuse]') }}
           C545D_PARTIAL_WIRE_COMPATIBLE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-partial-wire-compatible]') }}
           C545D_ROLLING_SR: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-rolling-sr]') }}
+          C545D_ROLLING_SR_REFUSE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-rolling-sr-refuse]') }}
           C545D_RETAINED_PREBUILD: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-retained-prebuild]') }}
           C545D_NATURAL_ENTRY: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-natural-entry]') }}
           C545D_GUARDED_ENTRY_CONTROL: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-guarded-entry-control]') }}
@@ -693,6 +694,12 @@ jobs:
             if(!$partialWireCompatible){throw 'ROLLING_SR_ISOLATED'}
             $env:C545D_CI_ROLLING_SR='1'
           }
+          $rollingSrRefuse=$env:C545D_ROLLING_SR_REFUSE -ceq 'true'
+          if($rollingSrRefuse){
+            if(!$rollingSr){throw 'ROLLING_SR_REFUSE_ISOLATED'}
+            $env:C545D_CI_ROLLING_SR_REFUSE='1'
+            $env:C545D_CI_REFUSED_PCM=Join-Path $env:RUNNER_TEMP ('rolling-refused-'+[guid]::NewGuid().ToString()+'.pcm')
+          }
           if($postactivationWireRefuse){
             if(!$preplayWireRefuse){throw 'POSTACTIVATION_WIRE_REFUSE_ISOLATED'}
             $env:C545D_CI_POSTACTIVATION_WIRE_REFUSE='1'
@@ -1084,10 +1091,14 @@ jobs:
               $savedForwardArm=[Environment]::GetEnvironmentVariable('C545D_CI_SR_FORWARD_ARM_FILE','Process')
               $savedForwardUnarmed=[Environment]::GetEnvironmentVariable('C545D_CI_SR_FORWARD_UNARMED','Process')
               $savedLateSr=[Environment]::GetEnvironmentVariable('C545D_CI_LATE_SR_REQUEST','Process')
+              $savedRollingSr=[Environment]::GetEnvironmentVariable('C545D_CI_ROLLING_SR_REQUEST','Process')
               try{
                 $lateSrPath=if(($preplayWireRefuse -or $partialWireCompatible) -and $phase -eq 28){Join-Path $dir 'late-sr.request'}else{$null}
                 if($lateSrPath -and (Test-Path -LiteralPath $lateSrPath)){throw 'LATE_SR_REQUEST_STALE'}
                 [Environment]::SetEnvironmentVariable('C545D_CI_LATE_SR_REQUEST',$lateSrPath,'Process')
+                $rollingSrPath=if($rollingSrRefuse -and $phase -eq 28){Join-Path $dir 'rolling-sr.request'}else{$null}
+                if($rollingSrPath -and (Test-Path -LiteralPath $rollingSrPath)){throw 'ROLLING_SR_REQUEST_STALE'}
+                [Environment]::SetEnvironmentVariable('C545D_CI_ROLLING_SR_REQUEST',$rollingSrPath,'Process')
                 [Environment]::SetEnvironmentVariable('C545D_CI_SR_FORWARD_UNARMED',$(if($forwardUnarmed -and $phase -eq 28){'1'}else{$null}),'Process')
                 $forwardArm=if($forwardPending -and !$forwardUnarmed -and $phase -eq 28){Join-Path $dir 'sr-forward.arm'}else{$null}
                 [Environment]::SetEnvironmentVariable('C545D_CI_SR_FORWARD_ARM_FILE',$forwardArm,'Process')
@@ -1220,7 +1231,7 @@ jobs:
                     if($phaseServer.HasExited){throw 'WORKER_TRANSFER_EXIT'}
                   }elseif(!$phaseWorker.WaitForExit(90000) -or $phaseServer.HasExited){throw 'WORKER_TRANSFER_EXIT'}
                   $transferExit=$phaseWorker.ExitCode
-                  if($transferExit -ne 0 -and !$forwardUnarmed -and !$naturalClaimAbort -and !$wireCrossRefuse -and !$preplayWireRefuse){throw 'WORKER_TRANSFER_EXIT'}
+                  if($transferExit -ne 0 -and !$forwardUnarmed -and !$naturalClaimAbort -and !$wireCrossRefuse -and !$preplayWireRefuse -and !$rollingSrRefuse){throw 'WORKER_TRANSFER_EXIT'}
                   New-Item -ItemType File -Path $dumpRequest|Out-Null
                   $dumpDeadline=[DateTime]::UtcNow.AddSeconds(15)
                   while(!(Select-String -LiteralPath $phaseSource -SimpleMatch 'C545D_CONTINUOUS_DUMP_DONE,rows=256,publication=0' -Quiet)){
@@ -1232,6 +1243,13 @@ jobs:
                     $created=@($prebuildRows|Where-Object {$_ -cmatch '^C545D_RETAINED_PREBUILD,output_null=1,queues_empty=1,elapsed_us=\d+,publication=0$'})
                     $taken=@($prebuildRows|Where-Object {$_ -cmatch '^C545D_RETAINED_PREBUILD_TAKE,output_null=1,queues_empty=1,elapsed_us=\d+,publication=0$'})
                     if($created.Count -ne 1 -or $taken.Count -ne 1 -or [array]::IndexOf($prebuildRows,$created[0]) -ge [array]::IndexOf($prebuildRows,$taken[0]) -or @($prebuildRows|Where-Object {$_ -cmatch '^C545D_RETAINED_PREBUILD_UNUSED_RELEASE,'}).Count){throw 'RETAINED_PREBUILD_CUSTODY'}
+                  }
+                  if($rollingSrRefuse){
+                    if($transferExit -ne 8){throw 'ROLLING_SR_REFUSE_EXIT'}
+                    python tests/c545d_worker_retained_readback_ci.py $dir --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source --independent-source --post-reject --final-start --natural-custody --natural-entry --file-guard --after-split --partial-wire-compatible --rolling-sr --rolling-sr-refuse-pcm $env:C545D_CI_REFUSED_PCM
+                    if($LASTEXITCODE -ne 0){throw 'ROLLING_SR_REFUSE_READBACK'}
+                    if(Test-Path -LiteralPath $env:C545D_CI_REFUSED_PCM){Remove-Item -LiteralPath $env:C545D_CI_REFUSED_PCM -Force}
+                    continue
                   }
                   if($preplayWireRefuse){
                     if($transferExit -ne 8){throw 'PREPLAY_WIRE_REFUSE_EXIT'}
@@ -2345,6 +2363,7 @@ jobs:
                 [Environment]::SetEnvironmentVariable('C545D_CI_SR_FORWARD_ARM_FILE',$savedForwardArm,'Process')
                 [Environment]::SetEnvironmentVariable('C545D_CI_SR_FORWARD_UNARMED',$savedForwardUnarmed,'Process')
                 [Environment]::SetEnvironmentVariable('C545D_CI_LATE_SR_REQUEST',$savedLateSr,'Process')
+                [Environment]::SetEnvironmentVariable('C545D_CI_ROLLING_SR_REQUEST',$savedRollingSr,'Process')
                 if($phaseWorker){if(!$phaseWorker.HasExited){$phaseWorker.Kill();$null=$phaseWorker.WaitForExit(5000)};$phaseWorker.Dispose()}
                 if($phaseServer){if(!$phaseServer.HasExited){$phaseServer.Kill();if(!$phaseServer.WaitForExit(5000)){throw 'STOP_PHASE_SERVER_CLEANUP'}};$phaseServer.Dispose()}
                 if(Test-Path -LiteralPath $phaseErr){Get-Content -LiteralPath $phaseErr}
@@ -2358,7 +2377,7 @@ jobs:
                     $_ -cmatch '^C545D_AUDIO_ID_SOURCE,' -or
                     $_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'
                   }|Select-Object -First 1024
-                  if($workerSrStep -or $preplayWireRefuse -or $partialWireCompatible){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_SOURCE_AUDIO_SR_' -or $_ -cmatch '^C545D_SOURCE_LATE_SR_REQUEST,'}|Select-Object -First 320}
+                  if($workerSrStep -or $preplayWireRefuse -or $partialWireCompatible){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_SOURCE_AUDIO_SR_' -or $_ -cmatch '^C545D_SOURCE_LATE_SR_REQUEST,' -or $_ -cmatch '^C545D_SOURCE_ROLLING_SR_(ARM|REQUEST),'}|Select-Object -First 320}
                   if($preplayWireRefuse){
                     # Existing bounded numeric diagnostic, previously omitted
                     # by the console filter. Preserve invalid rows, no repair.
@@ -2404,6 +2423,7 @@ jobs:
               if($naturalPartialExpiry){Write-Output 'C545D_NATURAL_PARTIAL_EXPIRY_INTEGRATION_PASS,recovery_pass=0,fixture_only=1,publication=0'}
               elseif($naturalClaimExpiry){Write-Output 'C545D_NATURAL_CLAIM_EXPIRY_INTEGRATION_PASS,recovery_pass=0,fixture_only=1,publication=0'}
               elseif($naturalClaimAbort){Write-Output 'C545D_NATURAL_CLAIM_ABORT_INTEGRATION_PASS,recovery_pass=0,fixture_only=1,publication=0'}
+              elseif($rollingSrRefuse){Write-Output 'C545D_ROLLING_SR_REFUSE_INTEGRATION_PASS,recovery_pass=0,fixture_only=1,publication=0'}
               elseif($rollingSr){Write-Output 'C545D_ROLLING_SR_INTEGRATION_PASS,additional_ms=0,input_restarts=0,fixture_only=1,publication=0'}
               elseif($partialWireCompatible){Write-Output 'C545D_PARTIAL_WIRE_COMPATIBLE_INTEGRATION_PASS,additional_ms=0,input_restarts=0,fixture_only=1,publication=0'}
               elseif($partialWireRefuse){Write-Output 'C545D_PARTIAL_WIRE_REFUSE_INTEGRATION_PASS,recovery_pass=0,publication=0'}
