@@ -1111,7 +1111,9 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   /* Attribution only: fixed scalar checkpoints, emitted after terminal
    * cleanup, never from inside the timed qualification or reservation. */
   guint64 claim_timing[10]={0};
-  /* Deferred diagnostic: record only already-evaluated predicates. */
+  /* Deferred diagnostic: record only already-evaluated predicates.
+   * The census is emitted only in the explicit rolling-sr-observe fixture;
+   * a generic graph run does not exercise this observation. */
   guint observation_gate=0,observation_proposal=0,observation_outcomes=0;
   guint observation_old=0,observation_new=0,observation_same=0;
   gboolean claim_timing_on=post_guard&&!g_strcmp0(g_getenv("C545D_CI_INDEPENDENT_SOURCE"),"1");
