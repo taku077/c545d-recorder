@@ -55,6 +55,102 @@ static struct {
   PressureStage *appsink[3];
 } pressure;
 
+
+/* Selective core-hook observer, registered before graph creation.
+ * Fixed in-memory census, no live logging or changes to hook arguments. */
+#include <gst/gsttracer.h>
+enum { BOUND_CALL_ROWS=65536, BOUND_CALL_THREADS=64 };
+typedef struct { gint64 at; guint64 hook_ns; guint pad,thread,kind,post; gint value; } BoundCall;
+static struct {
+  GMutex lock;
+  gint active;
+  gboolean enabled,overflow;
+  guint used,threads;
+  DWORD thread_ids[BOUND_CALL_THREADS];
+  BoundCall rows[BOUND_CALL_ROWS];
+} bound_calls;
+typedef struct { GstTracer parent; } C545dBoundTracer;
+typedef struct { GstTracerClass parent; } C545dBoundTracerClass;
+G_DEFINE_TYPE(C545dBoundTracer,c545d_bound_tracer,GST_TYPE_TRACER)
+static void c545d_bound_tracer_class_init(C545dBoundTracerClass *klass){(void)klass;}
+static void c545d_bound_tracer_init(C545dBoundTracer *self){(void)self;}
+static void bound_record(guint64 ns,GstPad *pad,guint kind,guint post,gint value){
+  if(!g_atomic_int_get(&bound_calls.active))return;
+  guint id=0;
+  for(guint k=0;k<pressure.used&&!id;k++)
+    for(guint i=0;i<2;i++)if(pressure.stages[k].pad[i]==pad){id=2*k+i+1;break;}
+  if(!id)return;
+  gint64 at=g_get_monotonic_time();
+  DWORD thread=GetCurrentThreadId();
+  g_mutex_lock(&bound_calls.lock);
+  if(g_atomic_int_get(&bound_calls.active)){
+    guint n=0;
+    while(n<bound_calls.threads&&bound_calls.thread_ids[n]!=thread)n++;
+    if(n==BOUND_CALL_THREADS||bound_calls.used==BOUND_CALL_ROWS)bound_calls.overflow=TRUE;
+    else{
+      if(n==bound_calls.threads)bound_calls.thread_ids[bound_calls.threads++]=thread;
+      bound_calls.rows[bound_calls.used++]=(BoundCall){at,ns,id,n+1,kind,post,value};
+    }
+  }
+  g_mutex_unlock(&bound_calls.lock);
+}
+#define C545D_BOUND_DATA(name,number,ctype) \
+static void bound_##name##_pre(GstTracer *t,guint64 ns,GstPad *p,ctype *b){ \
+  (void)t;(void)b;bound_record(ns,p,number,0,0); } \
+static void bound_##name##_post(GstTracer *t,guint64 ns,GstPad *p,GstFlowReturn r){ \
+  (void)t;bound_record(ns,p,number,1,(gint)r); }
+C545D_BOUND_DATA(push,1,GstBuffer)
+C545D_BOUND_DATA(chain,2,GstBuffer)
+C545D_BOUND_DATA(push_list,3,GstBufferList)
+C545D_BOUND_DATA(chain_list,4,GstBufferList)
+#undef C545D_BOUND_DATA
+static void bound_push_event_pre(GstTracer *t,guint64 ns,GstPad *p,GstEvent *e){
+  (void)t;bound_record(ns,p,5,0,(gint)GST_EVENT_TYPE(e));}
+static void bound_push_event_post(GstTracer *t,guint64 ns,GstPad *p,gboolean r){
+  (void)t;bound_record(ns,p,5,1,(gint)r);}
+static void bound_send_event_pre(GstTracer *t,guint64 ns,GstPad *p,GstEvent *e){
+  (void)t;bound_record(ns,p,6,0,(gint)GST_EVENT_TYPE(e));}
+static void bound_send_event_post(GstTracer *t,guint64 ns,GstPad *p,GstFlowReturn r){
+  (void)t;bound_record(ns,p,6,1,(gint)r);}
+static void bound_register(void){
+  bound_calls.enabled=TRUE;
+  GstTracer *t=g_object_new(c545d_bound_tracer_get_type(),NULL);
+  gst_object_ref_sink(t);
+#define C545D_BOUND_HOOK(name,suffix) \
+  gst_tracing_register_hook(t,"pad-" suffix "-pre",G_CALLBACK(bound_##name##_pre)); \
+  gst_tracing_register_hook(t,"pad-" suffix "-post",G_CALLBACK(bound_##name##_post));
+  C545D_BOUND_HOOK(push,"push")
+  C545D_BOUND_HOOK(chain,"chain")
+  C545D_BOUND_HOOK(push_list,"push-list")
+  C545D_BOUND_HOOK(chain_list,"chain-list")
+  C545D_BOUND_HOOK(push_event,"push-event")
+  C545D_BOUND_HOOK(send_event,"send-event")
+#undef C545D_BOUND_HOOK
+  gst_object_unref(t);
+}
+/* Freeze before dropping pressure pad refs; late callbacks compare only
+ * pointer identities and recheck active under the mutex. */
+static gboolean bound_finish(const gchar *directory){
+  if(!bound_calls.enabled)return TRUE;
+  g_mutex_lock(&bound_calls.lock);
+  g_atomic_int_set(&bound_calls.active,0);
+  g_mutex_unlock(&bound_calls.lock);
+  gchar *path=g_build_filename(directory,"bounded-calls.tsv",NULL);
+  FILE *f=g_fopen(path,"wb");g_free(path);if(!f)return FALSE;
+  fprintf(f,"meta\t%lld\t%lld\t%lld\t%u\t%u\t%u\n",
+    (long long)pressure.origin,(long long)pressure.event[0],(long long)pressure.event[3],
+    bound_calls.used,bound_calls.threads,bound_calls.overflow?1u:0u);
+  for(guint k=0;k<pressure.used;k++)for(guint i=0;i<2;i++)if(pressure.stages[k].pad[i])
+    fprintf(f,"pad\t%u\t%s\t%u\n",2*k+i+1,pressure.stages[k].name,i);
+  for(guint i=0;i<bound_calls.used;i++){
+    const BoundCall *r=&bound_calls.rows[i];
+    fprintf(f,"row\t%lld\t%llu\t%u\t%u\t%u\t%u\t%d\n",
+      (long long)r->at,(unsigned long long)r->hook_ns,r->pad,r->thread,r->kind,r->post,r->value);
+  }
+  gboolean ok=!ferror(f);if(fclose(f)!=0)ok=FALSE;
+  return ok&&!bound_calls.overflow&&bound_calls.used>0;
+}
+
 /* Bounded video receiver control-event census. Observe actual pad
  * passages, not event completion, lock ownership, or packet loss.
  * Static storage survives abnormal graph cleanup; the lock protects
@@ -381,12 +477,15 @@ static void pressure_start(GstElement *in,GstElement *out,GstElement *split){
   pressure_named(out,"o0","appsrc_l",TRUE,NULL,"src");
   pressure_named(out,"o1","appsrc_r",TRUE,NULL,"src");
   pressure_named(out,"o2","appsrc_a",TRUE,NULL,"src");
+  pressure_named(out,"m","compositor_l",FALSE,"sink_0","src");
+  pressure_named(out,"m","compositor_r",FALSE,"sink_1",NULL);
   pressure_named(out,"pressure_encode_queue","composite_queue",TRUE,"sink","src");
   pressure_named(out,"enc","h264_encoder",FALSE,"sink","src");
   pressure_named(out,"aac","aac_encoder",FALSE,"sink","src");
   pressure_split_queue(split,"video","split_queue_v");
   pressure_split_queue(split,"audio_0","split_queue_a");
   pressure.origin=g_get_monotonic_time();
+  if(bound_calls.enabled)g_atomic_int_set(&bound_calls.active,1);
   pressure.thread=g_thread_new("mux-pressure",pressure_sample,NULL);
 }
 static gboolean encoded_finish(const gchar *directory){
@@ -414,6 +513,7 @@ static gboolean encoded_finish(const gchar *directory){
   return ok&&complete;
 }
 static gboolean pressure_finish(const gchar *directory){
+  gboolean bound_ok=bound_finish(directory);
   g_atomic_int_set(&pressure.stop,1);
   if(pressure.thread)g_thread_join(pressure.thread);
   for(guint k=0;k<pressure.used;k++){
@@ -454,6 +554,6 @@ static gboolean pressure_finish(const gchar *directory){
   gboolean encoded_ok=encoded_finish(directory);
   gboolean owner_ok=owner_finish(directory);
   gboolean rx_event_ok=rx_event_finish(directory);
-  return encoded_ok&&owner_ok&&rx_event_ok&&ok;
+  return bound_ok&&encoded_ok&&owner_ok&&rx_event_ok&&ok;
 }
 #endif

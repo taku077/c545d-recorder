@@ -12,6 +12,7 @@ on:
       - 'tests/c545d_mux_pressure_ci.h'
       - 'tests/c545d_mux_pressure_audit_ci.py'
       - 'tests/c545d_mux_call_trace_ci.py'
+      - 'tests/c545d_mux_bounded_call_ci.py'
       - 'tests/c545d_refusal_boundary_ci.py'
       - 'tests/c545d_audio_editlist_evidence_ci.py'
       - 'tests/patch_c545d_actual_encoder_split_ci.py'
@@ -77,6 +78,7 @@ jobs:
         env:
           C545D_UPSTREAM_MUX_SOURCE: ${{ inputs.upstream_mux_source || (github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-upstream-mux-regression]')) }}
           C545D_PRESSURE_STOCK_ONLY: ${{ inputs.pressure_stock_only || (github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-mux-stock-range]')) }}
+          C545D_MUX_BOUND_CALLS: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-mux-bounded-calls]') }}
           C545D_MUX_CALL_TRACE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-mux-call-trace]') }}
           C545D_MUX_REFUSAL_CALL_TRACE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-mux-refusal-call-trace]') }}
           C545D_MUX_ROLLOVER_TOGGLE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-mux-rollover-toggle]') }}
@@ -114,6 +116,9 @@ jobs:
           if($callTrace -and (!$stockOnly -or $rolloverToggle)){throw 'CALL_TRACE_REQUIRES_STOCK_ONLY'}
           $refusalCallTrace=$env:C545D_MUX_REFUSAL_CALL_TRACE -ceq 'true'
           if($refusalCallTrace -and ($stockOnly -or $rolloverToggle -or $callTrace)){throw 'REFUSAL_CALL_TRACE_REQUIRES_STANDARD_COMPARISON'}
+          $boundCalls=$env:C545D_MUX_BOUND_CALLS -ceq 'true'
+          if($boundCalls -and ($stockOnly -or $rolloverToggle -or $callTrace -or $refusalCallTrace -or ($env:C545D_UPSTREAM_MUX_SOURCE -ceq 'true'))){throw 'BOUNDED_CALL_REQUIRES_STANDARD_COMPARISON'}
+          if($boundCalls){python tests/c545d_mux_bounded_call_ci.py --selftest;if($LASTEXITCODE -ne 0){throw 'BOUNDED_CALL_SELFTEST'}}
           if($env:C545D_UPSTREAM_MUX_SOURCE -ceq 'true' -and ($stockOnly -or $rolloverToggle -or $callTrace -or $refusalCallTrace)){throw 'UPSTREAM_MUX_REQUIRES_STANDARD_COMPARISON'}
           $pluginRoot=Join-Path $sdk 'lib/gstreamer-1.0'
           $stockPlugin=Join-Path $pluginRoot 'gstisomp4.dll'
@@ -775,6 +780,12 @@ jobs:
                 Write-Output 'C545D_MUX_CALL_TRACE_COVERAGE_FAIL,publication=0'
                 if($arm -notin $failedArms){$failedArms+=$arm}
               }
+            }
+            if($boundCalls -and $arm -ceq 'refusal'){
+              $bounded=Join-Path $stage 'bounded-calls.tsv'
+              if(Test-Path -LiteralPath $bounded){Copy-Item -LiteralPath $bounded -Destination (Join-Path $comparison "$arm-bounded-calls.tsv")}
+              python tests/c545d_mux_bounded_call_ci.py $bounded
+              if($LASTEXITCODE -ne 0){Write-Output 'C545D_BOUNDED_CALL_COVERAGE_FAIL,publication=0';if($arm -notin $failedArms){$failedArms+=$arm}}
             }
             $trace=Join-Path $stage 'pressure.csv'
             if(Test-Path -LiteralPath $trace){Copy-Item -LiteralPath $trace -Destination (Join-Path $comparison "$arm.csv")}

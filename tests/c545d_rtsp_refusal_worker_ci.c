@@ -186,7 +186,9 @@ int main(int argc,char **argv){
   if(!private_mux&&g_strcmp0(arm,"stock")&&g_strcmp0(arm,"private-off"))return 2;
   const gchar *tags[]={NULL};
   setvbuf(stdout,NULL,_IONBF,0);setvbuf(stderr,NULL,_IONBF,0);
-  gst_init(NULL,NULL);g_mutex_init(&wire_lock);g_mutex_init(&pressure.events_lock);
+  gst_init(NULL,NULL);
+  if(inject_refusal&&!g_strcmp0(g_getenv("C545D_MUX_BOUND_CALLS"),"true"))bound_register();
+  g_mutex_init(&wire_lock);g_mutex_init(&pressure.events_lock);
   gchar *path=g_build_filename(argv[1],"segment-%010d.mp4",NULL);
   C545dSession session={0};c545d_session_init(&session);
   gboolean ready=gst_meta_register_custom("C545dAACPrerollMeta",tags,NULL,NULL,NULL)&&
