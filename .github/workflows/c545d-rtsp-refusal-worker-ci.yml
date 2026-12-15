@@ -782,6 +782,10 @@ jobs:
             if(Test-Path -LiteralPath $encoded){Copy-Item -LiteralPath $encoded -Destination (Join-Path $comparison "$arm-encoded.tsv")}
             $owner=Join-Path $stage 'owner.tsv'
             if(Test-Path -LiteralPath $owner){Copy-Item -LiteralPath $owner -Destination (Join-Path $comparison "$arm-owner.tsv")}
+            foreach($side in @('source','receiver')){
+              $detail=Join-Path $stage "rtp-$side.csv.detail.tsv"
+              if(Test-Path -LiteralPath $detail){Copy-Item -LiteralPath $detail -Destination (Join-Path $comparison "$arm-rtp-$side-detail.tsv")}
+            }
             $rxEvents=Join-Path $stage 'rx-events.tsv'
             if(Test-Path -LiteralPath $rxEvents){Copy-Item -LiteralPath $rxEvents -Destination (Join-Path $comparison "$arm-rx-events.tsv")}
             if(Test-Path -LiteralPath $workerOut){
@@ -827,6 +831,7 @@ jobs:
                       else:
                           raise ValueError("encoded row schema")
               expected={(n,k) for n in ("h264_encoder","aac_encoder","split_queue_v","split_queue_a") for k in (0,1)}
+              expected|={(n,1) for n in ("depay_l","depay_r")}
               if set(meta)!=expected or not set(rows)<=expected:
                   raise ValueError("encoded pad census")
               summary={}
@@ -842,7 +847,7 @@ jobs:
                       return dict(row=r[0],at_us=r[1]-origin,segment=r[2],flags=r[3],delta=r[4],
                                   pts=r[5],dts=r[6],duration=r[7],pts_run=r[8]*r[9] if r[8] else None,
                                   dts_run=r[10]*r[11] if r[10] else None,start=r[12],base=r[13],offset=r[14])
-                  video=key[0]=="split_queue_v" or key==("h264_encoder",1)
+                  video=key[0] in ("split_queue_v","depay_l","depay_r") or key==("h264_encoder",1)
                   keys=[brief(r) for r in current if not r[4] and r[8]] if video else []
                   summary[f"{key[0]}:{key[1]}"]=dict(total=count,prefix=len(prefix),
                       unmapped_pts=sum(not r[8] for r in prefix),unmapped_dts=sum(not r[10] for r in prefix),
@@ -850,6 +855,25 @@ jobs:
                       keyframe_count=len(keys) if video else None,
                       max_pts_run=max((r[8]*r[9] for r in current if r[8]),default=None),
                       max_dts_run=max((r[10]*r[11] for r in current if r[10]),default=None))
+              # Receiver-only common monotonic clock; RTP marker denotes an AU boundary candidate, not decoded content or call completion.
+              detail=path.with_name(path.name.replace("-encoded.tsv","-rtp-receiver-detail.tsv"))
+              with detail.open(newline="") as f:
+                  reader=csv.reader(f,delimiter="\t")
+                  hdr=next(reader)
+                  if len(hdr)!=5 or hdr[0]!="meta": raise ValueError("RTP detail header")
+                  count,overflow,invalid,failed=map(int,hdr[1:])
+                  if not 0<count<=16384 or overflow or invalid or failed: raise ValueError("RTP detail census")
+                  packets=[tuple(map(int,r)) for r in reader]
+                  if len(packets)!=count or any(len(r)!=10 or not 0<=r[0]<4 or r[4] not in (0,1) or not 0<=r[5]<=127 or r[9]<=0 for r in packets):
+                      raise ValueError("RTP detail rows")
+              depay={}
+              for ssrc in sorted({r[1] for r in packets if r[0]==3}):
+                  prefix=[r for r in packets if r[0]==3 and r[1]==ssrc and r[9]<=end]
+                  markers=[r for r in prefix if r[4]]
+                  depay[str(ssrc)]=dict(packets=len(prefix),markers=len(markers),distinct_marker_ticks=len({r[2] for r in markers}),
+                      last_packet_us=max((r[9]-origin for r in prefix),default=None),last_marker_us=max((r[9]-origin for r in markers),default=None),
+                      last_markers=[dict(tick=r[2],seq=r[3],pts=r[8],flags=r[6],at_us=r[9]-origin) for r in sorted(markers,key=lambda r:r[9])[-8:]])
+              print("C545D_RTP_AU_BOUNDARY,"+json.dumps(dict(arm=path.name.split("-encoded")[0],end_us=end-origin,streams=depay),separators=(",",":")),flush=True)
               print("C545D_ENCODED_PRESSURE,"+json.dumps(dict(arm=path.name.split("-encoded")[0],
                     end_us=end-origin,pads=summary),separators=(",",":")),flush=True)
           if len(list(root.glob("*-encoded.tsv")))!=len(list(root.glob("*.csv"))):

@@ -9,7 +9,7 @@
 
 enum { PRESSURE_STAGES=23, PRESSURE_SAMPLES=6400, PRESSURE_INTERVAL_US=25000,
        PRESSURE_REASONS=12 };
-enum { ENCODED_PADS=8, ENCODED_ROWS=2048 };
+enum { ENCODED_PADS=10, ENCODED_ROWS=2048 };
 typedef struct {
   gint64 at;
   guint64 pts,dts,duration,prun,drun,start,base,offset;
@@ -279,7 +279,8 @@ static void pressure_bind(const gchar *name,GstElement *element,gboolean queue,
       else pressure.missing=TRUE;
     }
     if(s->pad[k]&&(!g_strcmp0(name,"h264_encoder")||!g_strcmp0(name,"aac_encoder")||
-        !g_strcmp0(name,"split_queue_v")||!g_strcmp0(name,"split_queue_a"))){
+        !g_strcmp0(name,"split_queue_v")||!g_strcmp0(name,"split_queue_a")||
+        (k==1&&(!g_strcmp0(name,"depay_l")||!g_strcmp0(name,"depay_r"))))){
       if(encoded_used==ENCODED_PADS){pressure.missing=TRUE;continue;}
       EncodedPad *p=&encoded[encoded_used++];
       p->name=name;p->side=k;gst_segment_init(&p->seg,GST_FORMAT_UNDEFINED);
