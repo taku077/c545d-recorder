@@ -854,6 +854,11 @@ def main():
                     need(preplay[1]=='2','full preplay rejoin required')
                 else:
                     need(not any(x.startswith('C545D_PREPLAY_REJOIN_CONTROL,') for x in worker),'unexpected preplay control')
+                # Positive regression: the additional post-activation gate
+                # must actually pass, not merely the earlier full rejoin.
+                postact=one(worker,r'C545D_POST_ACTIVATION_SR,checked=1,initial_current=([01]),result=([12]),activation_return_ns=([1-9]\d*),set_rc=([123]),observed_rc=0,state=0,pending=0,zero_before_null=0,publication=0')
+                need((postact[1],postact[2]) in (('1','1'),('0','2')),'actual post-activation snapshot or full rejoin')
+                need(not any(x.startswith('C545D_POST_ACTIVATION_WIRE_REFUSAL,') for x in worker),'ordinary positive, not wire fault')
                 audit_fifo_order(worker,int(fresh[1]))
                 later=one(worker,rf'C545D_FINAL_WINDOW,pass=1,extra={fresh[1]},post_packet=1,rows=0/0/0,elapsed_us=(\d+),publication=0')
                 need(worker.index(denied)<worker.index(later[0])<worker.index(reservation),'new proof before claim')
