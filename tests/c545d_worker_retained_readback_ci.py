@@ -280,7 +280,7 @@ def audit_preflight_reject(a,worker,source):
     print(f'C545D_FORWARD_PREFLIGHT_NEGATIVE_READBACK_PASS,rows={count},recovery_pass=0,publication=0',flush=True)
 
 
-def audit_capacity_prefix(a,worker,source,cut,closed,limit,preflight=False,wire_refusal=False):
+def audit_capacity_prefix(a,worker,source,cut,closed,limit,preflight=False,wire_refusal=False,preplay_wire=False):
     one(worker,r'C545D_AUDIO_RECOVERY_TERMINAL,pid=\d+,graphs=1,pass=0')
     forbidden=('C545D_WORKER_TRANSFER_TAKE,','C545D_NATIVE_RECONNECT_ATTEMPT,','C545D_AUDIO_ID_ADMITTED,generation=2,','C545D_VIDEO_ID_ADMITTED,generation=2,')
     if not preflight:
@@ -289,7 +289,13 @@ def audit_capacity_prefix(a,worker,source,cut,closed,limit,preflight=False,wire_
     need(not list((a.root/'restored').glob('*.mp4')), 'no new MP4')
     src, admitted, fragments=audio.evidence(source,worker,generation=1)
     ids=[x[3] for x in admitted]
-    need(len(ids)==cut and ids==list(range(cut)) and len(fragments)==closed and all(x[2]==1 for x in src),'complete old accepted prefix')
+    if preplay_wire:
+        need(wire_refusal and preflight and limit,'isolated preplay wire prefix audit')
+        need(len(ids)==cut and ids==list(range(cut)) and len(fragments)==closed,'complete old admitted prefix identity')
+        invalid_truth=[x[0] for x in src if x[2]!=1]
+        print(f'C545D_PREPLAY_SOURCE_TRUTH_CENSUS,rows={len(src)},invalid={len(invalid_truth)},ids={json.dumps(invalid_truth,separators=(",",":"))},publication=0',flush=True)
+    else:
+        need(len(ids)==cut and ids==list(range(cut)) and len(fragments)==closed and all(x[2]==1 for x in src),'complete old accepted prefix')
     one(source,r'C545D_CONTINUOUS_DUMP_DONE,rows=256,publication=0')
     generated=audio.rows(source,re.compile(r'C545D_CONTINUOUS_SOURCE_BLOCK,id=(\d+),pts_ns=(\d+),clock_ns=(\d+)'),'C545D_CONTINUOUS_SOURCE_BLOCK,')
     need([x[0] for x in generated]==list(range(256)) and all(y[1]-x[1]==40000000 and y[2]>x[2] for x,y in zip(generated,generated[1:])), 'source census and timing')
@@ -307,6 +313,12 @@ def audit_capacity_prefix(a,worker,source,cut,closed,limit,preflight=False,wire_
     for k,n in enumerate((len(actual[0]),len(actual[1]),len(ids))):
         q=one(worker,rf'C545D_NATIVE_LIVE_QUEUE,track={k},startup=(\d+),cursor=(\d+),sent={n},eos=1,level=0,bytes=0,pending=0')
         need(q[1]==q[2],'all old queues retired')
+    if preplay_wire:
+        # Separate identity/decode/custody evidence from the source-clock
+        # gate. Still reject the full qualification on ANY invalid row.
+        print(f'C545D_PREPLAY_PREFIX_MEDIA_CENSUS,old_audio={cut},matched={result["matched"]},video0={len(actual[0])},video1={len(actual[1])},fragments={len(fragments)},source_clock_valid={int(not invalid_truth)},recovery_pass=0,publication=0',flush=True)
+        need(not invalid_truth,'complete old accepted prefix: source clock truth')
+        return
     if wire_refusal:
         print(f'C545D_WIRE_CROSS_PREFIX_READBACK_PASS,old_audio={cut},video0={len(actual[0])},video1={len(actual[1])},fragments={len(fragments)},recovery_pass=0,publication=0')
         return
@@ -607,7 +619,7 @@ def audit_preplay_wire_refuse(a,worker,source):
         one(worker,rf'C545D_WORKER_FILE_GUARD,id={j},write_denied=1,delete_denied=1,content_read=0,publication=0')
         digest=one(worker,rf'C545D_WORKER_FILE_GUARD_HASH,id={j},sha256=([0-9a-f]{{64}}),identity_unchanged=1,publication=0')
         need(worker.index(begin[0])<worker.index(digest[0])<worker.index(finish[0]) and path.name==f'segment-{j:010d}.mp4' and hashlib.sha256(path.read_bytes()).hexdigest()==digest[1],'protected independent old digest')
-    audit_capacity_prefix(a,worker,source,cut,2,True,preflight=True,wire_refusal=True)
+    audit_capacity_prefix(a,worker,source,cut,2,True,preflight=True,wire_refusal=True,preplay_wire=True)
     print(f'C545D_PREPLAY_WIRE_REFUSE_READBACK_PASS,old_audio={cut},isolated_blocks={blocks},old_immutable=1,new_admissions=0,recovery_pass=0,publication=0',flush=True)
 
 

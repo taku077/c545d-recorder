@@ -2330,6 +2330,12 @@ jobs:
                     $_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'
                   }|Select-Object -First 1024
                   if($workerSrStep -or $preplayWireRefuse){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_SOURCE_AUDIO_SR_' -or $_ -cmatch '^C545D_SOURCE_LATE_SR_REQUEST,'}|Select-Object -First 320}
+                  if($preplayWireRefuse){
+                    # Existing bounded numeric diagnostic, previously omitted
+                    # by the console filter. Preserve invalid rows, no repair.
+                    Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_CONTINUOUS_CLOCK_INVALID,id=\d+,stamp_valid=[01],base_valid=[01],base_positive=[01],pair=[01],within_one_second=[01],origin_ok=[01],stamp=\d+,base=\d+,now=\d+,origin=\d+,publication=0$'}|Select-Object -First 256
+                    Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_CONTINUOUS_DUMP_DONE,rows=256,publication=0$'}|Select-Object -First 1
+                  }
                   Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_CONTINUOUS_BRIDGE_(SUMMARY|ROW),'}|Select-Object -First 257
                   if($conventionalPair -and $phase -eq 30 -or $workerTransferReject -and $phase -eq 28){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_SOURCE_TIMING,stage=[01],id=[0-9]+,generation=[0-9]+,tick_ms=[0-9]+,publication=0$'}|Select-Object -First 768}
                   if($phase -eq 30){
