@@ -225,6 +225,7 @@ jobs:
           C545D_FORWARD_CAPACITY_REJECT: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-forward-capacity-reject]') }}
           C545D_FORWARD_CAPACITY_LIMIT: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-forward-capacity-limit]') }}
           C545D_FORWARD_CAPACITY_CENSUS: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-forward-capacity-census]') }}
+          C545D_P2_WINDOWS: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-p2-windows]') }}
           C545D_ORIGINAL_PHASE7: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-original-phase7]') }}
           C545D_TERMINAL_EOS_REGRESSION: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-terminal-eos-regression]') }}
           C545D_DOMAIN_BACKLOG: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-domain-backlog]') }}
@@ -475,6 +476,7 @@ jobs:
             }
             return
           }
+          $p2Windows=$env:C545D_P2_WINDOWS -ceq 'true'
           $phase7TrackProof=$env:C545D_PHASE7_TRACK_PROOF -ceq 'true'
           if($phase7TrackProof -and $env:C545D_PHASE7_SHORT_SPLIT -ceq 'true'){throw 'CHOOSE_STRICT_OR_TRACK_PROOF'}
           $shortPhase7=($env:C545D_PHASE7_SHORT_SPLIT -ceq 'true') -or $phase7TrackProof
@@ -767,7 +769,7 @@ jobs:
           $armRoots=@()
           try{
             $priorHashes=@{}
-            if(!$retentionOnly -and !$gapPair -and !$workerHold -and !$originalPhase7 -and !$terminalEosRegression){
+            if(!$p2Windows -and !$retentionOnly -and !$gapPair -and !$workerHold -and !$originalPhase7 -and !$terminalEosRegression){
             $firstRows=0;$firstDiag=0;$epoch=0;$fileTotal=0
             foreach($mode in @('fault','fault2','normal')){
               $epoch++;$faultMode=$epoch -lt 3
@@ -1072,11 +1074,19 @@ jobs:
               if($phaseCases.Count -ne 2){throw 'TERMINAL_EOS_SELECTION'}
               if($domainBacklog){$phaseCases=@($phaseCases|Where-Object {$_.id -eq 16})}
             }
+            if($p2Windows){
+              if($originalPhase7 -or $workerHold -or $gapPair -or $retentionOnly -or $terminalEosRegression -or $env:C545D_CI_GUARDED_STALL -or $env:C545D_CI_AUDIO_GAP_ARM){throw 'P2F_MODE_CONFLICT'}
+              $phaseCases=@(foreach($window in 'before','after'){
+                foreach($item in $phaseCases){if($item.id -in @(7,9)){@{id=$item.id;mode=$item.mode;window=$window}}}
+              })
+              $windowPass=@()
+            }
             foreach($case in $phaseCases){
               $phase=$case.id
               $label=if($case.label){$case.label}else{$case.arm}
               $retainSocket=$phase -eq 30 -and (!$fixedPair -or $case.retain)
               $dir=Join-Path $root "phase-$phase"
+              if($p2Windows){$dir+="-$($case.window)"}
               if($gapPair){
                 # Each arm owns the same canonical path layout beneath a distinct temp root.
                 $armRoot=Join-Path $env:RUNNER_TEMP ('native-same-process-'+[guid]::NewGuid().ToString('N'))
@@ -1164,6 +1174,7 @@ jobs:
                   New-Item -ItemType Directory -Path $postclaimDir|Out-Null
                 }
                 if($domainBacklog -and $phase -eq 16){$env:C545D_CI_DOMAIN_BACKLOG='1'}
+                if($p2Windows -and $case.window -eq 'after'){$env:C545D_CI_AUDIO_GAP_ARM='terminal-after-split'}
                 try{$phaseWorker=Start-FrozenWorker ('"'+$phaseArgument+'" '+$case.mode) $phaseOut $phaseErr}finally{Remove-Item Env:C545D_CI_DOMAIN_BACKLOG -ErrorAction SilentlyContinue}
                 if($postclaimRetry -and $phase -eq 28){
                   $deadline=[DateTime]::UtcNow.AddSeconds(30)
@@ -2193,6 +2204,10 @@ jobs:
                     if($phase -ne 7 -or @($phaseDiag|Where-Object {$_ -ceq 'C545D_PHASE7_SHORT_SPLIT,interval_ns=2000000000,original_trigger=1,publication=0'}).Count -ne 1 -or @($phaseDiag|Where-Object {$_ -cmatch '^C545D_PHASE7_SHORT_SPLIT_INJECTION,opened=[0-9]+,closed=[0-9]+,audio_pts_ns=[0-9]+,audio_duration_ns=[0-9]+,publication=0$'}).Count -ne 1){throw 'SHORT_SPLIT_FIXTURE_BINDING'}
                     $phaseDiag|Where-Object {$_ -cmatch '^C545D_PHASE7_SHORT_SPLIT(_INJECTION)?,'}
                   }
+                  if($p2Windows){
+                    $originalHashes=@{}
+                    foreach($file in $files){$originalHashes[$file.FullName]=(Get-FileHash -LiteralPath $file.FullName).Hash}
+                  }
                   $strictAudioEmpty=$false
                   foreach($file in $files){
                     $inventoryStatus=Get-StallInventoryStatus $file
@@ -2222,6 +2237,11 @@ jobs:
                       python tests/c545d_fault_manifest_candidate_ci.py
                       if($LASTEXITCODE -ne 0){throw 'FAULT_MANIFEST_SELFTEST'}
                       $manifestArgs=@('--candidate-manifest')
+                    }
+                    if($p2Windows){
+                      if($tailAudioRC -or $tailVideoRC -or $strictAudioEmpty){throw 'P2F_READBACK'}
+                      $manifestArgs+=@('--p2-window',$case.window)
+                      if($case.window -eq 'after'){$manifestArgs+='--track-continuity-retention'}
                     }
                     if($phase7TrackProof){
                       if($phase -ne 7 -or $strictAudioEmpty -or $closed -lt 2 -or $tailAudioRC -ne 0 -or $tailVideoRC -ne 0){throw 'PHASE7_TRACK_PROOF_PRECONDITION'}
@@ -2279,6 +2299,17 @@ jobs:
                         foreach($old in $proofHashes.Keys){if((Get-FileHash -LiteralPath $old -Algorithm SHA256).Hash -cne $proofHashes[$old]){throw 'PHASE7_TRACK_PROOF_MEDIA_CHANGED'}}
                         Write-Output "C545D_PHASE7_TRACK_PROOF_REOPEN_PASS,mode=$proofMode,strict_aggregate_pass=0,original_phase7_pass=0,hashes_unchanged=1,publication=0"
                       }
+                    }
+                    if($p2Windows){
+                      if($case.window -eq 'before'){
+                        if($tailAuditRC -ne 3 -or $closed -ne 1 -or (Test-Path (Join-Path $dir 'fault-media.candidate.json'))){throw 'P2F_BEFORE_SCOPE'}
+                        $rejected=Get-Content -LiteralPath (Join-Path $dir 'fault-media.rejected-evidence.json') -Raw|ConvertFrom-Json
+                        if($rejected.status -cne 'strict_gate_rejected' -or $rejected.audit.phase -ne $phase -or @($rejected.reasons).Count -ne 1 -or $rejected.reasons[0] -cne 'split coverage' -or $rejected.audit.fragments[0].sha256 -ne $originalHashes[$files[0].FullName]){throw 'P2F_BEFORE_EVIDENCE'}
+                      }elseif($tailAuditRC -ne 0 -or $closed -lt 2){throw 'P2F_AFTER_EVIDENCE'}
+                      foreach($old in $originalHashes.Keys){if((Get-FileHash -LiteralPath $old).Hash -cne $originalHashes[$old]){throw 'P2F_MEDIA_CHANGED'}}
+                      $windowPass+="$phase-$($case.window)"
+                      Write-Output "C545D_P2F_WINDOW_PASS,phase=$phase,window=$($case.window),files=$closed,hashes_unchanged=1,publication=0"
+                      continue
                     }
                     if($strictAudioEmpty){throw 'STALL_MP4_INVENTORY:audio_empty'}
                     if($tailAudioRC -ne 0 -or $tailVideoRC -ne 0 -or $tailAuditRC -ne 0){throw 'FAULT_TAIL_INDEPENDENT_EVIDENCE'}
@@ -2366,7 +2397,7 @@ jobs:
                 Write-Output "C545D_NATIVE_STOP_PHASE_FAIL,phase=$phase,error=$($_.Exception.Message)"
               }finally{
                 if($fixedPair){Remove-Item Env:C545D_CI_REFERENCE_TARGET_FILE -ErrorAction SilentlyContinue}
-                if($gapPair){Remove-Item Env:C545D_CI_AUDIO_GAP_ARM -ErrorAction SilentlyContinue}
+                if($gapPair -or $p2Windows){Remove-Item Env:C545D_CI_AUDIO_GAP_ARM -ErrorAction SilentlyContinue}
                 [Environment]::SetEnvironmentVariable('C545D_CI_AUDIO_IDENTITY',$savedAudioId,'Process')
                 [Environment]::SetEnvironmentVariable('C545D_CI_UPSTREAM_TRACK',$savedUpstreamTrack,'Process')
                 [Environment]::SetEnvironmentVariable('C545D_CI_UPSTREAM_REQUEST',$savedUpstreamRequest,'Process')
@@ -2420,6 +2451,11 @@ jobs:
               if($conventionalPair){Write-Output "C545D_CONVENTIONAL_PAIR_RESULT,matched=$([int]$matched),additional_ms=$($before.gap)/$($after.gap),persistent_udp=0,publication=0"}
               if($socketPair){Write-Output "C545D_SOCKET_PAIR_RESULT,matched=$([int]$matched),per_media_ms=$($before.gap),retained_ms=$($after.gap),receiver_tcp=1,fixture_only=1"}
               if(!$matched -or $after.gap -gt 100 -or $phaseFailures.Count){throw 'AUDIO_GAP_ACCEPTANCE'}
+              return
+            }
+            if($p2Windows){
+              if($phaseFailures.Count -or ($windowPass -join ',') -cne '7-before,9-before,7-after,9-after'){throw 'P2F_WINDOWS_INCOMPLETE'}
+              Write-Output 'C545D_P2F_WINDOWS_PASS,original_phase7_pass=0,original_phase9_pass=0,publication=0'
               return
             }
             if($shortPhase7){

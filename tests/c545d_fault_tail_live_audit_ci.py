@@ -586,7 +586,31 @@ def edit_retention_candidate(reports, fragments, boundary_rows, out, admitted):
     return proof
 
 
-def inspect(root, ffprobe, ffmpeg, phase, capture_rejected=False, track_retention=False):
+def fault_window(worker, window, admitted, fragments):
+    """Bind sustained withholding to observed fragment events, not wall time."""
+    inject = 'C545D_NATIVE_STALL_INJECTED,track=2'
+    require(worker.count(inject) == 1, 'fault injection census')
+    cut = worker.index(inject)
+    deficits = [i for i, line in enumerate(worker) if line.startswith('C545D_AUDIO_OWNER_DEFICIT,')]
+    require(len(deficits) == 1 and deficits[0] > cut and
+            re.fullmatch(r'C545D_AUDIO_OWNER_DEFICIT,missing=(?:[2-9]|[1-9]\d+),admitted=[1-9]\d*,retry=0',
+                         worker[deficits[0]]), 'prompt deficit cutoff')
+    results = [line for line in worker if line.startswith('C545D_NATIVE_STALL_PREDICATES,')]
+    require(len(results) == 1 and results[0].endswith(
+        ',session_failed=1,recoverable=0,input_null=1,output_null=1,guarded=0,publication=0'),
+        'unguarded terminal teardown')
+    prefix = 'C545D_NATIVE_GATE_FRAGMENT,generation=3,'
+    events = [line[len(prefix):] for line in worker[:cut] if line.startswith(prefix)]
+    if window == 'before':
+        require(events in ([], ['id=0,opened=1']) and len(fragments) == 1,
+                'pre-split window missed')
+    else:
+        require(window == 'after' and events == ['id=0,opened=1','id=0,opened=0','id=1,opened=1']
+                and 2 <= len(fragments) <= 4 and fragments[1][2] == 4_000_000_000
+                and admitted[-1][4] > fragments[1][2], 'natural 4s split window missed')
+
+
+def inspect(root, ffprobe, ffmpeg, phase, capture_rejected=False, track_retention=False, window=None):
     require(not track_retention or capture_rejected, 'track retention requires independent readback')
     def log(name):
         p = root / name
@@ -597,6 +621,10 @@ def inspect(root, ffprobe, ffmpeg, phase, capture_rejected=False, track_retentio
     require(worker.count('C545D_NATIVE_TRACK_STALL_DRAIN,mask=4,eos_and_queues_ok=1,recoverable=0,publication=0') == 1, 'safe drain')
     _, admitted, fragments = evidence(source, worker, generation=3)
     expected, video_fragments, ids = video_evidence(worker, exact=True, generation=3)
+    if window:
+        require(phase in (7,9) and capture_rejected and track_retention == (window == 'after'),
+                'fault window scope')
+        fault_window(worker, window, admitted, fragments)
     stages = stage_report(worker, ids)
     print('C545D_FAULT_STAGE_REPORT,' + json.dumps(dict(phase=phase,stages=stages,publication=0)),flush=True)
     require(len(fragments) == len(video_fragments), 'fragment census')
@@ -648,6 +676,24 @@ def inspect(root, ffprobe, ffmpeg, phase, capture_rejected=False, track_retentio
     if capture_rejected and reasons and not alternate:
         rejected = record_rejected(root,audit,timing,boundaries,stages,reasons)
         print('C545D_FAULT_REJECTED_EVIDENCE,'+json.dumps(rejected),flush=True)
+    if window == 'before':
+        # Keep the strict rejection and never create a qualified manifest here.
+        require(reasons == ['split coverage'] and not boundaries, 'unexpected pre-split rejection')
+        tracks = boundary_rows[0][1]
+        for rows in tracks.values():
+            require(rows and all(a[1] == b[0] for a,b in zip(rows, rows[1:])),
+                    'pre-split track discontinuity')
+        require(tracks['video'][0][0] == 0 and tracks['video'][-1][1] < 4 and
+                tracks['audio'][-1][1] >= Fraction(end, 10**9), 'pre-split decoded extent')
+        print('C545D_P2F_BEFORE_ONLY,strict_split_pass=0,publication=0', flush=True)
+        return None
+    if window == 'after':
+        require((candidate or audit.get('track_continuity_retention') == 2) and
+                out[1]['admitted_audio_intersections'] > 0 and out[1]['audio_frames'] > 0 and
+                (phase == 9 or not audit['empty_tail_frames']), 'post-split track evidence')
+        last = next(Fraction(offset, 10**9) + t['audio'][-1][1]
+                    for offset,t in reversed(boundary_rows) if t['audio'])
+        require(last >= Fraction(end, 10**9), 'post-split admitted audio end')
     # The original acceptance gates are unchanged. A rejected-evidence
     # record is NOT a successful candidate manifest.
     require(split_covered, 'split coverage')
@@ -657,7 +703,34 @@ def inspect(root, ffprobe, ffmpeg, phase, capture_rejected=False, track_retentio
     require(not any(r['missing'] or r['extra'] for r in stages), 'stage ID coverage')
     return audit
 
+def window_selftest():
+    prefix = 'C545D_NATIVE_GATE_FRAGMENT,generation=3,'
+    events = [prefix + e for e in ('id=0,opened=1','id=0,opened=0','id=1,opened=1')]
+    cut = ['C545D_NATIVE_STALL_INJECTED,track=2',
+           'C545D_AUDIO_OWNER_DEFICIT,missing=2,admitted=11,retry=0',
+           'C545D_NATIVE_STALL_PREDICATES,track=2,session_failed=1,recoverable=0,'
+           'input_null=1,output_null=1,guarded=0,publication=0']
+    parts = [(3,0,0), (3,1,4_000_000_000)]
+    audio = [(3,0,0,0,4_040_000_000)]
+    fault_window(events[:1]+cut, 'before', audio, parts[:1])
+    fault_window(events+cut, 'after', audio, parts)
+    for rows,window,pcm,fs in (
+            (events+cut,'before',audio,parts[:1]),
+            (events[:2]+cut+events[2:],'after',audio,parts),
+            (events+cut,'after',[(3,0,0,0,4_000_000_000)],parts),
+            (events+cut,'after',audio,[parts[0],(3,1,2_000_000_000)]),
+            (events+cut[1:2]+cut[:1]+cut[2:],'after',audio,parts),
+            (events+cut[:1]+cut[2:],'after',audio,parts)):
+        try:
+            fault_window(rows, window, pcm, fs)
+        except ValueError:
+            continue
+        raise AssertionError('invalid fault window accepted')
+    print('C545D_P2F_WINDOW_SELFTEST_PASS,positive=2,negative=6,publication=0')
+
+
 def selftest():
+    window_selftest()
     assert classify(4, 4, 0, 0, 4, True) == 'empty_audio_after_last_admitted_end'
     assert classify(4, 4, 0, 0, 5, True) == 'empty_audio_unresolved'
     assert classify(4, 4, 0, 0, 3, False) == 'empty_audio_unresolved'
@@ -751,6 +824,7 @@ if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--selftest', action='store_true')
     p.add_argument('--phase', type=int, choices=(7,8,9), default=9)
+    p.add_argument('--p2-window', choices=('before','after'))
     p.add_argument('--candidate-manifest', action='store_true')
     p.add_argument('--track-continuity-retention', action='store_true')
     p.add_argument('--ffprobe', default='ffprobe')
@@ -766,7 +840,9 @@ if __name__ == '__main__':
             p.error('synthetic fixture root required')
         root = pathlib.Path(a.root)
         audit = inspect(root, a.ffprobe, a.ffmpeg, a.phase, capture_rejected=a.candidate_manifest,
-                        track_retention=a.track_continuity_retention)
+                        track_retention=a.track_continuity_retention, window=a.p2_window)
+        if audit is None:
+            raise SystemExit(3)  # F1 only, strict split gate rejected
         if a.candidate_manifest:
             # Caller only enables this after both independent readbacks
             # succeeded in the same quiescent synthetic fixture directory.

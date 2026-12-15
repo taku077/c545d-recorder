@@ -1,5 +1,8 @@
 # 実行計画 / milestone plan v1.0
 
+### 2026-12-16 JST — P2-F paired windows, predeclared CI
+- Owner requested continuation of proposed F1+F2 implementation/testing. Keep original Phase7/9 verdict separate. Hypothesis: existing terminal-after-split can reach the natural 4s second file with admitted audio before sustained withholding and the same prompt deficit cutoff. Baseline job 152797385699. One targeted Windows run, no unchanged retry. Require both phases 7 and 9 in each window. F1 original trigger, decoded video <4s, one AV, strict rejection only split coverage. F2 first close and second open before injection, second offset 4s, admitted audio beyond it, independent exact continuity (including validated edit route), manifest reopen. Both require unguarded deficit >=2 with live peers, safe drain/NULL, unchanged files, admitted audio and exact video readback. Phase7 no empty audio, Phase9 any empty suffix requires existing exact proof, never normal AV. Missed window INCOMPLETE, lost identities/continuity or unsafe shutdown FAIL. No change to deadlines, media, runtime or original tests.
+
 ### 2026-12-16 JST — P2-F 映像終端の根拠を修正、厳格 Phase 7/9 は FAIL のまま
 - A/H INCOMPLETE（最終影響回帰 NOT_RUN）、B/C 限定 PASS、D FAIL・同一源矛盾からの即時復旧 BLOCKED、E 一時的観測不足のみ PASS・全体 FAIL、F FAIL、G INCOMPLETE。P2 継続、P3 保留、release HOLD。
 - 次は F1 分割前の迅速停止と F2 自然な4秒分割後の障害を両方必須とする案の承認判断。承認後のみ下記の条件で既存 fixture を分け、独立読出し・全受入ID・実測した両トラック境界・再オープンとハッシュを照合。旧判定は保持。未承認で注入を動かさない。
