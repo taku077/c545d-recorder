@@ -175,6 +175,7 @@ jobs:
           C545D_INDEPENDENT_SOURCE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-independent-source]') }}
           C545D_PREPLAY_REJOIN_CONTROL: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-preplay-rejoin-control]') }}
           C545D_PREPLAY_WIRE_REFUSE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-preplay-wire-refuse]') }}
+          C545D_POSTACTIVATION_WIRE_REFUSE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-postactivation-wire-refuse]') }}
           C545D_RETAINED_PREBUILD: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-retained-prebuild]') }}
           C545D_NATURAL_ENTRY: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-natural-entry]') }}
           C545D_GUARDED_ENTRY_CONTROL: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-guarded-entry-control]') }}
@@ -673,6 +674,11 @@ jobs:
           }
           $preplayWireRefuse=$env:C545D_PREPLAY_WIRE_REFUSE -ceq 'true'
           if($preplayWireRefuse -and (!$independentSource -or !$guardedIndependentSplit -or !$retainedPrebuild -or !$finalStart -or !$postGuard -or $naturalClaimAbort -or $preplayRejoin)){throw 'PREPLAY_WIRE_REFUSE_ISOLATED'}
+          $postactivationWireRefuse=$env:C545D_POSTACTIVATION_WIRE_REFUSE -ceq 'true'
+          if($postactivationWireRefuse){
+            if(!$preplayWireRefuse){throw 'POSTACTIVATION_WIRE_REFUSE_ISOLATED'}
+            $env:C545D_CI_POSTACTIVATION_WIRE_REFUSE='1'
+          }
           $fastReject=$workerTransferReject -and $env:C545D_FAST_REJECT -ceq 'true'
           if($fastReject){$env:C545D_CI_FAST_REJECT='1'}
           $bufferRejectLogs=$env:C545D_BUFFER_REJECT_LOGS -ceq 'true'
@@ -1211,7 +1217,9 @@ jobs:
                   }
                   if($preplayWireRefuse){
                     if($transferExit -ne 8){throw 'PREPLAY_WIRE_REFUSE_EXIT'}
-                    python tests/c545d_worker_retained_readback_ci.py $dir --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source --independent-source --post-reject --final-start --natural-custody --natural-entry --file-guard --after-split --preplay-wire-refuse-pcm $env:C545D_CI_REFUSED_PCM
+                    $postActivationArgs=@()
+                    if($postactivationWireRefuse){$postActivationArgs+= '--postactivation-wire-refuse'}
+                    python tests/c545d_worker_retained_readback_ci.py $dir --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source --independent-source --post-reject --final-start --natural-custody --natural-entry --file-guard --after-split --preplay-wire-refuse-pcm $env:C545D_CI_REFUSED_PCM @postActivationArgs
                     if($LASTEXITCODE -ne 0){throw 'PREPLAY_WIRE_REFUSE_READBACK'}
                     Remove-Item -LiteralPath $env:C545D_CI_REFUSED_PCM -Force
                     continue
@@ -2375,6 +2383,7 @@ jobs:
               if($naturalPartialExpiry){Write-Output 'C545D_NATURAL_PARTIAL_EXPIRY_INTEGRATION_PASS,recovery_pass=0,fixture_only=1,publication=0'}
               elseif($naturalClaimExpiry){Write-Output 'C545D_NATURAL_CLAIM_EXPIRY_INTEGRATION_PASS,recovery_pass=0,fixture_only=1,publication=0'}
               elseif($naturalClaimAbort){Write-Output 'C545D_NATURAL_CLAIM_ABORT_INTEGRATION_PASS,recovery_pass=0,fixture_only=1,publication=0'}
+              elseif($postactivationWireRefuse){Write-Output 'C545D_POST_ACTIVATION_WIRE_REFUSE_INTEGRATION_PASS,recovery_pass=0,publication=0'}
               elseif($preplayWireRefuse){Write-Output 'C545D_PREPLAY_WIRE_REFUSE_INTEGRATION_PASS,recovery_pass=0,publication=0'}
               elseif($wireCrossRefuse){Write-Output 'C545D_WIRE_CROSS_REFUSAL_INTEGRATION_PASS,recovery_pass=0,publication=0'}
               elseif($postRejectNegative){Write-Output 'C545D_POST_REJECT_NEGATIVE_INTEGRATION_PASS,recovery_pass=0,fixture_only=1,publication=0'}

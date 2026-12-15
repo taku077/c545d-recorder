@@ -945,6 +945,13 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   guint preplay_sr_result=0;gboolean preplay_sr_checked=FALSE;
   gboolean preplay_forced=FALSE,preplay_initial_current=FALSE;
   const gchar *late_sr_path=g_getenv("C545D_CI_LATE_SR_REQUEST");
+  gboolean postact_wire=!g_strcmp0(g_getenv("C545D_CI_POSTACTIVATION_WIRE_REFUSE"),"1");
+  ReservationSr postact_proof={0};
+  gboolean postact_checked=FALSE,postact_initial_current=FALSE,postact_abort=FALSE,postact_zero=FALSE;
+  guint postact_result=0;
+  guint64 activation_return=0;
+  GstStateChangeReturn activation_rc=GST_STATE_CHANGE_FAILURE,activation_observed_rc=GST_STATE_CHANGE_FAILURE;
+  GstState activation_state=GST_STATE_VOID_PENDING,activation_pending=GST_STATE_VOID_PENDING;
   gboolean late_sr_requested=FALSE,late_sr_found=FALSE;
   guint64 late_sr_request_time=0,late_sr_check_time=0,late_sr_decision_time=0,late_sr_version=0,late_sr_residual=0;
   SrRow late_sr_old={0},late_sr_new={0};
@@ -1648,7 +1655,7 @@ claim:
      * request a real sender report. Wait at most one 40ms audio interval
      * inside the original deadline. No pull, queue or clock authority.
      * Failure to observe contradiction is missing coverage, never PASS. */
-    if(late_sr_path){
+    if(late_sr_path&&!postact_wire){
       late_sr_request_time=gst_util_get_timestamp();
       guint64 limit=MIN(deadline,late_sr_request_time+40*GST_MSECOND);
       late_sr_requested=!g_file_test(late_sr_path,G_FILE_TEST_EXISTS)&&
@@ -1672,15 +1679,56 @@ claim:
     else if(reservation_rejoin(&preplay_proof,attr,reject_rtp,last_committed_raw,clock,
              reservation_ids,held,second_held,&restart_rows)&&
             reservation_sr_snapshot_current(&preplay_proof))preplay_sr_result=2;
-    if(late_sr_path)late_sr_decision_time=gst_util_get_timestamp();
+    if(late_sr_path&&!postact_wire)late_sr_decision_time=gst_util_get_timestamp();
     if(!preplay_sr_result){guard_sr_refused=TRUE;goto done;}
-    /* A contradiction control must never enter PLAYING even if the
-     * validator unexpectedly accepts it; reader requires actual refusal. */
-    if(late_sr_path)goto done;
+    /* The original pre-activation negative must never request PLAYING. */
+    if(late_sr_path&&!postact_wire)goto done;
     if(gst_util_get_timestamp()>=deadline){guard_expired=post_guard;goto done;}
   }
-  if(gst_element_set_state(out,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;
+  /* The state request can be ASYNC; it is not proof that PLAYING
+   * has completed. Recheck the still-owned evidence after it returns. */
+  activation_rc=gst_element_set_state(out,GST_STATE_PLAYING);
+  if(activation_rc==GST_STATE_CHANGE_FAILURE)goto done;
   playing=TRUE;
+  if(claim_timing_on&&sr_current){
+    activation_return=gst_util_get_timestamp();
+    postact_checked=TRUE;postact_abort=TRUE;postact_proof=preplay_proof;
+    if(postact_wire){
+      /* A distinct real-wire control, with no enqueue before the request.
+       * Retain the original reservation revision for the independent join. */
+      activation_observed_rc=gst_element_get_state(out,&activation_state,&activation_pending,0);
+      if(!late_sr_path||!*late_sr_path||preplay_sr_result!=1||
+         activation_observed_rc==GST_STATE_CHANGE_FAILURE||
+         (activation_state!=GST_STATE_PLAYING&&activation_pending!=GST_STATE_PLAYING)||
+         retained_stop(session,stop_path)||gst_util_get_timestamp()>=deadline||
+         !retained_input_ok(ib,sink,TRUE))goto done;
+      late_sr_request_time=gst_util_get_timestamp();
+      guint64 limit=MIN(deadline,late_sr_request_time+40*GST_MSECOND);
+      late_sr_requested=!g_file_test(late_sr_path,G_FILE_TEST_EXISTS)&&
+        g_file_set_contents(late_sr_path,"1",1,NULL);
+      while(late_sr_requested&&gst_util_get_timestamp()<limit&&
+          !retained_stop(session,stop_path)&&retained_input_ok(ib,sink,TRUE)){
+        if(late_sr_conflict(&postact_proof,reservation_ids[2],late_sr_request_time,limit,
+             &late_sr_old,&late_sr_new,&late_sr_version,&late_sr_residual)){
+          late_sr_found=TRUE;break;
+        }
+        g_usleep(1000);
+      }
+      late_sr_check_time=gst_util_get_timestamp();
+      if(!late_sr_found||late_sr_check_time>=limit)goto done;
+    }
+    postact_initial_current=reservation_sr_snapshot_current(&postact_proof);
+    if(postact_initial_current)postact_result=1;
+    else if(reservation_rejoin(&postact_proof,attr,reject_rtp,last_committed_raw,clock,
+             reservation_ids,held,second_held,&restart_rows)&&
+            reservation_sr_snapshot_current(&postact_proof))postact_result=2;
+    if(postact_wire)late_sr_decision_time=gst_util_get_timestamp();
+    if(!postact_result){guard_sr_refused=TRUE;goto done;}
+    /* Unexpected accept in this negative control is coverage failure,
+     * not permission to enqueue. Ordinary valid admissions are unchanged. */
+    if(postact_wire)goto done;
+    postact_abort=FALSE;
+  }else if(postact_wire)goto done;
   if(retained_stop(session,stop_path)){hold_abort="stop_after_playing";goto drain;}
   if(gst_util_get_timestamp()>=deadline){hold_abort="deadline_after_playing";goto drain;}
   if(!retained_input_ok(ib,sink,TRUE)){hold_abort="input_after_playing";goto drain;}
@@ -1973,8 +2021,19 @@ drain:
 done:
   retained_reservation_flush(&reservation_log);
   retained_identity_flush(&identity_journal);
-  if(late_sr_path)fprintf(stderr,"C545D_PREPLAY_WIRE_REFUSAL,requested=%u,conflict=%u,initial_current=%u,result=%u,hold_ns=%llu,request_ns=%llu,check_ns=%llu,decision_ns=%llu,old_version=%llu,new_version=%llu,session=%u,ssrc=%u,old_tick=%u,old_ntp=%llu,old_arrival_ns=%llu,new_tick=%u,new_ntp=%llu,new_arrival_ns=%llu,residual_ns=%llu,publication=0\n",
-    (guint)late_sr_requested,(guint)late_sr_found,(guint)preplay_initial_current,preplay_sr_result,
+  /* Capture zero accepted/queued evidence BEFORE NULL can flush queues.
+   * Only a never-enqueued activated graph can take this terminal path. */
+  if(postact_abort&&reserved&&playing){
+    postact_zero=!sent[0]&&!sent[1]&&!sent[2]&&!audit.opened;
+    for(guint k=0;k<3;k++)if(!src[k]||gst_app_src_get_current_level_buffers(src[k])||
+      gst_app_src_get_current_level_bytes(src[k])||session->epoch.accepted[k])postact_zero=FALSE;
+  }
+  if(postact_checked)fprintf(stderr,"C545D_POST_ACTIVATION_SR,checked=1,initial_current=%u,result=%u,activation_return_ns=%llu,set_rc=%u,observed_rc=%u,state=%u,pending=%u,zero_before_null=%u,publication=0\n",
+    (guint)postact_initial_current,postact_result,(unsigned long long)activation_return,
+    (guint)activation_rc,(guint)activation_observed_rc,(guint)activation_state,(guint)activation_pending,(guint)postact_zero);
+  if(late_sr_path)fprintf(stderr,"%s,requested=%u,conflict=%u,initial_current=%u,result=%u,hold_ns=%llu,request_ns=%llu,check_ns=%llu,decision_ns=%llu,old_version=%llu,new_version=%llu,session=%u,ssrc=%u,old_tick=%u,old_ntp=%llu,old_arrival_ns=%llu,new_tick=%u,new_ntp=%llu,new_arrival_ns=%llu,residual_ns=%llu,publication=0\n",
+    postact_wire?"C545D_POST_ACTIVATION_WIRE_REFUSAL":"C545D_PREPLAY_WIRE_REFUSAL",
+    (guint)late_sr_requested,(guint)late_sr_found,(guint)(postact_wire?postact_initial_current:preplay_initial_current),postact_wire?postact_result:preplay_sr_result,
     (unsigned long long)handoff->started,(unsigned long long)late_sr_request_time,
     (unsigned long long)late_sr_check_time,(unsigned long long)late_sr_decision_time,
     (unsigned long long)sr_proof.version[0],(unsigned long long)late_sr_version,
@@ -1998,9 +2057,10 @@ done:
       fprintf(stderr,"C545D_FORWARD_GUARD_REFUSED_CUSTODY,count=%u,candidate_null=1,reserved=0,publication=0\n",deferred->count);fflush(stderr);
     }
   }
-  /* Only the explicitly exercised pre-PLAYING expiry transfers this
-   * terminal custody. No recovery, epoch revival or hash claim. */
-  if((guard_expired||guard_sr_refused)&&reserved&&!playing&&out&&deferred&&!deferred->count&&n>=1&&n<=4){
+  /* Keep terminal custody for pre-activation refusal, or the distinct
+   * post-activation SR refusal with a proven empty accepted prefix.
+   * No recovery, epoch revival or hash claim. */
+  if((guard_expired||guard_sr_refused)&&reserved&&(!playing||(guard_sr_refused&&postact_zero))&&out&&deferred&&!deferred->count&&n>=1&&n<=4){
     GstState state=GST_STATE_VOID_PENDING;
     gboolean all=gst_element_get_state(out,&state,NULL,0)==GST_STATE_CHANGE_SUCCESS&&state==GST_STATE_NULL&&
       !sent[0]&&!sent[1]&&!sent[2];
@@ -2020,7 +2080,7 @@ done:
   /* A reservation can fail before PLAYING and bypass drain altogether.
    * No buffer was pushed on that path. Keep all still-owned audio in the
    * existing isolation budget; never mark it as recording or rearm a token. */
-  if(natural&&reserved&&!playing&&g_getenv("C545D_CI_REFUSED_PCM")){
+  if(natural&&reserved&&(!playing||postact_zero)&&g_getenv("C545D_CI_REFUSED_PCM")){
     guint before_count=refused_pcm.count;
     refused_take(held[2]);refused_take(second_held[2]);
     for(guint i=0;i<restart_rows.n;i++)

@@ -572,12 +572,21 @@ def audit_preplay_wire_refuse(a,worker,source):
     audit_reservation(worker,denied[0],fresh[0],at,int(reservation[1]))
     later=one(worker,rf'C545D_FINAL_WINDOW,pass=1,extra={extra},post_packet=1,rows=0/0/0,elapsed_us=(\d+),publication=0')
     need(int(later[1])<240000 and worker.index(denied[0])<worker.index(later[0])<worker.index(reservation[0]),'actual fresh window before reservation')
-    report=one(worker,r'C545D_PREPLAY_WIRE_REFUSAL,requested=1,conflict=1,initial_current=0,result=0,hold_ns=(\d+),request_ns=(\d+),check_ns=(\d+),decision_ns=(\d+),old_version=(\d+),new_version=(\d+),session=1,ssrc=(\d+),old_tick=(\d+),old_ntp=(\d+),old_arrival_ns=(\d+),new_tick=(\d+),new_ntp=(\d+),new_arrival_ns=(\d+),residual_ns=(\d+),publication=0')
+    wire_marker='C545D_POST_ACTIVATION_WIRE_REFUSAL' if a.postactivation_wire_refuse else 'C545D_PREPLAY_WIRE_REFUSAL'
+    report=one(worker,wire_marker+r',requested=1,conflict=1,initial_current=0,result=0,hold_ns=(\d+),request_ns=(\d+),check_ns=(\d+),decision_ns=(\d+),old_version=(\d+),new_version=(\d+),session=1,ssrc=(\d+),old_tick=(\d+),old_ntp=(\d+),old_arrival_ns=(\d+),new_tick=(\d+),new_ntp=(\d+),new_arrival_ns=(\d+),residual_ns=(\d+),publication=0')
     hold,request,checked,decision,old_version,new_version,ssrc,ot,on,oa,nt,nn,na,residual=map(int,report.groups())
     need(0<old_version<new_version<=32 and oa<request<=na<=checked<=decision<hold+240000000 and checked<request+40000000 and na-oa<=10000000000,'actual late receiver ordering')
     need((request-hold)//1000>=int(reservation[1]),'request after reservation')
     one(worker,rf'C545D_RESERVATION_SR,rows={9+extra},versions={old_version}/[1-9]\d*,current=1,reserved=1,publication=0')
-    one(worker,r'C545D_PREPLAY_SR,checked=1,result=0,versions=[1-9]\d*/[1-9]\d*,playing=0,sent=0/0/0,publication=0')
+    if a.postactivation_wire_refuse:
+        one(worker,r'C545D_PREPLAY_SR,checked=1,result=1,versions=[1-9]\d*/[1-9]\d*,playing=1,sent=0/0/0,publication=0')
+        activation=one(worker,r'C545D_POST_ACTIVATION_SR,checked=1,initial_current=0,result=0,activation_return_ns=(\d+),set_rc=([123]),observed_rc=([123]),state=([1-4]),pending=([0-4]),zero_before_null=1,publication=0')
+        returned,_,_,state,pending=map(int,activation.groups())
+        need(hold+int(reservation[1])*1000<=returned<=request and (state==4 or pending==4),'actual PLAYING request returned before wire request; may be pending')
+        need(worker.index(reservation[0])<worker.index(activation[0])<worker.index(report[0]),'post-activation refusal evidence order')
+    else:
+        one(worker,r'C545D_PREPLAY_SR,checked=1,result=0,versions=[1-9]\d*/[1-9]\d*,playing=0,sent=0/0/0,publication=0')
+        need(not any(x.startswith('C545D_POST_ACTIVATION_SR,') for x in worker),'pre-activation arm did not activate')
     anchor=one(source,r'C545D_SOURCE_AUDIO_SR_CLOCK_ANCHOR,monotonic=1,rate=1,bracket_ns=(\d+),publication=0')
     need(int(anchor[1])<=1000000,'bounded one-time clock anchor')
     configs=[x for x in source if x.startswith('C545D_SOURCE_AUDIO_SR_CLOCK_CONFIG,')]
@@ -621,7 +630,8 @@ def audit_preplay_wire_refuse(a,worker,source):
         digest=one(worker,rf'C545D_WORKER_FILE_GUARD_HASH,id={j},sha256=([0-9a-f]{{64}}),identity_unchanged=1,publication=0')
         need(worker.index(begin[0])<worker.index(digest[0])<worker.index(finish[0]) and path.name==f'segment-{j:010d}.mp4' and hashlib.sha256(path.read_bytes()).hexdigest()==digest[1],'protected independent old digest')
     audit_capacity_prefix(a,worker,source,cut,2,True,preflight=True,wire_refusal=True,preplay_wire=True)
-    print(f'C545D_PREPLAY_WIRE_REFUSE_READBACK_PASS,old_audio={cut},isolated_blocks={blocks},old_immutable=1,new_admissions=0,recovery_pass=0,publication=0',flush=True)
+    label='C545D_POST_ACTIVATION_WIRE_REFUSE_READBACK_PASS' if a.postactivation_wire_refuse else 'C545D_PREPLAY_WIRE_REFUSE_READBACK_PASS'
+    print(f'{label},old_audio={cut},isolated_blocks={blocks},old_immutable=1,new_admissions=0,recovery_pass=0,publication=0',flush=True)
 
 
 def main():
@@ -633,6 +643,7 @@ def main():
     p.add_argument('--independent-source', action='store_true')
     p.add_argument('--preplay-rejoin-control', action='store_true')
     p.add_argument('--preplay-wire-refuse-pcm', type=Path)
+    p.add_argument('--postactivation-wire-refuse', action='store_true')
     p.add_argument('--refresh-trace', action='store_true')
     p.add_argument('--guarded-entry-control', action='store_true')
     p.add_argument('--guarded-full-entry', action='store_true')
@@ -695,6 +706,7 @@ def main():
     target_fragments = 2 if a.continue_split else 1
     worker = (a.root / 'worker.stderr').read_text(encoding='utf-8-sig').splitlines()
     source = (a.root / 'server.stdout').read_text(encoding='utf-8-sig').splitlines()
+    need(not a.postactivation_wire_refuse or a.preplay_wire_refuse_pcm,'post-activation wire arm requires independent PCM audit')
     if a.preplay_wire_refuse_pcm:
         need(guarded_independent_split and a.final_start and a.post_reject and not a.preplay_rejoin_control,'late wire refusal isolated')
         audit_preplay_wire_refuse(a,worker,source)
