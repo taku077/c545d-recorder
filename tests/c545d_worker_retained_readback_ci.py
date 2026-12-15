@@ -565,6 +565,12 @@ def audit_preplay_wire_refuse(a,worker,source):
     need((request-hold)//1000>=int(reservation[1]),'request after reservation')
     one(worker,rf'C545D_RESERVATION_SR,rows={9+extra},versions={old_version}/[1-9]\d*,current=1,reserved=1,publication=0')
     one(worker,r'C545D_PREPLAY_SR,checked=1,result=0,versions=[1-9]\d*/[1-9]\d*,playing=0,sent=0/0/0,publication=0')
+    anchor=one(source,r'C545D_SOURCE_AUDIO_SR_CLOCK_ANCHOR,monotonic=1,rate=1,bracket_ns=(\d+),publication=0')
+    need(int(anchor[1])<=1000000,'bounded one-time clock anchor')
+    configs=[x for x in source if x.startswith('C545D_SOURCE_AUDIO_SR_CLOCK_CONFIG,')]
+    need(configs==['C545D_SOURCE_AUDIO_SR_CLOCK_CONFIG,clock_time=1,publication=0']*2,'both source RTP managers use clock time')
+    for stream in ('stream1','stream6'):
+        one(source,rf'C545D_SOURCE_AUDIO_SR_CLOCK_BIND,stream={stream},same=1,publication=0')
     one(source,r'C545D_SOURCE_LATE_SR_REQUEST,valid=1,scheduled=[01],publication=0')
     need(not any(x.startswith('C545D_SOURCE_AUDIO_SR_ERROR,') for x in source),'sender evidence valid')
     one(source,rf'C545D_SOURCE_AUDIO_SR_REPORT,index=\d+,packets=\d+,ssrc={ssrc},tick={ot},original={on},wire={on}')

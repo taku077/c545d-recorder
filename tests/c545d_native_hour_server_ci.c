@@ -43,6 +43,61 @@
 
 #ifdef C545D_CI_RTSP_SYNC
 #include "c545d_native_hour_source_ci.h"
+
+/* Isolated late-SR fault fixture: use one monotonic clock for running
+ * time and sender NTP. Anchor its epoch once before any pipeline exists;
+ * never rewrite normal SR packets or adjust the clock during recording.
+ * This removes the separate wall-clock read in get_current_times(),
+ * not a demonstrated camera-clock fix. Keep the default clock untouched. */
+typedef struct { GstRTSPMedia parent; } C545dClockMedia;
+typedef struct { GstRTSPMediaClass parent_class; } C545dClockMediaClass;
+G_DEFINE_TYPE(C545dClockMedia,c545d_clock_media,GST_TYPE_RTSP_MEDIA)
+static gboolean c545d_clock_media_setup(GstRTSPMedia *media,GstElement *rtpbin){
+  GstRTSPMediaClass *parent=GST_RTSP_MEDIA_CLASS(c545d_clock_media_parent_class);
+  if(parent->setup_rtpbin&&!parent->setup_rtpbin(media,rtpbin))return FALSE;
+  GParamSpec *p=g_object_class_find_property(G_OBJECT_GET_CLASS(rtpbin),"ntp-time-source");
+  if(!p||!G_IS_PARAM_SPEC_ENUM(p))return FALSE;
+  GEnumClass *ec=G_ENUM_CLASS(g_type_class_ref(G_PARAM_SPEC_VALUE_TYPE(p)));
+  const GEnumValue *v=g_enum_get_value_by_nick(ec,"clock-time");
+  gint actual=-1;
+  if(v){g_object_set(rtpbin,"ntp-time-source",v->value,NULL);g_object_get(rtpbin,"ntp-time-source",&actual,NULL);}
+  gboolean ok=v&&actual==v->value;
+  g_type_class_unref(ec);
+  g_print("C545D_SOURCE_AUDIO_SR_CLOCK_CONFIG,clock_time=%u,publication=0\n",(guint)ok);fflush(stdout);
+  return ok;
+}
+static void c545d_clock_media_class_init(C545dClockMediaClass *klass){
+  GST_RTSP_MEDIA_CLASS(klass)->setup_rtpbin=c545d_clock_media_setup;
+}
+static void c545d_clock_media_init(C545dClockMedia *media){(void)media;}
+static void c545d_clock_media_prepared(GstRTSPMedia *media,gpointer data){
+  GstClock *actual=gst_rtsp_media_get_clock(media);
+  g_print("C545D_SOURCE_AUDIO_SR_CLOCK_BIND,stream=%s,same=%u,publication=0\n",
+    (const gchar*)data,(guint)(actual&&actual==sync_clock));fflush(stdout);
+  if(actual)gst_object_unref(actual);
+}
+static GstClock *c545d_fixture_ntp_clock(void){
+  /* gst_system_clock_new is only available from 1.30. Use the existing
+   * GObject constructor with 1.28's public clock-type property instead. */
+  GstClock *c=g_object_new(GST_TYPE_SYSTEM_CLOCK,"clock-type",GST_CLOCK_TYPE_MONOTONIC,NULL);
+  if(!c)return NULL;
+  gst_object_ref_sink(c);
+  guint64 a=gst_clock_get_internal_time(c);
+  gint64 wall=g_get_real_time();
+  guint64 b=gst_clock_get_internal_time(c);
+  const guint64 offset=G_GUINT64_CONSTANT(2208988800)*GST_SECOND;
+  if(!GST_CLOCK_TIME_IS_VALID(a)||!GST_CLOCK_TIME_IS_VALID(b)||b<a||
+     b-a>GST_MSECOND||wall<=0||(guint64)wall>(GST_CLOCK_TIME_NONE-offset-1)/GST_USECOND){
+    gst_object_unref(c);return NULL;
+  }
+  guint64 epoch=(guint64)wall*GST_USECOND+offset;
+  gst_clock_set_calibration(c,a+(b-a)/2,epoch,1,1);
+  guint64 now=gst_clock_get_time(c);
+  if(now<epoch||now-epoch>GST_SECOND){gst_object_unref(c);return NULL;}
+  g_print("C545D_SOURCE_AUDIO_SR_CLOCK_ANCHOR,monotonic=1,rate=1,bracket_ns=%llu,publication=0\n",
+    (unsigned long long)(b-a));fflush(stdout);
+  return c;
+}
 #define SYNC_VIDEO " ! identity name=syncv "
 #define SYNC_AUDIO " ! identity name=synca "
 #else
@@ -269,6 +324,8 @@ on_media_configure(GstRTSPMediaFactory *factory, GstRTSPMedia *media, gpointer u
   if(continuous_audio&&!strcmp(mount,"stream1")&&!continuous_start()){
     g_print("C545D_CONTINUOUS_SOURCE_ERROR,reason=start\n");fflush(stdout);
   }
+  if(g_getenv("C545D_CI_LATE_SR_REQUEST"))
+    g_signal_connect(media,"prepared",G_CALLBACK(c545d_clock_media_prepared),(gpointer)mount);
   sync_media(media,strcmp(mount,"stream1")==0);
 #endif
   /* Fixed-safe CI-only evidence of actual RTSP session construction. */
@@ -325,7 +382,15 @@ static int run_server(void)
     g_signal_connect(server,"client-connected",G_CALLBACK(startup_silence_client),NULL);
   }
 #endif
-  sync_clock=gst_system_clock_obtain();
+  gboolean single_clock=g_getenv("C545D_CI_LATE_SR_REQUEST")!=NULL;
+  if(single_clock&&(!g_str_equal(g_getenv("GITHUB_ACTIONS")?g_getenv("GITHUB_ACTIONS"):"","true")||
+       !g_str_equal(g_getenv("RUNNER_ENVIRONMENT")?g_getenv("RUNNER_ENVIRONMENT"):"","github-hosted")))return 3;
+  sync_clock=single_clock?c545d_fixture_ntp_clock():gst_system_clock_obtain();
+  if(!sync_clock)return 3;
+  if(single_clock){
+    gst_rtsp_media_factory_set_media_gtype(wide,c545d_clock_media_get_type());
+    gst_rtsp_media_factory_set_media_gtype(tele,c545d_clock_media_get_type());
+  }
   truth_origin=gst_clock_get_time(sync_clock);
   gst_rtsp_media_factory_set_clock(wide,sync_clock);
   gst_rtsp_media_factory_set_clock(tele,sync_clock);
