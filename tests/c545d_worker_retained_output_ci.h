@@ -861,6 +861,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   ReservationSr sr_proof={0},preplay_proof={0};
   RejectSource reservation_ids[3]={0};
   guint preplay_sr_result=0;gboolean preplay_sr_checked=FALSE;
+  gboolean preplay_forced=FALSE,preplay_initial_current=FALSE;
   guint rejoined=0;
   gboolean sr_current=FALSE;
   gboolean natural=!g_strcmp0(g_getenv("C545D_CI_NATURAL_CUSTODY"),"1");
@@ -1546,7 +1547,11 @@ claim:
    * This is a pre-PLAYING check, NOT atomic with subsequent enqueue. */
   if(claim_timing_on&&sr_current){
     preplay_sr_checked=TRUE;preplay_proof=sr_proof;
-    if(reservation_sr_snapshot_current(&preplay_proof))preplay_sr_result=1;
+    preplay_initial_current=reservation_sr_snapshot_current(&preplay_proof);
+    /* Explicit positive control: exercise the full live rejoin even if
+     * the real revision is unchanged. Never modify SR data or versions. */
+    preplay_forced=!g_strcmp0(g_getenv("C545D_CI_PREPLAY_REJOIN_CONTROL"),"1");
+    if(preplay_initial_current&&!preplay_forced)preplay_sr_result=1;
     else if(reservation_rejoin(&preplay_proof,attr,reject_rtp,last_committed_raw,clock,
              reservation_ids,held,second_held,&restart_rows)&&
             reservation_sr_snapshot_current(&preplay_proof))preplay_sr_result=2;
@@ -1965,6 +1970,7 @@ done:
     wire_cross.exact[0],wire_cross.exact[1],wire_cross.legacy_mask,wire_cross.strict_denied_mask,(guint)wire_cross.compared,
     (unsigned long long)wire_cross.residual_ns,(unsigned long long)wire_cross.arrival_delta_ns,(guint)wire_cross.pass);
   if(claim_timing_on){
+    if(preplay_forced)fprintf(stderr,"C545D_PREPLAY_REJOIN_CONTROL,forced=1,initial_current=%u,result=%u,wire_change_proof=0,publication=0\n",(guint)preplay_initial_current,preplay_sr_result);
     fprintf(stderr,"C545D_PREPLAY_SR,checked=%u,result=%u,versions=%llu/%llu,playing=%u,sent=%llu/%llu/%llu,publication=0\n",
       (guint)preplay_sr_checked,preplay_sr_result,(unsigned long long)preplay_proof.version[0],
       (unsigned long long)preplay_proof.version[1],(guint)playing,

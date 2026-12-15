@@ -173,6 +173,7 @@ jobs:
           C545D_NATURAL_CUSTODY: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-natural-custody]') }}
           C545D_REFRESH_TRACE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-refresh-trace]') }}
           C545D_INDEPENDENT_SOURCE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-independent-source]') }}
+          C545D_PREPLAY_REJOIN_CONTROL: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-preplay-rejoin-control]') }}
           C545D_RETAINED_PREBUILD: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-retained-prebuild]') }}
           C545D_NATURAL_ENTRY: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-natural-entry]') }}
           C545D_GUARDED_ENTRY_CONTROL: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-guarded-entry-control]') }}
@@ -663,6 +664,11 @@ jobs:
             if(!$retainedPrebuild -or !$postGuard -or $refreshTrace -or $naturalClaimAbort -or $guardedControl){throw 'INDEPENDENT_SOURCE_ISOLATED'}
             $env:C545D_CI_SECOND_SOURCE_NEGATIVE='1'
             $env:C545D_CI_INDEPENDENT_SOURCE='1'
+          }
+          $preplayRejoin=$env:C545D_PREPLAY_REJOIN_CONTROL -ceq 'true'
+          if($preplayRejoin){
+            if(!$independentSource -or !$guardedIndependentSplit -or !$retainedPrebuild -or !$finalStart -or !$postGuard -or $naturalClaimAbort){throw 'PREPLAY_REJOIN_CONTROL_ISOLATED'}
+            $env:C545D_CI_PREPLAY_REJOIN_CONTROL='1'
           }
           $fastReject=$workerTransferReject -and $env:C545D_FAST_REJECT -ceq 'true'
           if($fastReject){$env:C545D_CI_FAST_REJECT='1'}
@@ -1260,6 +1266,7 @@ jobs:
                   $transferArgs=@($dir,'--ffprobe',$ffprobe.Source,'--ffmpeg',$ffmpeg.Source)
                   if($postReject){$transferArgs+='--post-reject'}
                   if($independentSource){$transferArgs+='--independent-source'}
+                  if($preplayRejoin){$transferArgs+='--preplay-rejoin-control'}
                   if($refreshTrace){$transferArgs+='--refresh-trace'}
                   if($naturalCustody){$transferArgs+='--natural-custody'}
                   if($guardedControl){$transferArgs+='--guarded-entry-control'}

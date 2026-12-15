@@ -537,6 +537,7 @@ def main():
     p.add_argument('--ffmpeg', required=True)
     p.add_argument('--natural-custody', action='store_true')
     p.add_argument('--independent-source', action='store_true')
+    p.add_argument('--preplay-rejoin-control', action='store_true')
     p.add_argument('--refresh-trace', action='store_true')
     p.add_argument('--guarded-entry-control', action='store_true')
     p.add_argument('--guarded-full-entry', action='store_true')
@@ -579,6 +580,7 @@ def main():
     # fixture. Require the existing after-split census and both file guards;
     # do not waive any ownership, deadline or independent media check.
     guarded_independent_split = (a.after_split and a.independent_source and a.file_guard and a.natural_custody and a.natural_entry and not (a.claim_abort_pcm or a.refresh_trace or a.guarded_entry_control or a.guarded_full_entry))
+    need(not a.preplay_rejoin_control or (guarded_independent_split and a.final_start and a.post_reject), 'preplay rejoin control isolated')
     post_guard = a.post_reject and a.file_guard and a.final_start and a.natural_custody and (not a.claim_abort_pcm or a.claim_expiry or a.partial_expiry) and not (a.post_reject_entry or a.bind_source or (a.after_split and not guarded_independent_split))
     need(not a.post_reject or not (a.fresh_anchor or a.cadence_fresh or (a.file_guard and not post_guard) or a.continue_split or a.postclaim_retry or a.postclaim_stop), 'post-rejection isolated except prior ordinary split or guarded final start')
     need(not a.postclaim_stop or (a.file_guard and not a.after_split and not a.continue_split and not a.postclaim_retry), 'postclaim stop requires guard only')
@@ -735,7 +737,12 @@ def main():
                 reservation=audit_reservation(worker,denied,fresh[0],at,take)
             if a.independent_source:
                 one(worker,rf'C545D_RESERVATION_SR,rows={9+int(fresh[1])},versions=[1-9]\d*/[1-9]\d*,current=1,reserved=1,publication=0')
-                one(worker,r'C545D_PREPLAY_SR,checked=1,result=[12],versions=[1-9]\d*/[1-9]\d*,playing=1,sent=[1-9]\d*/[1-9]\d*/[1-9]\d*,publication=0')
+                preplay=one(worker,r'C545D_PREPLAY_SR,checked=1,result=([12]),versions=[1-9]\d*/[1-9]\d*,playing=1,sent=[1-9]\d*/[1-9]\d*/[1-9]\d*,publication=0')
+                if a.preplay_rejoin_control:
+                    one(worker,r'C545D_PREPLAY_REJOIN_CONTROL,forced=1,initial_current=[01],result=2,wire_change_proof=0,publication=0')
+                    need(preplay[1]=='2','full preplay rejoin required')
+                else:
+                    need(not any(x.startswith('C545D_PREPLAY_REJOIN_CONTROL,') for x in worker),'unexpected preplay control')
                 audit_fifo_order(worker,int(fresh[1]))
                 later=one(worker,rf'C545D_FINAL_WINDOW,pass=1,extra={fresh[1]},post_packet=1,rows=0/0/0,elapsed_us=(\d+),publication=0')
                 need(worker.index(denied)<worker.index(later[0])<worker.index(reservation),'new proof before claim')
