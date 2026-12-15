@@ -946,6 +946,8 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   gboolean preplay_forced=FALSE,preplay_initial_current=FALSE;
   const gchar *late_sr_path=g_getenv("C545D_CI_LATE_SR_REQUEST");
   gboolean postact_wire=!g_strcmp0(g_getenv("C545D_CI_POSTACTIVATION_WIRE_REFUSE"),"1");
+  gboolean partial_wire=!g_strcmp0(g_getenv("C545D_CI_PARTIAL_WIRE_REFUSE"),"1");
+  gboolean partial_wire_denied=FALSE,partial_wire_current=TRUE;
   ReservationSr postact_proof={0};
   gboolean postact_checked=FALSE,postact_initial_current=FALSE,postact_abort=FALSE,postact_zero=FALSE;
   guint postact_result=0;
@@ -1655,7 +1657,7 @@ claim:
      * request a real sender report. Wait at most one 40ms audio interval
      * inside the original deadline. No pull, queue or clock authority.
      * Failure to observe contradiction is missing coverage, never PASS. */
-    if(late_sr_path&&!postact_wire){
+    if(late_sr_path&&!postact_wire&&!partial_wire){
       late_sr_request_time=gst_util_get_timestamp();
       guint64 limit=MIN(deadline,late_sr_request_time+40*GST_MSECOND);
       late_sr_requested=!g_file_test(late_sr_path,G_FILE_TEST_EXISTS)&&
@@ -1679,10 +1681,10 @@ claim:
     else if(reservation_rejoin(&preplay_proof,attr,reject_rtp,last_committed_raw,clock,
              reservation_ids,held,second_held,&restart_rows)&&
             reservation_sr_snapshot_current(&preplay_proof))preplay_sr_result=2;
-    if(late_sr_path&&!postact_wire)late_sr_decision_time=gst_util_get_timestamp();
+    if(late_sr_path&&!postact_wire&&!partial_wire)late_sr_decision_time=gst_util_get_timestamp();
     if(!preplay_sr_result){guard_sr_refused=TRUE;goto done;}
     /* The original pre-activation negative must never request PLAYING. */
-    if(late_sr_path&&!postact_wire)goto done;
+    if(late_sr_path&&!postact_wire&&!partial_wire)goto done;
     if(gst_util_get_timestamp()>=deadline){guard_expired=post_guard;goto done;}
   }
   /* The state request can be ASYNC; it is not proof that PLAYING
@@ -1862,6 +1864,40 @@ claim:
         guint64 now=gst_util_get_timestamp();if(now>=deadline){hold_abort="after_six_enqueue";goto drain;}
         six_complete=TRUE;
         six_us=(now-handoff->started)/GST_USECOND;
+        /* Distinct hosted negative: after six actual accepted samples,
+         * before retiring any extra audio, ask for a real contradictory
+         * SR. Never continue this arm, even if coverage is missing.
+         * This is not a general mid-stream SR revision policy. */
+        if(partial_wire){
+          if(!late_sr_path||!*late_sr_path||!post_guard||!natural||!journal_identity||
+             preplay_sr_result!=1||postact_result!=1||!forward_extra||!forward_extra->n||
+             forward_extra->retired||held[0]||held[1]||held[2]||
+             second_held[0]||second_held[1]||second_held[2]||
+             !reservation_sr_snapshot_current(&postact_proof))goto drain;
+          late_sr_request_time=gst_util_get_timestamp();
+          guint64 limit=MIN(deadline,late_sr_request_time+40*GST_MSECOND);
+          fprintf(stderr,"C545D_PARTIAL_WIRE_ARM,take_us=%llu,first_us=%llu,six_us=%llu,sent=2/2/2,fifo=%u,publication=0\n",
+            (unsigned long long)take_us,(unsigned long long)first_us,(unsigned long long)six_us,forward_extra->n);
+          late_sr_requested=!g_file_test(late_sr_path,G_FILE_TEST_EXISTS)&&
+            g_file_set_contents(late_sr_path,"1",1,NULL);
+          while(late_sr_requested&&gst_util_get_timestamp()<limit&&
+                !retained_stop(session,stop_path)&&retained_input_ok(ib,sink,TRUE)){
+            if(late_sr_conflict(&postact_proof,reservation_ids[2],late_sr_request_time,limit,
+                 &late_sr_old,&late_sr_new,&late_sr_version,&late_sr_residual)){
+              late_sr_found=TRUE;break;
+            }
+            g_usleep(1000);
+          }
+          late_sr_check_time=gst_util_get_timestamp();
+          partial_wire_current=reservation_sr_snapshot_current(&postact_proof);
+          partial_wire_denied=late_sr_found&&late_sr_check_time<limit&&
+            !partial_wire_current&&!retained_stop(session,stop_path);
+          late_sr_decision_time=gst_util_get_timestamp();
+          partial_wire_denied=partial_wire_denied&&late_sr_decision_time<deadline;
+          fprintf(stderr,"C545D_PARTIAL_WIRE_DECISION,denied=%u,sent=2/2/2,fifo=%u,publication=0\n",
+            (guint)partial_wire_denied,forward_extra->n);
+          hold_abort="partial_wire";drain_reason=C545D_E_DOMAIN;goto drain;
+        }
         /* Hosted-only expiry after a real accepted prefix, before any
          * further pull or enqueue. Keep the original deadline and FIFO. */
         if(partial_expiry&&forward_extra&&forward_extra->n){
@@ -1966,7 +2002,7 @@ drain:
     c545d_fragment_complete(&busgate.fragments,&session->epoch);
   for(guint k=0;k<3;k++)if(gst_app_src_get_current_level_buffers(src[k])||
     gst_app_src_get_current_level_bytes(src[k])||session->epoch.accepted[k]!=sent[k])closed=FALSE;
-  if(partial_expiry){
+  if(partial_expiry||partial_wire){
     for(guint k=0;k<3;k++)
       fprintf(stderr,"C545D_PARTIAL_QUEUE,track=%u,sent=%llu,accepted=%llu,level=%llu,bytes=%llu,publication=0\n",
         k,(unsigned long long)sent[k],(unsigned long long)session->epoch.accepted[k],
@@ -1975,7 +2011,7 @@ drain:
   }
   if(closed)closed=gst_element_set_state(out,GST_STATE_NULL)!=GST_STATE_CHANGE_FAILURE&&
     gst_element_get_state(out,NULL,NULL,10*GST_SECOND)==GST_STATE_CHANGE_SUCCESS;
-  if(partial_expiry){
+  if(partial_expiry||partial_wire){
     GstState actual=GST_STATE_VOID_PENDING;
     gboolean is_null=gst_element_get_state(out,&actual,NULL,0)==GST_STATE_CHANGE_SUCCESS&&actual==GST_STATE_NULL;
     fprintf(stderr,"C545D_PARTIAL_CLOSURE,closed=%u,eos=%u,opened=%u,fragments=%u,null=%u,publication=0\n",
@@ -2002,6 +2038,20 @@ drain:
       deferred->terminal_expiry=TRUE;
       fprintf(stderr,"C545D_POST_REJECT_GUARD_PARTIAL_CUSTODY,count=%u,candidate_null=1,reserved=1,audio=%llu,publication=0\n",
         deferred->count,(unsigned long long)sent[2]);
+    }
+  }
+  if(partial_wire_denied&&post_guard&&natural&&reserved&&playing&&closed&&!covered&&
+     !retry_cut&&!stopped&&sent[0]==2&&sent[1]==2&&sent[2]==2&&
+     deferred&&!deferred->count&&n>=1&&n<=4){
+    GstState actual=GST_STATE_VOID_PENDING;
+    if(gst_element_get_state(out,&actual,NULL,0)==GST_STATE_CHANGE_SUCCESS&&actual==GST_STATE_NULL&&
+       retained_post_guard_check(guards,guard_info,n,"sr_refused")){
+      for(guint i=0;i<n;i++){
+        deferred->handles[i]=guards[i];deferred->info[i]=guard_info[i];
+        guards[i]=INVALID_HANDLE_VALUE;deferred->count++;
+      }
+      deferred->terminal_sr_refusal=TRUE;
+      fprintf(stderr,"C545D_POST_REJECT_GUARD_PARTIAL_SR_CUSTODY,count=%u,candidate_null=1,reserved=1,audio=2,publication=0\n",deferred->count);
     }
   }
   if(post_guard&&closed&&covered&&!retained_post_guard_check(guards,guard_info,n,"closed"))closed=FALSE;
@@ -2032,8 +2082,8 @@ done:
     (guint)postact_initial_current,postact_result,(unsigned long long)activation_return,
     (guint)activation_rc,(guint)activation_observed_rc,(guint)activation_state,(guint)activation_pending,(guint)postact_zero);
   if(late_sr_path)fprintf(stderr,"%s,requested=%u,conflict=%u,initial_current=%u,result=%u,hold_ns=%llu,request_ns=%llu,check_ns=%llu,decision_ns=%llu,old_version=%llu,new_version=%llu,session=%u,ssrc=%u,old_tick=%u,old_ntp=%llu,old_arrival_ns=%llu,new_tick=%u,new_ntp=%llu,new_arrival_ns=%llu,residual_ns=%llu,publication=0\n",
-    postact_wire?"C545D_POST_ACTIVATION_WIRE_REFUSAL":"C545D_PREPLAY_WIRE_REFUSAL",
-    (guint)late_sr_requested,(guint)late_sr_found,(guint)(postact_wire?postact_initial_current:preplay_initial_current),postact_wire?postact_result:preplay_sr_result,
+    partial_wire?"C545D_PARTIAL_WIRE_REFUSAL":postact_wire?"C545D_POST_ACTIVATION_WIRE_REFUSAL":"C545D_PREPLAY_WIRE_REFUSAL",
+    (guint)late_sr_requested,(guint)late_sr_found,(guint)(partial_wire?partial_wire_current:postact_wire?postact_initial_current:preplay_initial_current),partial_wire?0u:postact_wire?postact_result:preplay_sr_result,
     (unsigned long long)handoff->started,(unsigned long long)late_sr_request_time,
     (unsigned long long)late_sr_check_time,(unsigned long long)late_sr_decision_time,
     (unsigned long long)sr_proof.version[0],(unsigned long long)late_sr_version,
