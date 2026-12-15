@@ -1,4 +1,7 @@
 # 検証・受入基準 / acceptance contract v1.0 (draft)
+
+2026-12-16 owner-approved P2-specific finite exit criteria: [P2_EXIT_CRITERIA.md](P2_EXIT_CRITERIA.md). Supplements all existing gates; no threshold relaxation or release approval.
+
 Status HOLD. Existing evidence is not a production verdict. SPEC requirement IDs map to the gates below. PASS requires actual execution on the stated environment and exact code/runtime identity. NOT_RUN, BLOCKED, FAIL and INCOMPLETE are distinct; none mean PASS. A proposal or fixture threshold is not an owner-approved production threshold.
 
 | Gate | Requirement | Verification / evidence | Status at freeze |
