@@ -746,6 +746,34 @@ static gboolean retained_unstarted_output(GstElement *out){
   return TRUE;
 }
 
+/* Static NULL-graph configuration for the explicit late-wire fixture.
+ * No file creation, caps derived from live input, ownership or state change.
+ * Share the exact old output limits and re-read them on claim. */
+static const guint64 retained_output_limits[3]={8,8,64};
+static const guint64 retained_output_bytes[3]={16777216,16777216,262144};
+static gboolean retained_prepare_late_static(GstElement *out,const gchar *old_path){
+  if(!retained_unstarted_output(out)||!old_path||!g_str_has_suffix(old_path,"%010d.mp4"))return FALSE;
+  gchar *dir=g_path_get_dirname(old_path),*root=g_path_get_dirname(dir);
+  gchar *prefix=g_build_filename(root,"restored","segment-",NULL),*pattern=g_strconcat(prefix,"%010d.mp4",NULL);
+  GstElement *mux=gst_bin_get_by_name(GST_BIN(out),"mux");
+  gboolean ok=c545d_bind_native_output(mux,pattern);
+  const gchar *names[3]={"o0","o1","o2"};
+  for(guint k=0;ok&&k<3;k++){
+    GstElement *e=gst_bin_get_by_name(GST_BIN(out),names[k]);
+    if(!e||!GST_IS_APP_SRC(e))ok=FALSE;
+    else{
+      GstAppSrc *s=GST_APP_SRC(e);
+      gst_app_src_set_max_buffers(s,retained_output_limits[k]);
+      gst_app_src_set_max_bytes(s,retained_output_bytes[k]);
+      ok=gst_app_src_get_max_buffers(s)==retained_output_limits[k]&&
+        gst_app_src_get_max_bytes(s)==retained_output_bytes[k];
+    }
+    gst_clear_object(&e);
+  }
+  gst_clear_object(&mux);g_free(pattern);g_free(prefix);g_free(root);g_free(dir);
+  return ok&&retained_unstarted_output(out);
+}
+
 /* Return 0: declined before ownership change (legacy fallback);
  * 1: new owner, actual AV output EOS/NULL and exact finite coverage;
  * guarded content audit remains mandatory in the outer cleanup;
@@ -906,7 +934,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   gboolean forward_guard_trial=!g_strcmp0(g_getenv("C545D_CI_FORWARD_GUARD"),"1");
   gboolean guard_preflight_refused=FALSE,guard_expired=FALSE,guard_sr_refused=FALSE;
   guint64 sent[3]={0},dur[3],ref[3],run[3],origin=GST_CLOCK_TIME_NONE;
-  const guint64 limits[3]={8,8,64},bytes[3]={16777216,16777216,262144};
+  const guint64 *limits=retained_output_limits,*bytes=retained_output_bytes;
   guint64 n=session->epoch.closed_fragments,deadline=handoff->started+handoff->budget;
   gboolean reject_trial=!g_strcmp0(g_getenv("C545D_CI_WORKER_TRANSFER_REJECT"),"1");
   gboolean fast_reject=reject_trial&&!g_strcmp0(g_getenv("C545D_CI_FAST_REJECT"),"1");
@@ -1055,11 +1083,22 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
     g_object_get(mux,"max-size-time",&split_time,NULL);
     if(split_time!=4*GST_SECOND)goto done;
   }
-  if(!c545d_bind_native_output(mux,path))goto done;
+  gboolean prebound_static=prebuilt&&late_sr_path&&*late_sr_path;
+  if(prebound_static){
+    gchar *actual=NULL;
+    if(!c545d_binding_null_factory(mux,"splitmuxsink"))goto done;
+    g_object_get(mux,"location",&actual,NULL);
+    gboolean match=!g_strcmp0(actual,path);g_free(actual);
+    if(!match)goto done;
+  }else if(!c545d_bind_native_output(mux,path))goto done;
   const gchar *names[3]={"o0","o1","o2"};
   for(guint k=0;k<3;k++){
     src[k]=GST_APP_SRC(gst_bin_get_by_name(GST_BIN(out),names[k]));if(!src[k])goto done;
-    gst_app_src_set_max_buffers(src[k],limits[k]);gst_app_src_set_max_bytes(src[k],bytes[k]);
+    if(prebound_static){
+      if(gst_app_src_get_max_buffers(src[k])!=limits[k]||gst_app_src_get_max_bytes(src[k])!=bytes[k])goto done;
+    }else{
+      gst_app_src_set_max_buffers(src[k],limits[k]);gst_app_src_set_max_bytes(src[k],bytes[k]);
+    }
   }
   gst_app_src_set_caps(src[2],caps[2]);
   if(claim_timing_on)claim_timing[1]=gst_util_get_timestamp();

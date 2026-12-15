@@ -1671,6 +1671,11 @@ static gboolean run(const gchar *path,gboolean fault_mode,guint64 generation,C54
     guint64 begin=gst_util_get_timestamp();
     prepared_output=build_output();
     if(!prepared_output||!retained_unstarted_output(prepared_output))goto done;
+    const gchar *late_static=g_getenv("C545D_CI_LATE_SR_REQUEST");
+    if(late_static&&*late_static){
+      if(!retained_prepare_late_static(prepared_output,path))goto done;
+      fprintf(stderr,"C545D_PREBOUND_STATIC,output_null=1,queues_empty=1,location_checked=1,limits_checked=1,publication=0\n");
+    }
     fprintf(stderr,"C545D_RETAINED_PREBUILD,output_null=1,queues_empty=1,elapsed_us=%llu,publication=0\n",
       (unsigned long long)((gst_util_get_timestamp()-begin)/GST_USECOND));fflush(stderr);
   }
