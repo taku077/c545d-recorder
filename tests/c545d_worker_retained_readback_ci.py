@@ -899,6 +899,10 @@ def audit_rolling_refuse(a,worker,source,old_count,extra,final_us):
         need(worker.index(begin[0])<worker.index(digest[0])<worker.index(finish[0]) and path.name==f'segment-{j:010d}.mp4' and hashlib.sha256(path.read_bytes()).hexdigest()==digest[1],'protected old digest')
     audit_capacity_prefix(a,old_worker,source,cut,2,True,preflight=True,wire_refusal=True,preplay_wire=True,partial_wire=True,rolling_wire=True)
     if a.rolling_sr_observe:
+        timing=one(worker,r'C545D_PARTIAL_TIMING_DETAIL,hold_ns=(\d+),health_done_ns=(\d+),levels_done_ns=(\d+),guard_done_ns=(\d+),request_return_ns=(\d+),publication=0')
+        h,health,levels_done,guard,request_return=map(int,timing.groups())
+        reserved_us=int(one(worker,r'C545D_PRECLAIM_TIMING,step=9,name=reservation,reached=1,elapsed_us=(\d+),publication=0')[1])
+        need(h==hold and hold<=health<=levels_done<=guard<=hold+reserved_us*1000+999<hold+240001000 and request_return>=guard,'actual final same-handle guard before reservation, not log emission time')
         observation=one(worker,r'C545D_ROLLING_SR_OBSERVATION,reason=([12]),healthy=1,samples=([1-9]\d*),arrival_ns=(\d+),decision_ns=(\d+),begin_ns=(\d+),end_ns=(\d+),limit_ns=(\d+),version=(\d+)/(\d+),initial=(\d+)/(\d+)/(\d+),levels=(\d+)/(\d+)/(\d+),peak=(\d+)/(\d+)/(\d+),isolated=([01]),pulled=0,pushed=0,publication=0')
         reason,polls,arrival,dec,beg,end,limit,first,last,*counts=map(int,observation.groups())
         initial,levels,peak,isolated=counts[:3],counts[3:6],counts[6:9],counts[9]

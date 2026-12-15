@@ -1643,9 +1643,11 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
           if(partial_wire)partial_levels_done=gst_util_get_timestamp();
           if(post_guard){
             if(!handoff->rejected_guard_mode)goto done;
-            if(partial_wire&&!partial_compatible){
+            if(partial_wire&&(!partial_compatible||rolling_observe)){
               /* Same metadata predicate and handles, but no synchronous
-               * diagnostic I/O between final health check and admission. */
+               * diagnostic I/O between final health check and admission.
+               * Observation arm: measure actual guard completion and
+               * defer the report through the original FIFO retirement. */
               partial_final_guard_ok=retained_post_guard_metadata(guards,guard_info,n);
               partial_guard_done=gst_util_get_timestamp();
               partial_final_guard_pending=TRUE;
@@ -2081,6 +2083,10 @@ claim:
       else{
         /* Preserve actual admission order even if the loop reaches a
          * live video row immediately after retiring the final held audio. */
+        if(rolling_observe&&partial_final_guard_pending){
+          retained_post_guard_report(n,"final",partial_final_guard_ok);
+          partial_final_guard_pending=FALSE;
+        }
         retained_reservation_flush(&reservation_log);
         retained_identity_flush(&identity_journal);
         if(k==2)audio_identity_admitted(buf,next.generation,sent[k],sent[k]?1:0,live_clock->last_run[k]-origin,GST_BUFFER_DURATION(buf));
@@ -2276,6 +2282,10 @@ claim:
     /* Emit captured timestamps after all held rows retire, not between
      * first triplet, six-row admission and the last FIFO enqueue. */
     if(natural&&!natural_reported&&first_triplet&&six_complete&&forward_extra&&!forward_extra->n){
+      if(rolling_observe&&partial_final_guard_pending){
+        retained_post_guard_report(n,"final",partial_final_guard_ok);
+        partial_final_guard_pending=FALSE;
+      }
       retained_reservation_flush(&reservation_log);
       retained_identity_flush(&identity_journal);
       fprintf(stderr,"C545D_WORKER_TRANSFER_TAKE,old=1,new=2,elapsed_us=%llu,clock_generation=%llu,publication=0\n",
