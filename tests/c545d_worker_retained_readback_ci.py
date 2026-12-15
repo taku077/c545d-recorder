@@ -539,11 +539,26 @@ def audit_preplay_wire_refuse(a,worker,source):
     split=one(worker,r'C545D_WORKER_TRANSFER_SPLIT_WINDOW,opened=2,closed=1,old_audio=(\d+),close_ns=(\d+),last_audio_pts_ns=(\d+),publication=0')
     need(int(ready[1])==int(split[1])==cut and int(ready[2])>=240000 and 0<int(split[2])<int(split[3]),'actual prior split')
     close=one(worker,r'C545D_WORKER_HOLD_CLOSE,pass=1,elapsed_us=(\d+),fragments=2,output_only=1,publication=0')
-    denied=one(worker,r'C545D_POST_REJECT_PROVENANCE_NEGATIVE,control=1,proposed_mask=3,accepted=0,old_unchanged=1,spent=1,output_null=1,output_empty=1,new_admissions=0,publication=0')
+    # Independent-source mode uses an actual source-identity conflict
+    # instead of the separate generic provenance-negative fixture.
+    one(worker,r'C545D_RETAINED_SOURCE_CONTRACT,pass=1,changed_sender=2,conflicting_sr=2,actual_rtsp=0,publication=0')
+    rejection=one(worker,r'C545D_WORKER_TRANSFER_REJECT,domain_mismatch=1,otherwise_eligible=1,consumed=1,old_owner_unchanged=1,new_output_null=1,new_admissions=0,publication=0')
+    conflict=one(worker,r'C545D_SECOND_SOURCE_NEGATIVE,exact_before=1,proposal_conflict=1,new_admissions=0,publication=0')
+    failed_window=one(worker,r'C545D_REJECT_FRESH_WINDOW,first=7,second=7,source_same=3,conflict_denied=1,rc=0,rows=0,inferred=0,reason=8,fixture_only=1,new_admissions=0,publication=0')
+    window=one(worker,r'C545D_REJECT_FRESH_WINDOW,first=7,second=7,source_same=7,conflict_denied=1,rc=0,rows=6,inferred=0,reason=0,fixture_only=1,new_admissions=0,publication=0')
+    denied=one(worker,r'C545D_SOURCE_PROPOSAL_DENIED,verified_live=1,control=1,accepted=0,old_unchanged=1,spent=1,new_admissions=0,publication=0')
+    need(not any(x.startswith(('C545D_POST_REJECT_PROVENANCE_NEGATIVE,','C545D_BOUND_SOURCE,','C545D_POST_REJECT_ACTUAL_CANDIDATE,')) for x in worker),'independent-source negative only')
     reservation=one(worker,r'C545D_FINAL_RESERVATION,owner=1,stopped=0,epoch_same=1,ticket_same=1,within=1,elapsed_us=(\d+),reserved=1,publication=0')
     fresh=one(worker,r'C545D_FINAL_START,spent=1,extra=([1-6]),new_packet_ns=([1-9]\d*),inferred=0,publication=0')
     extra=int(fresh[1]); blocks=extra+2
     need(int(close[1])<=int(reservation[1])<240000 and int(fresh[2])<240000000,'original hold deadline')
+    natural=one(worker,r'C545D_NATURAL_CUSTODY,level=([0-7]),first=([01]),second=([01]),fifo=([0-5]),remaining=([0-7]),elapsed_us=(\d+),publication=0')
+    level,first_owned,second_owned,queued,remaining,at=map(int,natural.groups())
+    need(first_owned==(level>0) and second_owned==(level>1) and queued==max(0,level-2) and extra>queued,'natural ownership balance and independent packet')
+    audit_natural_entry(a,worker,close,natural,level,rejection[0])
+    audit_reservation(worker,denied[0],fresh[0],at,int(reservation[1]))
+    later=one(worker,rf'C545D_FINAL_WINDOW,pass=1,extra={extra},post_packet=1,rows=0/0/0,elapsed_us=(\d+),publication=0')
+    need(int(later[1])<240000 and worker.index(denied[0])<worker.index(later[0])<worker.index(reservation[0]),'actual fresh window before reservation')
     report=one(worker,r'C545D_PREPLAY_WIRE_REFUSAL,requested=1,conflict=1,initial_current=0,result=0,hold_ns=(\d+),request_ns=(\d+),check_ns=(\d+),decision_ns=(\d+),old_version=(\d+),new_version=(\d+),session=1,ssrc=(\d+),old_tick=(\d+),old_ntp=(\d+),old_arrival_ns=(\d+),new_tick=(\d+),new_ntp=(\d+),new_arrival_ns=(\d+),residual_ns=(\d+),publication=0')
     hold,request,checked,decision,old_version,new_version,ssrc,ot,on,oa,nt,nn,na,residual=map(int,report.groups())
     need(0<old_version<new_version<=32 and oa<request<=na<=checked<=decision<hold+240000000 and checked<request+40000000 and na-oa<=10000000000,'actual late receiver ordering')
@@ -572,7 +587,7 @@ def audit_preplay_wire_refuse(a,worker,source):
     begin=one(worker,r'C545D_WORKER_FILE_GUARD_AUDIT_BEGIN,graphs_null=1,count=2,publication=0')
     finish=one(worker,r'C545D_WORKER_FILE_GUARD_AUDIT_END,pass=1,handles_retained=0,publication=0')
     terminal=one(worker,r'C545D_POST_REJECT_GUARD_SR_REFUSED_AUDIT,pass=1,recovery_pass=0,publication=0')
-    order=[close[0],denied[0],reservation[0],fresh[0],report[0],custody[0],cleanup[0],result[0],begin[0],finish[0],terminal[0]]
+    order=[close[0],natural[0],rejection[0],conflict[0],failed_window[0],window[0],denied[0],later[0],reservation[0],fresh[0],report[0],custody[0],cleanup[0],result[0],begin[0],finish[0],terminal[0]]
     need([worker.index(x) for x in order]==sorted(worker.index(x) for x in order),'actual refusal and custody order')
     need(not any(x.startswith(('C545D_FINAL_ADMIT,','C545D_WORKER_TRANSFER_TAKE,','C545D_AUDIO_RECOVERY_GRAPH,generation=2,','C545D_NATIVE_RECONNECT_ATTEMPT,','C545D_AUDIO_ID_ADMITTED,generation=2,','C545D_VIDEO_ID_ADMITTED,generation=2,')) for x in worker),'no admission or reconnect')
     need(not list((a.root/'restored').glob('*.mp4')),'no new MP4')
