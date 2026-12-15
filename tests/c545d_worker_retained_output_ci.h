@@ -452,12 +452,22 @@ static gboolean retained_prospective(GstSample *held[3],const Handoff *h,
   for(guint k=0;k<3;k++){
     guint64 run=GST_CLOCK_TIME_NONE;
     if(!held[k]||!retained_validate(held[k],k,caps,segs,clock,
-       dur[k]+(k==2?40*GST_MSECOND:0),&v.first_ref[k],&run,NULL))return FALSE;
-    if(k==2&&retained_audio_id(held[k])!=injected+1)return FALSE;
+       dur[k]+(k==2?40*GST_MSECOND:0),&v.first_ref[k],&run,NULL)){
+      fprintf(stderr,"C545D_PROSPECTIVE_DENIED,stage=1,track=%u,owned=%u,publication=0\n",k,(guint)(held[k]!=NULL));fflush(stderr);
+      return FALSE;
+    }
+    if(k==2&&retained_audio_id(held[k])!=injected+1){
+      fprintf(stderr,"C545D_PROSPECTIVE_DENIED,stage=2,track=2,publication=0\n");fflush(stderr);
+      return FALSE;
+    }
     RejectSource prev=k<2?reject_video_key(&attr[k],last_raw[k],clock->last_ref[k]):
       reject_rtp_key(audio,last_raw[k],clock->last_ref[k]);
     RejectSource next=k<2?reject_video_source(&attr[k],held[k]):reject_rtp_held(audio,held[k]);
-    if(!prev.valid||!next.valid||prev.session!=next.session||prev.ssrc!=next.ssrc||prev.rate!=next.rate)return FALSE;
+    if(!prev.valid||!next.valid||prev.session!=next.session||prev.ssrc!=next.ssrc||prev.rate!=next.rate){
+      fprintf(stderr,"C545D_PROSPECTIVE_DENIED,stage=3,track=%u,prev_valid=%u,next_valid=%u,session_same=%u,source_same=%u,rate_same=%u,publication=0\n",
+        k,(guint)prev.valid,(guint)next.valid,(guint)(prev.session==next.session),(guint)(prev.ssrc==next.ssrc),(guint)(prev.rate==next.rate));fflush(stderr);
+      return FALSE;
+    }
     same|=1u<<k;
   }
   v.input_id=1;v.domain_id=clock->generation;v.next_generation=h->generation+1;
@@ -466,7 +476,25 @@ static gboolean retained_prospective(GstSample *held[3],const Handoff *h,
   g_mutex_lock(&session->lock);
   v.now=gst_util_get_timestamp();v.stop=session->stopped;
   gboolean ok=session->state==C545D_SESSION_GRAPH_OWNED&&handoff_preflight(h,&session->epoch,&v);
+  /* Capture the actual failed transaction while its epoch is locked.
+   * Emit only after unlock and only on terminal refusal. */
+  C545dEpochGate denied_epoch={0};guint denied_state=0;
+  if(!ok){denied_epoch=session->epoch;denied_state=session->state;}
   g_mutex_unlock(&session->lock);
+  if(!ok){
+    guint overlap=0,invalid=0;guint64 deficit[3]={0};
+    for(guint k=0;k<3;k++){
+      if(v.first_ref[k]==UINT64_MAX)invalid|=1u<<k;
+      else if(v.first_ref[k]<h->end_ref[k]){overlap|=1u<<k;deficit[k]=h->end_ref[k]-v.first_ref[k];}
+    }
+    fprintf(stderr,"C545D_PROSPECTIVE_DENIED,stage=4,state=%u,armed=%u,consumed=%u,epoch_same=%u,phase_same=%u,reason_same=%u,accepted_same=%u,stop=%u,healthy=%u,within=%u,ready=%u,input_same=%u,domain_same=%u,next_same=%u,overlap=%u,invalid=%u,deficit_ns=%llu/%llu/%llu,publication=0\n",
+      denied_state,(guint)h->armed,(guint)h->consumed,(guint)(denied_epoch.generation==h->generation),
+      (guint)(denied_epoch.phase==C545D_E_DRAINING),(guint)(denied_epoch.reason==h->reason),
+      (guint)!memcmp(denied_epoch.accepted,h->accepted,sizeof h->accepted),(guint)(v.stop||denied_epoch.stop_latched),
+      (guint)v.input_healthy,(guint)(v.now>=h->started&&v.now-h->started<h->budget),v.ready_mask,
+      (guint)(v.input_id==h->input_id),(guint)(v.domain_id==h->domain_id),(guint)(v.next_generation==h->generation+1),
+      overlap,invalid,(unsigned long long)deficit[0],(unsigned long long)deficit[1],(unsigned long long)deficit[2]);fflush(stderr);
+  }
   return ok;
 }
 /* Bind a missing proposal field before spending the only fresh authority.
