@@ -748,6 +748,33 @@ def audit_partial_compatible(worker,source,extra,final_us):
     need(abs(projected-nn*1000000000//(1<<32))==residual<=5000000,'independent compatible projection')
 
 
+def audit_rolling_sr(worker,extra,final_us):
+    partial=one(worker,rf'C545D_PARTIAL_REJOIN,baseline=1,checked={9+extra},versions=\d+/\d+,at_ns=\d+,recheck=1,rechecked={9+extra},bad=3/0,new_versions=(\d+)/(\d+),after_ns=\d+,publication=0')
+    prior=tuple(map(int,partial.groups()))
+    hold=int(one(worker,r'C545D_PARTIAL_TIMING_DETAIL,hold_ns=(\d+),health_done_ns=\d+,levels_done_ns=\d+,guard_done_ns=\d+,request_return_ns=\d+,publication=0')[1])
+    summary=one(worker,r'C545D_ROLLING_SR_SUMMARY,rows=(\d+),changes=(\d+),crossed=0,versions=(\d+)/(\d+),publication=0')
+    total,changes,v0,v1=map(int,summary.groups())
+    need(total==110-6-extra and changes>0,'actual post-FIFO admissions and revision coverage')
+    pattern=r'C545D_ROLLING_SR_REJOIN,track=([012]),row=(\d+),old=(\d+)/(\d+),new=(\d+)/(\d+),checked=4,check_ns=(\d+),return_ns=(\d+),stable=1,publication=0'
+    rows=[re.fullmatch(pattern,x) for x in worker if x.startswith('C545D_ROLLING_SR_REJOIN,')]
+    need(len(rows)==changes and all(rows),'complete rolling rejoin census')
+    last=hold+final_us*1000
+    for m in rows:
+        k,row,o0,o1,n0,n1,checked,returned=map(int,m.groups())
+        need((o0,o1)==prior and o0<=n0<=32 and o1<=n1<=32 and (n0,n1)!=prior,'monotonic revision chain')
+        need(last<=checked<=returned,'ordered post-FIFO revision and admission')
+        need(row>=(2+extra if k==2 else 2),'outside accepted prefix and held FIFO')
+        for observer,old,new in ((0,o0,n0),(1,o1,n1)):
+            for version in range(old+1,new+1):
+                sr=one(worker,rf'C545D_POST_RESERVATION_SR_ROW,track={observer},version={version},session=\d+,ssrc=\d+,tick=\d+,ntp=\d+,arrival_ns=(\d+),relation=2,publication=0')
+                need(hold+final_us*1000<=hold+int(sr[1])<=checked,'actual later receiver row before rolling check')
+        admit_prefix=(f'C545D_AUDIO_ID_ADMITTED,generation=2,row={row},' if k==2 else f'C545D_VIDEO_ID_ADMITTED,generation=2,track={k},row={row},')
+        admitted=[x for x in worker if x.startswith(admit_prefix)]
+        need(len(admitted)==1 and worker.index(m[0])<worker.index(admitted[0]),'rejoin bound to actual accepted row')
+        prior=(n0,n1);last=returned
+    need(prior==(v0,v1),'final rolling snapshot')
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('root', type=Path)
@@ -760,6 +787,7 @@ def main():
     p.add_argument('--postactivation-wire-refuse', action='store_true')
     p.add_argument('--partial-wire-refuse', action='store_true')
     p.add_argument('--partial-wire-compatible', action='store_true')
+    p.add_argument('--rolling-sr', action='store_true')
     p.add_argument('--refresh-trace', action='store_true')
     p.add_argument('--guarded-entry-control', action='store_true')
     p.add_argument('--guarded-full-entry', action='store_true')
@@ -824,6 +852,7 @@ def main():
     source = (a.root / 'server.stdout').read_text(encoding='utf-8-sig').splitlines()
     need(not a.postactivation_wire_refuse or a.preplay_wire_refuse_pcm,'post-activation wire arm requires independent PCM audit')
     need(not a.partial_wire_refuse or (a.preplay_wire_refuse_pcm and not a.postactivation_wire_refuse),'partial wire arm isolated')
+    need(not a.rolling_sr or a.partial_wire_compatible,'rolling SR fixture isolated')
     need(not a.partial_wire_compatible or (guarded_independent_split and a.final_start and a.post_reject and not (a.preplay_wire_refuse_pcm or a.partial_wire_refuse or a.preplay_rejoin_control or a.sr_step)), 'compatible wire arm isolated')
     if a.preplay_wire_refuse_pcm:
         need(guarded_independent_split and a.final_start and a.post_reject and not a.preplay_rejoin_control,'late wire refusal isolated')
@@ -991,6 +1020,8 @@ def main():
             need(first<=int(extra[1])<240000,'complete independent startup under original deadline')
             if a.partial_wire_compatible:
                 audit_partial_compatible(worker,source,int(fresh[1]),int(extra[1]))
+                if a.rolling_sr:
+                    audit_rolling_sr(worker,int(fresh[1]),int(extra[1]))
         need(all(worker.count(x)==1 for x in (rejection,window,candidate)), 'actual refused proposal and retained fresh proof')
         if a.bind_source:
             bound='C545D_BOUND_SOURCE,draft_mask=3,draft_denied=1,span=4,live_attempts=1,publication=0'
@@ -1176,6 +1207,8 @@ def main():
         print(f'{label},old_cadence_refused=1,rows=6,input_restarts=0,additional_ms=0,physical_sync_proof=0,publication=0')
     if a.forward_pending:
         print(f'C545D_WORKER_FORWARD_PENDING_READBACK_PASS,first_new={injected},old_last={injected-1},intentional_ms=0,additional_ms=0,input_restarts=0,physical_sync_proof=0,publication=0')
+    if a.rolling_sr:
+        print('C545D_ROLLING_SR_READBACK_PASS,additional_ms=0,input_restarts=0,fixture_only=1,publication=0')
     if a.partial_wire_compatible:
         print('C545D_PARTIAL_WIRE_COMPATIBLE_READBACK_PASS,additional_ms=0,input_restarts=0,fixture_only=1,physical_sync_proof=0,publication=0')
     print(f'C545D_WORKER_TRANSFER_CONTENT_PASS,old_audio={old_count},new_audio={target_audio},injected_ms={intentional*40},additional_ms=0,old_fragments={count},new_fragments={target_fragments},first_triplet_us={first},input_restarts=0,physical_sync_proof=0,publication=0')

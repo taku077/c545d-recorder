@@ -641,6 +641,31 @@ static void partial_sr_rejoin(PartialSrAudit *a,const PartialSrWitness *w,
   a->at=gst_util_get_timestamp();
 }
 
+/* Finite fixture: rejoin the latest accepted raw key for each track and
+ * the next candidate when the observer revision changes after FIFO retirement.
+ * No old sample refs, new clock, or lock across enqueue. */
+static gboolean rolling_sr_rejoin(ReservationSr *next,const PartialSrRow frontier[3],
+    guint k,const PartialSrRow *candidate,Attr attr[2],RejectRtpTrace *trace,
+    const RejectSource expected[3]){
+  if(k>=3||!trace||!next->sr[0]||!next->sr[1]||
+     next->sr[0]==next->sr[1]||trace->sr!=next->sr[0]||
+     attr[0].sr!=next->sr[0]||attr[1].sr!=next->sr[1])return FALSE;
+  for(guint j=0;j<2;j++){
+    SrState *s=next->sr[j];g_mutex_lock(&s->lock);
+    next->version[j]=s->total;g_mutex_unlock(&s->lock);
+  }
+  for(guint j=0;j<4;j++){
+    guint track=j<3?j:k;
+    const PartialSrRow *row=j<3?&frontier[j]:candidate;
+    if(!GST_CLOCK_TIME_IS_VALID(row->pts)||!GST_CLOCK_TIME_IS_VALID(row->ref))return FALSE;
+    guint verified=0;
+    RejectSource id=track<2?reject_video_key(&attr[track],row->pts,row->ref):
+      reject_rtp_lookup(trace,row->pts,row->ref,&verified);
+    if(!staged_source_same(id,expected[track]))return FALSE;
+  }
+  return reservation_sr_snapshot_current(next);
+}
+
 /* Actual new audio SR relative to the reserved observer revision.
  * No SR synthesis or edit here. A sender request is not evidence. */
 static gboolean late_sr_relation(const ReservationSr *p,RejectSource id,guint64 requested,
@@ -1014,6 +1039,11 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   gboolean postact_wire=!g_strcmp0(g_getenv("C545D_CI_POSTACTIVATION_WIRE_REFUSE"),"1");
   gboolean partial_compatible=!g_strcmp0(g_getenv("C545D_CI_PARTIAL_WIRE_COMPATIBLE"),"1");
   gboolean partial_compatible_pass=FALSE;
+  gboolean rolling_sr=partial_compatible&&!g_strcmp0(g_getenv("C545D_CI_ROLLING_SR"),"1");
+  PartialSrRow rolling_frontier[3]={{GST_CLOCK_TIME_NONE,GST_CLOCK_TIME_NONE},
+    {GST_CLOCK_TIME_NONE,GST_CLOCK_TIME_NONE},{GST_CLOCK_TIME_NONE,GST_CLOCK_TIME_NONE}};
+  ReservationSr rolling_snapshot={0};
+  guint rolling_rows=0,rolling_changes=0,rolling_crossed=0;
   gboolean partial_wire=partial_compatible||!g_strcmp0(g_getenv("C545D_CI_PARTIAL_WIRE_REFUSE"),"1");
   gboolean partial_wire_denied=FALSE,partial_wire_current=TRUE;
   guint partial_waits=0,partial_wakes=0;
@@ -1923,6 +1953,32 @@ claim:
           !partial_sr_sample(&partial_witness.row[k][sent[k]+1],sample))){
         hold_abort="partial_witness";goto drain;
       }
+      PartialSrRow rolling_candidate={0};
+      ReservationSr rolling_next=rolling_snapshot;
+      gboolean rolling_live=rolling_sr&&six_complete&&forward_extra&&!forward_extra->n;
+      gboolean rolling_changed=FALSE;
+      guint64 rolling_checked=0;
+      if(rolling_sr&&!partial_sr_sample(&rolling_candidate,sample)){
+        hold_abort="rolling_key";drain_reason=C545D_E_DOMAIN;goto drain;
+      }
+      if(rolling_live){
+        if(!partial_compatible_pass||!rolling_next.sr[0]||!rolling_next.sr[1]){
+          hold_abort="rolling_snapshot";drain_reason=C545D_E_DOMAIN;goto drain;
+        }
+        if(!reservation_sr_snapshot_current(&rolling_next)){
+          if(!rolling_sr_rejoin(&rolling_next,rolling_frontier,k,&rolling_candidate,attr,reject_rtp,reservation_ids)||
+             rolling_next.version[0]<rolling_snapshot.version[0]||
+             rolling_next.version[1]<rolling_snapshot.version[1]||
+             (rolling_next.version[0]==rolling_snapshot.version[0]&&rolling_next.version[1]==rolling_snapshot.version[1])){
+            hold_abort="rolling_rejoin";drain_reason=C545D_E_DOMAIN;goto drain;
+          }
+          rolling_changed=TRUE;
+        }
+        if(!reservation_sr_snapshot_current(&rolling_next)||retained_stop(session,stop_path)){
+          hold_abort="rolling_changed";drain_reason=C545D_E_DOMAIN;goto drain;
+        }
+        rolling_checked=gst_util_get_timestamp();
+      }
       C545dRtAdmission ar=c545d_retime_admit(live_clock,k,live_clock->generation,&segs[k],buf,origin,src[k],limits[k],bytes[k],&why,&flow);
       if(timing){
         timing->last_return_us=(gst_util_get_timestamp()-handoff->started)/GST_USECOND;
@@ -1933,6 +1989,24 @@ claim:
       if(ar!=C545D_RT_PUSHED||!c545d_epoch_accept(&session->epoch,next.generation,k)){
         if(ar==C545D_RT_REJECT)drain_reason=C545D_E_DOMAIN;
         goto drain;
+      }
+      if(rolling_sr)rolling_frontier[k]=rolling_candidate;
+      if(rolling_live){
+        /* Count only actual successful enqueues. A revision crossing the
+         * push is recorded, never undone or silently treated as atomic. */
+        guint64 returned=gst_util_get_timestamp();
+        gboolean stable=reservation_sr_snapshot_current(&rolling_next);
+        rolling_rows++;
+        if(!stable)rolling_crossed++;
+        if(rolling_changed){
+          rolling_changes++;
+          fprintf(stderr,"C545D_ROLLING_SR_REJOIN,track=%u,row=%llu,old=%llu/%llu,new=%llu/%llu,checked=4,check_ns=%llu,return_ns=%llu,stable=%u,publication=0\n",
+            k,(unsigned long long)sent[k],(unsigned long long)rolling_snapshot.version[0],
+            (unsigned long long)rolling_snapshot.version[1],(unsigned long long)rolling_next.version[0],
+            (unsigned long long)rolling_next.version[1],(unsigned long long)rolling_checked,
+            (unsigned long long)returned,(guint)stable);
+          rolling_snapshot=rolling_next;
+        }
       }
       if(defer_identity)retained_identity_capture(&identity_journal,sample,caps[k],k,next.generation,sent[k],live_clock->last_run[k]-origin);
       else{
@@ -2069,6 +2143,7 @@ claim:
             late_sr_decision_time=gst_util_get_timestamp();
             partial_compatible_pass=partial_compatible_pass&&late_sr_decision_time<limit;
             if(!partial_compatible_pass){hold_abort="partial_compatible";drain_reason=C545D_E_DOMAIN;goto drain;}
+            if(rolling_sr)rolling_snapshot=partial_after.snapshot;
           }else{hold_abort="partial_wire";drain_reason=C545D_E_DOMAIN;goto drain;}
         }
         /* Hosted-only expiry after a real accepted prefix, before any
@@ -2256,6 +2331,9 @@ drain:
 done:
   if(partial_final_guard_pending)
     retained_post_guard_report(n,"final",partial_final_guard_ok);
+  if(rolling_sr)fprintf(stderr,"C545D_ROLLING_SR_SUMMARY,rows=%u,changes=%u,crossed=%u,versions=%llu/%llu,publication=0\n",
+    rolling_rows,rolling_changes,rolling_crossed,(unsigned long long)rolling_snapshot.version[0],
+    (unsigned long long)rolling_snapshot.version[1]);
   if(partial_wire)fprintf(stderr,"C545D_PARTIAL_REVISION_WAIT,installed=%u,waits=%u,wakes=%u,publication=0\n",
     (guint)partial_wait_installed,partial_waits,partial_wakes);
   if(partial_wire)fprintf(stderr,"C545D_PARTIAL_REJOIN,baseline=%d,checked=%u,versions=%llu/%llu,at_ns=%llu,recheck=%d,rechecked=%u,bad=%u/%u,new_versions=%llu/%llu,after_ns=%llu,publication=0\n",

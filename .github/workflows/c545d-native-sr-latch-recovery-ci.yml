@@ -178,6 +178,7 @@ jobs:
           C545D_POSTACTIVATION_WIRE_REFUSE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-postactivation-wire-refuse]') }}
           C545D_PARTIAL_WIRE_REFUSE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-partial-wire-refuse]') }}
           C545D_PARTIAL_WIRE_COMPATIBLE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-partial-wire-compatible]') }}
+          C545D_ROLLING_SR: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-rolling-sr]') }}
           C545D_RETAINED_PREBUILD: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-retained-prebuild]') }}
           C545D_NATURAL_ENTRY: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-natural-entry]') }}
           C545D_GUARDED_ENTRY_CONTROL: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-guarded-entry-control]') }}
@@ -686,6 +687,11 @@ jobs:
           if($partialWireCompatible){
             if(!$independentSource -or !$guardedIndependentSplit -or !$retainedPrebuild -or !$finalStart -or !$postGuard -or $naturalClaimAbort -or $preplayRejoin -or $preplayWireRefuse -or $postactivationWireRefuse -or $partialWireRefuse){throw 'PARTIAL_WIRE_COMPATIBLE_ISOLATED'}
             $env:C545D_CI_PARTIAL_WIRE_COMPATIBLE='1'
+          }
+          $rollingSr=$env:C545D_ROLLING_SR -ceq 'true'
+          if($rollingSr){
+            if(!$partialWireCompatible){throw 'ROLLING_SR_ISOLATED'}
+            $env:C545D_CI_ROLLING_SR='1'
           }
           if($postactivationWireRefuse){
             if(!$preplayWireRefuse){throw 'POSTACTIVATION_WIRE_REFUSE_ISOLATED'}
@@ -1303,6 +1309,7 @@ jobs:
                   if($independentSource){$transferArgs+='--independent-source'}
                   if($preplayRejoin){$transferArgs+='--preplay-rejoin-control'}
                   if($partialWireCompatible){$transferArgs+='--partial-wire-compatible'}
+                  if($rollingSr){$transferArgs+='--rolling-sr'}
                   if($refreshTrace){$transferArgs+='--refresh-trace'}
                   if($naturalCustody){$transferArgs+='--natural-custody'}
                   if($guardedControl){$transferArgs+='--guarded-entry-control'}
@@ -2397,6 +2404,7 @@ jobs:
               if($naturalPartialExpiry){Write-Output 'C545D_NATURAL_PARTIAL_EXPIRY_INTEGRATION_PASS,recovery_pass=0,fixture_only=1,publication=0'}
               elseif($naturalClaimExpiry){Write-Output 'C545D_NATURAL_CLAIM_EXPIRY_INTEGRATION_PASS,recovery_pass=0,fixture_only=1,publication=0'}
               elseif($naturalClaimAbort){Write-Output 'C545D_NATURAL_CLAIM_ABORT_INTEGRATION_PASS,recovery_pass=0,fixture_only=1,publication=0'}
+              elseif($rollingSr){Write-Output 'C545D_ROLLING_SR_INTEGRATION_PASS,additional_ms=0,input_restarts=0,fixture_only=1,publication=0'}
               elseif($partialWireCompatible){Write-Output 'C545D_PARTIAL_WIRE_COMPATIBLE_INTEGRATION_PASS,additional_ms=0,input_restarts=0,fixture_only=1,publication=0'}
               elseif($partialWireRefuse){Write-Output 'C545D_PARTIAL_WIRE_REFUSE_INTEGRATION_PASS,recovery_pass=0,publication=0'}
               elseif($postactivationWireRefuse){Write-Output 'C545D_POST_ACTIVATION_WIRE_REFUSE_INTEGRATION_PASS,recovery_pass=0,publication=0'}
