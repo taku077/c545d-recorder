@@ -546,6 +546,7 @@ def audit_preplay_wire_refuse(a,worker,source):
     """A real sender report must contradict reserved audio evidence before
     PLAYING. A scheduling request or an unrelated terminal failure is not PASS."""
     from c545d_refused_pcm_ci import verify
+    one(worker,r'C545D_PREBOUND_STATIC,output_null=1,queues_empty=1,location_checked=1,limits_checked=1,publication=0')
     cut=int(one(worker,r'C545D_AUDIO_OWNERSHIP_INJECTED,generation=1,local_id=(\d+),duration_ns=40000000,publication=0')[1])
     ready=one(worker,r'C545D_WORKER_HOLD_READY,old_audio=(\d+),levels=[01]/[01]/[01],low_us=(\d+),publication=0')
     split=one(worker,r'C545D_WORKER_TRANSFER_SPLIT_WINDOW,opened=2,closed=1,old_audio=(\d+),close_ns=(\d+),last_audio_pts_ns=(\d+),publication=0')
