@@ -596,7 +596,8 @@ static gboolean source_step_report(GObject *session,GstBuffer *b,gboolean early,
       }
     }
     gboolean late=g_getenv("C545D_CI_LATE_SR_REQUEST")!=NULL;
-    guint64 shift=index&&source_step_packets>=90&&
+    gboolean compatible=late&&!g_strcmp0(g_getenv("C545D_CI_PARTIAL_WIRE_COMPATIBLE"),"1");
+    guint64 shift=!compatible&&index&&source_step_packets>=90&&
       (late?g_atomic_int_get(&late_sr_armed)!=0:(!forward||unarmed||source_step_arm_id>=0))?
       gst_util_uint64_scale(G_GUINT64_CONSTANT(12111000),G_GUINT64_CONSTANT(1)<<32,GST_SECOND):0;
     if(index>=32||ntp<=shift||(forward&&shift>G_MAXUINT64-ntp)){g_print("C545D_SOURCE_AUDIO_SR_ERROR,report=%u\n",index);continue;}

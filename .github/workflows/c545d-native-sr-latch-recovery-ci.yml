@@ -177,6 +177,7 @@ jobs:
           C545D_PREPLAY_WIRE_REFUSE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-preplay-wire-refuse]') }}
           C545D_POSTACTIVATION_WIRE_REFUSE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-postactivation-wire-refuse]') }}
           C545D_PARTIAL_WIRE_REFUSE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-partial-wire-refuse]') }}
+          C545D_PARTIAL_WIRE_COMPATIBLE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-partial-wire-compatible]') }}
           C545D_RETAINED_PREBUILD: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-retained-prebuild]') }}
           C545D_NATURAL_ENTRY: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-natural-entry]') }}
           C545D_GUARDED_ENTRY_CONTROL: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-guarded-entry-control]') }}
@@ -681,6 +682,11 @@ jobs:
             if(!$preplayWireRefuse -or $postactivationWireRefuse){throw 'PARTIAL_WIRE_REFUSE_ISOLATED'}
             $env:C545D_CI_PARTIAL_WIRE_REFUSE='1'
           }
+          $partialWireCompatible=$env:C545D_PARTIAL_WIRE_COMPATIBLE -ceq 'true'
+          if($partialWireCompatible){
+            if(!$independentSource -or !$guardedIndependentSplit -or !$retainedPrebuild -or !$finalStart -or !$postGuard -or $naturalClaimAbort -or $preplayRejoin -or $preplayWireRefuse -or $postactivationWireRefuse -or $partialWireRefuse){throw 'PARTIAL_WIRE_COMPATIBLE_ISOLATED'}
+            $env:C545D_CI_PARTIAL_WIRE_COMPATIBLE='1'
+          }
           if($postactivationWireRefuse){
             if(!$preplayWireRefuse){throw 'POSTACTIVATION_WIRE_REFUSE_ISOLATED'}
             $env:C545D_CI_POSTACTIVATION_WIRE_REFUSE='1'
@@ -1073,7 +1079,7 @@ jobs:
               $savedForwardUnarmed=[Environment]::GetEnvironmentVariable('C545D_CI_SR_FORWARD_UNARMED','Process')
               $savedLateSr=[Environment]::GetEnvironmentVariable('C545D_CI_LATE_SR_REQUEST','Process')
               try{
-                $lateSrPath=if($preplayWireRefuse -and $phase -eq 28){Join-Path $dir 'late-sr.request'}else{$null}
+                $lateSrPath=if(($preplayWireRefuse -or $partialWireCompatible) -and $phase -eq 28){Join-Path $dir 'late-sr.request'}else{$null}
                 if($lateSrPath -and (Test-Path -LiteralPath $lateSrPath)){throw 'LATE_SR_REQUEST_STALE'}
                 [Environment]::SetEnvironmentVariable('C545D_CI_LATE_SR_REQUEST',$lateSrPath,'Process')
                 [Environment]::SetEnvironmentVariable('C545D_CI_SR_FORWARD_UNARMED',$(if($forwardUnarmed -and $phase -eq 28){'1'}else{$null}),'Process')
@@ -1296,6 +1302,7 @@ jobs:
                   if($postReject){$transferArgs+='--post-reject'}
                   if($independentSource){$transferArgs+='--independent-source'}
                   if($preplayRejoin){$transferArgs+='--preplay-rejoin-control'}
+                  if($partialWireCompatible){$transferArgs+='--partial-wire-compatible'}
                   if($refreshTrace){$transferArgs+='--refresh-trace'}
                   if($naturalCustody){$transferArgs+='--natural-custody'}
                   if($guardedControl){$transferArgs+='--guarded-entry-control'}
@@ -2344,7 +2351,7 @@ jobs:
                     $_ -cmatch '^C545D_AUDIO_ID_SOURCE,' -or
                     $_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'
                   }|Select-Object -First 1024
-                  if($workerSrStep -or $preplayWireRefuse){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_SOURCE_AUDIO_SR_' -or $_ -cmatch '^C545D_SOURCE_LATE_SR_REQUEST,'}|Select-Object -First 320}
+                  if($workerSrStep -or $preplayWireRefuse -or $partialWireCompatible){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_SOURCE_AUDIO_SR_' -or $_ -cmatch '^C545D_SOURCE_LATE_SR_REQUEST,'}|Select-Object -First 320}
                   if($preplayWireRefuse){
                     # Existing bounded numeric diagnostic, previously omitted
                     # by the console filter. Preserve invalid rows, no repair.
@@ -2390,6 +2397,7 @@ jobs:
               if($naturalPartialExpiry){Write-Output 'C545D_NATURAL_PARTIAL_EXPIRY_INTEGRATION_PASS,recovery_pass=0,fixture_only=1,publication=0'}
               elseif($naturalClaimExpiry){Write-Output 'C545D_NATURAL_CLAIM_EXPIRY_INTEGRATION_PASS,recovery_pass=0,fixture_only=1,publication=0'}
               elseif($naturalClaimAbort){Write-Output 'C545D_NATURAL_CLAIM_ABORT_INTEGRATION_PASS,recovery_pass=0,fixture_only=1,publication=0'}
+              elseif($partialWireCompatible){Write-Output 'C545D_PARTIAL_WIRE_COMPATIBLE_INTEGRATION_PASS,additional_ms=0,input_restarts=0,fixture_only=1,publication=0'}
               elseif($partialWireRefuse){Write-Output 'C545D_PARTIAL_WIRE_REFUSE_INTEGRATION_PASS,recovery_pass=0,publication=0'}
               elseif($postactivationWireRefuse){Write-Output 'C545D_POST_ACTIVATION_WIRE_REFUSE_INTEGRATION_PASS,recovery_pass=0,publication=0'}
               elseif($preplayWireRefuse){Write-Output 'C545D_PREPLAY_WIRE_REFUSE_INTEGRATION_PASS,recovery_pass=0,publication=0'}

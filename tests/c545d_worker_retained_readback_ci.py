@@ -718,6 +718,36 @@ def audit_preplay_wire_refuse(a,worker,source):
     print(f'{label},old_audio={cut},isolated_blocks={blocks},old_immutable=1,new_admissions={6 if partial else 0},recovery_pass=0,publication=0',flush=True)
 
 
+def audit_partial_compatible(worker,source,extra,final_us):
+    report=one(worker,r'C545D_PARTIAL_WIRE_COMPATIBLE,requested=1,observed=1,initial_current=0,result=1,hold_ns=(\d+),request_ns=(\d+),check_ns=(\d+),decision_ns=(\d+),old_version=(\d+),new_version=(\d+),session=1,ssrc=(\d+),old_tick=(\d+),old_ntp=(\d+),old_arrival_ns=(\d+),new_tick=(\d+),new_ntp=(\d+),new_arrival_ns=(\d+),residual_ns=(\d+),publication=0')
+    hold,request,checked,decision,ov,nv,ssrc,ot,on,oa,nt,nn,na,residual=map(int,report.groups())
+    need(0<ov<nv<=32 and oa<request<=na<=checked<=decision<min(hold+240000000,request+40000000) and na-oa<=10000000000,'compatible real wire deadline')
+    arm=one(worker,rf'C545D_PARTIAL_WIRE_ARM,take_us=(\d+),first_us=(\d+),six_us=(\d+),sent=2/2/2,fifo={extra},publication=0')
+    take,first,six=map(int,arm.groups())
+    proof=one(worker,rf'C545D_PARTIAL_REJOIN,baseline=1,checked={9+extra},versions=(\d+)/(\d+),at_ns=(\d+),recheck=1,rechecked={9+extra},bad=3/0,new_versions=(\d+)/(\d+),after_ns=(\d+),publication=0')
+    bv0,bv1,bat,av0,av1,aat=map(int,proof.groups())
+    res=one(worker,rf'C545D_RESERVATION_SR,rows={9+extra},versions={ov}/([1-9]\d*),current=1,reserved=1,publication=0')
+    need(bv0==ov and bv1==int(res[1]) and nv<=av0<=32 and bv1<=av1<=32,'compatible stable revision join')
+    need(take<=first<=six and hold+six*1000<=bat<=request<=na<=checked<=aat<=decision<=hold+final_us*1000+999<hold+240001000,'six rows then report then remaining audio')
+    one(worker,rf'C545D_PARTIAL_COMPATIBLE_DECISION,pass=1,sent=2/2/2,fifo={extra},publication=0')
+    one(source,r'C545D_SOURCE_LATE_SR_REQUEST,valid=1,scheduled=[01],publication=0')
+    need(int(one(source,r'C545D_SOURCE_AUDIO_SR_CLOCK_ANCHOR,monotonic=1,rate=1,bracket_ns=(\d+),publication=0')[1])<=1000000,'bounded fixture clock')
+    need([x for x in source if x.startswith('C545D_SOURCE_AUDIO_SR_CLOCK_CONFIG,')]==['C545D_SOURCE_AUDIO_SR_CLOCK_CONFIG,clock_time=1,publication=0']*2,'both clock configs')
+    for stream in ('stream1','stream6'):
+        one(source,rf'C545D_SOURCE_AUDIO_SR_CLOCK_BIND,stream={stream},same=1,publication=0')
+    need(not any(x.startswith('C545D_SOURCE_AUDIO_SR_ERROR,') for x in source),'valid sender evidence')
+    reports=[re.fullmatch(r'C545D_SOURCE_AUDIO_SR_REPORT,index=\d+,packets=\d+,ssrc=\d+,tick=\d+,original=(\d+),wire=(\d+)',x) for x in source if x.startswith('C545D_SOURCE_AUDIO_SR_REPORT,')]
+    need(reports and all(m and m[1]==m[2] for m in reports),'no sender SR mutation')
+    for tick,ntp in ((ot,on),(nt,nn)):
+        one(source,rf'C545D_SOURCE_AUDIO_SR_REPORT,index=\d+,packets=\d+,ssrc={ssrc},tick={tick},original={ntp},wire={ntp}')
+        one(worker,rf'C545D_RECEIVER_SR,track=0,ssrc={ssrc},tick={tick},ntp={ntp},session=1')
+    d=(nt-ot)&0xffffffff
+    if d>=0x80000000: d-=1<<32
+    need(d!=0 and abs(d)<=80000,'distinct tick horizon')
+    projected=on*1000000000//(1<<32)+(1 if d>0 else -1)*(abs(d)*1000000000//8000)
+    need(abs(projected-nn*1000000000//(1<<32))==residual<=5000000,'independent compatible projection')
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('root', type=Path)
@@ -729,6 +759,7 @@ def main():
     p.add_argument('--preplay-wire-refuse-pcm', type=Path)
     p.add_argument('--postactivation-wire-refuse', action='store_true')
     p.add_argument('--partial-wire-refuse', action='store_true')
+    p.add_argument('--partial-wire-compatible', action='store_true')
     p.add_argument('--refresh-trace', action='store_true')
     p.add_argument('--guarded-entry-control', action='store_true')
     p.add_argument('--guarded-full-entry', action='store_true')
@@ -793,6 +824,7 @@ def main():
     source = (a.root / 'server.stdout').read_text(encoding='utf-8-sig').splitlines()
     need(not a.postactivation_wire_refuse or a.preplay_wire_refuse_pcm,'post-activation wire arm requires independent PCM audit')
     need(not a.partial_wire_refuse or (a.preplay_wire_refuse_pcm and not a.postactivation_wire_refuse),'partial wire arm isolated')
+    need(not a.partial_wire_compatible or (guarded_independent_split and a.final_start and a.post_reject and not (a.preplay_wire_refuse_pcm or a.partial_wire_refuse or a.preplay_rejoin_control or a.sr_step)), 'compatible wire arm isolated')
     if a.preplay_wire_refuse_pcm:
         need(guarded_independent_split and a.final_start and a.post_reject and not a.preplay_rejoin_control,'late wire refusal isolated')
         audit_preplay_wire_refuse(a,worker,source)
@@ -957,6 +989,8 @@ def main():
             need(worker.index(window)<worker.index(denied)<worker.index(candidate) and int(fresh[2])<240000000, 'new evidence after spent authority')
             extra = one(worker,rf'C545D_FINAL_ADMIT,extra={fresh[1]},elapsed_us=(\d+),spent=1,publication=0')
             need(first<=int(extra[1])<240000,'complete independent startup under original deadline')
+            if a.partial_wire_compatible:
+                audit_partial_compatible(worker,source,int(fresh[1]),int(extra[1]))
         need(all(worker.count(x)==1 for x in (rejection,window,candidate)), 'actual refused proposal and retained fresh proof')
         if a.bind_source:
             bound='C545D_BOUND_SOURCE,draft_mask=3,draft_denied=1,span=4,live_attempts=1,publication=0'
@@ -1142,6 +1176,8 @@ def main():
         print(f'{label},old_cadence_refused=1,rows=6,input_restarts=0,additional_ms=0,physical_sync_proof=0,publication=0')
     if a.forward_pending:
         print(f'C545D_WORKER_FORWARD_PENDING_READBACK_PASS,first_new={injected},old_last={injected-1},intentional_ms=0,additional_ms=0,input_restarts=0,physical_sync_proof=0,publication=0')
+    if a.partial_wire_compatible:
+        print('C545D_PARTIAL_WIRE_COMPATIBLE_READBACK_PASS,additional_ms=0,input_restarts=0,fixture_only=1,physical_sync_proof=0,publication=0')
     print(f'C545D_WORKER_TRANSFER_CONTENT_PASS,old_audio={old_count},new_audio={target_audio},injected_ms={intentional*40},additional_ms=0,old_fragments={count},new_fragments={target_fragments},first_triplet_us={first},input_restarts=0,physical_sync_proof=0,publication=0')
 
 

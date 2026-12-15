@@ -643,8 +643,8 @@ static void partial_sr_rejoin(PartialSrAudit *a,const PartialSrWitness *w,
 
 /* Actual new audio SR relative to the reserved observer revision.
  * No SR synthesis or edit here. A sender request is not evidence. */
-static gboolean late_sr_conflict(const ReservationSr *p,RejectSource id,guint64 requested,
-    guint64 deadline,SrRow *old,SrRow *late,guint64 *version,guint64 *residual){
+static gboolean late_sr_relation(const ReservationSr *p,RejectSource id,guint64 requested,
+    guint64 deadline,SrRow *old,SrRow *late,guint64 *version,guint64 *residual,gboolean compatible){
   SrState *s=p->sr[0];gboolean found=FALSE;
   if(!s||!id.valid||id.rate!=8000||id.session!=1)return FALSE;
   g_mutex_lock(&s->lock);
@@ -658,13 +658,19 @@ static gboolean late_sr_conflict(const ReservationSr *p,RejectSource id,guint64 
         guint64 x=0,y=0;
         if(a->ssrc!=id.ssrc||a->session!=id.session||a->tick==b->tick||
            a->arrival>=requested||b->arrival<a->arrival||b->arrival-a->arrival>10*GST_SECOND)continue;
-        if(sr_project_rate(a,b->tick,id.rate,&x)&&sr_project_rate(b,b->tick,id.rate,&y)&&rt_distance(x,y)>START_TOL){
+        if(sr_project_rate(a,b->tick,id.rate,&x)&&sr_project_rate(b,b->tick,id.rate,&y)&&
+           ((rt_distance(x,y)<=START_TOL)==compatible)){
           *old=*a;*late=*b;*version=i+1;*residual=rt_distance(x,y);found=TRUE;break;
         }
       }
     }
   }
   g_mutex_unlock(&s->lock);return found;
+}
+
+static gboolean late_sr_conflict(const ReservationSr *p,RejectSource id,guint64 requested,
+    guint64 deadline,SrRow *old,SrRow *late,guint64 *version,guint64 *residual){
+  return late_sr_relation(p,id,requested,deadline,old,late,version,residual,FALSE);
 }
 
 /* Fixture only. The proposal and its single recheck are both terminal.
@@ -1006,7 +1012,9 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   gboolean preplay_forced=FALSE,preplay_initial_current=FALSE;
   const gchar *late_sr_path=g_getenv("C545D_CI_LATE_SR_REQUEST");
   gboolean postact_wire=!g_strcmp0(g_getenv("C545D_CI_POSTACTIVATION_WIRE_REFUSE"),"1");
-  gboolean partial_wire=!g_strcmp0(g_getenv("C545D_CI_PARTIAL_WIRE_REFUSE"),"1");
+  gboolean partial_compatible=!g_strcmp0(g_getenv("C545D_CI_PARTIAL_WIRE_COMPATIBLE"),"1");
+  gboolean partial_compatible_pass=FALSE;
+  gboolean partial_wire=partial_compatible||!g_strcmp0(g_getenv("C545D_CI_PARTIAL_WIRE_REFUSE"),"1");
   gboolean partial_wire_denied=FALSE,partial_wire_current=TRUE;
   guint partial_waits=0,partial_wakes=0;
   gboolean partial_wait_installed=FALSE;
@@ -1585,7 +1593,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
           if(partial_wire)partial_levels_done=gst_util_get_timestamp();
           if(post_guard){
             if(!handoff->rejected_guard_mode)goto done;
-            if(partial_wire){
+            if(partial_wire&&!partial_compatible){
               /* Same metadata predicate and handles, but no synchronous
                * diagnostic I/O between final health check and admission. */
               partial_final_guard_ok=retained_post_guard_metadata(guards,guard_info,n);
@@ -1880,6 +1888,12 @@ claim:
       if(((!(fresh_trial||six_mode)||sent[k])&&!retained_validate(sample,k,caps,segs,live_clock,dur[k]+(k==2&&!sent[k]?40*GST_MSECOND:0),&ref[k],&run[k],NULL))||
          (k==2&&retained_audio_id(sample)!=first_audio_id+(gint)sent[k])){drain_reason=C545D_E_DOMAIN;goto drain;}
       if(extra_head){
+        /* Bound this control to a current verified snapshot throughout
+         * FIFO retirement. No observer lock across a GStreamer push. */
+        if(partial_compatible&&(!partial_compatible_pass||
+           !reservation_sr_snapshot_current(&partial_after.snapshot))){
+          hold_abort="partial_compatible_revision";drain_reason=C545D_E_DOMAIN;goto drain;
+        }
         RejectSource id=reject_rtp_held(reject_rtp,sample);
         if(!forward_source.valid||!id.valid||id.ssrc!=forward_source.ssrc||id.session!=forward_source.session||id.rate!=forward_source.rate){
           drain_reason=C545D_E_DOMAIN;goto drain;
@@ -1905,7 +1919,7 @@ claim:
       /* Record the exact raw key of each proposed first/second sample.
        * A slot counts only after the existing actual enqueue/epoch accept.
        * FULL can overwrite its own still-unaccepted slot on retry. */
-      if(partial_wire&&(sent[k]>=2||
+      if(partial_wire&&!six_complete&&(sent[k]>=2||
           !partial_sr_sample(&partial_witness.row[k][sent[k]+1],sample))){
         hold_abort="partial_witness";goto drain;
       }
@@ -2009,8 +2023,8 @@ claim:
             gboolean valid=!wait_sr->invalid&&!wait_sr->failed;
             g_mutex_unlock(&wait_sr->lock);
             if(!valid)break;
-            if(late_sr_conflict(&postact_proof,reservation_ids[2],late_sr_request_time,limit,
-                 &late_sr_old,&late_sr_new,&late_sr_version,&late_sr_residual)){
+            if(late_sr_relation(&postact_proof,reservation_ids[2],late_sr_request_time,limit,
+                 &late_sr_old,&late_sr_new,&late_sr_version,&late_sr_residual,partial_compatible)){
               late_sr_found=TRUE;break;
             }
             g_mutex_lock(&wait_sr->lock);
@@ -2036,14 +2050,26 @@ claim:
           /* A changed revision alone cannot establish denial. Require a
            * stable rejoin failure at the same previously qualified old
            * audio key, after both video prefixes have joined. */
-          partial_wire_denied=late_sr_found&&late_sr_check_time<limit&&
+          partial_wire_denied=!partial_compatible&&late_sr_found&&late_sr_check_time<limit&&
             !partial_wire_current&&partial_after.result==0&&partial_after.checked==7&&
             partial_after.bad_track==2&&partial_after.bad_row==0&&
             partial_after.snapshot.version[0]>=late_sr_version&&
             !retained_stop(session,stop_path);
           late_sr_decision_time=gst_util_get_timestamp();
           partial_wire_denied=partial_wire_denied&&late_sr_decision_time<deadline;
-          hold_abort="partial_wire";drain_reason=C545D_E_DOMAIN;goto drain;
+          if(partial_compatible){
+            /* Require a complete strict rejoin, not merely a normal
+             * report or changed version, before retiring the FIFO. */
+            partial_compatible_pass=late_sr_found&&late_sr_check_time<limit&&
+              !partial_wire_current&&partial_after.result==1&&
+              partial_after.checked==9+forward_extra->n&&
+              partial_after.snapshot.version[0]>=late_sr_version&&
+              reservation_sr_snapshot_current(&partial_after.snapshot)&&
+              !retained_stop(session,stop_path)&&retained_input_ok(ib,sink,TRUE);
+            late_sr_decision_time=gst_util_get_timestamp();
+            partial_compatible_pass=partial_compatible_pass&&late_sr_decision_time<limit;
+            if(!partial_compatible_pass){hold_abort="partial_compatible";drain_reason=C545D_E_DOMAIN;goto drain;}
+          }else{hold_abort="partial_wire";drain_reason=C545D_E_DOMAIN;goto drain;}
         }
         /* Hosted-only expiry after a real accepted prefix, before any
          * further pull or enqueue. Keep the original deadline and FIFO. */
@@ -2104,7 +2130,9 @@ drain:
   if(partial_arm_fifo){
     fprintf(stderr,"C545D_PARTIAL_WIRE_ARM,take_us=%llu,first_us=%llu,six_us=%llu,sent=2/2/2,fifo=%u,publication=0\n",
       (unsigned long long)take_us,(unsigned long long)first_us,(unsigned long long)six_us,partial_arm_fifo);
-    fprintf(stderr,"C545D_PARTIAL_WIRE_DECISION,denied=%u,sent=2/2/2,fifo=%u,publication=0\n",
+    if(partial_compatible)fprintf(stderr,"C545D_PARTIAL_COMPATIBLE_DECISION,pass=%u,sent=2/2/2,fifo=%u,publication=0\n",
+      (guint)partial_compatible_pass,partial_arm_fifo);
+    else fprintf(stderr,"C545D_PARTIAL_WIRE_DECISION,denied=%u,sent=2/2/2,fifo=%u,publication=0\n",
       (guint)partial_wire_denied,partial_arm_fifo);
   }
   retained_reservation_flush(&reservation_log);
@@ -2252,9 +2280,9 @@ done:
   if(postact_checked)fprintf(stderr,"C545D_POST_ACTIVATION_SR,checked=1,initial_current=%u,result=%u,activation_return_ns=%llu,set_rc=%u,observed_rc=%u,state=%u,pending=%u,zero_before_null=%u,publication=0\n",
     (guint)postact_initial_current,postact_result,(unsigned long long)activation_return,
     (guint)activation_rc,(guint)activation_observed_rc,(guint)activation_state,(guint)activation_pending,(guint)postact_zero);
-  if(late_sr_path)fprintf(stderr,"%s,requested=%u,conflict=%u,initial_current=%u,result=%u,hold_ns=%llu,request_ns=%llu,check_ns=%llu,decision_ns=%llu,old_version=%llu,new_version=%llu,session=%u,ssrc=%u,old_tick=%u,old_ntp=%llu,old_arrival_ns=%llu,new_tick=%u,new_ntp=%llu,new_arrival_ns=%llu,residual_ns=%llu,publication=0\n",
-    partial_wire?"C545D_PARTIAL_WIRE_REFUSAL":postact_wire?"C545D_POST_ACTIVATION_WIRE_REFUSAL":"C545D_PREPLAY_WIRE_REFUSAL",
-    (guint)late_sr_requested,(guint)late_sr_found,(guint)(partial_wire?partial_wire_current:postact_wire?postact_initial_current:preplay_initial_current),partial_wire?0u:postact_wire?postact_result:preplay_sr_result,
+  if(late_sr_path)fprintf(stderr,"%s,requested=%u,%s=%u,initial_current=%u,result=%u,hold_ns=%llu,request_ns=%llu,check_ns=%llu,decision_ns=%llu,old_version=%llu,new_version=%llu,session=%u,ssrc=%u,old_tick=%u,old_ntp=%llu,old_arrival_ns=%llu,new_tick=%u,new_ntp=%llu,new_arrival_ns=%llu,residual_ns=%llu,publication=0\n",
+    partial_compatible?"C545D_PARTIAL_WIRE_COMPATIBLE":partial_wire?"C545D_PARTIAL_WIRE_REFUSAL":postact_wire?"C545D_POST_ACTIVATION_WIRE_REFUSAL":"C545D_PREPLAY_WIRE_REFUSAL",
+    (guint)late_sr_requested,partial_compatible?"observed":"conflict",(guint)late_sr_found,(guint)(partial_wire?partial_wire_current:postact_wire?postact_initial_current:preplay_initial_current),partial_compatible?(guint)partial_compatible_pass:partial_wire?0u:postact_wire?postact_result:preplay_sr_result,
     (unsigned long long)handoff->started,(unsigned long long)late_sr_request_time,
     (unsigned long long)late_sr_check_time,(unsigned long long)late_sr_decision_time,
     (unsigned long long)sr_proof.version[0],(unsigned long long)late_sr_version,
