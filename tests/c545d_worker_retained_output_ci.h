@@ -1057,6 +1057,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   ReservationSr rolling_snapshot={0};
   guint rolling_rows=0,rolling_changes=0,rolling_crossed=0;
   gboolean rolling_refuse=rolling_sr&&!g_strcmp0(g_getenv("C545D_CI_ROLLING_SR_REFUSE"),"1");
+  gboolean rolling_natural=rolling_refuse&&!g_strcmp0(g_getenv("C545D_CI_ROLLING_SR_NATURAL"),"1");
   const gchar *rolling_path=g_getenv("C545D_CI_ROLLING_SR_REQUEST");
   ReservationSr rolling_arm_snapshot={0};
   guint64 rolling_request=0,rolling_request_return=0;
@@ -1949,9 +1950,14 @@ claim:
           rolling_next=join.snapshot;
           SrRow wire_old={0},wire_new={0};
           guint64 wire_version=0,wire_residual=0;
+          /* Separate natural report coverage, not retrospective acceptance
+           * of a missed early-send window. The original forced arm remains
+           * 40ms. The natural arm is bounded by the finite live fixture. */
+          guint64 wire_limit=rolling_natural?MIN(live_deadline,rolling_request+1500*GST_MSECOND):
+            rolling_request+40*GST_MSECOND;
           gboolean wire_conflict=rolling_refuse&&rolling_request&&
             late_sr_conflict(&rolling_arm_snapshot,reservation_ids[2],rolling_request,
-              rolling_request+40*GST_MSECOND,&wire_old,&wire_new,&wire_version,&wire_residual);
+              wire_limit,&wire_old,&wire_new,&wire_version,&wire_residual);
           if(wire_conflict){
             guint64 decided=gst_util_get_timestamp();
             rolling_denied=join.result==0&&join.bad_track==2&&
@@ -1960,7 +1966,10 @@ claim:
               rolling_next.version[0]>=rolling_snapshot.version[0]&&
               rolling_next.version[1]>=rolling_snapshot.version[1]&&
               reservation_sr_snapshot_current(&rolling_next)&&!rolling_crossed&&
-              !retained_stop(session,stop_path)&&decided<rolling_request+100*GST_MSECOND;
+              !retained_stop(session,stop_path)&&
+              decided<(rolling_natural?wire_new.arrival:rolling_request)+100*GST_MSECOND;
+            if(rolling_natural)fprintf(stderr,"C545D_ROLLING_SR_NATURAL_DECISION,arrival_ns=%llu,decision_ns=%llu,publication=0\n",
+              (unsigned long long)wire_new.arrival,(unsigned long long)decided);
             fprintf(stderr,"C545D_ROLLING_SR_WIRE_DENIAL,qualified=%u,request_ns=%llu,decision_ns=%llu,version=%llu,ssrc=%u,old_tick=%u,old_ntp=%llu,old_arrival_ns=%llu,new_tick=%u,new_ntp=%llu,new_arrival_ns=%llu,residual_ns=%llu,publication=0\n",
               (guint)rolling_denied,(unsigned long long)rolling_request,(unsigned long long)decided,
               (unsigned long long)wire_version,wire_new.ssrc,wire_old.tick,(unsigned long long)wire_old.ntp,

@@ -810,7 +810,14 @@ def audit_rolling_refuse(a,worker,source,old_count,extra,final_us):
     need(10<=rows_at<=total and al>2 and ar>2 and aa>2+extra and rows_at==al+ar+aa-6-extra and hold+final_us*1000<=request<=published,'post-FIFO actual accepted arm')
     wire=one(worker,r'C545D_ROLLING_SR_WIRE_DENIAL,qualified=1,request_ns=(\d+),decision_ns=(\d+),version=(\d+),ssrc=(\d+),old_tick=(\d+),old_ntp=(\d+),old_arrival_ns=(\d+),new_tick=(\d+),new_ntp=(\d+),new_arrival_ns=(\d+),residual_ns=(\d+),publication=0')
     req,decision,version,ssrc,ot,on,oa,nt,nn,na,residual=map(int,wire.groups())
-    need(req==request and oa<request<=na<request+40000000 and max(na,published)<=decision<request+100000000 and av0<version<=32,'actual post-FIFO wire contradiction timing')
+    if a.rolling_sr_natural:
+        one(source,r'C545D_SOURCE_ROLLING_SR_NATURAL,early_request=0,publication=0')
+        one(source,r'C545D_SOURCE_ROLLING_SR_REQUEST,valid=1,scheduled=0,publication=0')
+        one(worker,rf'C545D_ROLLING_SR_NATURAL_DECISION,arrival_ns={na},decision_ns={decision},publication=0')
+        need(req==request and oa<request<=na<request+1500000000 and max(na,published)<=decision<na+100000000 and av0<version<=32,'natural wire arrival and bounded receiver decision')
+    else:
+        need(not any(x.startswith(('C545D_SOURCE_ROLLING_SR_NATURAL,','C545D_ROLLING_SR_NATURAL_DECISION,')) for x in source+worker),'forced wire mode isolated')
+        need(req==request and oa<request<=na<request+40000000 and max(na,published)<=decision<request+100000000 and av0<version<=32,'actual post-FIFO wire contradiction timing')
     receiver=one(worker,rf'C545D_POST_RESERVATION_SR_ROW,track=0,version={version},session=1,ssrc={ssrc},tick={nt},ntp={nn},arrival_ns=(\d+),relation=2,publication=0')
     need(hold+int(receiver[1])==na,'actual receiver insertion and version')
     one(source,rf'C545D_SOURCE_AUDIO_SR_REPORT,index=\d+,packets=\d+,ssrc={ssrc},tick={ot},original={on},wire={on}')
@@ -891,6 +898,8 @@ def audit_rolling_refuse(a,worker,source,old_count,extra,final_us):
         digest=one(worker,rf'C545D_WORKER_FILE_GUARD_HASH,id={j},sha256=([0-9a-f]{{64}}),identity_unchanged=1,publication=0')
         need(worker.index(begin[0])<worker.index(digest[0])<worker.index(finish[0]) and path.name==f'segment-{j:010d}.mp4' and hashlib.sha256(path.read_bytes()).hexdigest()==digest[1],'protected old digest')
     audit_capacity_prefix(a,old_worker,source,cut,2,True,preflight=True,wire_refusal=True,preplay_wire=True,partial_wire=True,rolling_wire=True)
+    if a.rolling_sr_natural:
+        print(f'C545D_ROLLING_SR_NATURAL_READBACK_PASS,arm_to_arrival_ns={na-request},arrival_to_decision_ns={decision-na},recovery_pass=0,publication=0',flush=True)
     print(f'C545D_ROLLING_SR_REFUSE_READBACK_PASS,old_audio={cut},new_audio={sent[2]},new_video={sent[0]}/{sent[1]},isolated={blocks},crossed=0,recovery_pass=0,publication=0',flush=True)
 
 
@@ -908,6 +917,7 @@ def main():
     p.add_argument('--partial-wire-compatible', action='store_true')
     p.add_argument('--rolling-sr', action='store_true')
     p.add_argument('--rolling-sr-refuse-pcm', type=Path)
+    p.add_argument('--rolling-sr-natural', action='store_true')
     p.add_argument('--refresh-trace', action='store_true')
     p.add_argument('--guarded-entry-control', action='store_true')
     p.add_argument('--guarded-full-entry', action='store_true')
@@ -974,6 +984,7 @@ def main():
     need(not a.partial_wire_refuse or (a.preplay_wire_refuse_pcm and not a.postactivation_wire_refuse),'partial wire arm isolated')
     need(not a.rolling_sr or a.partial_wire_compatible,'rolling SR fixture isolated')
     need(not a.rolling_sr_refuse_pcm or (a.rolling_sr and guarded_independent_split and not a.preplay_wire_refuse_pcm),'rolling refusal isolated')
+    need(not a.rolling_sr_natural or a.rolling_sr_refuse_pcm,'natural SR refusal isolated')
     need(not a.partial_wire_compatible or (guarded_independent_split and a.final_start and a.post_reject and not (a.preplay_wire_refuse_pcm or a.partial_wire_refuse or a.preplay_rejoin_control or a.sr_step)), 'compatible wire arm isolated')
     if a.preplay_wire_refuse_pcm:
         need(guarded_independent_split and a.final_start and a.post_reject and not a.preplay_rejoin_control,'late wire refusal isolated')

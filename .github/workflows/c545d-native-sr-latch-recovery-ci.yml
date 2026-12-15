@@ -180,6 +180,7 @@ jobs:
           C545D_PARTIAL_WIRE_COMPATIBLE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-partial-wire-compatible]') }}
           C545D_ROLLING_SR: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-rolling-sr]') }}
           C545D_ROLLING_SR_REFUSE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-rolling-sr-refuse]') }}
+          C545D_ROLLING_SR_NATURAL: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-rolling-sr-natural]') }}
           C545D_RETAINED_PREBUILD: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-retained-prebuild]') }}
           C545D_NATURAL_ENTRY: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-natural-entry]') }}
           C545D_GUARDED_ENTRY_CONTROL: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-guarded-entry-control]') }}
@@ -695,6 +696,11 @@ jobs:
             $env:C545D_CI_ROLLING_SR='1'
           }
           $rollingSrRefuse=$env:C545D_ROLLING_SR_REFUSE -ceq 'true'
+          $rollingSrNatural=$env:C545D_ROLLING_SR_NATURAL -ceq 'true'
+          if($rollingSrNatural){
+            if(!$rollingSrRefuse){throw 'ROLLING_SR_NATURAL_ISOLATED'}
+            $env:C545D_CI_ROLLING_SR_NATURAL='1'
+          }
           if($rollingSrRefuse){
             if(!$rollingSr){throw 'ROLLING_SR_REFUSE_ISOLATED'}
             $env:C545D_CI_ROLLING_SR_REFUSE='1'
@@ -1246,7 +1252,9 @@ jobs:
                   }
                   if($rollingSrRefuse){
                     if($transferExit -ne 8){throw 'ROLLING_SR_REFUSE_EXIT'}
-                    python tests/c545d_worker_retained_readback_ci.py $dir --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source --independent-source --post-reject --final-start --natural-custody --natural-entry --file-guard --after-split --partial-wire-compatible --rolling-sr --rolling-sr-refuse-pcm $env:C545D_CI_REFUSED_PCM
+                    $rollingArgs=@()
+                    if($rollingSrNatural){$rollingArgs+='--rolling-sr-natural'}
+                    python tests/c545d_worker_retained_readback_ci.py $dir --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source --independent-source --post-reject --final-start --natural-custody --natural-entry --file-guard --after-split --partial-wire-compatible --rolling-sr --rolling-sr-refuse-pcm $env:C545D_CI_REFUSED_PCM @rollingArgs
                     if($LASTEXITCODE -ne 0){throw 'ROLLING_SR_REFUSE_READBACK'}
                     if(Test-Path -LiteralPath $env:C545D_CI_REFUSED_PCM){Remove-Item -LiteralPath $env:C545D_CI_REFUSED_PCM -Force}
                     continue
@@ -2377,7 +2385,7 @@ jobs:
                     $_ -cmatch '^C545D_AUDIO_ID_SOURCE,' -or
                     $_ -cmatch '^C545D_SYNC_SOURCE_(ERROR|ATTACH_FAIL)'
                   }|Select-Object -First 1024
-                  if($workerSrStep -or $preplayWireRefuse -or $partialWireCompatible){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_SOURCE_AUDIO_SR_' -or $_ -cmatch '^C545D_SOURCE_LATE_SR_REQUEST,' -or $_ -cmatch '^C545D_SOURCE_ROLLING_SR_(ARM|REQUEST),'}|Select-Object -First 320}
+                  if($workerSrStep -or $preplayWireRefuse -or $partialWireCompatible){Get-Content -LiteralPath $phaseSource|Where-Object {$_ -cmatch '^C545D_SOURCE_AUDIO_SR_' -or $_ -cmatch '^C545D_SOURCE_LATE_SR_REQUEST,' -or $_ -cmatch '^C545D_SOURCE_ROLLING_SR_(ARM|REQUEST|NATURAL),'}|Select-Object -First 320}
                   if($preplayWireRefuse){
                     # Existing bounded numeric diagnostic, previously omitted
                     # by the console filter. Preserve invalid rows, no repair.
@@ -2423,6 +2431,7 @@ jobs:
               if($naturalPartialExpiry){Write-Output 'C545D_NATURAL_PARTIAL_EXPIRY_INTEGRATION_PASS,recovery_pass=0,fixture_only=1,publication=0'}
               elseif($naturalClaimExpiry){Write-Output 'C545D_NATURAL_CLAIM_EXPIRY_INTEGRATION_PASS,recovery_pass=0,fixture_only=1,publication=0'}
               elseif($naturalClaimAbort){Write-Output 'C545D_NATURAL_CLAIM_ABORT_INTEGRATION_PASS,recovery_pass=0,fixture_only=1,publication=0'}
+              elseif($rollingSrNatural){Write-Output 'C545D_ROLLING_SR_NATURAL_INTEGRATION_PASS,recovery_pass=0,fixture_only=1,publication=0'}
               elseif($rollingSrRefuse){Write-Output 'C545D_ROLLING_SR_REFUSE_INTEGRATION_PASS,recovery_pass=0,fixture_only=1,publication=0'}
               elseif($rollingSr){Write-Output 'C545D_ROLLING_SR_INTEGRATION_PASS,additional_ms=0,input_restarts=0,fixture_only=1,publication=0'}
               elseif($partialWireCompatible){Write-Output 'C545D_PARTIAL_WIRE_COMPATIBLE_INTEGRATION_PASS,additional_ms=0,input_restarts=0,fixture_only=1,publication=0'}

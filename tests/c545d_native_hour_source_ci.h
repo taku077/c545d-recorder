@@ -645,7 +645,11 @@ static gboolean late_sr_request_poll(gpointer data){
     fflush(stdout);g_mutex_unlock(&source_step_lock);
   }else g_atomic_int_set(&late_sr_armed,1);
   gboolean scheduled=FALSE;
-  g_signal_emit_by_name(r->session,"send-rtcp-full",(guint64)(20*GST_MSECOND),&scheduled);
+  /* Distinct natural-cadence fixture: second request arms the next
+   * ordinarily scheduled sender report, not a request for early RTCP. */
+  gboolean natural=r->second&&!g_strcmp0(g_getenv("C545D_CI_ROLLING_SR_NATURAL"),"1");
+  if(!natural)g_signal_emit_by_name(r->session,"send-rtcp-full",(guint64)(20*GST_MSECOND),&scheduled);
+  if(natural)g_print("C545D_SOURCE_ROLLING_SR_NATURAL,early_request=0,publication=0\n");
   g_print("%s,valid=1,scheduled=%u,publication=0\n",label,(guint)scheduled);fflush(stdout);
   return G_SOURCE_REMOVE;
 }
