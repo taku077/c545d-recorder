@@ -1,5 +1,11 @@
 # 実行計画 / milestone plan v1.0
 
+### 2026-12-16 JST — P2-F 分割前後の両試験 4/4 PASS（限定）、元の厳格7/9はFAIL継続
+- PR #62 基点84c0398a → [実装 fba62af981aae55b01a34a678de643d28f42999f](https://github.com/taku077/c545d-recorder/commit/fba62af981aae55b01a34a678de643d28f42999f)。文書込みHEADは refs/pull/62/head を取得。既存 Windows [49644103214/job152898676545](https://github.com/taku077/c545d-recorder/actions/runs/49644103214/job/152898676545) graph SUCCESS、他2 skipped、成果物0（期限なし）。1回限定の仮説1/1完了、残0。再実行不要。既存の合成RTSPと terminal-after-split を再利用し、録画実装・停止時点・4秒設定は変更なし。
+- 分割前7/9は各1本で安全停止し、厳格判定は split coverage のみ拒否。自然分割後7/9は各2本、音声186/186・188/188、映像左右各113/113・114/114、音声と映像それぞれの実測境界欠落・重複0ns。全6本のハッシュ不変。全フレーム同一性は未証明。反復は合成器出力で既に最終IDに集中。
+- P2-F新方式は検証済み。正式な旧判定の置換は未承認。次は既存の結果を正式採用するか判断し、同一試験は繰り返さない。A/H未完、B/C限定PASS、D矛盾復旧BLOCKED、E一時的不足のみPASS・全体FAIL、G未完。P3保留・release HOLD。
+- 新規CIは対象1回＋共通監査変更で自動起動した[ガード付き比較49644103246](https://github.com/taku077/c545d-recorder/actions/runs/49644103246/job/152898833734)1回。後者もcoverageとgraph SUCCESS、7/8/9のaudio/video/audit各rc0、成果物0。別条件のため対象試験には加算しない。
+
 ### 2026-12-16 JST — P2-F paired windows, predeclared CI
 - Owner requested continuation of proposed F1+F2 implementation/testing. Keep original Phase7/9 verdict separate. Hypothesis: existing terminal-after-split can reach the natural 4s second file with admitted audio before sustained withholding and the same prompt deficit cutoff. Baseline job 152797385699. One targeted Windows run, no unchanged retry. Require both phases 7 and 9 in each window. F1 original trigger, decoded video <4s, one AV, strict rejection only split coverage. F2 first close and second open before injection, second offset 4s, admitted audio beyond it, independent exact continuity (including validated edit route), manifest reopen. Both require unguarded deficit >=2 with live peers, safe drain/NULL, unchanged files, admitted audio and exact video readback. Phase7 no empty audio, Phase9 any empty suffix requires existing exact proof, never normal AV. Missed window INCOMPLETE, lost identities/continuity or unsafe shutdown FAIL. No change to deadlines, media, runtime or original tests.
 

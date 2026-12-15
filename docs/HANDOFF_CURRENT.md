@@ -2,6 +2,12 @@
 
 <!-- CURRENT_HANDOFF_START: update this block, not only append to the archive -->
 
+### 2026-12-16 JST — P2-F 分割前後の両試験 4/4 PASS（限定）、元の厳格7/9はFAIL継続
+- PR #62 基点84c0398a → [実装 fba62af981aae55b01a34a678de643d28f42999f](https://github.com/taku077/c545d-recorder/commit/fba62af981aae55b01a34a678de643d28f42999f)。文書込みHEADは refs/pull/62/head を取得。既存 Windows [49644103214/job152898676545](https://github.com/taku077/c545d-recorder/actions/runs/49644103214/job/152898676545) graph SUCCESS、他2 skipped、成果物0（期限なし）。1回限定の仮説1/1完了、残0。再実行不要。既存の合成RTSPと terminal-after-split を再利用し、録画実装・停止時点・4秒設定は変更なし。
+- 分割前7/9は各1本で安全停止し、厳格判定は split coverage のみ拒否。自然分割後7/9は各2本、音声186/186・188/188、映像左右各113/113・114/114、音声と映像それぞれの実測境界欠落・重複0ns。全6本のハッシュ不変。全フレーム同一性は未証明。反復は合成器出力で既に最終IDに集中。
+- P2-F新方式は検証済み。正式な旧判定の置換は未承認。次は既存の結果を正式採用するか判断し、同一試験は繰り返さない。A/H未完、B/C限定PASS、D矛盾復旧BLOCKED、E一時的不足のみPASS・全体FAIL、G未完。P3保留・release HOLD。
+- 新規CIは対象1回＋共通監査変更で自動起動した[ガード付き比較49644103246](https://github.com/taku077/c545d-recorder/actions/runs/49644103246/job/152898833734)1回。後者もcoverageとgraph SUCCESS、7/8/9のaudio/video/audit各rc0、成果物0。別条件のため対象試験には加算しない。
+
 ### 2026-12-16 JST — P2-F 映像終端の根拠を修正、厳格 Phase 7/9 は FAIL のまま
 - PR #62 基点 c3cb3f76e90630901643be70a2453860bcf15478、実装 [611fced5](https://github.com/taku077/c545d-recorder/commit/611fced5d6a092c7511299924cb8e60efec9a3f3)。文書込み最新 HEAD は refs/pull/62/head を取得。変更は tests/c545d_fault_tail_live_audit_ci.py とそのセルフテスト。録画経路・試験注入・既存合否条件に変更なし。
 - 映像 duration 不明時に公称 15fps から 1/15 秒を補っていた。4秒境界の直前フレームの長さだけ不明でも連続候補 True → missing video frame duration で拒否。実測フィールドが競合しても拒否。正常対照 True → True、±1 tick は前後とも拒否。Linux 合成 H.264 とモデル音声による監査検証のみ。新規 Windows CI 0、録画・実機・物理同期の改善は未測定。詳細は docs/codex/EVIDENCE.md 冒頭。
