@@ -527,8 +527,10 @@ static gboolean attach_pay(GstElement *bin,guint track){
 static GMutex source_step_lock;
 static guint source_step_packets,source_step_reports,source_step_prepared;
 static gint source_step_arm_id=-1;
+static gint late_sr_armed;
 static gboolean source_step_enabled(void){
-  return !g_strcmp0(g_getenv("C545D_CI_SOURCE_SR_STEP"),"1")&&
+  return (!g_strcmp0(g_getenv("C545D_CI_SOURCE_SR_STEP"),"1")||
+    g_getenv("C545D_CI_LATE_SR_REQUEST"))&&
     !g_strcmp0(g_getenv("GITHUB_ACTIONS"),"true")&&
     !g_strcmp0(g_getenv("RUNNER_ENVIRONMENT"),"github-hosted");
 }
@@ -593,7 +595,9 @@ static gboolean source_step_report(GObject *session,GstBuffer *b,gboolean early,
         g_print("C545D_SOURCE_AUDIO_SR_ARM,id=%d,index=%u,packets=%u\n",source_step_arm_id,index,source_step_packets);
       }
     }
-    guint64 shift=index&&source_step_packets>=90&&(!forward||unarmed||source_step_arm_id>=0)?
+    gboolean late=g_getenv("C545D_CI_LATE_SR_REQUEST")!=NULL;
+    guint64 shift=index&&source_step_packets>=90&&
+      (late?g_atomic_int_get(&late_sr_armed)!=0:(!forward||unarmed||source_step_arm_id>=0))?
       gst_util_uint64_scale(G_GUINT64_CONSTANT(12111000),G_GUINT64_CONSTANT(1)<<32,GST_SECOND):0;
     if(index>=32||ntp<=shift||(forward&&shift>G_MAXUINT64-ntp)){g_print("C545D_SOURCE_AUDIO_SR_ERROR,report=%u\n",index);continue;}
     guint64 wire=forward?ntp+shift:ntp-shift;
@@ -606,6 +610,29 @@ static gboolean source_step_report(GObject *session,GstBuffer *b,gboolean early,
   }while(gst_rtcp_packet_move_to_next(&p));
   gst_rtcp_buffer_unmap(&r);
 done:fflush(stdout);g_mutex_unlock(&source_step_lock);return FALSE;
+}
+/* CI-only one-shot request on the actual sender RTP session. Scheduling
+ * success is not wire proof. The fixture timer owns a bounded session ref. */
+typedef struct {GObject *session;gint64 until;} LateSrRequest;
+static void late_sr_request_free(gpointer data){
+  LateSrRequest *r=data;g_object_unref(r->session);g_free(r);
+}
+static gboolean late_sr_request_poll(gpointer data){
+  LateSrRequest *r=data;const gchar *path=g_getenv("C545D_CI_LATE_SR_REQUEST");
+  if(!path||g_get_monotonic_time()>=r->until)return G_SOURCE_REMOVE;
+  if(!g_file_test(path,G_FILE_TEST_EXISTS))return G_SOURCE_CONTINUE;
+  gchar *value=NULL;gsize n=0;
+  gboolean valid=g_file_get_contents(path,&value,&n,NULL)&&n==1&&value[0]=='1';
+  g_free(value);
+  if(!valid||!g_signal_lookup("send-rtcp-full",G_OBJECT_TYPE(r->session))){
+    g_print("C545D_SOURCE_LATE_SR_REQUEST,valid=0,scheduled=0,publication=0\n");fflush(stdout);
+    return G_SOURCE_REMOVE;
+  }
+  g_atomic_int_set(&late_sr_armed,1);
+  gboolean scheduled=FALSE;
+  g_signal_emit_by_name(r->session,"send-rtcp-full",(guint64)(20*GST_MSECOND),&scheduled);
+  g_print("C545D_SOURCE_LATE_SR_REQUEST,valid=1,scheduled=%u,publication=0\n",(guint)scheduled);fflush(stdout);
+  return G_SOURCE_REMOVE;
 }
 static void source_step_prepared_cb(GstRTSPMedia *media,gpointer unused){
   (void)unused;
@@ -623,6 +650,11 @@ static void source_step_prepared_cb(GstRTSPMedia *media,gpointer unused){
   if(++source_step_prepared!=1||!ok)g_print("C545D_SOURCE_AUDIO_SR_ERROR,prepared=0\n");
   g_print("C545D_SOURCE_AUDIO_SR_ATTACH,session=1,attached=%u,interval_ns=%llu\n",(guint)ok,(unsigned long long)actual);
   fflush(stdout);g_mutex_unlock(&source_step_lock);
+  if(ok&&g_getenv("C545D_CI_LATE_SR_REQUEST")){
+    LateSrRequest *request=g_new0(LateSrRequest,1);
+    request->session=g_object_ref(session);request->until=g_get_monotonic_time()+15000000;
+    g_timeout_add_full(G_PRIORITY_DEFAULT,5,late_sr_request_poll,request,late_sr_request_free);
+  }
   if(session)g_object_unref(session);
 }
 static gboolean source_step_attach(GstRTSPMedia *media,GstElement *bin){

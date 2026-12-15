@@ -530,6 +530,66 @@ def audit_wire_cross_refusal(a,worker,source):
     print(f'C545D_WIRE_CROSS_REFUSAL_READBACK_PASS,isolated_blocks={blocks},isolated_ms={blocks*40},old_immutable=1,recovery_pass=0,publication=0')
 
 
+def audit_preplay_wire_refuse(a,worker,source):
+    """A real sender report must contradict reserved audio evidence before
+    PLAYING. A scheduling request or an unrelated terminal failure is not PASS."""
+    from c545d_refused_pcm_ci import verify
+    cut=int(one(worker,r'C545D_AUDIO_OWNERSHIP_INJECTED,generation=1,local_id=(\d+),duration_ns=40000000,publication=0')[1])
+    ready=one(worker,r'C545D_WORKER_HOLD_READY,old_audio=(\d+),levels=[01]/[01]/[01],low_us=(\d+),publication=0')
+    split=one(worker,r'C545D_WORKER_TRANSFER_SPLIT_WINDOW,opened=2,closed=1,old_audio=(\d+),close_ns=(\d+),last_audio_pts_ns=(\d+),publication=0')
+    need(int(ready[1])==int(split[1])==cut and int(ready[2])>=240000 and 0<int(split[2])<int(split[3]),'actual prior split')
+    close=one(worker,r'C545D_WORKER_HOLD_CLOSE,pass=1,elapsed_us=(\d+),fragments=2,output_only=1,publication=0')
+    denied=one(worker,r'C545D_POST_REJECT_PROVENANCE_NEGATIVE,control=1,proposed_mask=3,accepted=0,old_unchanged=1,spent=1,output_null=1,output_empty=1,new_admissions=0,publication=0')
+    reservation=one(worker,r'C545D_FINAL_RESERVATION,owner=1,stopped=0,epoch_same=1,ticket_same=1,within=1,elapsed_us=(\d+),reserved=1,publication=0')
+    fresh=one(worker,r'C545D_FINAL_START,spent=1,extra=([1-6]),new_packet_ns=([1-9]\d*),inferred=0,publication=0')
+    extra=int(fresh[1]); blocks=extra+2
+    need(int(close[1])<=int(reservation[1])<240000 and int(fresh[2])<240000000,'original hold deadline')
+    report=one(worker,r'C545D_PREPLAY_WIRE_REFUSAL,requested=1,conflict=1,initial_current=0,result=0,hold_ns=(\d+),request_ns=(\d+),check_ns=(\d+),decision_ns=(\d+),old_version=(\d+),new_version=(\d+),session=1,ssrc=(\d+),old_tick=(\d+),old_ntp=(\d+),old_arrival_ns=(\d+),new_tick=(\d+),new_ntp=(\d+),new_arrival_ns=(\d+),residual_ns=(\d+),publication=0')
+    hold,request,checked,decision,old_version,new_version,ssrc,ot,on,oa,nt,nn,na,residual=map(int,report.groups())
+    need(0<old_version<new_version<=32 and oa<request<=na<=checked<=decision<hold+240000000 and checked<request+40000000 and na-oa<=10000000000,'actual late receiver ordering')
+    need((request-hold)//1000>=int(reservation[1]),'request after reservation')
+    one(worker,rf'C545D_RESERVATION_SR,rows={9+extra},versions={old_version}/[1-9]\d*,current=1,reserved=1,publication=0')
+    one(worker,r'C545D_PREPLAY_SR,checked=1,result=0,versions=[1-9]\d*/[1-9]\d*,playing=0,sent=0/0/0,publication=0')
+    one(source,r'C545D_SOURCE_LATE_SR_REQUEST,valid=1,scheduled=[01],publication=0')
+    need(not any(x.startswith('C545D_SOURCE_AUDIO_SR_ERROR,') for x in source),'sender evidence valid')
+    one(source,rf'C545D_SOURCE_AUDIO_SR_REPORT,index=\d+,packets=\d+,ssrc={ssrc},tick={ot},original={on},wire={on}')
+    sent=one(source,rf'C545D_SOURCE_AUDIO_SR_REPORT,index=\d+,packets=\d+,ssrc={ssrc},tick={nt},original=(\d+),wire={nn}')
+    need(int(sent[1])-nn==12111000*(1<<32)//1000000000,'actual serialized SR shift')
+    for tick,ntp in ((ot,on),(nt,nn)):
+        one(worker,rf'C545D_RECEIVER_SR,track=0,ssrc={ssrc},tick={tick},ntp={ntp},session=1')
+    d=(nt-ot)&0xffffffff
+    if d>=0x80000000: d-=1<<32
+    need(d!=0 and abs(d)<=80000,'distinct tick horizon')
+    projection=on*1000000000//(1<<32)+(1 if d>0 else -1)*(abs(d)*1000000000//8000)
+    need(abs(projection-nn*1000000000//(1<<32))==residual>5000000,'independent SR projection contradiction')
+    cleanup=one(worker,rf'C545D_NATURAL_EARLY_CLEANUP,owned={blocks},isolated={blocks},sent=0,publication=0')
+    for stage in ('initial','recheck','final','sr_refused'):
+        one(worker,rf'C545D_POST_REJECT_GUARD_CHECK,stage={stage},count=2,pass=1,hash_verified=0,publication=0')
+    custody=one(worker,r'C545D_POST_REJECT_GUARD_SR_REFUSED_CUSTODY,count=2,candidate_null=1,reserved=1,new_admissions=0,publication=0')
+    one(worker,r'C545D_POST_REJECT_GUARD_DISPOSITION,deferred=2,local_closed=0,close_errors=0,publication=0')
+    result=one(worker,r'C545D_WORKER_TRANSFER_RESULT,stage=5,result=-1,retained=3,new_audio=0,legacy_fallback=0,publication=0')
+    one(worker,r'C545D_WORKER_TRANSFER_TERMINAL,pass=0,input_null=1,old_output_null=1,input_restarts=0,publication=0')
+    begin=one(worker,r'C545D_WORKER_FILE_GUARD_AUDIT_BEGIN,graphs_null=1,count=2,publication=0')
+    finish=one(worker,r'C545D_WORKER_FILE_GUARD_AUDIT_END,pass=1,handles_retained=0,publication=0')
+    terminal=one(worker,r'C545D_POST_REJECT_GUARD_SR_REFUSED_AUDIT,pass=1,recovery_pass=0,publication=0')
+    order=[close[0],denied[0],reservation[0],fresh[0],report[0],custody[0],cleanup[0],result[0],begin[0],finish[0],terminal[0]]
+    need([worker.index(x) for x in order]==sorted(worker.index(x) for x in order),'actual refusal and custody order')
+    need(not any(x.startswith(('C545D_FINAL_ADMIT,','C545D_WORKER_TRANSFER_TAKE,','C545D_AUDIO_RECOVERY_GRAPH,generation=2,','C545D_NATIVE_RECONNECT_ATTEMPT,','C545D_AUDIO_ID_ADMITTED,generation=2,','C545D_VIDEO_ID_ADMITTED,generation=2,')) for x in worker),'no admission or reconnect')
+    need(not list((a.root/'restored').glob('*.mp4')),'no new MP4')
+    pcm=one(worker,rf'C545D_REFUSED_PCM,blocks={blocks},saved=1,error=0,sha256=([0-9a-f]{{64}}),admitted=0,publication=0')
+    data=a.preplay_wire_refuse_pcm.read_bytes()
+    need(hashlib.sha256(data).hexdigest()==pcm[1],'isolated PCM digest')
+    verify(data,cut,blocks)
+    files=sorted((a.root/'old').glob('segment-*.mp4'))
+    need(len(files)==2,'both old files')
+    for j,path in enumerate(files):
+        one(worker,rf'C545D_WORKER_FILE_GUARD,id={j},write_denied=1,delete_denied=1,content_read=0,publication=0')
+        digest=one(worker,rf'C545D_WORKER_FILE_GUARD_HASH,id={j},sha256=([0-9a-f]{{64}}),identity_unchanged=1,publication=0')
+        need(worker.index(begin[0])<worker.index(digest[0])<worker.index(finish[0]) and path.name==f'segment-{j:010d}.mp4' and hashlib.sha256(path.read_bytes()).hexdigest()==digest[1],'protected independent old digest')
+    audit_capacity_prefix(a,worker,source,cut,2,True,preflight=True,wire_refusal=True)
+    print(f'C545D_PREPLAY_WIRE_REFUSE_READBACK_PASS,old_audio={cut},isolated_blocks={blocks},old_immutable=1,new_admissions=0,recovery_pass=0,publication=0',flush=True)
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('root', type=Path)
@@ -538,6 +598,7 @@ def main():
     p.add_argument('--natural-custody', action='store_true')
     p.add_argument('--independent-source', action='store_true')
     p.add_argument('--preplay-rejoin-control', action='store_true')
+    p.add_argument('--preplay-wire-refuse-pcm', type=Path)
     p.add_argument('--refresh-trace', action='store_true')
     p.add_argument('--guarded-entry-control', action='store_true')
     p.add_argument('--guarded-full-entry', action='store_true')
@@ -600,6 +661,10 @@ def main():
     target_fragments = 2 if a.continue_split else 1
     worker = (a.root / 'worker.stderr').read_text(encoding='utf-8-sig').splitlines()
     source = (a.root / 'server.stdout').read_text(encoding='utf-8-sig').splitlines()
+    if a.preplay_wire_refuse_pcm:
+        need(guarded_independent_split and a.final_start and a.post_reject and not a.preplay_rejoin_control,'late wire refusal isolated')
+        audit_preplay_wire_refuse(a,worker,source)
+        return
     if a.wire_cross_refuse_pcm:
         need(a.cadence_fresh and a.sr_step and not a.forward_pending and not a.post_reject and not a.claim_abort_pcm, "wire refusal isolated")
         audit_wire_cross_refusal(a,worker,source)

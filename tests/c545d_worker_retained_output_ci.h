@@ -581,6 +581,32 @@ static gboolean reservation_sr_snapshot_current(const ReservationSr *proof){
   return current;
 }
 
+/* Actual new audio SR relative to the reserved observer revision.
+ * No SR synthesis or edit here. A sender request is not evidence. */
+static gboolean late_sr_conflict(const ReservationSr *p,RejectSource id,guint64 requested,
+    guint64 deadline,SrRow *old,SrRow *late,guint64 *version,guint64 *residual){
+  SrState *s=p->sr[0];gboolean found=FALSE;
+  if(!s||!id.valid||id.rate!=8000||id.session!=1)return FALSE;
+  g_mutex_lock(&s->lock);
+  guint64 begin=s->total>SR_CAP?s->total-SR_CAP:0;
+  if(!s->failed&&!s->invalid&&p->version[0]>begin&&p->version[0]<s->total){
+    for(guint64 i=p->version[0];!found&&i<s->total;i++){
+      const SrRow *b=&s->rows[i%SR_CAP];
+      if(b->ssrc!=id.ssrc||b->session!=id.session||b->arrival<requested||b->arrival>=deadline)continue;
+      for(guint64 j=p->version[0];j>begin;){
+        const SrRow *a=&s->rows[(--j)%SR_CAP];
+        guint64 x=0,y=0;
+        if(a->ssrc!=id.ssrc||a->session!=id.session||a->tick==b->tick||
+           a->arrival>=requested||b->arrival<a->arrival||b->arrival-a->arrival>10*GST_SECOND)continue;
+        if(sr_project_rate(a,b->tick,id.rate,&x)&&sr_project_rate(b,b->tick,id.rate,&y)&&rt_distance(x,y)>START_TOL){
+          *old=*a;*late=*b;*version=i+1;*residual=rt_distance(x,y);found=TRUE;break;
+        }
+      }
+    }
+  }
+  g_mutex_unlock(&s->lock);return found;
+}
+
 /* Fixture only. The proposal and its single recheck are both terminal.
  * Start from raw samples, including a packet observed AFTER final refusal.
  * Nothing in this routine accepts or mutates a Handoff. */
@@ -890,6 +916,10 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   RejectSource reservation_ids[3]={0};
   guint preplay_sr_result=0;gboolean preplay_sr_checked=FALSE;
   gboolean preplay_forced=FALSE,preplay_initial_current=FALSE;
+  const gchar *late_sr_path=g_getenv("C545D_CI_LATE_SR_REQUEST");
+  gboolean late_sr_requested=FALSE,late_sr_found=FALSE;
+  guint64 late_sr_request_time=0,late_sr_check_time=0,late_sr_decision_time=0,late_sr_version=0,late_sr_residual=0;
+  SrRow late_sr_old={0},late_sr_new={0};
   guint rejoined=0;
   gboolean sr_current=FALSE;
   gboolean natural=!g_strcmp0(g_getenv("C545D_CI_NATURAL_CUSTODY"),"1");
@@ -1575,6 +1605,26 @@ claim:
    * This is a pre-PLAYING check, NOT atomic with subsequent enqueue. */
   if(claim_timing_on&&sr_current){
     preplay_sr_checked=TRUE;preplay_proof=sr_proof;
+    /* Explicit negative fixture only: after actual reservation and claim,
+     * request a real sender report. Wait at most one 40ms audio interval
+     * inside the original deadline. No pull, queue or clock authority.
+     * Failure to observe contradiction is missing coverage, never PASS. */
+    if(late_sr_path){
+      late_sr_request_time=gst_util_get_timestamp();
+      guint64 limit=MIN(deadline,late_sr_request_time+40*GST_MSECOND);
+      late_sr_requested=!g_file_test(late_sr_path,G_FILE_TEST_EXISTS)&&
+        g_file_set_contents(late_sr_path,"1",1,NULL);
+      while(late_sr_requested&&gst_util_get_timestamp()<limit&&
+          !retained_stop(session,stop_path)&&retained_input_ok(ib,sink,TRUE)){
+        if(late_sr_conflict(&sr_proof,reservation_ids[2],late_sr_request_time,limit,
+             &late_sr_old,&late_sr_new,&late_sr_version,&late_sr_residual)){
+          late_sr_found=TRUE;break;
+        }
+        g_usleep(1000);
+      }
+      late_sr_check_time=gst_util_get_timestamp();
+      if(!late_sr_found||late_sr_check_time>=limit)goto done;
+    }
     preplay_initial_current=reservation_sr_snapshot_current(&preplay_proof);
     /* Explicit positive control: exercise the full live rejoin even if
      * the real revision is unchanged. Never modify SR data or versions. */
@@ -1583,7 +1633,11 @@ claim:
     else if(reservation_rejoin(&preplay_proof,attr,reject_rtp,last_committed_raw,clock,
              reservation_ids,held,second_held,&restart_rows)&&
             reservation_sr_snapshot_current(&preplay_proof))preplay_sr_result=2;
+    if(late_sr_path)late_sr_decision_time=gst_util_get_timestamp();
     if(!preplay_sr_result){guard_sr_refused=TRUE;goto done;}
+    /* A contradiction control must never enter PLAYING even if the
+     * validator unexpectedly accepts it; reader requires actual refusal. */
+    if(late_sr_path)goto done;
     if(gst_util_get_timestamp()>=deadline){guard_expired=post_guard;goto done;}
   }
   if(gst_element_set_state(out,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;
@@ -1880,6 +1934,14 @@ drain:
 done:
   retained_reservation_flush(&reservation_log);
   retained_identity_flush(&identity_journal);
+  if(late_sr_path)fprintf(stderr,"C545D_PREPLAY_WIRE_REFUSAL,requested=%u,conflict=%u,initial_current=%u,result=%u,hold_ns=%llu,request_ns=%llu,check_ns=%llu,decision_ns=%llu,old_version=%llu,new_version=%llu,session=%u,ssrc=%u,old_tick=%u,old_ntp=%llu,old_arrival_ns=%llu,new_tick=%u,new_ntp=%llu,new_arrival_ns=%llu,residual_ns=%llu,publication=0\n",
+    (guint)late_sr_requested,(guint)late_sr_found,(guint)preplay_initial_current,preplay_sr_result,
+    (unsigned long long)handoff->started,(unsigned long long)late_sr_request_time,
+    (unsigned long long)late_sr_check_time,(unsigned long long)late_sr_decision_time,
+    (unsigned long long)sr_proof.version[0],(unsigned long long)late_sr_version,
+    late_sr_new.session,late_sr_new.ssrc,late_sr_old.tick,(unsigned long long)late_sr_old.ntp,
+    (unsigned long long)late_sr_old.arrival,late_sr_new.tick,(unsigned long long)late_sr_new.ntp,
+    (unsigned long long)late_sr_new.arrival,(unsigned long long)late_sr_residual);
   if(out)gst_element_set_state(out,GST_STATE_NULL);
   /* Keep the old closed-file guards through terminal audit even when the
    * final FIFO preflight refuses. This is not a new owner or a retry.
