@@ -280,6 +280,29 @@ def audit_preflight_reject(a,worker,source):
     print(f'C545D_FORWARD_PREFLIGHT_NEGATIVE_READBACK_PASS,rows={count},recovery_pass=0,publication=0',flush=True)
 
 
+def partition_partial_media(worker):
+    """Partition only fully parsed media rows; preserve all other evidence."""
+    patterns = (
+        ('C545D_AUDIO_ID_ADMITTED,', audio.ADMIT),
+        ('C545D_VIDEO_ID_ADMITTED,', video.ADMIT),
+        ('C545D_NATIVE_FRAGMENT_TIMING,', audio.CLOSE),
+    )
+    old, new = [], []
+    for row in worker:
+        pattern = next((p for prefix,p in patterns if row.startswith(prefix)), None)
+        if pattern is None:
+            old.append(row)
+            continue
+        match = pattern.fullmatch(row)
+        need(match is not None and match[1] in ('1','2'), 'partial media generation and row syntax')
+        (old if match[1]=='1' else new).append(row)
+    # Exactly two admissions on each track and one closed fragment. The
+    # per-generation readers still validate row order, IDs, timing, decode,
+    # and all original queue/guard/source/terminal evidence.
+    need(len(new)==7, 'partial media row census')
+    return old, new
+
+
 def audit_capacity_prefix(a,worker,source,cut,closed,limit,preflight=False,wire_refusal=False,preplay_wire=False,partial_wire=False):
     one(worker,r'C545D_AUDIO_RECOVERY_TERMINAL,pid=\d+,graphs=1,pass=0')
     forbidden=('C545D_WORKER_TRANSFER_TAKE,','C545D_NATIVE_RECONNECT_ATTEMPT,')
@@ -653,12 +676,13 @@ def audit_preplay_wire_refuse(a,worker,source):
     pcm=one(worker,rf'C545D_REFUSED_PCM,blocks={blocks},saved=1,error=0,sha256=([0-9a-f]{{64}}),admitted=0,publication=0')
     data=a.preplay_wire_refuse_pcm.read_bytes()
     need(hashlib.sha256(data).hexdigest()==pcm[1],'isolated PCM digest')
+    old_worker=worker
     if partial:
         import struct
         from c545d_audio_marker_oracle_ci import classify
         need(len(data)==blocks*640 and 1<=blocks<=6,'partial isolated extent')
         need(all(classify(struct.unpack_from('<160h',data,i*640+160))==cut+3+i for i in range(blocks)),'isolated unadmitted audio identities')
-        new=[x for x in worker if x.startswith(('C545D_AUDIO_ID_ADMITTED,generation=2,','C545D_VIDEO_ID_ADMITTED,generation=2,','C545D_NATIVE_FRAGMENT_TIMING,generation=2,'))]
+        old_worker,new=partition_partial_media(worker)
         # The actual queue rows above have independently proved each count.
         new += [f'C545D_NATIVE_LIVE_QUEUE,track={k},startup=1,cursor=1,sent=2,eos=1,level=0,bytes=0,pending=0' for k in range(3)]
         new_src,new_admitted,new_fragments=audio.evidence(source,new,generation=2)
@@ -684,7 +708,7 @@ def audit_preplay_wire_refuse(a,worker,source):
         one(worker,rf'C545D_WORKER_FILE_GUARD,id={j},write_denied=1,delete_denied=1,content_read=0,publication=0')
         digest=one(worker,rf'C545D_WORKER_FILE_GUARD_HASH,id={j},sha256=([0-9a-f]{{64}}),identity_unchanged=1,publication=0')
         need(worker.index(begin[0])<worker.index(digest[0])<worker.index(finish[0]) and path.name==f'segment-{j:010d}.mp4' and hashlib.sha256(path.read_bytes()).hexdigest()==digest[1],'protected independent old digest')
-    audit_capacity_prefix(a,worker,source,cut,2,True,preflight=True,wire_refusal=True,preplay_wire=True,partial_wire=partial)
+    audit_capacity_prefix(a,old_worker,source,cut,2,True,preflight=True,wire_refusal=True,preplay_wire=True,partial_wire=partial)
     label='C545D_PARTIAL_WIRE_REFUSE_READBACK_PASS' if partial else 'C545D_POST_ACTIVATION_WIRE_REFUSE_READBACK_PASS' if a.postactivation_wire_refuse else 'C545D_PREPLAY_WIRE_REFUSE_READBACK_PASS'
     print(f'{label},old_audio={cut},isolated_blocks={blocks},old_immutable=1,new_admissions={6 if partial else 0},recovery_pass=0,publication=0',flush=True)
 
