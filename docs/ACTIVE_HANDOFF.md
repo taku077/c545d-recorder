@@ -37,13 +37,11 @@ Read the live final branch HEAD, exact source, newest CI attempt, failed jobs/lo
 
 ## Separate next-generation development (not deployed)
 
-- [PR #62](https://github.com/taku077/c545d-recorder/pull/62) — `investigate/c545d-status-only-monitor-20261120` / `92b5d6a143e33842b449097926d5f3b846f0e28d`
-- [Exact next-development checkpoint](https://github.com/taku077/c545d-recorder/blob/92b5d6a143e33842b449097926d5f3b846f0e28d/docs/HANDOFF_CURRENT.md)
+- [PR #62](https://github.com/taku077/c545d-recorder/pull/62) — `investigate/c545d-status-only-monitor-20261120` / `31a6db5b44f05a9abe730578064e0e587ecb178a`
+- [Exact next-development checkpoint](https://github.com/taku077/c545d-recorder/blob/31a6db5b44f05a9abe730578064e0e587ecb178a/docs/HANDOFF_CURRENT.md)
 - Tested SHA `fba62af981aae55b01a34a678de643d28f42999f`: success, [#49644103246](https://github.com/taku077/c545d-recorder/actions/runs/49644103246) attempt 1
 - Older branch runs not exhaustively listed; use exact run links and paginate if needed.
 
-### 2026-12-16 JST — P2-F 分割前後の両試験 4/4 PASS（限定）、元の厳格7/9はFAIL継続
-- PR #62 基点84c0398a → [実装 fba62af981aae55b01a34a678de643d28f42999f](https://github.com/taku077/c545d-recorder/commit/fba62af981aae55b01a34a678de643d28f42999f)。文書込みHEADは refs/pull/62/head を取得。既存 Windows [49644103214/job152898676545](https://github.com/taku077/c545d-recorder/actions/runs/49644103214/job/152898676545) graph SUCCESS、他2 skipped、成果物0（期限なし）。1回限定の仮説1/1完了、残0。再実行不要。既存の合成RTSPと terminal-after-split を再利用し、録画実装・停止時点・4秒設定は変更なし。
-- 分割前7/9は各1本で安全停止し、厳格判定は split coverage のみ拒否。自然分割後7/9は各2本、音声186/186・188/188、映像左右各113/113・114/114、音声と映像それぞれの実測境界欠落・重複0ns。全6本のハッシュ不変。全フレーム同一性は未証明。反復は合成器出力で既に最終IDに集中。
-- P2-F新方式は検証済み。正式な旧判定の置換は未承認。次は既存の結果を正式採用するか判断し、同一試験は繰り返さない。A/H未完、B/C限定PASS、D矛盾復旧BLOCKED、E一時的不足のみPASS・全体FAIL、G未完。P3保留・release HOLD。
-- 新規CIは対象1回＋共通監査変更で自動起動した[ガード付き比較49644103246](https://github.com/taku077/c545d-recorder/actions/runs/49644103246/job/152898833734)1回。後者もcoverageとgraph SUCCESS、7/8/9のaudio/video/audit各rc0、成果物0。別条件のため対象試験には加算しない。
+### PR #62 — 2026-12-16 JST 所有者判断: 無人継続の実用的な仕組みが成立するまで開発保留
+- 年単位でもユーザーの反復操作が不要なら許容できるとの条件付き意向。現在のChatGPTのみを前提とし、Codexは検討対象外。10分間隔の新規チャット定期実行は現在利用できるタスク設定では不可。通常のGitHub Actionsは既定の検証を長時間実行できても、このChatGPTの推論・開発継続を単独で実現しない。公式資料 https://help.openai.com/ja-jp/articles/10291617-scheduled-tasks-in-chatgpt 、https://docs.github.com/en/actions/reference/limits を確認。公式にはGitHub PRイベントに反応するWorkのタスクも存在するが、このプロジェクトでの権限・推論・再開・実用的な無人継続は未検証であり、成立済みと扱わない。
+- 所有者は「出来る仕組みが思いついてからにして、じゃないと1年は無理」と指示。AGENTS.mdの再開条件に従い、追加開発・実験・CIは停止継続。実用的な仕組みを確認し、費用・利用上限・権限・再開条件を示して所有者が承認した場合のみ再開。タスク作成・自動監視・課金・バックグラウンド開発は今回行わない。既存資産・合格基準・現行安定版・P3/release HOLDは維持。今回文書更新のみ。
