@@ -680,6 +680,18 @@ static void rolling_sr_rejoin(PartialSrAudit *a,const ReservationSr *prior,
   a->at=gst_util_get_timestamp();
 }
 
+#include "c545d_triplet_commit_ci.h"
+typedef struct {
+  C545dSession *session;
+  const gchar *path;
+  GstBus *bus;
+  GstElement **sink;
+} RetainedHealth;
+static gboolean retained_healthy(gpointer data){
+  RetainedHealth *h=data;
+  return !retained_stop(h->session,h->path)&&retained_input_ok(h->bus,h->sink,TRUE);
+}
+
 /* Actual new audio SR relative to the reserved observer revision.
  * No SR synthesis or edit here. A sender request is not evidence. */
 static gboolean late_sr_relation(const ReservationSr *p,RejectSource id,guint64 requested,
@@ -1112,6 +1124,7 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   guint64 take_us=0,first_us=0,six_us=0,final_us=0;
   guint final_extra=0,final_spent=0;
   gboolean natural_reported=FALSE;
+  TripletStatus batch_status=TRIPLET_PENDING;
   RetainedFirstTiming first_timing[3]={{0}};
   /* Attribution only: fixed scalar checkpoints, emitted after terminal
    * cleanup, never from inside the timed qualification or reservation. */
@@ -1944,6 +1957,49 @@ claim:
       fprintf(stderr,"C545D_WORKER_POSTCLAIM_STOP_READY,new_audio=%llu,publication=0\n",(unsigned long long)sent[2]);fflush(stderr);
     }
     gboolean progress=FALSE;
+    if(postact_checked&&natural&&six_mode&&!first_triplet){
+      /* Fresh, exclusively owned outputs. No retry or per-track fallback
+       * once a control slot may have been submitted. */
+      postact_abort=TRUE;
+      if(sent[0]||sent[1]||sent[2]||!held[2]||retained_audio_id(held[2])!=first_audio_id||
+         live_clock->generation!=next.generation||
+         (journal_identity&&identity_journal.n+3>G_N_ELEMENTS(identity_journal.row)))goto done;
+      RetainedHealth input={session,stop_path,ib,sink};
+      guint64 stamp=0,begin=gst_util_get_timestamp();
+      batch_status=triplet_commit(session,live_clock,segs,held,origin,src,limits,bytes,
+        deadline,&prefix_keys,&postact_proof,attr,reject_rtp,reservation_ids,
+        retained_healthy,&input,&stamp);
+      guint64 returned=gst_util_get_timestamp();
+      if(batch_status!=TRIPLET_COMMITTED){
+        guard_sr_refused=batch_status==TRIPLET_SR;
+        guard_expired=batch_status==TRIPLET_TIMEOUT;
+        goto done;
+      }
+      postact_abort=FALSE;
+      first_triplet=TRUE;
+      first_us=(stamp-handoff->started)/GST_USECOND;
+      if(!journal_identity)retained_reservation_flush(&reservation_log);
+      /* Publication already advanced all three epoch counters. Finish
+       * bookkeeping even if stop or expiry occurs during identity capture. */
+      for(guint i=0;i<3;i++){
+        guint k=(i+2)%3;
+        GstBuffer *buf=gst_sample_get_buffer(held[k]);
+        guint64 pts=live_clock->last_run[k]-origin;
+        dur[k]=GST_BUFFER_DURATION(buf);
+        if(partial_wire)partial_witness.row[k][1]=prefix_keys.row[k][1];
+        if(rolling_sr)rolling_frontier[k]=prefix_keys.row[k][1];
+        if(journal_identity)retained_identity_capture(&identity_journal,held[k],caps[k],k,next.generation,0,pts);
+        else if(k==2)audio_identity_admitted(buf,next.generation,0,0,pts,dur[k]);
+        else video_identity_admitted(buf,caps[k],k,next.generation,0,0,pts);
+        first_timing[k]=(RetainedFirstTiming){1,0,1,C545D_RT_PUSHED,
+          (begin-handoff->started)/GST_USECOND,(begin-handoff->started)/GST_USECOND,
+          (returned-handoff->started)/GST_USECOND,(gst_util_get_timestamp()-handoff->started)/GST_USECOND};
+        sent[k]=1;
+        gst_sample_unref(held[k]);held[k]=NULL;
+      }
+      if(gst_util_get_timestamp()>=deadline){hold_abort="after_first_enqueue";goto drain;}
+      continue;
+    }
     for(guint slot=0;slot<3;slot++){
       /* Audio first for the held batch. No extra pushes or time changes. */
       guint k=natural&&holding_rows?(slot+2)%3:slot;
@@ -2595,6 +2651,7 @@ done:
     for(guint k=0;k<3;k++)if(!src[k]||gst_app_src_get_current_level_buffers(src[k])||
       gst_app_src_get_current_level_bytes(src[k])||session->epoch.accepted[k])postact_zero=FALSE;
   }
+  if(batch_status!=TRIPLET_PENDING)fprintf(stderr,"C545D_FIRST_BATCH,status=%d,publication=0\n",(int)batch_status);
   if(postact_checked)fprintf(stderr,"C545D_POST_ACTIVATION_SR,checked=1,initial_current=%u,result=%u,activation_return_ns=%llu,set_rc=%u,observed_rc=%u,state=%u,pending=%u,zero_before_null=%u,publication=0\n",
     (guint)postact_initial_current,postact_result,(unsigned long long)activation_return,
     (guint)activation_rc,(guint)activation_observed_rc,(guint)activation_state,(guint)activation_pending,(guint)postact_zero);
@@ -2627,7 +2684,7 @@ done:
   /* Keep terminal custody for pre-activation refusal, or the distinct
    * post-activation SR refusal with a proven empty accepted prefix.
    * No recovery, epoch revival or hash claim. */
-  if((guard_expired||guard_sr_refused)&&reserved&&(!playing||(guard_sr_refused&&postact_zero))&&out&&deferred&&!deferred->count&&n>=1&&n<=4){
+  if((guard_expired||guard_sr_refused)&&reserved&&(!playing||((guard_sr_refused||batch_status==TRIPLET_TIMEOUT)&&postact_zero))&&out&&deferred&&!deferred->count&&n>=1&&n<=4){
     GstState state=GST_STATE_VOID_PENDING;
     gboolean all=gst_element_get_state(out,&state,NULL,0)==GST_STATE_CHANGE_SUCCESS&&state==GST_STATE_NULL&&
       !sent[0]&&!sent[1]&&!sent[2];
@@ -2644,10 +2701,12 @@ done:
         guard_sr_refused?"C545D_POST_REJECT_GUARD_SR_REFUSED_CUSTODY":"C545D_POST_REJECT_GUARD_EXPIRED_CUSTODY",deferred->count);fflush(stderr);
     }
   }
-  /* A reservation can fail before PLAYING and bypass drain altogether.
-   * No buffer was pushed on that path. Keep all still-owned audio in the
-   * existing isolation budget; never mark it as recording or rearm a token. */
-  if(natural&&reserved&&(!playing||postact_zero)&&g_getenv("C545D_CI_REFUSED_PCM")){
+  /* A failed batch can leave a control ticket queued before NULL. Its
+   * raw samples still belong to us. Isolate them independently of the
+   * stricter empty-queue evidence above, without granting any retry. */
+  gboolean batch_owned=postact_abort&&batch_status!=TRIPLET_PENDING&&
+    batch_status!=TRIPLET_COMMITTED&&!sent[0]&&!sent[1]&&!sent[2];
+  if(natural&&reserved&&(!playing||postact_zero||batch_owned)&&g_getenv("C545D_CI_REFUSED_PCM")){
     guint before_count=refused_pcm.count;
     refused_take(held[2]);refused_take(second_held[2]);
     for(guint i=0;i<restart_rows.n;i++)
@@ -2748,6 +2807,8 @@ done:
           first_begin=t->last_attempt_us;first_end=t->last_return_us;first_track=k;
         }
       }
+      /* A single publication has no first track. 3 is unknown, 4 is batch. */
+      if(batch_status==TRIPLET_COMMITTED)first_track=4;
       for(guint k=0;k<2;k++){
         SrState *s=sr_proof.sr[k];
         SrRow rows[SR_CAP];
@@ -2761,14 +2822,14 @@ done:
         gboolean complete=total>=sr_proof.version[k]&&begin<=sr_proof.version[k]&&!invalid&&!failed;
         fprintf(stderr,"C545D_POST_RESERVATION_SR_WINDOW,track=%u,version=%llu,snapshot=%llu,rows=%u,complete=%u,first_track=%u,first_begin_us=%llu,first_end_us=%llu,publication=0\n",
           k,(unsigned long long)sr_proof.version[k],(unsigned long long)total,count,(guint)complete,first_track,
-          (unsigned long long)(first_track<3?first_begin:0),(unsigned long long)first_end);
+          (unsigned long long)(first_track!=3?first_begin:0),(unsigned long long)first_end);
         for(guint j=0;j<count;j++){
           const SrRow *row=&rows[j];
           /* Compare in ns before converting to diagnostic microseconds.
            * A boundary tie or incomplete first admission remains unknown.
            * 1: before attempt, 2: after return, 0: overlapping/unknown. */
           guint relation=0;
-          if(first_track<3&&row->arrival>=handoff->started&&
+          if(first_track!=3&&row->arrival>=handoff->started&&
              row->arrival>=claim_timing[9]){
             guint64 delta=row->arrival-handoff->started;
             if(delta/GST_USECOND<first_begin)relation=1;
