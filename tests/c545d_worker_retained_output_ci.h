@@ -643,6 +643,8 @@ static void partial_sr_rejoin(PartialSrAudit *a,const PartialSrWitness *w,
   a->at=gst_util_get_timestamp();
 }
 
+#include "c545d_prefix_sr_ci.h"
+
 /* Finite fixture: rejoin the latest accepted raw key for each track and
  * the next candidate when the observer revision changes after FIFO retirement.
  * No old sample refs, new clock, or lock across enqueue. */
@@ -1068,7 +1070,8 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   gboolean partial_wire_denied=FALSE,partial_wire_current=TRUE;
   guint partial_waits=0,partial_wakes=0;
   gboolean partial_wait_installed=FALSE;
-  PartialSrWitness partial_witness={0};
+  PartialSrWitness partial_witness={0},prefix_keys={0};
+  gboolean prefix_denied=FALSE;
   PartialSrAudit partial_before={0},partial_after={0};
   partial_before.result=partial_after.result=-1;
   gboolean partial_final_guard_pending=FALSE,partial_final_guard_ok=FALSE;
@@ -1888,6 +1891,8 @@ claim:
     /* Unexpected accept in this negative control is coverage failure,
      * not permission to enqueue. Ordinary valid admissions are unchanged. */
     if(postact_wire)goto done;
+    if(natural&&six_mode&&!prefix_sr_capture(&prefix_keys,last_committed_raw,clock,
+         held,second_held,&restart_rows)){guard_sr_refused=TRUE;goto done;}
     postact_abort=FALSE;
   }else if(postact_wire)goto done;
   if(retained_stop(session,stop_path)){hold_abort="stop_after_playing";goto drain;}
@@ -2059,6 +2064,15 @@ claim:
       if(partial_wire&&!six_complete&&(sent[k]>=2||
           !partial_sr_sample(&partial_witness.row[k][sent[k]+1],sample))){
         hold_abort="partial_witness";goto drain;
+      }
+      /* All three tracks have accepted data. A late denial must drain
+       * them, never take the zero-admission cleanup or retire FIFO audio. */
+      if(postact_checked&&natural&&six_mode&&first_triplet&&!six_complete){
+        if(!prefix_sr_current(&prefix_keys,&postact_proof,attr,reject_rtp,
+             reservation_ids,k,sent[k],sample)){
+          prefix_denied=TRUE;hold_abort="prefix_sr";drain_reason=C545D_E_DOMAIN;goto drain;
+        }
+        if(gst_util_get_timestamp()>=deadline){hold_abort="before_enqueue";goto drain;}
       }
       if(rolling_live){
         if(!reservation_sr_snapshot_current(&rolling_next)||retained_stop(session,stop_path)){
@@ -2404,7 +2418,7 @@ drain:
     c545d_fragment_complete(&busgate.fragments,&session->epoch);
   for(guint k=0;k<3;k++)if(gst_app_src_get_current_level_buffers(src[k])||
     gst_app_src_get_current_level_bytes(src[k])||session->epoch.accepted[k]!=sent[k])closed=FALSE;
-  if(partial_expiry||partial_wire){
+  if(partial_expiry||partial_wire||prefix_denied){
     for(guint k=0;k<3;k++)
       fprintf(stderr,"C545D_PARTIAL_QUEUE,track=%u,sent=%llu,accepted=%llu,level=%llu,bytes=%llu,publication=0\n",
         k,(unsigned long long)sent[k],(unsigned long long)session->epoch.accepted[k],
@@ -2413,7 +2427,7 @@ drain:
   }
   if(closed)closed=gst_element_set_state(out,GST_STATE_NULL)!=GST_STATE_CHANGE_FAILURE&&
     gst_element_get_state(out,NULL,NULL,10*GST_SECOND)==GST_STATE_CHANGE_SUCCESS;
-  if(partial_expiry||partial_wire){
+  if(partial_expiry||partial_wire||prefix_denied){
     GstState actual=GST_STATE_VOID_PENDING;
     gboolean is_null=gst_element_get_state(out,&actual,NULL,0)==GST_STATE_CHANGE_SUCCESS&&actual==GST_STATE_NULL;
     fprintf(stderr,"C545D_PARTIAL_CLOSURE,closed=%u,eos=%u,opened=%u,fragments=%u,null=%u,publication=0\n",
@@ -2442,8 +2456,10 @@ drain:
         deferred->count,(unsigned long long)sent[2]);
     }
   }
-  if(partial_wire_denied&&post_guard&&natural&&reserved&&playing&&closed&&!covered&&
-     !retry_cut&&!stopped&&sent[0]==2&&sent[1]==2&&sent[2]==2&&
+  if(((partial_wire_denied&&sent[0]==2&&sent[1]==2&&sent[2]==2)||
+      (prefix_denied&&sent[0]&&sent[1]&&sent[2]&&sent[0]<=2&&sent[1]<=2&&sent[2]<=2&&
+       sent[0]+sent[1]+sent[2]<6))&&post_guard&&natural&&reserved&&playing&&closed&&!covered&&
+     !retry_cut&&!stopped&&
      deferred&&!deferred->count&&n>=1&&n<=4){
     GstState actual=GST_STATE_VOID_PENDING;
     if(gst_element_get_state(out,&actual,NULL,0)==GST_STATE_CHANGE_SUCCESS&&actual==GST_STATE_NULL&&
@@ -2453,7 +2469,9 @@ drain:
         guards[i]=INVALID_HANDLE_VALUE;deferred->count++;
       }
       deferred->terminal_sr_refusal=TRUE;
-      fprintf(stderr,"C545D_POST_REJECT_GUARD_PARTIAL_SR_CUSTODY,count=%u,candidate_null=1,reserved=1,audio=2,publication=0\n",deferred->count);
+      if(prefix_denied)fprintf(stderr,"C545D_PREFIX_SR_CUSTODY,count=%u,sent=%llu/%llu/%llu,publication=0\n",
+        deferred->count,(unsigned long long)sent[0],(unsigned long long)sent[1],(unsigned long long)sent[2]);
+      else fprintf(stderr,"C545D_POST_REJECT_GUARD_PARTIAL_SR_CUSTODY,count=%u,candidate_null=1,reserved=1,audio=2,publication=0\n",deferred->count);
     }
   }
   if(rolling_denied&&post_guard&&natural&&reserved&&playing&&closed&&!covered&&
