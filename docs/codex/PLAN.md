@@ -1,5 +1,12 @@
 # 実行計画 / milestone plan v1.0
 
+### PR #62 — P2-C 4～6件目の実出力比較をLinux CIに投入（結果確定まで未合格）
+- 2026-12-16 JST、開始7c925ab238ccd52bbf6104c0b0f5d1a49fa133bb、実装候補113a105f714e0e5e33f8f4bc3c358e9627edd6c0を変更せず、検証対象 da113b8746d8bdb6dc787ea47716f06354a7c522。ローカル環境ではpkg-config gstreamer-app-1.0/gio-2.0 とgst.hが存在せず、git接続もDNS不可を実確認。既存のLinux実グラフ抽出とマーカー独立読出しを再利用し、隔離Ubuntu 24.04 runnerで必要な開発パッケージを入れる方法を選択。ユーザーPC、現行安定版、Windows SDKには非干渉。
+- 事前固定計画 docs/codex/evidence/P2_C_ACTIVE_PREFIX_GRAPH_PLAN.md。実装比較1組/上限1、既存機構・単体の試行は残0。実際の初回tripletとactive_prefixアダプタを結合、4/5/6件目の実enqueue内部SR矛盾の旧/新比較6条件、正常・整合更新・停止・期限・FLOWの5条件、合計11。既存240ms・5ms・8スロットを維持、矛盾注入の観測、時計/epoch/所有権、下流カウント、EOS/空queue/NULL、独立音声・左右映像ID（読取不能は不合格）、SHA256再確認。全Windowsワーカーのビルド、実RTSP/実機は別義務。LinuxディストリビューションのGStreamerを記録し1.28.9 Windows同等としない。実験コード tests/c545d_active_prefix_graph_ci.c/.py、専用push path限定workflow .github/workflows/c545d-active-prefix-graph-linux-ci.yml。実装、他のCI、品質基準は変更なし。
+- run 49786429584/job153382572970: in_progress/null、artifact0。Set up job=completed/success、Run actions/checkout@v4=completed/success、Install isolated runner dependencies=completed/success、One bounded real-output comparison=completed/failure、Post Run actions/checkout@v4=completed/success、Complete job=completed/success
+- 新規Linux CI 1回を消費（残0）、Windows新規0。結果が完了していない場合は次回この同じrunの実ログ・成果物を取得して判定。追加CIを無条件実行しない。Windows49763702802は実ログ再確認済みFAIL（予約前新着なし、注入未到達、成果物0、1/1残0）で停止継続。P2-C全体INCOMPLETE、A未完、B限定PASS、D/E/G停止条件維持、F正式PASS維持、H最終未実施。P3/release HOLD。今回のCI投入は実グラフの合格を意味しない。
+- 公式 GStreamer probes/appsrc、GitHub Actions trigger/pathsの仕様を確認。次は上記実行結果の事実に基づき、失敗なら原因特定・新根拠の有無を判断、合格なら7件目以降のFIFO/rolling境界をレビュー。ユーザー実機操作の追加要求なし。
+
 ### PR #62 — P2-C 4～6件目の非待機型受入をCIワーカーへ組込み（状態単体PASS、実グラフ未検証）
 - 2026-12-16 JST、開始HEAD b7667785320489823ea2b7b6a2d1d34c81451a5b、候補実装 113a105f714e0e5e33f8f4bc3c358e9627edd6c0。以前の初回3件一括（ba840d14）と非待機型実payload機構（b7667785）の証拠を再利用。今回は2巡目の各トラック1候補、4～6件目だけを対象とし、FIFO退役中・rolling liveの後続個別push競合はまだ対象外。製品ソース、現行安定版、SDK、合格基準を変更しない。
 - 事前固定した異なる実装仮説: 1候補の状態を独立した純Cロジックで管理し、前の確定済み初回行の完全キー（PTS/duration/bytes）を一度だけ通す。候補キーだけ待機/確定/拒否。未知・重複はfaultとして閉鎖判定を拒否する。所有者はpad到達を待たない。状態比較1組1回、上限1（残0）、過去の機構試行の名前変更による再試行ではない。初回系列3/3、後続実payload機構1/1は残0のまま。事前計画 /tmp/c545d_prefix_decision_plan.txt。
