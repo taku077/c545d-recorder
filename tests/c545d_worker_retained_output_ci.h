@@ -2066,6 +2066,23 @@ claim:
         }
         rolling_checked=gst_util_get_timestamp();
       }
+      /* Bus processing and input checks can outlive the post-activation
+       * proof. Only before the first successful push is the whole prefix
+       * still available for reservation_rejoin and zero-prefix cleanup.
+       * FULL leaves sent[] unchanged, so the next attempt checks again.
+       * Never hold an SR mutex over normalization or an appsrc push. */
+      if(postact_checked&&!sent[0]&&!sent[1]&&!sent[2]){
+        ReservationSr first_proof=postact_proof;
+        if(!reservation_sr_snapshot_current(&first_proof)&&
+           (!reservation_rejoin(&first_proof,attr,reject_rtp,last_committed_raw,clock,
+               reservation_ids,held,second_held,&restart_rows)||
+            !reservation_sr_snapshot_current(&first_proof))){
+          postact_abort=TRUE;
+          guard_sr_refused=TRUE;
+          goto done;
+        }
+        if(gst_util_get_timestamp()>=deadline){hold_abort="before_enqueue";goto drain;}
+      }
       C545dRtAdmission ar=c545d_retime_admit(live_clock,k,live_clock->generation,&segs[k],buf,origin,src[k],limits[k],bytes[k],&why,&flow);
       if(timing){
         timing->last_return_us=(gst_util_get_timestamp()-handoff->started)/GST_USECOND;
