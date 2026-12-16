@@ -1,5 +1,15 @@
 # 実行計画 / milestone plan v1.0
 
+### PR #62 — P2-A 独立読出しのEOS取りこぼしを修正、P2-F正式PASS
+- 開始92b5d6a1 → F承認685a0227 → 実装・検証対象 [7aff37498d8ddc8cbee44a82a127ea78bab59bef](https://github.com/taku077/c545d-recorder/commit/7aff37498d8ddc8cbee44a82a127ea78bab59bef)。PRとブランチ再取得一致。文書込み最新は refs/pull/62/head を照会。新規CI 0、成果物なし、期限なし。録画グラフ・ランタイム変更なし。
+- A INCOMPLETE。短時間MP4の独立読出しで、両sink確認間のEOS到着を固定。旧版FAIL → 修正版PASS、15映像・47音声バッファ（48001サンプル）同数。通常順PASS、EOS欠落・前後ERRORは拒否を維持。ローカル1/1、残0。正常録画・分割・内容のWindows厳格合格は未確定。詳細は docs/codex/EVIDENCE.md 冒頭。
+- B/C 限定PASS、D FAIL（矛盾中BLOCKED）、E 一時不足のみPASS・全体FAIL、F 正式PASS（旧FAIL）、G INCOMPLETE、H 最終回帰NOT_RUN。G/D/Eは新規試行0、停止済み系列の追加実行枠0。P2継続、P3保留、release HOLD。
+- 次はGで既設の呼出し対記録を伴う実障害が得られた場合に限り、初回dropに跨る最深の呼出しと同じ側のingress→depay→parser進行を照合。受動診断を再走しない。AのWindows確認は次の影響対象を含む正常分割試験に同梱し、単独の広範囲push試験は行わない。
+
+### P2-A 独立読出しのEOS競合（試行前）
+- 基点685a02270d37eeb54f76ff93e9c5b00db7832c62。gstbus.c の ERROR 限定 pop は未処理EOSを破棄する。両appsink終端確認の直後にEOSが到着した場合、次ループの終端待機が失敗する仮説。Gの稼働中障害と独立。
+- ローカル1組限定。合成H.264/AACの同じMP4、両sinkが終端となる直前の判定を1回falseとして次のポーリング前に実EOSを確保。旧版のみ失敗、新版は通常順と同じ映像・音声全バッファ数と単位数、EOS欠落・ERROR先行/後続は拒否が条件。旧版が成功、またはイベント順が作れなければ因果未証明。Windowsの共有読出し利用7件の自動再走は避ける。
+
 ### P2-F 正式採用（ユーザー承認、PR #62）
 - 開始HEAD 92b5d6a143e33842b449097926d5f3b846f0e28d。下記 fba62af9 の Windows 49644103214 を再利用し、分割前後 × Phase 7/9 の4条件すべてで正式 PASS。比較49644103246は別枠。試行1/1、残0、新規実行・成果物なし。以下の未承認・採用待ち記述は履歴。
 - [現行判定](https://github.com/taku077/c545d-recorder/blob/investigate/c545d-status-only-monitor-20261120/docs/codex/P2_EXIT_CRITERIA.md) はFのみ変更。旧厳格判定FAILと過去の失敗を保持。全フレーム同一性、物理同期、PCM完全一致は未証明。次はGの停止経路の切り分け。P2継続、release HOLD。

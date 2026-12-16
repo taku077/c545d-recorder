@@ -1,5 +1,30 @@
 # 成果・証拠台帳 — concise baseline for Codex
 
+### PR #62 — P2-A 独立読出しのEOS取りこぼしを修正、P2-F正式PASS
+- 開始92b5d6a1 → F承認685a0227 → 実装・検証対象 [7aff37498d8ddc8cbee44a82a127ea78bab59bef](https://github.com/taku077/c545d-recorder/commit/7aff37498d8ddc8cbee44a82a127ea78bab59bef)。PRとブランチ再取得一致。文書込み最新は refs/pull/62/head を照会。新規CI 0、成果物なし、期限なし。録画グラフ・ランタイム変更なし。
+- A INCOMPLETE。短時間MP4の独立読出しで、両sink確認間のEOS到着を固定。旧版FAIL → 修正版PASS、15映像・47音声バッファ（48001サンプル）同数。通常順PASS、EOS欠落・前後ERRORは拒否を維持。ローカル1/1、残0。正常録画・分割・内容のWindows厳格合格は未確定。詳細は docs/codex/EVIDENCE.md 冒頭。
+- B/C 限定PASS、D FAIL（矛盾中BLOCKED）、E 一時不足のみPASS・全体FAIL、F 正式PASS（旧FAIL）、G INCOMPLETE、H 最終回帰NOT_RUN。G/D/Eは新規試行0、停止済み系列の追加実行枠0。P2継続、P3保留、release HOLD。
+- 次はGで既設の呼出し対記録を伴う実障害が得られた場合に限り、初回dropに跨る最深の呼出しと同じ側のingress→depay→parser進行を照合。受動診断を再走しない。AのWindows確認は次の影響対象を含む正常分割試験に同梱し、単独の広範囲push試験は行わない。
+
+#### Aの比較と適用範囲
+- [gstbus.c 1.28.9 L666](https://github.com/GStreamer/gstreamer/blob/1.28.9/subprojects/gstreamer/gst/gstbus.c#L666) は1.28.8と同一。ERRORだけのpopは対象外のEOSを破棄する。tests/c545d_native_short_content_ci.c は先着EOSを保持し、両appsink排出後にのみ成功可とし、残存ERRORも確認する。従来の時間・件数制限と内容判定は維持。録画中のmux停止には作用しない。別の長時間用 native_hour_content / native_full_content にも同型の記述があるが今回のP2短時間経路外で未変更・未検証。
+- Linux GStreamer 1.26.2、FFmpeg合成黒画面と正弦波。旧版は通常順と同じ全量を取得後、ポーリング間EOSだけを失った。修正後は予定5条件全て期待通り。前後の全ID出力はcmp一致（黒画面なのでバーコード識別能力の検証外）。一時MP4 SHA256 d973bc304a51a320bb5dc1f895329d290fa7bd08503cec4500b26f6ce1d7aeae、外部保存なし。共有Cファイルのpush対象7 workflowは [skip ci] で抑止。685a0227/7aff3749はGitHubのpush・pull_request各0。
+```sh
+ffmpeg -f lavfi -i 'color=black:s=2560x720:r=15:d=1' -f lavfi -i 'sine=frequency=460:sample_rate=48000:duration=1' -c:v libx264 -pix_fmt yuv420p -c:a aac -ac 1 p2a.mp4
+gcc -O2 tests/c545d_short_readback_eos_test.c $(pkg-config --cflags --libs gstreamer-app-1.0 gstreamer-video-1.0) -o test-eos
+./test-eos p2a.mp4
+```
+- F既存4条件でstage0はo0/o1出力、stage1はvideorate後の合成器入力、stage2は合成器出力。分割後7の両側112と9の右113はstage1で既に反復。分割前はstage1反復なし。stage2で増えた反復は合成段階までに存在し、符号化だけでは説明不能。stage2と復号後のinvalid数一致は同位置を証明しない。C側はY中心67、Python側はY65〜69で同じ5×5を読むため独立したマーカー誤差の排除も不可。既知ID欠落0と全フレーム同一性を分離。
+
+#### GとD/Eの停止判断
+- 48545224185の初回drop 10.863915s以前、左ingress153、depay552/105、parser・decoder105/105、左appsink/appsrc空、右各8、音声appsrc64。左受信データ残存と右側背圧が同時に存在。直前の単一owner長時間停止の証拠なし。[aggregator 1.28.9 L521](https://github.com/GStreamer/gstreamer/blob/1.28.9/subprojects/gstreamer/libs/gst/base/gstaggregator.c#L521) のinactive除外は初回バッファ待ち等に限定。供給済みの左が空で非EOSなら次の合成を待ち得る。映像PTS5.6667s/DTS5.4667s、音声5.6533s。[splitmuxsink L3325](https://github.com/GStreamer/gstreamer/blob/1.28.9/subprojects/gst-plugins-good/gst/multifile/gstsplitmuxsink.c#L3325) は次GOPとDTS到達を要求。6秒キー未着時点のqtmux241件停止は入力待ちと整合。Bフレーム・lookaheadによる遅れだけで左depay無進行は説明できず、キュー満杯もブロック箇所の証明にならない。
+- 48378036376では逆の右側枯渇、最初の映像EOSまで約13.976秒、実際の切替1243µs。48393613082は初回drop時全sink満杯・qtmux0、後から241で停止。混同不可。失敗時の呼出し復帰・AU末尾が欠け、上流の待機条件から発端のロックまでは断定不能。最終GOP再検証なし。
+- D/Eでは保持FIFOと別出力でも独立した時計は増えない。live_exactと別パケットで正当な資格が戻った49127111387は229.450msで7件受入、追加0ms。恒久不足は拒否、資格回復後の一般復旧は未証明。48971424009の+440msと49129851833の+400msは異なる失敗のまま。既存SR由来の参照メタや受信順で矛盾を解消できず、独立時刻と旧末尾の非重複を示す新根拠が必要。
+
+### P2-A 独立読出しのEOS競合（試行前）
+- 基点685a02270d37eeb54f76ff93e9c5b00db7832c62。gstbus.c の ERROR 限定 pop は未処理EOSを破棄する。両appsink終端確認の直後にEOSが到着した場合、次ループの終端待機が失敗する仮説。Gの稼働中障害と独立。
+- ローカル1組限定。合成H.264/AACの同じMP4、両sinkが終端となる直前の判定を1回falseとして次のポーリング前に実EOSを確保。旧版のみ失敗、新版は通常順と同じ映像・音声全バッファ数と単位数、EOS欠落・ERROR先行/後続は拒否が条件。旧版が成功、またはイベント順が作れなければ因果未証明。Windowsの共有読出し利用7件の自動再走は避ける。
+
 ### P2-F 正式採用（ユーザー承認、PR #62）
 - 開始HEAD 92b5d6a143e33842b449097926d5f3b846f0e28d。下記 fba62af9 の Windows 49644103214 を再利用し、分割前後 × Phase 7/9 の4条件すべてで正式 PASS。比較49644103246は別枠。試行1/1、残0、新規実行・成果物なし。以下の未承認・採用待ち記述は履歴。
 - [現行判定](https://github.com/taku077/c545d-recorder/blob/investigate/c545d-status-only-monitor-20261120/docs/codex/P2_EXIT_CRITERIA.md) はFのみ変更。旧厳格判定FAILと過去の失敗を保持。全フレーム同一性、物理同期、PCM完全一致は未証明。次はGの停止経路の切り分け。P2継続、release HOLD。
