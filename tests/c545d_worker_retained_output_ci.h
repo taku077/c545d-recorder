@@ -681,6 +681,7 @@ static void rolling_sr_rejoin(PartialSrAudit *a,const ReservationSr *prior,
 }
 
 #include "c545d_triplet_commit_ci.h"
+#include "c545d_active_prefix_gate_ci.h"
 typedef struct {
   C545dSession *session;
   const gchar *path;
@@ -1086,6 +1087,8 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   gboolean partial_wait_installed=FALSE;
   PartialSrWitness partial_witness={0},prefix_keys={0};
   gboolean prefix_denied=FALSE;
+  C545dPrefixProbe *active_prefix[3]={NULL};
+  C545dPrefixKey prefix_first[3]={{0}};
   PartialSrAudit partial_before={0},partial_after={0};
   partial_before.result=partial_after.result=-1;
   gboolean partial_final_guard_pending=FALSE,partial_final_guard_ok=FALSE;
@@ -1986,6 +1989,9 @@ claim:
         GstBuffer *buf=gst_sample_get_buffer(held[k]);
         guint64 pts=live_clock->last_run[k]-origin;
         dur[k]=GST_BUFFER_DURATION(buf);
+#ifdef C545D_ACTIVE_PREFIX_GATE_CI_H
+        prefix_first[k]=(C545dPrefixKey){pts,dur[k],gst_buffer_get_size(buf)};
+#endif
         if(partial_wire)partial_witness.row[k][1]=prefix_keys.row[k][1];
         if(rolling_sr)rolling_frontier[k]=prefix_keys.row[k][1];
         if(journal_identity)retained_identity_capture(&identity_journal,held[k],caps[k],k,next.generation,0,pts);
@@ -2162,14 +2168,36 @@ claim:
         }
         if(gst_util_get_timestamp()>=deadline){hold_abort="before_enqueue";goto drain;}
       }
-      C545dRtAdmission ar=c545d_retime_admit(live_clock,k,live_clock->generation,&segs[k],buf,origin,src[k],limits[k],bytes[k],&why,&flow);
+      /* New worker path only. The historical extracted pre-check fixtures
+       * do not include the active adapter; they retain their original scope. */
+#ifdef C545D_ACTIVE_PREFIX_GATE_CI_H
+      gboolean atomic_prefix=postact_checked&&natural&&six_mode&&first_triplet&&!six_complete&&
+        batch_status==TRIPLET_COMMITTED;
+      gboolean atomic_sr_refused=FALSE;
+      RetainedHealth atomic_health={session,stop_path,ib,sink};
+#endif
+      C545dRtAdmission ar=
+#ifdef C545D_ACTIVE_PREFIX_GATE_CI_H
+        atomic_prefix?active_prefix_admit(&active_prefix[k],session,live_clock,k,&segs[k],sample,
+          origin,src[k],limits[k],bytes[k],prefix_first[k],deadline,&prefix_keys,
+          &postact_proof,attr,reject_rtp,reservation_ids,retained_healthy,&atomic_health,
+          &why,&flow,&atomic_sr_refused):
+#endif
+        c545d_retime_admit(live_clock,k,live_clock->generation,&segs[k],buf,origin,src[k],limits[k],bytes[k],&why,&flow);
       if(timing){
         timing->last_return_us=(gst_util_get_timestamp()-handoff->started)/GST_USECOND;
         timing->result=(gint)ar;
         if(ar==C545D_RT_FULL)timing->full++;
       }
       if(ar==C545D_RT_FULL)continue;
-      if(ar!=C545D_RT_PUSHED||!c545d_epoch_accept(&session->epoch,next.generation,k)){
+      if(ar!=C545D_RT_PUSHED||
+         (!atomic_prefix&&!c545d_epoch_accept(&session->epoch,next.generation,k))){
+        if(atomic_prefix){
+          if(atomic_sr_refused){prefix_denied=TRUE;hold_abort="prefix_sr";}
+          else if(ar==C545D_RT_WAIT_EXPIRED)hold_abort="before_enqueue";
+          else hold_abort="active_prefix";
+          if(retained_stop(session,stop_path))operator_cut=first_triplet;
+        }
         if(ar==C545D_RT_REJECT)drain_reason=C545D_E_DOMAIN;
         goto drain;
       }
@@ -2495,7 +2523,8 @@ drain:
   closed=audit.eos&&!audit.refusal&&(operator_cut?audit.opened>0:audit.opened==(continue_trial?2u:1u))&&audit.closed==audit.opened&&
     c545d_fragment_complete(&busgate.fragments,&session->epoch);
   for(guint k=0;k<3;k++)if(gst_app_src_get_current_level_buffers(src[k])||
-    gst_app_src_get_current_level_bytes(src[k])||session->epoch.accepted[k]!=sent[k])closed=FALSE;
+    gst_app_src_get_current_level_bytes(src[k])||session->epoch.accepted[k]!=sent[k]||
+    !active_prefix_drained(active_prefix[k]))closed=FALSE;
   if(partial_expiry||partial_wire||prefix_denied){
     for(guint k=0;k<3;k++)
       fprintf(stderr,"C545D_PARTIAL_QUEUE,track=%u,sent=%llu,accepted=%llu,level=%llu,bytes=%llu,publication=0\n",
@@ -2665,6 +2694,7 @@ done:
     (unsigned long long)late_sr_old.arrival,late_sr_new.tick,(unsigned long long)late_sr_new.ntp,
     (unsigned long long)late_sr_new.arrival,(unsigned long long)late_sr_residual);
   if(out)gst_element_set_state(out,GST_STATE_NULL);
+  for(guint k=0;k<3;k++)if(active_prefix[k])active_prefix_unref(active_prefix[k]);
   /* Keep the old closed-file guards through terminal audit even when the
    * final FIFO preflight refuses. This is not a new owner or a retry.
    * Candidate output has never played; verify its actual NULL state. */
