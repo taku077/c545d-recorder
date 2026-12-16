@@ -12,6 +12,7 @@
 Status: owner accepted hybrid development; current phase P2. Explicit owner authorization is required for each new phase or implementation scope. Release HOLD. No production/host changes.
 
 ## Start here
+- For an explicitly authorized Codex Goal session, read [docs/CODEX_TASK.md](docs/CODEX_TASK.md) first. The owner approved keeping detailed task instructions in GitHub and sending only a short goal referencing that file (2026-12-16). The current live handoff and existing P2 exit criteria remain controlling; this is not broader Codex authorization.
 - Use the active PR #62 branch, not main alone. Compare actual HEAD with docs/ACTIVE_HANDOFF.md on main. Documentation-only HEADs do not imply recorder test success.
 - Read docs/codex/PLAN.md for phase and scope; docs/codex/EVIDENCE.md for current baseline. Read SPEC, DESIGN, ACCEPTANCE and OPERATIONS only as relevant to the selected phase. Historical docs/HANDOFF_CURRENT.md (~336k chars) is searchable evidence, not required full-context input.
 - If a newer commit or live CI contradicts this baseline, inspect it and update the short evidence ledger. Do not revert to solved investigations.
