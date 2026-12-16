@@ -1,5 +1,16 @@
 # 実行計画 / milestone plan v1.0
 
+### PR #62 — P2-C 出力起動後から初回投入前のSR更新漏れを修正
+- 0572073f → [実装 bbb3bfccd4ea5d8f24fa025e72ef1d6187141745](https://github.com/taku077/c545d-recorder/commit/bbb3bfccd4ea5d8f24fa025e72ef1d6187141745)。PR再取得でtests一致。資料込みHEADは refs/pull/62/head を取得。Linux抽出比較1/1、残0。新規CI 0（共有workerの無関係な自動実行を抑止、push/PR各0）、アップロード成果物なし、期限なし。
+- 独立ソースのpostact確認後に入出力確認等を挟み、初回投入時はrolling_live対象外だった。sent全0件ならretime直前に両SRを再確認し、変更時は旧末尾・保有全行を既存条件で再照合。拒否は既存の受入0件確認・保全処理へ。FULL時も次の初回試行で再確認。240msを再確認し、SRロックをpushに持ち込まない。
+- Linux GStreamer 1.26.2で音声・左・右の各矛盾と観測器invalid/failedの計5条件。誤投入5/5→0/5、修正後は時計更新0、FIFO1件維持。無変更と整合更新の2条件は各1件投入維持。Windows統合、push中の変更、1～5件受入後、旧MP4保全の今回の実行証明はない。
+- A未完、B/C限定PASS、D FAIL・矛盾中BLOCKED、E一時不足のみPASS・全体FAIL、F正式PASS・旧FAIL、G未完、H最終回帰未実施。G/D/Eは新証拠なし、停止済み系列の再試行0。P2継続、P3保留、release HOLD。
+- 次は初回の一部だけを受入済みの場合に空トラックを作らず保全できる設計を先に確認。今回のゼロ件用終了処理を部分受入へ流用しない。Windowsでは次の影響範囲の試験で起動後確認と初回投入の間を独立に識別できる場合のみ、旧MP4の独立再読込とハッシュ・NULL・投入0を確認する。
+
+### P2-C 初回投入直前（試行前）
+- 0572073fc08af1949e5208ed5330ca2622582892。起動後の再検証と先頭retimeの間に入力確認・出力バス処理・停止確認がある。まだ受入0件でこの間にSRが更新された場合、現行のrolling_liveはFIFO退役後のみで、最初の音声が旧資格で入る仮説。
+- Linux抽出試験で初回audioの実appsrc、合成SR・旧3行・保有6行とFIFO1行。起動後確認直後に音声/左右映像の同一tick矛盾、observer異常を別々に設定。旧版の投入を再現し修正版でキュー0・時計未更新・保有維持を要求。更新なし/整合する別tickは1件投入。旧版でも拒否なら反証。比較1組限定。push中の原子性、途中受入・Windows統合・復旧の証明外。
+
 ### PR #62 — P2-A 独立読出しのEOS取りこぼしを修正、P2-F正式PASS
 - 開始92b5d6a1 → F承認685a0227 → 実装・検証対象 [7aff37498d8ddc8cbee44a82a127ea78bab59bef](https://github.com/taku077/c545d-recorder/commit/7aff37498d8ddc8cbee44a82a127ea78bab59bef)。PRとブランチ再取得一致。文書込み最新は refs/pull/62/head を照会。新規CI 0、成果物なし、期限なし。録画グラフ・ランタイム変更なし。
 - A INCOMPLETE。短時間MP4の独立読出しで、両sink確認間のEOS到着を固定。旧版FAIL → 修正版PASS、15映像・47音声バッファ（48001サンプル）同数。通常順PASS、EOS欠落・前後ERRORは拒否を維持。ローカル1/1、残0。正常録画・分割・内容のWindows厳格合格は未確定。詳細は docs/codex/EVIDENCE.md 冒頭。
