@@ -90,8 +90,16 @@ static gboolean run(const gchar *path,Mark m[3],Timing timing[2]){
   g_object_set(src,"location",path,NULL);
   if(gst_element_set_state(p,GST_STATE_PLAYING)==GST_STATE_CHANGE_FAILURE)goto done;
   gint64 end=g_get_monotonic_time()+20*G_TIME_SPAN_SECOND;
+  gboolean bus_eos=FALSE;
   while(g_get_monotonic_time()<end&&n<2000){
-    msg=gst_bus_pop_filtered(bus,GST_MESSAGE_ERROR);if(msg)goto done;
+    /* An ERROR-only poll discards EOS if it arrived between sink checks.
+     * Keep bus completion separate from draining both decoded queues. */
+    msg=gst_bus_pop_filtered(bus,GST_MESSAGE_ERROR|GST_MESSAGE_EOS);
+    if(msg){
+      if(GST_MESSAGE_TYPE(msg)==GST_MESSAGE_ERROR)goto done;
+      bus_eos=TRUE;
+      gst_message_unref(msg);msg=NULL;
+    }
     for(guint k=0;k<2;k++){
       GstSample *s=gst_app_sink_try_pull_sample(GST_APP_SINK(sink[k]),10*GST_MSECOND);
       if(!s)continue;
@@ -104,8 +112,13 @@ static gboolean run(const gchar *path,Mark m[3],Timing timing[2]){
       gst_sample_unref(s);if(!good)goto done;last[k]=t;n++;
     }
     if(gst_app_sink_is_eos(GST_APP_SINK(sink[0]))&&gst_app_sink_is_eos(GST_APP_SINK(sink[1]))){
-      msg=gst_bus_timed_pop_filtered(bus,GST_SECOND,GST_MESSAGE_EOS|GST_MESSAGE_ERROR);
-      ok=msg&&GST_MESSAGE_TYPE(msg)==GST_MESSAGE_EOS&&
+      if(!bus_eos){
+        msg=gst_bus_timed_pop_filtered(bus,GST_SECOND,GST_MESSAGE_EOS|GST_MESSAGE_ERROR);
+        if(!msg||GST_MESSAGE_TYPE(msg)!=GST_MESSAGE_EOS)goto done;
+        gst_message_unref(msg);
+      }
+      msg=gst_bus_pop_filtered(bus,GST_MESSAGE_ERROR);
+      ok=!msg&&
         (ids_only?(m[0].count&&m[1].count&&m[2].count):(m[0].found&&m[1].found&&m[2].found));break;
     }
   }
