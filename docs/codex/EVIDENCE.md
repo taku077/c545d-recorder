@@ -1,5 +1,42 @@
 # 成果・証拠台帳 — concise baseline for Codex
 
+### PR #62 — P2-C 3～5件受入後のSR再照合、Windowsは注入前に停止
+- 開始acd8b4d8 → [実装8a9e8754](https://github.com/taku077/c545d-recorder/commit/8a9e8754b33baba891c59a038632dc5cd9b1cebb) → [Windows試験2c94bcd7](https://github.com/taku077/c545d-recorder/commit/2c94bcd75a0ca3e313a94f895706ef113dd3d476)。資料込みHEADは refs/pull/62/head で確認。詳細・ハッシュは docs/codex/EVIDENCE.md 冒頭。
+- 初回受入後から6件完了までSR検査が抜けていた。全トラックが揃った3～5件後の次回投入前に、保存した時刻キーと実候補を照合。更新時は旧末尾・受入済み・残り・FIFOを全件再照合。矛盾なら通常のEOS/NULLと旧ファイル保護に移る。Linux合成SR・実出力グラフで誤投入3/3→0/3、整合更新1/1維持。比較8本で受入ID欠落0、5件後の2枚目は右ID読取不能。局所比較1/1、残0。
+- 新規Windows [49763702802](https://github.com/taku077/c545d-recorder/actions/runs/49763702802/job/153304691198) graph FAILURE、他2 skipped、成果物0、期限なし。4件後試験1/1、残0。旧2本閉鎖、FINAL_WINDOW post_packet=0、予約なし・新規受入0・注入なし。4件後のWindows保全はINCOMPLETE。同条件再実行禁止。
+- 音のみ・音左のみの1～2件は、未資格分の追加投入や補完なしで左右合成MP4を完結できない。既存の個別push順ではBLOCKED。今回のガード対象外で誤投入リスクが残る。push中の変更も未解決。次は最初の3トラックを一括で確定できる既存の仕組み、または独立した保全根拠の有無を設計レビュー。Windowsは予約前に必要な新着証拠を期限内に得られる別の根拠が成立するまで停止。
+- A未完、B/C限定PASS、D FAIL・矛盾中BLOCKED、E一時不足のみPASS・全体FAIL、F正式PASS・旧FAIL、G未完、H最終回帰未実施。停止中D/E/G・F再試行なし。P2未完、P3・release HOLD。
+
+#### 部分受入の局所比較（実装8a9e8754b33baba891c59a038632dc5cd9b1cebb）
+- main bb3d5d8f のACTIVE_HANDOFFは次期92b5d6a1。CONFIGの対象とHANDOFF_READ_FIRSTを確認し、ライブPR acd8b4d8を使用。eaa18ec7との差はAGENTSとCODEX_TASKのみ。既存の0件比較と6件後[49564446704](https://github.com/taku077/c545d-recorder/actions/runs/49564446704)は別境界として再利用。後者は旧音声188、旧左右113/112、新2/2/2、隔離5の限定拒否成功。
+- 受入順は自然条件で音・左・右の順に2巡。FULLは所有者が維持。retimeは成功時に時計を進め、epoch_acceptと照合後にID・件数記録、保有参照解放。受入済み参照を再利用できないため、起動後に旧末尾3件・保有6件・追加音声のPTSと参照時刻だけを保存する。first_triplet成立からsix_complete前に実候補との一致、両SR世代と有効性を確認し、変化時には全行を既存の厳格条件で再結合。矛盾なら次を投入せず通常のdomain drain、未受入隔離・解放、全EOS、空キュー・受入数・NULL確認、旧ファイル保護の引継ぎ。0件用後処理とは別。再照合中の期限超過も停止。
+- tests/c545d_prefix_sr_ci.h、tests/c545d_worker_retained_output_ci.h、tests/c545d_prefix_sr_graph_ci.{c,py}。Linux GStreamer 1.26.2、python tests/c545d_prefix_sr_graph_ci.py。旧新の該当ブロック、実SR判定・retime・appsrc・build_outputを使用、合成SRを受信リングに設定。Windows worker全体の実行とは異なる。ローカルでは旧録画の代わりに既出MP4のSHA256も毎回再照合。8本全て1断片、EOS mask 7、キュー空、NULL、epoch封印。FIFOは各1件未退役で解放。各拒否で候補の時計不変。40ms音声IDは41から、左右は各11から。以下は順に左/右/音。
+
+| 更新の直前 | 更新 | 旧版の最終受入 | 修正版の最終受入 | 修正版の復号 |
+|---|---|---|---|---|
+| 3件 | 音矛盾 | 1/1/2 | 1/1/1 | (11,11)、音41 |
+| 4件 | 左矛盾 | 2/1/2 | 1/1/2 | (11,11)、音41,42 |
+| 5件 | 右矛盾 | 2/2/2 | 2/1/2 | (11,11),(12,読取不能)、音41,42 |
+| 4件 | 音整合 | 2/1/2 | 2/1/2 | (11,11),(12,読取不能)、音41,42 |
+
+- 既存の受入ID照合では欠落・余分・逆行0。右2枚目の入力自体が未受入で、対応する右IDは証明しない。全フレーム・PCM一致や復旧成功は主張しない。一時MP4は未アップロード、保存保証なし。SHA256は以下。
+~~~
+e43ea45567d2ac005afc28de0f8dde99eb45c9c09edec07fd9682fa4ab2714d6  after-3-2.mp4
+f60bb6000ff5ea3c7db1deb4bd1862206e8008412ffe0d866cb9607b26b7e732  after-4-0.mp4
+91b3cbc95fb9045622c89aa6378213c75a8f54287a967daed62b4c21615abae8  after-4-3.mp4
+2d852a691626d3bdf1c4319844833ff7599322d720f2968c26ec316d7d431bc6  after-5-1.mp4
+1ac657a4308fc01bcaa78cf0b47a7f9b9a4a1805175126123f79b28fbe7050ff  before-3-2.mp4
+2476540d5ee7be73a87480eb724f79b369b8762631cf568dc42c254d1c8b6776  before-4-0.mp4
+91b3cbc95fb9045622c89aa6378213c75a8f54287a967daed62b4c21615abae8  before-4-3.mp4
+7a20e9a7de3a9115e752d8a8c9d045e839d84088c94b35ad6eee5dbac6805f37  before-5-1.mp4
+~~~
+
+#### Windowsの対象と失敗位置
+- .github/workflows/c545d-native-sr-latch-recovery-ci.yml、tests/c545d_worker_retained_output_ci.h、tests/c545d_worker_retained_readback_ci.py と抽出用Cを更新。既存の6件後試験と独立したfour-wireで、音左右音の直後に送信側へ要求し、通常の左2件目の投入前判定を通る場合だけ拒否を評価。PowerShell 7.4.13構文、YAML、Python構文、更新後の抽出Cコンパイル、git diff --check合格。8a9e8754 push/PR各0、2c94bcd7 push1/PR0。既存の固定SDK・凍結入力使用、run・外部digest・manifest・DLL3件照合成功。
+- [Windows実ログ](https://github.com/taku077/c545d-recorder/actions/runs/49763702802/job/153304691198) は対象SHA一致。entry 0/0/0、旧音声188、旧左右113/112、旧2本閉鎖142424µs、自然保有level3、音声2件とFIFO1件。旧2本の書込・削除拒否あり。最終窓verified=5、pull_us=18、extra=2、rows=2/2/4、post_packet=0、pass=0、拒否後31171µs（240ms全体の起点とは別）。予約必須行がなく読出しがValueError。stage4 retained3、予約0、要求0、再接続経路、4件隔離。送信側でも後続packet197等でエラー。新着の到着時刻条件・直前行との結合・期限判定のどれが先に成立しなかったかは断定不可。受信自体の停止とも判定しない。要求未成立なのでWindowsで修正効果も退行も証明できない。
+- 旧ファイルの観測SHA256は順に 79edcaa2fab180a1c4a4233ed464e5452bb2f3ba3d5675b42c077772cdb79e16、e974e4f352282a716d2964d1884d7366ecf415a7db69709d798f333e04b8f463。隔離4ブロックは 7e949967ab432527099662b87baa369b68e69c38f64828ed63d2919f78e37a4a。旧ハンドルはdeferred=0、local_closed=2、close_errors=0。対象の独立再読込と前後不変は未証明。隔離は録画実績に算入しない。
+- 1～2件で時計が変化したときに、0件用NULLは既受入を捨て、通常EOSも未受入の右映像を取り戻せない。観測ロックをGStreamer呼出しに跨がせる、時刻更新を遅らせる、キュー投入済みを未受入へ再定義する案は採らない。push中についてはSRスナップショット確認後から実enqueue完了まで原子性なし。3～5件の保全比較はpush前の更新に限定。
+
 ### P2-C 4件後のWindows限定試行（事前）
 - 8a9e8754b33baba891c59a038632dc5cd9b1cebb でローカル比較1/1完了。誤投入3/3→0/3、整合1/1維持。次はWindows実RTSPの1/1/2受入後、左2件目直前の音声SR矛盾のみ1回。既存6件後の注入器・独立監査を再利用し、実受信更新、40ms内の観測、元の240ms内の拒否、次の左投入0、全受入ID、FIFO隔離、EOS/NULL、旧2本の保護と新1本の再読込・ハッシュ不変を必須とする。時刻・件数・閉鎖・読出し不一致は不合格、未到達は未完。同条件再試行なし。
 

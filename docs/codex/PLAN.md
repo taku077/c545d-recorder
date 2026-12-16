@@ -1,5 +1,12 @@
 # 実行計画 / milestone plan v1.0
 
+### PR #62 — P2-C 3～5件受入後のSR再照合、Windowsは注入前に停止
+- 開始acd8b4d8 → [実装8a9e8754](https://github.com/taku077/c545d-recorder/commit/8a9e8754b33baba891c59a038632dc5cd9b1cebb) → [Windows試験2c94bcd7](https://github.com/taku077/c545d-recorder/commit/2c94bcd75a0ca3e313a94f895706ef113dd3d476)。資料込みHEADは refs/pull/62/head で確認。詳細・ハッシュは docs/codex/EVIDENCE.md 冒頭。
+- 初回受入後から6件完了までSR検査が抜けていた。全トラックが揃った3～5件後の次回投入前に、保存した時刻キーと実候補を照合。更新時は旧末尾・受入済み・残り・FIFOを全件再照合。矛盾なら通常のEOS/NULLと旧ファイル保護に移る。Linux合成SR・実出力グラフで誤投入3/3→0/3、整合更新1/1維持。比較8本で受入ID欠落0、5件後の2枚目は右ID読取不能。局所比較1/1、残0。
+- 新規Windows [49763702802](https://github.com/taku077/c545d-recorder/actions/runs/49763702802/job/153304691198) graph FAILURE、他2 skipped、成果物0、期限なし。4件後試験1/1、残0。旧2本閉鎖、FINAL_WINDOW post_packet=0、予約なし・新規受入0・注入なし。4件後のWindows保全はINCOMPLETE。同条件再実行禁止。
+- 音のみ・音左のみの1～2件は、未資格分の追加投入や補完なしで左右合成MP4を完結できない。既存の個別push順ではBLOCKED。今回のガード対象外で誤投入リスクが残る。push中の変更も未解決。次は最初の3トラックを一括で確定できる既存の仕組み、または独立した保全根拠の有無を設計レビュー。Windowsは予約前に必要な新着証拠を期限内に得られる別の根拠が成立するまで停止。
+- A未完、B/C限定PASS、D FAIL・矛盾中BLOCKED、E一時不足のみPASS・全体FAIL、F正式PASS・旧FAIL、G未完、H最終回帰未実施。停止中D/E/G・F再試行なし。P2未完、P3・release HOLD。
+
 ### P2-C 4件後のWindows限定試行（事前）
 - 8a9e8754b33baba891c59a038632dc5cd9b1cebb でローカル比較1/1完了。誤投入3/3→0/3、整合1/1維持。次はWindows実RTSPの1/1/2受入後、左2件目直前の音声SR矛盾のみ1回。既存6件後の注入器・独立監査を再利用し、実受信更新、40ms内の観測、元の240ms内の拒否、次の左投入0、全受入ID、FIFO隔離、EOS/NULL、旧2本の保護と新1本の再読込・ハッシュ不変を必須とする。時刻・件数・閉鎖・読出し不一致は不合格、未到達は未完。同条件再試行なし。
 
