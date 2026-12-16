@@ -1,0 +1,144 @@
+name: Windows accessibility synthetic smoke test
+on:
+  push:
+    branches: [test/windows-accessibility-smoke-20261217]
+    paths: ['.github/workflows/windows-accessibility-smoke-20261217.yml']
+permissions: {}
+jobs:
+  smoke:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - name: Verify runner session
+        shell: pwsh
+        run: |
+          Write-Output 'WINDOWS_RUNNER_STARTED'
+          Write-Output "Session=$([Diagnostics.Process]::GetCurrentProcess().SessionId)"
+          Write-Output "Interactive=$([Environment]::UserInteractive)"
+      - name: Build standalone synthetic native fixture
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'accessibility-smoke'
+          New-Item -ItemType Directory -Path $dir -Force | Out-Null
+          @'
+          cmake_minimum_required(VERSION 3.15)
+          project(AccessibilitySmoke LANGUAGES CXX)
+          add_executable(smoke smoke.cpp)
+          target_compile_features(smoke PRIVATE cxx_std_17)
+          target_link_libraries(smoke PRIVATE ole32 oleaut32 user32 uiautomationcore uuid)
+          '@ | Set-Content (Join-Path $dir 'CMakeLists.txt') -Encoding ascii
+          @'
+          #define NOMINMAX
+          #include <windows.h>
+          #include <UIAutomation.h>
+          #include <wrl/client.h>
+          #include <atomic>
+          #include <iostream>
+          #include <thread>
+          using Microsoft::WRL::ComPtr;
+          constexpr UINT kSwitch = WM_APP + 7;
+          HWND busy = nullptr, done = nullptr, extra = nullptr;
+          std::atomic<HWND> top{nullptr};
+          LRESULT CALLBACK WindowProc(HWND w, UINT m, WPARAM p, LPARAM l) {
+            if (m == kSwitch) {
+              ShowWindow(busy, p == 0 || p == 2 ? SW_SHOWNA : SW_HIDE);
+              ShowWindow(done, p == 1 ? SW_SHOWNA : SW_HIDE);
+              ShowWindow(extra, p == 2 ? SW_SHOWNA : SW_HIDE);
+              return 123;
+            }
+            if (m == WM_DESTROY) { PostQuitMessage(0); return 0; }
+            return DefWindowProcW(w,m,p,l);
+          }
+          void Fixture(HANDLE signal) {
+            WNDCLASSW wc{}; wc.lpfnWndProc=WindowProc;
+            wc.hInstance=GetModuleHandleW(nullptr); wc.lpszClassName=L"AccessibilitySmokeWindow";
+            if(RegisterClassW(&wc)) {
+              HWND w=CreateWindowW(wc.lpszClassName,L"Synthetic accessibility test",WS_OVERLAPPEDWINDOW,
+                50,50,460,260,nullptr,nullptr,wc.hInstance,nullptr);
+              if(w) {
+                auto make=[&](LPCWSTR text,int y) {
+                  return CreateWindowW(L"BUTTON",text,WS_CHILD|BS_PUSHBUTTON,20,y,300,30,w,nullptr,wc.hInstance,nullptr);
+                };
+                busy=make(L"Synthetic busy",20); done=make(L"Synthetic ready",70);
+                extra=make(L"Synthetic busy",120);
+                if(busy && done && extra) {
+                  ShowWindow(busy,SW_SHOWNA); ShowWindow(w,SW_SHOWNOACTIVATE); UpdateWindow(w);
+                  top.store(w);
+                } else DestroyWindow(w);
+              }
+            }
+            SetEvent(signal);
+            if(!top.load()) return;
+            MSG msg{}; while(GetMessageW(&msg,nullptr,0,0)>0) { TranslateMessage(&msg); DispatchMessageW(&msg); }
+          }
+          int VisibleNamed(IUIAutomation* u, IUIAutomationElement* root, LPCWSTR label) {
+            VARIANT v; VariantInit(&v); v.vt=VT_BSTR; v.bstrVal=SysAllocString(label);
+            if(!v.bstrVal) return -1;
+            ComPtr<IUIAutomationCondition> name, type, visible, both, all;
+            HRESULT hr=u->CreatePropertyCondition(UIA_NamePropertyId,v,name.GetAddressOf());
+            VariantClear(&v); if(FAILED(hr)) return -1;
+            v.vt=VT_I4; v.lVal=UIA_ButtonControlTypeId;
+            if(FAILED(u->CreatePropertyCondition(UIA_ControlTypePropertyId,v,type.GetAddressOf()))) return -1;
+            v.vt=VT_BOOL; v.boolVal=VARIANT_FALSE;
+            if(FAILED(u->CreatePropertyCondition(UIA_IsOffscreenPropertyId,v,visible.GetAddressOf()))) return -1;
+            if(FAILED(u->CreateAndCondition(name.Get(),type.Get(),both.GetAddressOf()))) return -1;
+            if(FAILED(u->CreateAndCondition(both.Get(),visible.Get(),all.GetAddressOf()))) return -1;
+            ComPtr<IUIAutomationElementArray> found;
+            if(FAILED(root->FindAll(TreeScope_Descendants,all.Get(),found.GetAddressOf())) || !found) return -1;
+            int n=0; return SUCCEEDED(found->get_Length(&n)) ? n : -1;
+          }
+          bool Verify(IUIAutomation* u,HWND w,unsigned phase,int expectedBusy,int expectedReady) {
+            DWORD_PTR result=0;
+            if(!SendMessageTimeoutW(w,kSwitch,phase,0,SMTO_BLOCK|SMTO_ABORTIFHUNG,2000,&result) || result!=123) return false;
+            int b=-1,r=-1;
+            for(int i=0;i<20;++i) {
+              ComPtr<IUIAutomationElement> root;
+              if(FAILED(u->ElementFromHandle(w,root.GetAddressOf())) || !root) return false;
+              b=VisibleNamed(u,root.Get(),L"Synthetic busy"); r=VisibleNamed(u,root.Get(),L"Synthetic ready");
+              if(b<0 || r<0) break;
+              if(b==expectedBusy && r==expectedReady) {
+                std::cout<<"PASS phase="<<phase<<" busy="<<b<<" ready="<<r<<std::endl; return true;
+              }
+              Sleep(100);
+            }
+            std::cerr<<"FAIL phase="<<phase<<" busy="<<b<<" ready="<<r<<std::endl; return false;
+          }
+          int main() {
+            HANDLE signal=CreateEventW(nullptr,TRUE,FALSE,nullptr); if(!signal) return 2;
+            std::thread ui(Fixture,signal);
+            if(WaitForSingleObject(signal,5000)!=WAIT_OBJECT_0) { std::cerr<<"Fixture startup timeout"<<std::endl; TerminateProcess(GetCurrentProcess(),2); return 2; }
+            CloseHandle(signal);
+            HWND w=top.load(); bool pass=false;
+            HRESULT init=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
+            if(w && SUCCEEDED(init)) {
+              {
+                ComPtr<IUIAutomation> u; ComPtr<IUIAutomation2> u2;
+                HRESULT hr=CoCreateInstance(__uuidof(CUIAutomation8),nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(u.GetAddressOf()));
+                if(SUCCEEDED(hr) && SUCCEEDED(u.As(&u2)) &&
+                   SUCCEEDED(u2->put_ConnectionTimeout(2000)) && SUCCEEDED(u2->put_TransactionTimeout(3000))) {
+                  bool a=Verify(u.Get(),w,0,1,0), b=Verify(u.Get(),w,1,0,1);
+                  bool c=Verify(u.Get(),w,2,2,0), d=Verify(u.Get(),w,3,0,0);
+                  pass=a&&b&&c&&d;
+                } else std::cerr<<"UIA initialization failed HRESULT="<<std::hex<<hr<<std::endl;
+              }
+              CoUninitialize();
+            } else if(SUCCEEDED(init)) CoUninitialize();
+            if(w) PostMessageW(w,WM_CLOSE,0,0);
+            ui.join();
+            std::cout<<(pass?"PASS 4/4 native synthetic UIA":"FAIL native synthetic UIA")<<std::endl;
+            return pass?0:1;
+          }
+          '@ | Set-Content (Join-Path $dir 'smoke.cpp') -Encoding ascii
+          cmake -S $dir -B "$dir/build" -G 'Visual Studio 17 2022' -A x64
+          if ($LASTEXITCODE -ne 0) { throw 'Configure failed' }
+          cmake --build "$dir/build" --config Release
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+      - name: Execute synthetic UIA visibility checks
+        shell: pwsh
+        timeout-minutes: 2
+        run: |
+          $exe = Join-Path $env:RUNNER_TEMP 'accessibility-smoke/build/Release/smoke.exe'
+          $p = Start-Process -FilePath $exe -NoNewWindow -PassThru
+          if (-not $p.WaitForExit(45000)) { $p.Kill(); throw '45-second execution timeout' }
+          if ($p.ExitCode -ne 0) { throw "Synthetic fixture exit code $($p.ExitCode)" }
