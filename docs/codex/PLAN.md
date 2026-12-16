@@ -1,5 +1,27 @@
 # 実行計画 / milestone plan v1.0
 
+### PR #62 — P2-C 4～6件目の実出力比較: 誤受入3/3→0/3、5件時右映像読取不能でCI FAIL
+- 2026-12-16 JST、実装候補113a105f714e0e5e33f8f4bc3c358e9627edd6c0、実行SHA da113b8746d8bdb6dc787ea47716f06354a7c522。Linux CI 49786429584/job153382572970 最終FAILURE、GStreamer 1.24.2 (Ubuntu)、依存導入・実Cアダプタのコンパイル成功、artifact0。実ログから判定。事前固定した1回を消費、残0、再実行禁止。同一旧/新境界で実appsrc push内部の合成SR挿入を各1回確認。旧は4/5/6件目の矛盾候補を各受入、新は全3条件で拒否。新側accepted=3/4/5（左右/音1/1/1、1/1/2、2/1/2）、時計・epoch不変/候補所有・下流件数・EOS/NULL/queue auditのC条件は全11ケース到達。正常・整合更新は各6件、停止・期限・FLOWは各3件の保全。独立読出し込みのfixture判定は9/11、うち新7/8。旧PASSは旧不正受入を再現した比較の期待一致であり安全合格ではない。
+- 失敗は旧1-4-1と新1-5-0、いずれもaccepted=5、左2/右1/音2。独立読出し[(11,11),(12,-1)]、期待左[11,12]右[11]音[41,42]。右-1はマーカー読取不能。右11は最初の合成フレームに存在、二枚目の右が未読。事前条件により失敗を維持し、該当2本の音声独立照合は先行assertで未到達（他9本は成功）。各ファイルのハッシュ再確認は全ケースで実行され不変。MP4はrunner一時領域で削除され、保存artifactなし。原因断定や後付け合格は禁止。
+- 次はこの同一5件構成の非対称EOSが右側を描画しない理由を既存ソースから確認する。GStreamer公式 GstVideoAggregatorPad repeat-after-eos (既定FALSE、1.24.2上流 gstvideoaggregator.c blob c1f3446278d13ec1be2896c0f9691ba651fc384f L83,1760–1764,1954) と compositor background=black、既存graphにrepeat-after-eosの明示なし、右の2件目を拒否した状態との整合性から、既受入右ID11の消失と右に新規媒体が存在しない次時刻の黒背景/マーカー未読を区別すべき。現在のログは画像ピクセルや上流の実フレーム選択を記録しておらず原因確定ではない。無断で右フレーム反復・補完・時刻改変・判定緩和を行わない。既存5件未読の根拠と照合し、追加試行は異なる具体的仮説に限定。7件目以降のFIFO/rolling liveの原子性は別の残課題。
+- Windows最新49763702802は既存FAIL、予約前新着未成立、試行残0、今回Windows新規0。P2-Cは競合拒否の局所実行証拠が進展、媒体全体はINCOMPLETE。A未完、B限定PASS、D/E/G停止条件維持、F正式PASS維持、H未実施。P2未合格、P3/release HOLD、現行安定版・品質基準・SDK変更なし。
+- 実ログ照合行:
+  2026-12-16T11:31:34.7600805Z GStreamer 1.24.2
+  2026-12-16T11:31:35.8643229Z 1-3-1 mode=1 cut=3 legacy=1 injected=1 denied=0 accepted=4 rows=1/1/2 eos=7 null=1
+  2026-12-16T11:31:36.2657808Z 1-3-0 mode=1 cut=3 legacy=0 injected=1 denied=1 accepted=3 rows=1/1/1 eos=7 null=1
+  2026-12-16T11:31:36.6791194Z 1-4-1 mode=1 cut=4 legacy=1 injected=1 denied=0 accepted=5 rows=2/1/2 eos=7 null=1
+  2026-12-16T11:31:36.8059911Z INCOMPLETE_OR_FAIL 1-4-1 AssertionError(([(11, 11), (12, -1)], [[11, 12], [11], [41, 42]]))
+  2026-12-16T11:31:36.9121361Z 1-4-0 mode=1 cut=4 legacy=0 injected=1 denied=1 accepted=4 rows=1/1/2 eos=7 null=1
+  2026-12-16T11:31:37.3232365Z 1-5-1 mode=1 cut=5 legacy=1 injected=1 denied=0 accepted=6 rows=2/2/2 eos=7 null=1
+  2026-12-16T11:31:37.7557303Z 1-5-0 mode=1 cut=5 legacy=0 injected=1 denied=1 accepted=5 rows=2/1/2 eos=7 null=1
+  2026-12-16T11:31:37.8830903Z INCOMPLETE_OR_FAIL 1-5-0 AssertionError(([(11, 11), (12, -1)], [[11, 12], [11], [41, 42]]))
+  2026-12-16T11:31:38.0005471Z 0-5-0 mode=0 cut=5 legacy=0 injected=1 denied=0 accepted=6 rows=2/2/2 eos=7 null=1
+  2026-12-16T11:31:38.4230401Z 2-5-0 mode=2 cut=5 legacy=0 injected=1 denied=0 accepted=6 rows=2/2/2 eos=7 null=1
+  2026-12-16T11:31:38.8334740Z 3-3-0 mode=3 cut=3 legacy=0 injected=1 denied=1 accepted=3 rows=1/1/1 eos=7 null=1
+  2026-12-16T11:31:39.4711377Z 4-3-0 mode=4 cut=3 legacy=0 injected=1 denied=1 accepted=3 rows=1/1/1 eos=7 null=1
+  2026-12-16T11:31:39.8691723Z 5-3-0 mode=5 cut=3 legacy=0 injected=0 denied=1 accepted=3 rows=1/1/1 eos=7 null=1
+  2026-12-16T11:31:40.1625778Z cases 11 failures ['1-4-1', '1-5-0']
+
 ### PR #62 — P2-C 4～6件目の実出力比較をLinux CIに投入（結果確定まで未合格）
 - 2026-12-16 JST、開始7c925ab238ccd52bbf6104c0b0f5d1a49fa133bb、実装候補113a105f714e0e5e33f8f4bc3c358e9627edd6c0を変更せず、検証対象 da113b8746d8bdb6dc787ea47716f06354a7c522。ローカル環境ではpkg-config gstreamer-app-1.0/gio-2.0 とgst.hが存在せず、git接続もDNS不可を実確認。既存のLinux実グラフ抽出とマーカー独立読出しを再利用し、隔離Ubuntu 24.04 runnerで必要な開発パッケージを入れる方法を選択。ユーザーPC、現行安定版、Windows SDKには非干渉。
 - 事前固定計画 docs/codex/evidence/P2_C_ACTIVE_PREFIX_GRAPH_PLAN.md。実装比較1組/上限1、既存機構・単体の試行は残0。実際の初回tripletとactive_prefixアダプタを結合、4/5/6件目の実enqueue内部SR矛盾の旧/新比較6条件、正常・整合更新・停止・期限・FLOWの5条件、合計11。既存240ms・5ms・8スロットを維持、矛盾注入の観測、時計/epoch/所有権、下流カウント、EOS/空queue/NULL、独立音声・左右映像ID（読取不能は不合格）、SHA256再確認。全Windowsワーカーのビルド、実RTSP/実機は別義務。LinuxディストリビューションのGStreamerを記録し1.28.9 Windows同等としない。実験コード tests/c545d_active_prefix_graph_ci.c/.py、専用push path限定workflow .github/workflows/c545d-active-prefix-graph-linux-ci.yml。実装、他のCI、品質基準は変更なし。
