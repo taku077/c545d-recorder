@@ -296,7 +296,7 @@ def partition_partial_media(worker, expected_new=7):
         match = pattern.fullmatch(row)
         need(match is not None and match[1] in ('1','2'), 'partial media generation and row syntax')
         (old if match[1]=='1' else new).append(row)
-    # Exactly two admissions on each track and one closed fragment. The
+    # Expected admissions plus one closed fragment. The
     # per-generation readers still validate row order, IDs, timing, decode,
     # and all original queue/guard/source/terminal evidence.
     need(len(new)==expected_new, 'partial media row census')
@@ -599,6 +599,10 @@ def audit_preplay_wire_refuse(a,worker,source):
     later=one(worker,rf'C545D_FINAL_WINDOW,pass=1,extra={extra},post_packet=1,rows=0/0/0,elapsed_us=(\d+),publication=0')
     need(int(later[1])<240000 and worker.index(denied[0])<worker.index(later[0])<worker.index(reservation[0]),'actual fresh window before reservation')
     partial=a.partial_wire_refuse
+    counts=[1,1,2] if a.four_wire else [2,2,2]
+    sent_text='/'.join(map(str,counts))
+    marker='C545D_FOUR_WIRE' if a.four_wire else 'C545D_PARTIAL_WIRE'
+    elapsed='four_us' if a.four_wire else 'six_us'
     wire_marker='C545D_PARTIAL_WIRE_REFUSAL' if partial else 'C545D_POST_ACTIVATION_WIRE_REFUSAL' if a.postactivation_wire_refuse else 'C545D_PREPLAY_WIRE_REFUSAL'
     report=one(worker,wire_marker+r',requested=1,conflict=1,initial_current=0,result=0,hold_ns=(\d+),request_ns=(\d+),check_ns=(\d+),decision_ns=(\d+),old_version=(\d+),new_version=(\d+),session=1,ssrc=(\d+),old_tick=(\d+),old_ntp=(\d+),old_arrival_ns=(\d+),new_tick=(\d+),new_ntp=(\d+),new_arrival_ns=(\d+),residual_ns=(\d+),publication=0')
     hold,request,checked,decision,old_version,new_version,ssrc,ot,on,oa,nt,nn,na,residual=map(int,report.groups())
@@ -606,21 +610,21 @@ def audit_preplay_wire_refuse(a,worker,source):
     need((request-hold)//1000>=int(reservation[1]),'request after reservation')
     one(worker,rf'C545D_RESERVATION_SR,rows={9+extra},versions={old_version}/[1-9]\d*,current=1,reserved=1,publication=0')
     if partial:
-        one(worker,r'C545D_PREPLAY_SR,checked=1,result=1,versions=[1-9]\d*/[1-9]\d*,playing=1,sent=2/2/2,publication=0')
+        one(worker,rf'C545D_PREPLAY_SR,checked=1,result=1,versions=[1-9]\d*/[1-9]\d*,playing=1,sent={sent_text},publication=0')
         activation=one(worker,r'C545D_POST_ACTIVATION_SR,checked=1,initial_current=1,result=1,activation_return_ns=(\d+),set_rc=[123],observed_rc=0,state=0,pending=0,zero_before_null=0,publication=0')
-        arm=one(worker,rf'C545D_PARTIAL_WIRE_ARM,take_us=(\d+),first_us=(\d+),six_us=(\d+),sent=2/2/2,fifo={extra},publication=0')
-        take,first,six=map(int,arm.groups())
-        need(hold+int(reservation[1])*1000<=int(activation[1])<=hold+take*1000+999 and take<=first<=six<240000 and hold+six*1000<=request,'actual six admissions before wire request')
-        decision_row=one(worker,rf'C545D_PARTIAL_WIRE_DECISION,denied=1,sent=2/2/2,fifo={extra},publication=0')
+        arm=one(worker,rf'{marker}_ARM,take_us=(\d+),first_us=(\d+),{elapsed}=(\d+),sent={sent_text},fifo={extra},publication=0')
+        take,first,prefix_us=map(int,arm.groups())
+        need(hold+int(reservation[1])*1000<=int(activation[1])<=hold+take*1000+999 and take<=first<=prefix_us<240000 and hold+prefix_us*1000<=request,'actual prefix admissions before wire request')
+        decision_row=one(worker,rf'{marker}_DECISION,denied=1,sent={sent_text},fifo={extra},publication=0')
         proof=one(worker,rf'C545D_PARTIAL_REJOIN,baseline=1,checked={9+extra},versions=(\d+)/(\d+),at_ns=(\d+),recheck=0,rechecked=7,bad=2/0,new_versions=(\d+)/(\d+),after_ns=(\d+),publication=0')
         bv0,bv1,bat,av0,av1,aat=map(int,proof.groups())
         reservation_sr=one(worker,rf'C545D_RESERVATION_SR,rows={9+extra},versions={old_version}/([1-9]\d*),current=1,reserved=1,publication=0')
         need(bv0==old_version and bv1==int(reservation_sr[1]) and av0>=new_version and av1>=bv1 and av0<=32 and av1<=32,'same original evidence and later stable revision')
-        need(hold+six*1000<=bat<=request<=na<=checked<=aat<=decision,'actual accepted-prefix rejoin and denial ordering')
+        need(hold+prefix_us*1000<=bat<=request<=na<=checked<=aat<=decision,'actual accepted-prefix rejoin and denial ordering')
         need(worker.index(arm[0])<worker.index(decision_row[0])<worker.index(proof[0])<worker.index(report[0]),'partial wire decision before cleanup report')
         blocks=extra
     elif a.postactivation_wire_refuse:
-        one(worker,r'C545D_PREPLAY_SR,checked=1,result=1,versions=[1-9]\d*/[1-9]\d*,playing=1,sent=0/0/0,publication=0')
+        one(worker,rf'C545D_PREPLAY_SR,checked=1,result=1,versions=[1-9]\d*/[1-9]\d*,playing=1,sent=0/0/0,publication=0')
         activation=one(worker,r'C545D_POST_ACTIVATION_SR,checked=1,initial_current=0,result=0,activation_return_ns=(\d+),set_rc=([123]),observed_rc=([123]),state=([1-4]),pending=([0-4]),zero_before_null=1,publication=0')
         returned,_,_,state,pending=map(int,activation.groups())
         need(hold+int(reservation[1])*1000<=returned<=request and (state==4 or pending==4),'actual PLAYING request returned before wire request; may be pending')
@@ -649,16 +653,16 @@ def audit_preplay_wire_refuse(a,worker,source):
     if partial:
         cleanup=one(worker,rf'C545D_NATURAL_DRAIN,expired=[01],elapsed_us=(\d+),audio_sent=2,isolated={blocks},publication=0')
         need(int(cleanup[1])*1000+999>=decision-hold,'drain after actual wire decision')
-        one(worker,rf'C545D_WORKER_POSTCLAIM_DRAIN,reason=\d+,operator_latched=0,target_reached=0,unadmitted={blocks},publication=0')
+        one(worker,rf'C545D_WORKER_POSTCLAIM_DRAIN,reason=\d+,operator_latched=0,target_reached=0,unadmitted={blocks+6-sum(counts)},publication=0')
         for k in range(3):
-            one(worker,rf'C545D_PARTIAL_QUEUE,track={k},sent=2,accepted=2,level=0,bytes=0,publication=0')
+            one(worker,rf'C545D_PARTIAL_QUEUE,track={k},sent={counts[k]},accepted={counts[k]},level=0,bytes=0,publication=0')
         closure=one(worker,r'C545D_PARTIAL_CLOSURE,closed=1,eos=1,opened=1,fragments=1,null=1,publication=0')
         need(worker.index(decision_row[0])<worker.index(cleanup[0])<worker.index(closure[0]),'partial prefix drained and sealed')
     else:
         cleanup=one(worker,rf'C545D_NATURAL_EARLY_CLEANUP,owned={blocks},isolated={blocks},sent=0,publication=0')
     for stage in ('initial','recheck','final','sr_refused'):
         one(worker,rf'C545D_POST_REJECT_GUARD_CHECK,stage={stage},count=2,pass=1,hash_verified=0,publication=0')
-    custody=one(worker,r'C545D_POST_REJECT_GUARD_PARTIAL_SR_CUSTODY,count=2,candidate_null=1,reserved=1,audio=2,publication=0' if partial else r'C545D_POST_REJECT_GUARD_SR_REFUSED_CUSTODY,count=2,candidate_null=1,reserved=1,new_admissions=0,publication=0')
+    custody=one(worker,r'C545D_PREFIX_SR_CUSTODY,count=2,sent=1/1/2,publication=0' if a.four_wire else r'C545D_POST_REJECT_GUARD_PARTIAL_SR_CUSTODY,count=2,candidate_null=1,reserved=1,audio=2,publication=0' if partial else r'C545D_POST_REJECT_GUARD_SR_REFUSED_CUSTODY,count=2,candidate_null=1,reserved=1,new_admissions=0,publication=0')
     one(worker,r'C545D_POST_REJECT_GUARD_DISPOSITION,deferred=2,local_closed=0,close_errors=0,publication=0')
     result=one(worker,r'C545D_WORKER_TRANSFER_RESULT,stage=6,result=-1,retained=3,new_audio=2,legacy_fallback=0,publication=0' if partial else r'C545D_WORKER_TRANSFER_RESULT,stage=5,result=-1,retained=3,new_audio=0,legacy_fallback=0,publication=0')
     one(worker,r'C545D_WORKER_TRANSFER_TERMINAL,pass=0,input_null=1,old_output_null=1,input_restarts=0,publication=0')
@@ -687,19 +691,23 @@ def audit_preplay_wire_refuse(a,worker,source):
         from c545d_audio_marker_oracle_ci import classify
         need(len(data)==blocks*640 and 1<=blocks<=6,'partial isolated extent')
         need(all(classify(struct.unpack_from('<160h',data,i*640+160))==cut+3+i for i in range(blocks)),'isolated unadmitted audio identities')
-        old_worker,new=partition_partial_media(worker)
+        old_worker,new=partition_partial_media(worker,sum(counts)+1)
         # The actual queue rows above have independently proved each count.
-        new += [f'C545D_NATIVE_LIVE_QUEUE,track={k},startup=1,cursor=1,sent=2,eos=1,level=0,bytes=0,pending=0' for k in range(3)]
+        new += [f'C545D_NATIVE_LIVE_QUEUE,track={k},startup=1,cursor=1,sent={counts[k]},eos=1,level=0,bytes=0,pending=0' for k in range(3)]
         new_src,new_admitted,new_fragments=audio.evidence(source,new,generation=2)
         need(all(x[2]==1 for x in new_src) and [x[3] for x in new_admitted]==[cut+1,cut+2] and len(new_fragments)==1,'exact new prefix identity')
         restored=sorted((a.root/'restored').glob('*.mp4'))
         need(len(restored)==1 and restored[0].name=='segment-0000000000.mp4','one sealed partial MP4')
+        before_read=hashlib.sha256(restored[0].read_bytes()).hexdigest()
         new_samples,_,new_overlaps=audio.read_parts(a.root/'restored',new_fragments,a.ffprobe,a.ffmpeg)
         need(new_samples and not new_overlaps and max(new_samples)-min(new_samples)+1==len(new_samples),'new audio extent')
         inspected=audio.inspect_windows(new_admitted,new_samples)
         need(inspected['matched']==2 and not any(inspected[k] for k in ('missing_windows','unknown_windows','mismatches')),'new prefix decoded audio')
         expected,_,actual=video.evidence(new,exact=True,generation=2)
-        need(expected==[2,2] and video.census([video.read_video(restored[0],a.ffprobe,a.ffmpeg)],expected,actual_ids=actual)['admitted_id_coverage_pass']==1,'new prefix decoded video')
+        need(expected==counts[:2] and video.census([video.read_video(restored[0],a.ffprobe,a.ffmpeg)],expected,actual_ids=actual)['admitted_id_coverage_pass']==1,'new prefix decoded video')
+        need(hashlib.sha256(restored[0].read_bytes()).hexdigest()==before_read,'partial MP4 unchanged')
+        if a.four_wire:
+            print(f'C545D_FOUR_MEDIA,audio={cut+1}/{cut+2},left={actual[0][0]},right={actual[1][0]},sha256={before_read},unchanged=1',flush=True)
         mapping=audio.rows(source,re.compile(r'C545D_CONTINUOUS_SOURCE_MAP,local_id=(\d+),reference_id=(\d+)'),'C545D_CONTINUOUS_SOURCE_MAP,')
         end=cut+2+blocks
         need(end<len(mapping),'source coverage of partial prefix and isolated tail')
@@ -714,8 +722,8 @@ def audit_preplay_wire_refuse(a,worker,source):
         digest=one(worker,rf'C545D_WORKER_FILE_GUARD_HASH,id={j},sha256=([0-9a-f]{{64}}),identity_unchanged=1,publication=0')
         need(worker.index(begin[0])<worker.index(digest[0])<worker.index(finish[0]) and path.name==f'segment-{j:010d}.mp4' and hashlib.sha256(path.read_bytes()).hexdigest()==digest[1],'protected independent old digest')
     audit_capacity_prefix(a,old_worker,source,cut,2,True,preflight=True,wire_refusal=True,preplay_wire=True,partial_wire=partial)
-    label='C545D_PARTIAL_WIRE_REFUSE_READBACK_PASS' if partial else 'C545D_POST_ACTIVATION_WIRE_REFUSE_READBACK_PASS' if a.postactivation_wire_refuse else 'C545D_PREPLAY_WIRE_REFUSE_READBACK_PASS'
-    print(f'{label},old_audio={cut},isolated_blocks={blocks},old_immutable=1,new_admissions={6 if partial else 0},recovery_pass=0,publication=0',flush=True)
+    label='C545D_FOUR_WIRE_READBACK_PASS' if a.four_wire else 'C545D_PARTIAL_WIRE_REFUSE_READBACK_PASS' if partial else 'C545D_POST_ACTIVATION_WIRE_REFUSE_READBACK_PASS' if a.postactivation_wire_refuse else 'C545D_PREPLAY_WIRE_REFUSE_READBACK_PASS'
+    print(f'{label},old_audio={cut},isolated_blocks={blocks},old_immutable=1,new_admissions={sum(counts) if partial else 0},recovery_pass=0,publication=0',flush=True)
 
 
 def audit_partial_compatible(worker,source,extra,final_us,rolling_refuse=False):
@@ -950,6 +958,7 @@ def main():
     p.add_argument('--preplay-rejoin-control', action='store_true')
     p.add_argument('--preplay-wire-refuse-pcm', type=Path)
     p.add_argument('--postactivation-wire-refuse', action='store_true')
+    p.add_argument('--four-wire', action='store_true')
     p.add_argument('--partial-wire-refuse', action='store_true')
     p.add_argument('--partial-wire-compatible', action='store_true')
     p.add_argument('--rolling-sr', action='store_true')
@@ -1019,6 +1028,7 @@ def main():
     worker = (a.root / 'worker.stderr').read_text(encoding='utf-8-sig').splitlines()
     source = (a.root / 'server.stdout').read_text(encoding='utf-8-sig').splitlines()
     need(not a.postactivation_wire_refuse or a.preplay_wire_refuse_pcm,'post-activation wire arm requires independent PCM audit')
+    need(not a.four_wire or a.partial_wire_refuse,'four-row negative only')
     need(not a.partial_wire_refuse or (a.preplay_wire_refuse_pcm and not a.postactivation_wire_refuse),'partial wire arm isolated')
     need(not a.rolling_sr or a.partial_wire_compatible,'rolling SR fixture isolated')
     need(not a.rolling_sr_refuse_pcm or (a.rolling_sr and guarded_independent_split and not a.preplay_wire_refuse_pcm),'rolling refusal isolated')

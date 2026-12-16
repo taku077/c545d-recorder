@@ -1067,6 +1067,8 @@ static gint worker_retained_output(const gchar *old_path,const gchar *stop_path,
   guint64 rolling_request=0,rolling_request_return=0;
   gboolean rolling_denied=FALSE;
   gboolean partial_wire=partial_compatible||!g_strcmp0(g_getenv("C545D_CI_PARTIAL_WIRE_REFUSE"),"1");
+  gboolean four_wire=partial_wire&&!partial_compatible&&!g_strcmp0(g_getenv("C545D_CI_FOUR_WIRE"),"1");
+  guint64 four_us=0;
   gboolean partial_wire_denied=FALSE,partial_wire_current=TRUE;
   guint partial_waits=0,partial_wakes=0;
   gboolean partial_wait_installed=FALSE;
@@ -2070,8 +2072,15 @@ claim:
       if(postact_checked&&natural&&six_mode&&first_triplet&&!six_complete){
         if(!prefix_sr_current(&prefix_keys,&postact_proof,attr,reject_rtp,
              reservation_ids,k,sent[k],sample)){
+          if(four_wire&&partial_arm_fifo){
+            late_sr_decision_time=gst_util_get_timestamp();
+            partial_wire_denied=partial_wire_denied&&k==0&&sent[0]==1&&sent[1]==1&&sent[2]==2&&
+              late_sr_decision_time<deadline;
+          }
           prefix_denied=TRUE;hold_abort="prefix_sr";drain_reason=C545D_E_DOMAIN;goto drain;
         }
+        /* A missed negative control must not push the challenged row. */
+        if(four_wire&&partial_arm_fifo){hold_abort="four_not_refused";goto drain;}
         if(gst_util_get_timestamp()>=deadline){hold_abort="before_enqueue";goto drain;}
       }
       if(rolling_live){
@@ -2186,11 +2195,12 @@ claim:
         if(!published){hold_abort="rolling_request";drain_reason=C545D_E_DOMAIN;goto drain;}
       }
       progress=TRUE;
-      if(six_mode&&!six_complete&&sent[0]==2&&sent[1]==2&&sent[2]==2){
+      gboolean at_four=four_wire&&sent[0]==1&&sent[1]==1&&sent[2]==2;
+      if(six_mode&&!six_complete&&(at_four||(sent[0]==2&&sent[1]==2&&sent[2]==2))){
         guint64 now=gst_util_get_timestamp();if(now>=deadline){hold_abort="after_six_enqueue";goto drain;}
-        six_complete=TRUE;
-        six_us=(now-handoff->started)/GST_USECOND;
-        /* Distinct hosted negative: after six actual accepted samples,
+        if(at_four)four_us=(now-handoff->started)/GST_USECOND;
+        else{six_complete=TRUE;six_us=(now-handoff->started)/GST_USECOND;}
+        /* Distinct hosted negative: after four or six actual accepted samples,
          * before retiring any extra audio, ask for a real contradictory
          * SR. Never continue this arm, even if coverage is missing.
          * This is not a general mid-stream SR revision policy. */
@@ -2198,8 +2208,10 @@ claim:
           if(!late_sr_path||!*late_sr_path||!post_guard||!natural||!journal_identity||
              preplay_sr_result!=1||postact_result!=1||!forward_extra||!forward_extra->n||
              forward_extra->retired||held[0]||held[1]||held[2]||
-             second_held[0]||second_held[1]||second_held[2]||
-             !reservation_sr_snapshot_current(&postact_proof))goto drain;
+             (at_four?(!second_held[0]||!second_held[1]):(second_held[0]||second_held[1]))||
+             second_held[2]||!reservation_sr_snapshot_current(&postact_proof))goto drain;
+          /* Include the two untouched video keys in the full rejoin. */
+          if(at_four)partial_witness=prefix_keys;
           /* The original old clock is distinct from the fresh live clock.
            * Complete the witness with old endpoints and untouched FIFO. */
           for(guint j=0;j<3;j++){
@@ -2283,6 +2295,11 @@ claim:
             !retained_stop(session,stop_path);
           late_sr_decision_time=gst_util_get_timestamp();
           partial_wire_denied=partial_wire_denied&&late_sr_decision_time<deadline;
+          if(at_four){
+            if(!partial_wire_denied||slot!=0){hold_abort="four_unqualified";goto drain;}
+            /* Next slot must exercise the ordinary pre-push guard. */
+            continue;
+          }
           if(partial_compatible){
             /* Require a complete strict rejoin, not merely a normal
              * report or changed version, before retiring the FIFO. */
@@ -2358,7 +2375,12 @@ drain:
     retained_post_guard_report(n,"final",partial_final_guard_ok);
     partial_final_guard_pending=FALSE;
   }
-  if(partial_arm_fifo){
+  if(four_wire&&partial_arm_fifo){
+    fprintf(stderr,"C545D_FOUR_WIRE_ARM,take_us=%llu,first_us=%llu,four_us=%llu,sent=1/1/2,fifo=%u,publication=0\n",
+      (unsigned long long)take_us,(unsigned long long)first_us,(unsigned long long)four_us,partial_arm_fifo);
+    fprintf(stderr,"C545D_FOUR_WIRE_DECISION,denied=%u,sent=1/1/2,fifo=%u,publication=0\n",
+      (guint)(partial_wire_denied&&prefix_denied),partial_arm_fifo);
+  }else if(partial_arm_fifo){
     fprintf(stderr,"C545D_PARTIAL_WIRE_ARM,take_us=%llu,first_us=%llu,six_us=%llu,sent=2/2/2,fifo=%u,publication=0\n",
       (unsigned long long)take_us,(unsigned long long)first_us,(unsigned long long)six_us,partial_arm_fifo);
     if(partial_compatible)fprintf(stderr,"C545D_PARTIAL_COMPATIBLE_DECISION,pass=%u,sent=2/2/2,fifo=%u,publication=0\n",

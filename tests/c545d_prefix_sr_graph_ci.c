@@ -90,6 +90,8 @@ int main(int argc,char **argv){
   g_assert_true(reservation_sr_snapshot_current(&postact_proof));
   PartialSrWitness prefix_keys={0};
   gboolean natural=TRUE,six_mode=TRUE,postact_checked=TRUE,six_complete=FALSE;
+  gboolean four_wire=FALSE,partial_wire_denied=FALSE;
+  guint partial_arm_fifo=0;guint64 late_sr_decision_time=0;
   gboolean prefix_denied=FALSE,postact_abort=FALSE,guard_sr_refused=FALSE;
   C545dEpochReason drain_reason=C545D_E_DOMAIN;
   const char *hold_abort=NULL;

@@ -10,6 +10,7 @@ on:
       - 'tests/c545d_native_sr_latch_shared_ci.h'
       - 'tests/c545d_same_input_live_readback_ci.py'
       - 'tests/c545d_worker_retained_output_ci.h'
+      - 'tests/c545d_prefix_sr_ci.h'
       - 'tests/c545d_worker_retained_readback_ci.py'
       - 'native/recorder/c545d_session.h'
       - 'native/recorder/c545d_graph_bindings.h'
@@ -176,6 +177,7 @@ jobs:
           C545D_PREPLAY_REJOIN_CONTROL: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-preplay-rejoin-control]') }}
           C545D_PREPLAY_WIRE_REFUSE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-preplay-wire-refuse]') }}
           C545D_POSTACTIVATION_WIRE_REFUSE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-postactivation-wire-refuse]') }}
+          C545D_FOUR_WIRE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-four-wire]') }}
           C545D_PARTIAL_WIRE_REFUSE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-partial-wire-refuse]') }}
           C545D_PARTIAL_WIRE_COMPATIBLE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-partial-wire-compatible]') }}
           C545D_ROLLING_SR: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[c545d-rolling-sr]') }}
@@ -684,6 +686,11 @@ jobs:
           if($preplayWireRefuse -and (!$independentSource -or !$guardedIndependentSplit -or !$retainedPrebuild -or !$finalStart -or !$postGuard -or $naturalClaimAbort -or $preplayRejoin)){throw 'PREPLAY_WIRE_REFUSE_ISOLATED'}
           $postactivationWireRefuse=$env:C545D_POSTACTIVATION_WIRE_REFUSE -ceq 'true'
           $partialWireRefuse=$env:C545D_PARTIAL_WIRE_REFUSE -ceq 'true'
+          $fourWire=$env:C545D_FOUR_WIRE -ceq 'true'
+          if($fourWire){
+            if(!$partialWireRefuse){throw 'FOUR_WIRE_ISOLATED'}
+            $env:C545D_CI_FOUR_WIRE='1'
+          }
           if($partialWireRefuse){
             if(!$preplayWireRefuse -or $postactivationWireRefuse){throw 'PARTIAL_WIRE_REFUSE_ISOLATED'}
             $env:C545D_CI_PARTIAL_WIRE_REFUSE='1'
@@ -1282,6 +1289,7 @@ jobs:
                     $postActivationArgs=@()
                     if($postactivationWireRefuse){$postActivationArgs+= '--postactivation-wire-refuse'}
                     if($partialWireRefuse){$postActivationArgs+= '--partial-wire-refuse'}
+                    if($fourWire){$postActivationArgs+= '--four-wire'}
                     python tests/c545d_worker_retained_readback_ci.py $dir --ffprobe $ffprobe.Source --ffmpeg $ffmpeg.Source --independent-source --post-reject --final-start --natural-custody --natural-entry --file-guard --after-split --preplay-wire-refuse-pcm $env:C545D_CI_REFUSED_PCM @postActivationArgs
                     if($LASTEXITCODE -ne 0){throw 'PREPLAY_WIRE_REFUSE_READBACK'}
                     Remove-Item -LiteralPath $env:C545D_CI_REFUSED_PCM -Force
@@ -2479,6 +2487,7 @@ jobs:
               elseif($rollingSrRefuse){Write-Output 'C545D_ROLLING_SR_REFUSE_INTEGRATION_PASS,recovery_pass=0,fixture_only=1,publication=0'}
               elseif($rollingSr){Write-Output 'C545D_ROLLING_SR_INTEGRATION_PASS,additional_ms=0,input_restarts=0,fixture_only=1,publication=0'}
               elseif($partialWireCompatible){Write-Output 'C545D_PARTIAL_WIRE_COMPATIBLE_INTEGRATION_PASS,additional_ms=0,input_restarts=0,fixture_only=1,publication=0'}
+              elseif($fourWire){Write-Output 'C545D_FOUR_WIRE_INTEGRATION_PASS,recovery_pass=0,publication=0'}
               elseif($partialWireRefuse){Write-Output 'C545D_PARTIAL_WIRE_REFUSE_INTEGRATION_PASS,recovery_pass=0,publication=0'}
               elseif($postactivationWireRefuse){Write-Output 'C545D_POST_ACTIVATION_WIRE_REFUSE_INTEGRATION_PASS,recovery_pass=0,publication=0'}
               elseif($preplayWireRefuse){Write-Output 'C545D_PREPLAY_WIRE_REFUSE_INTEGRATION_PASS,recovery_pass=0,publication=0'}
