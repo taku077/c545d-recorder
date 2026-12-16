@@ -17,32 +17,38 @@ typedef struct {
   unsigned valid_mask;
   uint64_t lead_limit,wait_limit;
 } C545dLeadGuard;
+/* Prepare on a private clock. The caller publishes that copy only when
+ * ownership has transferred successfully. */
+static RtResult c545d_retime_prepare(RtClock *next,guint track,guint64 generation,
+    const GstSegment *segment,GstBuffer *input,guint64 origin,GstBuffer **out){
+  GstBuffer *normalized=NULL,*mapped=NULL;
+  GstSegment zero;
+  if(GST_BUFFER_FLAG_IS_SET(input,GST_BUFFER_FLAG_GAP)||GST_BUFFER_FLAG_IS_SET(input,GST_BUFFER_FLAG_CORRUPTED))
+    return RT_DISCONT;
+  RtResult reason=normalize_raw(segment,input,&normalized);
+  if(reason!=RT_OK)return reason;
+  gst_segment_init(&zero,GST_FORMAT_TIME);
+  reason=rt_buffer(next,track,generation,&zero,normalized,&mapped);
+  gst_buffer_unref(normalized);
+  if(reason!=RT_OK)return reason;
+  if(GST_BUFFER_PTS(mapped)<origin){gst_buffer_unref(mapped);return RT_RANGE;}
+  GST_BUFFER_PTS(mapped)-=origin;
+  if(GST_BUFFER_DTS_IS_VALID(mapped))GST_BUFFER_DTS(mapped)=GST_BUFFER_PTS(mapped);
+  *out=mapped;
+  return RT_OK;
+}
 static C545dRtAdmission c545d_retime_admit_guarded(RtClock *clock,guint track,guint64 generation,
     const GstSegment *segment,GstBuffer *input,guint64 origin,GstAppSrc *src,
     guint64 max_buffers,guint64 max_bytes,RtResult *reason,GstFlowReturn *flow,
     C545dLeadGuard *guard,gboolean waiting,guint64 wait_since,guint64 now){
-  GstBuffer *normalized=NULL,*mapped=NULL;
-  GstSegment zero;
-  RtClock next;
+  GstBuffer *mapped=NULL;
   C545dAdmission a;guint64 accepted_end=0;
   if(!reason||!flow)return C545D_RT_REJECT;
   *reason=RT_BUFFER;
   if(!clock||!input||!src||!GST_CLOCK_TIME_IS_VALID(origin)||!max_buffers||!max_bytes)return C545D_RT_REJECT;
-  if(GST_BUFFER_FLAG_IS_SET(input,GST_BUFFER_FLAG_GAP)||GST_BUFFER_FLAG_IS_SET(input,GST_BUFFER_FLAG_CORRUPTED)){
-    *reason=RT_DISCONT;return C545D_RT_REJECT;
-  }
-  next=*clock;
-  *reason=normalize_raw(segment,input,&normalized);
+  RtClock next=*clock;
+  *reason=c545d_retime_prepare(&next,track,generation,segment,input,origin,&mapped);
   if(*reason!=RT_OK)return C545D_RT_REJECT;
-  gst_segment_init(&zero,GST_FORMAT_TIME);
-  *reason=rt_buffer(&next,track,generation,&zero,normalized,&mapped);
-  gst_buffer_unref(normalized);
-  if(*reason!=RT_OK)return C545D_RT_REJECT;
-  if(GST_BUFFER_PTS(mapped)<origin){
-    gst_buffer_unref(mapped);*reason=RT_RANGE;return C545D_RT_REJECT;
-  }
-  GST_BUFFER_PTS(mapped)-=origin;
-  if(GST_BUFFER_DTS_IS_VALID(mapped))GST_BUFFER_DTS(mapped)=GST_BUFFER_PTS(mapped);
   if(guard){
     C545dLeadDecision decision=c545d_lead_decide(guard->committed_end,guard->valid_mask,track,
         GST_BUFFER_PTS(mapped),GST_BUFFER_DURATION(mapped),guard->lead_limit,
