@@ -1,5 +1,26 @@
 # 成果・証拠台帳 — concise baseline for Codex
 
+### PR #62 — P2-C 初回3件の一括受入、Linux限定PASS、全体INCOMPLETE
+- 開始357c5ab0c86fd8d5e9b5e88340a036184fe46952。実グラフ比較 [13a20220](https://github.com/taku077/c545d-recorder/commit/13a202207b8f003d66dd5331260aff464eb98132)、組込み・接続試験 [ba840d14](https://github.com/taku077/c545d-recorder/commit/ba840d149c99b99eb1e4b989635cf594009c3dd2) までPR再取得一致。以後の資料HEADは実行SHAと区別し refs/pull/62/head を正とする。mainの92b5d6a1は旧情報。
+- SR確認から独立appsrcの実投入までに更新可能。旧音声push内部の矛盾で音声1件受入を再現。独立ソースの初回は媒体なしの制御用バッファを3本の出力で待機させ、全資格・停止・期限を確認して媒体3件と時計・epochを同時確定。確定前異常9条件で受入・媒体流出・時計進行0。整合更新、確定後矛盾、確定後停止は各1/1/1保全。接続試験で初回2995µs、6件3112µs、左右11→12、音41→42。Linux 1.26.2合成入力のみ。旧8本と新4本のハッシュ維持、永続成果物なし。詳細はEVIDENCE冒頭。
+- 初回比較1組＋接続1条件、同系列として保守的に2/3消費、修正根拠がある場合のみ残1、無変更再試験0。既存0件・3～5件比較は各残0。新規CI 0。Windows [49763702802](https://github.com/taku077/c545d-recorder/actions/runs/49763702802/job/153304691198) は2c94bcd7で予約前 post_packet=0、注入未到達FAIL、1/1残0、成果物0。予約前に期限内の新着を保証する別根拠がなく停止継続。
+- A未完、B/C限定PASS、D FAIL・矛盾中BLOCKED、E一時不足のみPASS・全体FAIL、F正式PASS・旧判定FAIL、G未完、H最終未実施。追加欠落100ms以下の全体達成は未証明。旧5件後の右ID未読は未解消。D/E/Gは新証拠なし、P3・release HOLD。
+- 次は4件目以降の個別push中更新を初回と分けて扱う。稼働中の出力では既受入データが前方にあり、初回専用の空キュー前提を転用できない。先行媒体の排出を妨げず、残り期限内に候補を隔離できる根拠を先に確認。Windowsは予約前条件と注入点の識別が成立するまで保留。
+
+#### P2-C 実装・反証・照合記録
+- tests/c545d_native_retime_admission_ci.h の写像を共通化。tests/c545d_triplet_commit_ci.h、tests/c545d_worker_retained_output_ci.h の postact_checked && natural && six_mode の初回のみ。一括確定は下流の同時配信保証を意味しない。上流 [gstappsrc.c](https://github.com/GStreamer/gstreamer/blob/1.28.8/subprojects/gst-plugins-base/gst-libs/gst/app/gstappsrc.c#L2568) は各インスタンスでflush/EOS/容量を判定し個別にキューへ入れる。[gstpad.c](https://github.com/GStreamer/gstreamer/blob/1.28.8/subprojects/gstreamer/gst/gstpad.c#L3818) のBLOCKプローブで通常のDATAプローブより前にバッファを置換する。
+- 新規専有graph、block=false。保有元を残して私有時計で準備し空の制御バッファのみ実push。3つのsrc padの待機は元の期限まで。SR変更時は旧3・初回と次回6・残FIFOの数値キー全件を再照合。session→SR0→SR1→待機側の順にロックし、停止・世代・両版・期限を最終確認した時点で3スロットへ所有権を移す。ロック内に下流pushや外部コールバックなし。解除後は各ストリーミングスレッドが個別に配信。後発の矛盾や停止で取消不可。失敗時は未確定のコピーを解放、元は呼出元所有、制御のみ破棄、再利用なし。未受入音声の隔離とNULL前の空キュー証明は別判定。240ms・8 slots・5ms維持。
+- tests/c545d_triplet_graph_ci.py と .c。Linux実出力graphで0～12を1回。旧0は実push内のqueueing bufferで同tick矛盾、音1・時計mask4、負対照のみ。新1～5は事前、音・左・右それぞれの実push内、再確認直後の矛盾。6/7は左/右appsrcをEOSにしてFLOW失敗、8はsession停止、9は期限超過。各0/0/0、mask0、元の所有とFIFO維持、通常データプローブ0、NULL後空、MP4なし。10整合更新・11確定直後矛盾で次候補拒否・12確定直後停止は各mask7、左右11・音41、AAC復号各3072 samples。
+- 追加13のみ実行。組込み分岐とIDジャーナルを抽出、入力正常固定、2巡目は通常API。2/2/2、音2/2、5120 samples。10～13で制御漏出0、全トラックEOS・閉鎖・空キュー・NULL、FFmpeg独立復号、受入ID欠落・重複・逆行・未読0。計時起点は合成試験のPLAYING直前で実復旧全体の所要時間ではない。全ワーカー・Windows・実機・物理同期・PCM一致・確定後の下流故障は未検証。組込み後の終了時隔離分岐と時刻表示変更は静的確認のみ。
+- ローカル一時MP4 SHA256。10/11共通 132cdd0a6bc8b8b7e9d7f171d9c79111b258b42c38d90eb10682dfa10d193c62、12 197cb9f54c3c549ca273301abe6184ea15f244413384daf6911a221e7b4cf395、13 f08f9cbc32e885440e65578e6c9b466e011e1bf99c54163bd9a2a86095831892。アップロードなし、期限設定なし、環境終了後の保持保証なし。
+
+### P2-C 一括確定から通常pushへの接続（事前）
+- 13a20220で初回比較の全条件が成立。新たにワーカー組込み部を抽出し、初回の保有移転・ID記録・時計と2巡目の通常投入を連続実行する1条件のみ追加。初回ジャーナル音41・左11・右11、2巡目を含む各2件、FIFO不変、制御データ漏出0、240ms以内、復号音41/42・左右11/12、EOS/NULL・ハッシュ維持を要求。いずれか欠ければ不合格。入力ヘルスは固定、Windows全体は対象外。
+
+### P2-C 最初の音・左・右の一括確定（事前条件）
+- 357c5ab0c86fd8d5e9b5e88340a036184fe46952。旧方式の音・左・右の独立enqueueでは1/2番目の成功後に拒否しても空トラック回避不能。新方式は空の制御用バッファのみappsrcへ送り、3本のsrc padで待機を確認。SR再照合とsession・両SRの排他下で実バッファ3件を一括で引き渡す。クロック・epoch更新も同一確定点。制御用バッファの外部出力、実データの事後取消、SRロック中のGStreamer呼出し禁止。
+- Linux実グラフ、比較1組。旧版の最初の実push内部で矛盾を発生させ誤投入を確認。候補は確定前の矛盾、実push内部（音・左・右）、確定直前の更新、2/3本目のpush失敗、停止、期限切れで受入・下流媒体・時計更新0、保有維持、NULL、MP4なし。整合更新は全件。確定直後の矛盾・停止は受入済み3件のみ保全、次の未資格受入0。EOS・空キュー・NULL、独立復号、IDの欠落/重複/逆行/読取不能0、空トラック0、既存MP4と新MP4のSHA256不変。旧版が誤投入しなければ反証。未成立を合格にしない。障害修正時のみ追加、合計上限3、連続2仮説停滞で停止。旧0件/3～5件比較とWindows 49763702802は再実行禁止。
+
 ### PR #62 — P2-C 3～5件受入後のSR再照合、Windowsは注入前に停止
 - 開始acd8b4d8 → [実装8a9e8754](https://github.com/taku077/c545d-recorder/commit/8a9e8754b33baba891c59a038632dc5cd9b1cebb) → [Windows試験2c94bcd7](https://github.com/taku077/c545d-recorder/commit/2c94bcd75a0ca3e313a94f895706ef113dd3d476)。資料込みHEADは refs/pull/62/head で確認。詳細・ハッシュは docs/codex/EVIDENCE.md 冒頭。
 - 初回受入後から6件完了までSR検査が抜けていた。全トラックが揃った3～5件後の次回投入前に、保存した時刻キーと実候補を照合。更新時は旧末尾・受入済み・残り・FIFOを全件再照合。矛盾なら通常のEOS/NULLと旧ファイル保護に移る。Linux合成SR・実出力グラフで誤投入3/3→0/3、整合更新1/1維持。比較8本で受入ID欠落0、5件後の2枚目は右ID読取不能。局所比較1/1、残0。
