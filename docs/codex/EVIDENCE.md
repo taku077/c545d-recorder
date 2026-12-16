@@ -1,5 +1,9 @@
 # 成果・証拠台帳 — concise baseline for Codex
 
+### P2-F 正式採用（ユーザー承認、PR #62）
+- 開始HEAD 92b5d6a143e33842b449097926d5f3b846f0e28d。下記 fba62af9 の Windows 49644103214 を再利用し、分割前後 × Phase 7/9 の4条件すべてで正式 PASS。比較49644103246は別枠。試行1/1、残0、新規実行・成果物なし。以下の未承認・採用待ち記述は履歴。
+- [現行判定](https://github.com/taku077/c545d-recorder/blob/investigate/c545d-status-only-monitor-20261120/docs/codex/P2_EXIT_CRITERIA.md) はFのみ変更。旧厳格判定FAILと過去の失敗を保持。全フレーム同一性、物理同期、PCM完全一致は未証明。次はGの停止経路の切り分け。P2継続、release HOLD。
+
 ### 2026-12-16 JST — P2-F 分割前後の両試験 4/4 PASS（限定）、元の厳格7/9はFAIL継続
 - PR #62 基点84c0398a → [実装 fba62af981aae55b01a34a678de643d28f42999f](https://github.com/taku077/c545d-recorder/commit/fba62af981aae55b01a34a678de643d28f42999f)。文書込みHEADは refs/pull/62/head を取得。既存 Windows [49644103214/job152898676545](https://github.com/taku077/c545d-recorder/actions/runs/49644103214/job/152898676545) graph SUCCESS、他2 skipped、成果物0（期限なし）。1回限定の仮説1/1完了、残0。再実行不要。既存の合成RTSPと terminal-after-split を再利用し、録画実装・停止時点・4秒設定は変更なし。
 - 分割前7/9は各1本で安全停止し、厳格判定は split coverage のみ拒否。自然分割後7/9は各2本、音声186/186・188/188、映像左右各113/113・114/114、音声と映像それぞれの実測境界欠落・重複0ns。全6本のハッシュ不変。全フレーム同一性は未証明。反復は合成器出力で既に最終IDに集中。
