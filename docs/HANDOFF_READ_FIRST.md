@@ -14,7 +14,7 @@
 - 12/04所有者報告：1.28.9 MSVC + 専用GIO runtimeで録画/1h分割/停止/再開合格、実プロセスのGIOモジュールパス上ファイルのSHA256一致。最新の連続稼働状態は未確認。P5長期安定性未確定、P6公開判断は別。
 - 12/18以降、所有者は映像に明らかな飛びが見えない一方、音声が雑音混じりで途切れると報告。OBS GStreamer Sourceによる比較では持続的なジー・バリバリ音が現行録画ツールよりひどいと報告。OBS動作確認は原因の特定ではなく、カメラマイク劣化・カメラ符号化/RTSP経路・受信処理・再生などの切分けは未完。GIO修正が直接DSP/音声処理を変更した証拠はないが、間接影響も排除できず、根因は未確定。既存のCIは音声サンプル保持の完全比較ではない。既存の源泉監査は詳細文書の12/18項参照。
 - OBS用MinGWと現行MSVCの同一フォルダー混在が一時発生、再導入後に主要DLLの存在/不在を確認し分離。現行ツールの別の専用runtimeからgst-launchが稼働していたことは報告済み。公式MSVC再導入後の実機録画・全DLL/依存/環境/音声への無影響は独立再検証していない。OBSは専用プロセス環境で起動してSourceが認識された。運用構成は秘密情報を除き必要時に所有者の許可を得て確認。録画停止・再インストール・DLL置換を要求しない。
-- **12/28 所有者承認：現行安定版の1.28.10更新作業を開始。** 公式Windows MSVC x64配布・公式SHA256を確認し、既存候補ブランチで [Windows CI 52250879831](https://github.com/taku077/c545d-recorder/actions/runs/52250879831) を開始。現行1.28.9の代替候補であり、合格・配布・実機適用は未確定。 [更新候補専用の最新引き継ぎ・検証条件](https://github.com/taku077/c545d-recorder/blob/release/candidate-gstreamer-12810-20261213/docs/STABLE_12810_QUALIFICATION.md) を確認し、ライブCI結果を照合。現行1.28.9・OBS/MinGW・PR62は変更しない。
+- **12/28 現行系 1.28.10 MSVC x64 [公開済み](https://github.com/taku077/c545d-recorder/releases/tag/c545d-stable-12810-mp4)**。公開ZIP再取得とSHA256・CRC確認済み。[配布記録とビルド元](https://github.com/taku077/c545d-recorder/blob/e1607b9801b1f1022d92ea884cf8c248b0fad270/docs/RELEASE_12810_MP4.md)／[検証と引き継ぎ](https://github.com/taku077/c545d-recorder/blob/release/candidate-gstreamer-12810-20261213/docs/STABLE_12810_QUALIFICATION.md)。単独復号の先頭20msに関する元CIの失敗と独立対照結果を区別する。実機適用・実音声改善は未確認。旧1.28.9はロールバック用、OBSとPR62は変更なし。
 
 ## B. 次期版（開発保留、製品未適用）
 - [PR #62](https://github.com/taku077/c545d-recorder/pull/62) draft/open。ブランチ `investigate/c545d-status-only-monitor-20261120`、12/21確認HEAD `31a6db5b44f05a9abe730578064e0e587ecb178a`。
