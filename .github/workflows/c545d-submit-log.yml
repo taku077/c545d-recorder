@@ -1,0 +1,508 @@
+name: C545D 1.28.10 private diagnostic output
+on:
+  push:
+    branches: ['release/candidate-gstreamer-12810-20261213']
+    paths: ['.github/workflows/c545d-submit-log.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify-and-package:
+    if: contains(github.event.head_commit.message, '[c545d-12810-continuity]')
+    runs-on: windows-2022
+    timeout-minutes: 105
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [restart]
+        patch: ['10']
+    env:
+      PATCH: ${{ matrix.patch }}
+      SCENARIO: ${{ matrix.scenario }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 66331fc166748db5771fb9fab1003676266aa0e4
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52355386710
+          name: C545D-12810-Startup
+      - name: Verify exact ZIP and SDK, prepare isolated RTSP and independent decoder
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $zip=(Resolve-Path C545D_Recorder_12810_Startup.zip).Path
+          if((Get-FileHash $zip).Hash -cne 'E25490889AAE86BC02F30F376C4B1AD89AD0037248305C0BD6D5275DE92694E9'){throw 'ZIP hash mismatch'}
+          python -c "import sys,zipfile; sys.exit(int(zipfile.ZipFile(sys.argv[1]).testzip() is not None))" $zip
+          if($LASTEXITCODE){throw 'ZIP CRC failed'}
+          $out=Join-Path $env:RUNNER_TEMP 'exact-zip'
+          Expand-Archive $zip $out
+          @'
+          import sys,pathlib
+          p=pathlib.Path(sys.argv[1])
+          logger=r"""
+          # Only canonical event names and numeric fields. Never serialize an exception or a command.
+          $script:diagRoot=$PSScriptRoot
+          $script:diagClock=[Diagnostics.Stopwatch]::StartNew()
+          function Write-C545DStatus([string]$eventName,$value=0,$extra=0) {
+            try {
+              $allowed='APP_READY WINDOWS PS WORKER SETTINGS RUNTIME_CHECK STOCK_CHECK OVERLAY_CHECK PLUGINS GIO_OK FALLBACK GST_CORE GST_PARSER VIDEO_CHECK VIDEO_FAIL AUDIO_CHECK AUDIO_FAIL AV_READY OUTPUT_FAIL BUILD_PIPELINE CONNECT GST_EXIT STOP CANCEL EOS_OK RECONNECT ERROR END MP4_CREATED MP4_RENAMED WATCH_ERROR RESOURCES NAMER_END' -split ' '
+              $idx=[Array]::IndexOf([string[]]$allowed,$eventName)
+              if($idx -lt 0){return}
+              $a=[long]$value
+              $b=[long]$extra
+              $stamp=[DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ',[cultureinfo]::InvariantCulture)
+              $row=[string]::Format([cultureinfo]::InvariantCulture,'{0} {1} ms={2} a={3} b={4}',[object[]]@($stamp,$allowed[$idx],$script:diagClock.ElapsedMilliseconds,$a,$b))
+              $file=[IO.Path]::Combine($script:diagRoot,'Diagnostic_Log.txt')
+              if([IO.File]::Exists($file) -and ([IO.File]::GetAttributes($file) -band [IO.FileAttributes]::ReparsePoint)){return}
+              $stream=[IO.File]::Open($file,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::Read)
+              try {
+                $bytes=[Text.Encoding]::ASCII.GetBytes($row+"`r`n")
+                if($stream.Length+$bytes.Length -gt 262144){$stream.SetLength(0)}
+                $stream.Position=$stream.Length
+                $stream.Write($bytes,0,$bytes.Length)
+              } finally {$stream.Dispose()}
+            } catch {}
+          }
+          """
+          def write(n,s):
+           (p/n).write_bytes(s.replace('\r\n','\n').replace('\n','\r\n').encode('utf-8-sig'))
+          def load(n):return (p/n).read_text(encoding='utf-8-sig')
+          def before(s,a,b):
+           assert s.count(a)==1,a
+           return s.replace(a,b+'\n'+a)
+          write('SubmitLog.ps1',logger)
+          hook=". (Join-Path $PSScriptRoot 'SubmitLog.ps1')\n"
+          n='SegmentNamerWorker.ps1'
+          s=before(load(n),". (Join-Path $PSScriptRoot 'SegmentNamer.ps1')",hook+"""Write-C545DStatus APP_READY
+          Write-C545DStatus WINDOWS ([Environment]::OSVersion.Version.Major) ([Environment]::OSVersion.Version.Build)
+          Write-C545DStatus PS $PSVersionTable.PSVersion.Major $PSVersionTable.PSVersion.Minor
+          $nextSample=0""")
+          s=before(s,'        # FileSystemWatcher events',r"""        if($script:diagClock.Elapsed.TotalSeconds -ge $nextSample){
+                      $nextSample=$script:diagClock.Elapsed.TotalSeconds+10
+                      try {
+                          foreach($proc in [Diagnostics.Process]::GetProcessesByName('gst-launch-1.0')){
+                              try {
+                                  if($proc.MainModule.FileName -ieq (Join-Path $PSScriptRoot 'gio-fix\gst-launch-1.0.exe')){
+                                      Write-C545DStatus RESOURCES ($proc.PrivateMemorySize64 -shr 10) $proc.HandleCount
+                                      $nextSample=$script:diagClock.Elapsed.TotalSeconds+60
+                                  }
+                              } finally {$proc.Dispose()}
+                          }
+                      } catch {}
+                  }""")
+          s=before(s,'                    $pending[$path]=Get-Date','                    Write-C545DStatus MP4_CREATED')
+          s=before(s,'            # Do NOT scan','            Write-C545DStatus WATCH_ERROR $errors')
+          s=before(s,'                [void]$pending.Remove($key)\n                [void]$lastAttempt.Remove($key)\n            } elseif',"""                if($state -eq 'done'){Write-C545DStatus MP4_RENAMED}""")
+          s=before(s,'    try { Remove-Item -LiteralPath $ReadyFile','    Write-C545DStatus NAMER_END')
+          write(n,s)
+          n='RecordGUIWorker.ps1'
+          s=before(load(n),'$validGuid =',hook+'Write-C545DStatus WORKER')
+          s=before(s,"    Write-Host ('RECORD ERROR:",'    Write-C545DStatus ERROR $_.Exception.HResult $_.InvocationInfo.ScriptLineNumber')
+          s=before(s,'    if ($logPath)',"""    if(Test-Path -LiteralPath $stopFile){Write-C545DStatus STOP}
+              Write-C545DStatus END""")
+          write(n,s)
+          n='Record.ps1'
+          s=load(n)
+          for a,b in [
+          ('$bin = Find-GstBin',hook+'Write-C545DStatus RUNTIME_CHECK'),
+          ("$phase='stock'",'Write-C545DStatus STOCK_CHECK'),
+          ("$phase='overlay'",'Write-C545DStatus OVERLAY_CHECK'),
+          ("$phase='plugins'",'Write-C545DStatus PLUGINS'),
+          ('Write-Host "C545D_CORE_GIO_SELECTED','Write-C545DStatus GIO_OK 1028 10'),
+          ('Write-Warning "C545D_CORE_GIO_NOT_ACTIVE',"""Write-C545DStatus FALLBACK $_.Exception.HResult ([array]::IndexOf(@('pins','stock','overlay','plugins'),$phase))"""),
+          ("Write-Host ('H264 parser plugin", 'Write-C545DStatus GST_PARSER $parserVersion.Minor $parserVersion.Build'),
+          ('$decoderChoice = ([string]', 'Write-C545DStatus VIDEO_CHECK'),
+          ("throw 'No H.264 decoder", 'Write-C545DStatus VIDEO_FAIL'),
+          ("function Test-AacCandidate", 'Write-C545DStatus AUDIO_CHECK'),
+          ("throw 'No high-quality AAC", 'Write-C545DStatus AUDIO_FAIL'),
+          ('Write-Host "Audio: stream1','Write-C545DStatus AV_READY'),
+          ('throw "The chosen recording folder','Write-C545DStatus OUTPUT_FAIL'),
+          ("Write-Host 'GStreamer separator", 'Write-C545DStatus BUILD_PIPELINE'),
+          ("Write-Host ('GStreamer launching", 'Write-C545DStatus CONNECT $attempt'),
+          ("Write-Host ('GStreamer returned", 'Write-C545DStatus GST_EXIT $rc ([int]$authorizedStop)'),
+          ("Write-Host 'Recording stopped by GUI", 'Write-C545DStatus EOS_OK'),
+          ('$seconds = [Math]::Min(60','Write-C545DStatus RECONNECT $attempt')]:
+           s=before(s,a,b)
+          s=s.replace("Write-Host 'C545D_STARTUP cancelled","Write-C545DStatus CANCEL; Write-Host 'C545D_STARTUP cancelled")
+          s=before(s,'$rootGst = Split-Path',"""try {
+              $buildInfo=[Diagnostics.FileVersionInfo]::GetVersionInfo($gst)
+              if($buildInfo.FileMajorPart -gt 0){Write-C545DStatus GST_CORE ($buildInfo.FileMajorPart*1000+$buildInfo.FileMinorPart) $buildInfo.FileBuildPart}
+          } catch {}""")
+          write(n,s)
+          write('README_JA.txt',load('README_JA.txt')+'\n提出用はEXEと同じ場所の Diagnostic_Log.txt のみ。日時はUTC。最大256 KiB。詳細ログや設定は提出しないでください。書き込み可能な場所に展開してください。\n')
+          '@ | Set-Content patchdiag.py -Encoding utf8
+          python patchdiag.py $out
+          if($LASTEXITCODE){throw 'Patch error'}
+          foreach($script in @('Record.ps1','SegmentNamerWorker.ps1','RecordGUIWorker.ps1','SubmitLog.ps1')){
+            $tokens=$null;$errors=$null
+            [void][Management.Automation.Language.Parser]::ParseFile((Join-Path $out $script),[ref]$tokens,[ref]$errors)
+            if($errors.Count){throw "Parse failure $script"}
+          }
+          $candidate='C545D_Recorder_12810_Diagnostic.zip'
+          Compress-Archive -Path "$out/*" -DestinationPath $candidate
+          Write-Host "CANDIDATE_SHA256=$((Get-FileHash $candidate).Hash)"
+          python -c "import sys,zipfile; sys.exit(int(zipfile.ZipFile(sys.argv[1]).testzip() is not None))" $candidate
+          if($LASTEXITCODE){throw 'Candidate CRC'}
+          $out=Join-Path $env:RUNNER_TEMP 'actual-candidate'
+          Expand-Archive $candidate $out
+          python -m pip install --only-binary=:all: av==16.0.1 numpy==2.2.6
+          if($LASTEXITCODE){throw 'Decoder install failed'}
+          @'
+          import sys, pathlib, array, av
+          def check(ok, why):
+              if not ok: raise SystemExit(why)
+          import numpy as np
+          failures=[]
+          def assess(ok, why):
+              if not ok:
+                  failures.append(why)
+                  if len(failures)<=12: print('GATE_FAIL',why,flush=True)
+          files=sorted(pathlib.Path(sys.argv[1]).glob('*.mp4'),key=lambda f:f.stat().st_mtime_ns)
+          hour=sys.argv[2]=='hour'
+          check(len(files)==2 if hour else len(files)>=1,'Unexpected MP4 count')
+          total=0
+          with av.open('reference.mp4') as gold:
+              res=av.AudioResampler(format='s16',layout='mono',rate=48000)
+              ref=np.concatenate([np.frombuffer(bytes(z.planes[0]),dtype='<i2')[:z.samples] for f in gold.decode(audio=0) for z in res.resample(f)])
+          def crossings_of(x):
+              return int(np.count_nonzero((x[:-1]<0)&(x[1:]>=0)))
+          print('REFERENCE',crossings_of(ref[:48000]),int(np.sqrt(np.mean(ref[:1024].astype(float)**2))),flush=True)
+          check(len(ref)>49024 and 390<=crossings_of(ref[1024:49024])<=490,'Reference tone')
+
+          for i,f in enumerate(files):
+              size=f.stat().st_size
+              boxes=[]
+              with open(f,'rb') as inp:
+                  while inp.tell()+8<=size and len(boxes)<30:
+                      start=inp.tell()
+                      n=int.from_bytes(inp.read(4),'big')
+                      box=inp.read(4)
+                      if n==1:n=int.from_bytes(inp.read(8),'big')
+                      boxes.append((box,n))
+                      if n<8: break
+                      inp.seek(start+n)
+              print('CONTAINER',i,size,boxes,flush=True)
+              try: opened=av.open(str(f))
+              except av.error.FFmpegError as err:
+                  assess(False,f'MP4_OPEN_ERROR file={i} type={type(err).__name__}')
+                  continue
+              with opened as c:
+                  v,=c.streams.video
+                  a,=c.streams.audio
+                  check((v.codec_context.name,v.width,v.height)==('h264',2560,720),'Video caps')
+                  ac=a.codec_context
+                  check((ac.name,ac.profile,ac.channels,ac.sample_rate)==('aac','LC',1,48000),'Audio caps')
+                  v.thread_type='AUTO'
+                  count=samples=blocks=0
+                  prev={}
+                  intro=True
+                  buf=array.array('h')
+                  converter=av.AudioResampler(format='s16',layout='mono',rate=48000)
+                  for frame in c.decode(video=0,audio=0):
+                      video=isinstance(frame,av.VideoFrame)
+                      dt=1/15 if video else frame.samples/48000
+                      ts=float(frame.pts*frame.time_base)
+                      if video in prev:
+                          delta=ts-prev[video]
+                          assess(delta>0 and abs(delta-dt)<0.1,f'PTS file={i} video={video} ts={ts} delta={delta}')
+                      prev[video]=ts
+                      if video:
+                          count+=1
+                          continue
+                      for chunk in converter.resample(frame):
+                          samples+=chunk.samples
+                          buf.frombytes(bytes(chunk.planes[0])[:2*chunk.samples])
+                          if blocks==0 and len(buf)==1024:
+                              print('FIRST_AAC',i,'pts',ts,'rms',int(np.sqrt(np.mean(np.array(buf,dtype=float)**2))),'peak',max(buf),flush=True)
+                          if intro and len(buf)>=49024:
+                              intro=False
+                              first=np.array(buf[:48000])
+                              raw=crossings_of(first)
+                              matched=np.array_equal(first[:1024],ref[:1024])
+                              print('RAW_INTRO',i,raw,'first_1024_exact_reference',matched,flush=True)
+                              if not 390<=raw<=490:
+                                  assess(matched and raw==crossings_of(ref[:48000]),'Non-reference leading audio')
+                              if matched:
+                                  # Count the entire prefix, validated above against independent encoder PCM.
+                                  # Align signal-domain windows to the following AAC access unit.
+                                  del buf[:1024]
+                          if not intro and len(buf)>=48000:
+                              x=buf[:48000]
+                              del buf[:48000]
+                              crossings=sum(1 for j in range(1,len(x)) if x[j-1]<0<=x[j])
+                              y=np.array(x,dtype=float).reshape(50,960)
+                              rms=np.sqrt(np.mean(y*y,axis=1))
+                              mag=np.abs(np.fft.rfft(y*np.hanning(960),n=4800))
+                              hz=mag.argmax(axis=1)*10
+                              active=rms>250
+                              good=active & (hz==440)
+                              snr=20*np.log10(np.maximum(mag[:,44],1)/np.maximum(mag[:,88],1))
+                              if blocks==0 or not good.all() or not 390<=crossings<=490:
+                                  print('TONE',i,blocks,'zc',crossings,'wide20ms',int(good.sum()),'tele20ms',int((active & (hz==880)).sum()),'low20ms',int((~active).sum()),'minRms',int(min(rms)),'median440vs880dB',round(float(np.median(snr)),1),'startRms',rms[:6].astype(int).tolist(),'startHz',hz[:6].tolist(),flush=True)
+                              assess(good.all(),f'Unexpected audio blocks file={i} second={blocks}')
+                              assess(max(x)-min(x)>500 and 390<=crossings<=490,f'Wide audio file={i} second={blocks} crossings={crossings}')
+                              blocks+=1
+                  print('TAIL',i,len(buf),flush=True)
+                  if len(buf)>=960:
+                      tail=np.asarray(buf,dtype=float)
+                      for offset in range(0,len(buf)-959,960):
+                          z=tail[offset:offset+960]
+                          assess(np.max(np.abs(z))>500 and np.argmax(abs(np.fft.rfft(z*np.hanning(960),4800)))==44,'Tail tone')
+                  print('AV file',i,'frames',count,'samples',samples,'analyzed_seconds',blocks,flush=True)
+                  assess(blocks>0 and abs(samples/48000-count/15)<1,'AV duration')
+                  if hour and i==0: assess(3590<=count/15<=3610,'Unexpected first split')
+                  if sys.argv[3]=='2' and i==0:
+                      print('RECOVERED_SECONDS',count/15,samples/48000,flush=True)
+                      assess(min(count/15,samples/48000)>10,'Incomplete recovery')
+                  total+=samples
+          if hour:check(total>=3600*48000,'Missing hour audio')
+
+          check(not failures,f'Audio/timing failures={len(failures)}')
+          '@ | Set-Content avcheck.py -Encoding ascii
+          $sdk=Join-Path $env:LOCALAPPDATA 'Programs/gstreamer/1.0/msvc_x86_64'
+          if(Test-Path $sdk){throw 'Unexpected preinstalled SDK'}
+          $installer=Join-Path $env:RUNNER_TEMP 'sdk.exe'
+          # Published vendor SHA256, independently matched in run 52250879831.
+          $expectedInstallerSha='7C43AD886D746267F818E84AEADDAFCA1F7D41099A35EF0762B7BEF181D3DF11'
+          if($expectedInstallerSha -cnotmatch '^[0-9A-F]{64}$'){throw '12810_OFFICIAL_INSTALLER_NOT_PINNED'}
+          $url='https://gstreamer.freedesktop.org/data/pkg/windows/1.28.10/msvc/gstreamer-1.0-msvc-x86_64-1.28.10.exe'
+          $checksum=Join-Path $env:RUNNER_TEMP 'sdk.sha256sum'
+          Invoke-WebRequest "$url.sha256sum" -OutFile $checksum -TimeoutSec 60
+          $line=(Get-Content -LiteralPath $checksum -Raw).Trim()
+          if($line -cnotmatch '^([a-fA-F0-9]{64})\s+\*?gstreamer-1\.0-msvc-x86_64-1\.28\.10\.exe$'){throw 'SDK_CHECKSUM_FORMAT'}
+          if($Matches[1].ToUpperInvariant() -cne $expectedInstallerSha){throw 'SDK_VENDOR_CHECKSUM_CHANGED'}
+          Invoke-WebRequest $url -OutFile $installer -TimeoutSec 180
+          if((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -cne $expectedInstallerSha){throw 'SDK installer identity mismatch'}
+          Write-Output "C545D_PATCH_$($env:PATCH)_INSTALLER,sha256=$expectedInstallerSha,CI_only=1"
+          $p=Start-Process $installer -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/TYPE=devel',"/DIR=$sdk") -PassThru -Wait
+          if($p.ExitCode -ne 0){throw 'SDK install failed'}
+          $bin=Join-Path $sdk 'bin'
+          $ref='{"dll_sha256":{"gmodule-2.0-0.dll":"FB0AA924B41297EDF1C549096561B75C37392F5DD23F2762032A06B9141DAB78","gobject-2.0-0.dll":"DA5BABD0D9042619168528825C240023032004FA96AB950CE5CACEB04D47C02D","z-1.dll":"55A77784AD297FACF512F5C2C6D20F911071404C5654D8C88B40C72997098A7B","glib-2.0-0.dll":"22C31D08730973B6D7D20B58B045A4CA9376CDAD0639DE6440C9C7F964482C55","intl-8.dll":"57CB1F3274BAB1F42730662AA1D51D67A3F5BDF77F231632BAAE8E571907B0FC","gio-2.0-0.dll":"C36C06991C920C5A1A2A9AC439C6960AF9215032FB0DEDC1C4DF9750F9FD0D71"}}'|ConvertFrom-Json
+          $version=@(& (Join-Path $bin 'gst-launch-1.0.exe') --version)
+          if($LASTEXITCODE -ne 0 -or @($version|Where-Object {$_ -cmatch '^GStreamer 1\.28\.10$'}).Count -ne 1){throw 'SDK_RUNTIME_VERSION'}
+          $changed=@()
+          foreach($e in $ref.dll_sha256.PSObject.Properties){
+            $actual=(Get-FileHash -LiteralPath (Join-Path $bin $e.Name) -Algorithm SHA256).Hash
+            $same=$actual -ceq $e.Value
+            Write-Output "C545D_PATCH_$($env:PATCH)_CORE_IDENTITY,name=$($e.Name),sha256=$actual,unchanged=$([int]$same)"
+            if(!$same){$changed+=$e.Name}
+          }
+          if($changed.Count){throw ('12810_STOCK_INVENTORY_MISMATCH: '+($changed -join ','))}
+          if(!(Select-String -LiteralPath (Join-Path $sdk 'lib/pkgconfig/glib-2.0.pc') -Pattern '^Version:\s*2\.82\.4\s*$' -Quiet)){throw 'GLIB_SOURCE_VERSION_MISMATCH'}
+          "C545D_RECOVERY_SDK=$sdk" >> $env:GITHUB_ENV
+          $fixture='tests/c545d_ci_finite_rtsp_server.c'
+          $source=Get-Content -LiteralPath $fixture -Raw
+          $source=$source.Replace('VIDEO_BUFFERS "900"','VIDEO_BUFFERS "67500"').Replace('AUDIO_BUFFERS "1500"','AUDIO_BUFFERS "112500"')
+          if(!$source.Contains('VIDEO_BUFFERS "67500"') -or !$source.Contains('AUDIO_BUFFERS "112500"')){throw 'RTSP duration'}
+          Set-Content $fixture $source -Encoding ascii
+          $env:PATH="$bin;$env:PATH"
+          # Independent local PCMA to AAC reference: no RTSP, GUI, or splitmuxsink.
+          & (Join-Path $bin 'gst-launch-1.0.exe') -q audiotestsrc num-buffers=100 samplesperbuffer=320 wave=sine freq=440 '!' 'audio/x-raw,rate=8000,channels=1' '!' audioconvert '!' alawenc '!' alawdec '!' audioconvert '!' audioresample '!' audiorate skip-to-first=true tolerance=40000000 '!' 'audio/x-raw,format=F32LE,layout=interleaved,channels=1,rate=48000' '!' avenc_aac bitrate=192000 aac-coder=twoloop '!' aacparse '!' mp4mux '!' filesink location=reference.mp4
+          if($LASTEXITCODE){throw 'Reference encode failed'}
+          $serverExe=Join-Path $env:RUNNER_TEMP 'finite-rtsp.exe'
+          & cl.exe /nologo /W4 /MD /O2 /TC "/I$sdk/include/gstreamer-1.0" "/I$sdk/include/glib-2.0" "/I$sdk/lib/glib-2.0/include" /DC545D_CI_RTSP_STEADY=1 /DC545D_CI_RTSP_IDENTITY=1 tests/c545d_ci_finite_rtsp_server.c "/Fe:$serverExe" /link "/LIBPATH:$sdk/lib" gstrtspserver-1.0.lib gstreamer-1.0.lib gobject-2.0.lib glib-2.0.lib
+          if($LASTEXITCODE -ne 0){throw 'RTSP fixture compile failed'}
+          "C545D_RECOVERY_PACKAGE=$out" >> $env:GITHUB_ENV
+          "C545D_RECOVERY_SDK=$sdk" >> $env:GITHUB_ENV
+          "C545D_RECOVERY_SERVER=$serverExe" >> $env:GITHUB_ENV
+      - name: Run exact package GUI start, real two-RTSP recording, Stop and Quit with distinct source tones
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:RUNNER_ENVIRONMENT -cne 'github-hosted'){throw 'CI only'}
+          $sdk=$env:C545D_RECOVERY_SDK
+          $bin=Join-Path $sdk 'bin'
+          # Launch the GUI from an ordinary environment, not a preconfigured GStreamer shell.
+          $ordinaryPath=$env:PATH
+          # Reproduce the Unicode and whitespace in the user's installation path.
+          $env:RUNNER_TEMP=Join-Path $env:RUNNER_TEMP ('C545D '+[char]0x9332+[char]0x753B)
+          New-Item -ItemType Directory -Path $env:RUNNER_TEMP -Force|Out-Null
+          foreach($key in @('GST_PLUGIN_SYSTEM_PATH','GST_PLUGIN_SYSTEM_PATH_1_0','GST_PLUGIN_PATH','GST_PLUGIN_PATH_1_0','GST_PLUGIN_SCANNER','GST_REGISTRY','C545D_CORE_GIO')){[Environment]::SetEnvironmentVariable($key,$null,'Process')}
+          $ps=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+          $button=(Resolve-Path tests/Invoke-C545DPackagedButtonCI.ps1).Path
+          $profile=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'C545D_GStreamer'
+          if(Test-Path $profile){throw 'Synthetic profile must be empty'}
+          function Wait-Condition([scriptblock]$test,[int]$seconds,[string]$failure){
+            $clock=[Diagnostics.Stopwatch]::StartNew()
+            do{if(& $test){return};Start-Sleep -Milliseconds 250}while($clock.Elapsed.TotalSeconds -lt $seconds)
+            throw $failure
+          }
+          $probe=Join-Path $env:RUNNER_TEMP 'PrivacyProbe'
+          New-Item -ItemType Directory $probe|Out-Null
+          Copy-Item (Join-Path $env:C545D_RECOVERY_PACKAGE 'SubmitLog.ps1') $probe
+          & {
+            . (Join-Path $probe 'SubmitLog.ps1')
+            $target=Join-Path $probe 'Diagnostic_Log.txt'
+            $secret='rtsp://SyntheticUser:FakePass@192.0.2.45/test C:\Users\FakeName\test.mp4 aa:bb:cc:dd:ee:ff'
+            [IO.File]::WriteAllText($target,('x'*262144))
+            Write-C545DStatus APP_READY
+            Write-C545DStatus $secret
+            Write-C545DStatus ERROR $secret
+            try {throw $secret} catch {Write-C545DStatus ERROR $_.Exception.HResult $_.InvocationInfo.ScriptLineNumber}
+            $lines=Get-Content $target
+            if($lines.Count -ne 2 -or $lines[1] -notmatch ' ERROR ' -or ($lines -join '') -match 'Fake|Synthetic|rtsp|192\.0|aa:bb'){throw 'Unsafe logger'}
+            $lock=[IO.File]::Open($target,'Open','ReadWrite','None')
+            try{Write-C545DStatus STOP}finally{$lock.Dispose()}
+            Write-Host 'PRIVACY_PROBE_PASS'
+          }
+          foreach($mode in @('on')){
+            $stage=Join-Path $env:RUNNER_TEMP ('c545d-ci-production-mirror-'+[guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory $stage|Out-Null
+            Copy-Item (Join-Path $env:C545D_RECOVERY_PACKAGE '*') $stage -Recurse
+            [IO.File]::WriteAllText((Join-Path $stage '.c545d-ci-owned'),'CI_MIRROR_ONLY_NOT_FOR_EXECUTION')
+            $output=Join-Path $stage 'output'
+            New-Item -ItemType Directory $output,$profile|Out-Null
+            @{camera_ip='127.0.0.1';camera_user='CI_SYNTHETIC_NO_AUTH';output_folder=$output}|ConvertTo-Json -Compress|Set-Content (Join-Path $profile 'settings.json') -Encoding UTF8
+            ConvertFrom-SecureString (ConvertTo-SecureString 'CI_DUMMY_NOT_REAL' -AsPlainText -Force)|Set-Content (Join-Path $profile 'camera_password.dpapi') -Encoding ASCII
+            $svrOut=Join-Path $stage 'server.stdout'
+            $svrErr=Join-Path $stage 'server.stderr'
+            $server=$null;$gui=$null;$worker=$null
+            try{
+              $gui=Start-Process (Join-Path $stage 'C545D_Recorder.exe') -WorkingDirectory $stage -PassThru
+              function Click([string]$action){
+                $driver=Start-Process $ps -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"'+$button+'"'),'-TargetPid',$gui.Id,'-Action',$action,'-Stage',('"'+$stage+'"')) -WindowStyle Hidden -PassThru
+                if(!$driver.WaitForExit(25000)){ $driver.Kill();throw "BUTTON_TIMEOUT_$action" }
+                $rc=$driver.ExitCode
+                $driver.Dispose()
+                Get-Content (Join-Path $stage "ci-button-$action.txt")
+                if($rc -ne 0){throw "BUTTON_FAIL_$action"}
+              }
+              $submit=Join-Path $stage 'Diagnostic_Log.txt'
+              Wait-Condition { (Test-Path $submit) -and ((Get-Content $submit -Raw) -match ' APP_READY ') } 30 'NO_AUTO_DIAGNOSTIC_LOG'
+              $avFailures=0
+              $cycles=if($env:SCENARIO -eq 'hour'){1}else{2}
+              for($cycle=1;$cycle -le $cycles;$cycle++){
+              $env:PATH="$bin;$ordinaryPath"
+              $env:GST_PLUGIN_SYSTEM_PATH_1_0=Join-Path $sdk 'lib\gstreamer-1.0'
+              $env:GST_PLUGIN_SCANNER=Join-Path $sdk 'libexec\gstreamer-1.0\gst-plugin-scanner.exe'
+              $server=Start-Process $env:C545D_RECOVERY_SERVER -ArgumentList 'server' -PassThru -RedirectStandardOutput $svrOut -RedirectStandardError $svrErr
+              $env:PATH=$ordinaryPath
+              Remove-Item Env:GST_PLUGIN_SYSTEM_PATH_1_0,Env:GST_PLUGIN_SCANNER -ErrorAction SilentlyContinue
+              Wait-Condition { (Test-Path $svrOut) -and ((Get-Content $svrOut -Raw) -match 'C545D_FINITE_RTSP_SERVER,ready=1,loopback_only=1') } 20 'RTSP_SERVER_NOT_READY'
+              $clockStart=[Diagnostics.Stopwatch]::StartNew()
+              Click 'start'
+              Wait-Condition {
+                $media=Get-Content $svrOut -Raw
+                $media -match 'MEDIA_CONFIGURED,stream=stream1,' -and $media -match 'MEDIA_CONFIGURED,stream=stream6,'
+              } 65 'DUAL_RTSP_NOT_STARTED'
+              Write-Host "START_MS=$($clockStart.ElapsedMilliseconds)"
+              if($clockStart.Elapsed.TotalSeconds -ge 59){throw 'Cold startup exceeded prior wait'}
+              $child=@(Get-CimInstance Win32_Process -Filter ("ParentProcessId = "+$gui.Id)|Where-Object {$_.CommandLine -and $_.CommandLine.Contains((Join-Path $stage 'RecordGUIWorker.ps1'))})
+              if($child.Count -ne 1){throw 'WORKER_NOT_UNIQUE'}
+              $worker=Get-Process -Id $child[0].ProcessId
+              # Preserve the actual process handle before it exits; ExitCode otherwise can be null.
+              $workerHandle=$worker.Handle
+              if($workerHandle -eq [IntPtr]::Zero){throw 'WORKER_HANDLE_UNAVAILABLE'}
+              # The original one-hour mux can buffer output until EOS; do not require a partially written file to reach a byte threshold before stopping.
+              Start-Sleep -Seconds 15
+              if($worker.HasExited -or $gui.HasExited){throw 'RECORDER_EARLY_EXIT'}
+              $expected=if($mode -eq 'on'){Join-Path $stage 'gio-fix\gst-launch-1.0.exe'}else{Join-Path $bin 'gst-launch-1.0.exe'}
+              $gst=@(Get-Process -Name 'gst-launch-1.0' -ErrorAction SilentlyContinue|Where-Object {$_.Path -ieq $expected})
+              if($gst.Count -ne 1){throw 'WRONG_RECORDER_RUNTIME'}
+              $module=@($gst[0].Modules|Where-Object ModuleName -eq 'gio-2.0-0.dll')
+              $expectedDll=Join-Path (Split-Path $expected -Parent) 'gio-2.0-0.dll'
+              if($module.Count -ne 1 -or $module[0].FileName -ine $expectedDll){throw 'WRONG_GIO_MODULE'}
+              $core=@($gst[0].Modules|Where-Object ModuleName -eq 'gstreamer-1.0-0.dll')
+              if($core.Count -ne 1 -or $core[0].FileName -ine (Join-Path $bin 'gstreamer-1.0-0.dll')){throw 'Wrong installed core'}
+              $ready=@(Get-ChildItem (Join-Path $profile 'Control') -Filter 'session_*.ready' -File)
+              if($ready.Count -ne 1 -or (Get-Content $ready[0].FullName -Raw).Trim() -cne [string]$worker.Id){throw 'WORKER_READY_NOT_PROVEN'}
+              Write-Host "C545D_RECOVERY_LIVE,mode=$mode,dual_rtsp=1,worker_ready=1,gio_identity=1"
+              if($env:SCENARIO -eq 'hour'){
+                for($n=0;$n -le 61;$n++){
+                  $gst[0].Refresh()
+                  if($gst[0].HasExited -or $worker.HasExited -or $gui.HasExited){throw 'Interrupted hour'}
+                  Write-Host "Minute=$n PrivateBytes=$($gst[0].PrivateMemorySize64) Handles=$($gst[0].HandleCount)"
+                  if($n -lt 61){Start-Sleep -Seconds 60}
+                }
+              }elseif($cycle -eq 2){
+                $initial=$gst[0].Id
+                $server.Kill()
+                if(!$server.WaitForExit(5000)){throw 'Fixture kill failed'}
+                $server.Dispose()
+                Start-Sleep -Seconds 4
+                $svrOut=Join-Path $stage 'restored.stdout'
+                $svrErr=Join-Path $stage 'restored.stderr'
+              $env:PATH="$bin;$ordinaryPath"
+              $env:GST_PLUGIN_SYSTEM_PATH_1_0=Join-Path $sdk 'lib\gstreamer-1.0'
+              $env:GST_PLUGIN_SCANNER=Join-Path $sdk 'libexec\gstreamer-1.0\gst-plugin-scanner.exe'
+              $server=Start-Process $env:C545D_RECOVERY_SERVER -ArgumentList 'server' -PassThru -RedirectStandardOutput $svrOut -RedirectStandardError $svrErr
+              $env:PATH=$ordinaryPath
+              Remove-Item Env:GST_PLUGIN_SYSTEM_PATH_1_0,Env:GST_PLUGIN_SCANNER -ErrorAction SilentlyContinue
+              Wait-Condition { (Test-Path $svrOut) -and ((Get-Content $svrOut -Raw) -match 'C545D_FINITE_RTSP_SERVER,ready=1,loopback_only=1') } 20 'RTSP_SERVER_NOT_READY'
+                Wait-Condition {
+                  $media=Get-Content $svrOut -Raw
+                  $media -match 'MEDIA_CONFIGURED,stream=stream1,' -and $media -match 'MEDIA_CONFIGURED,stream=stream6,'
+                } 120 'DUAL_RTSP_RECONNECT_FAILED'
+                Start-Sleep -Seconds 20
+                $resumed=@(Get-Process -Name 'gst-launch-1.0' -ErrorAction SilentlyContinue|Where-Object {$_.Path -ieq $expected})
+                if($resumed.Count -ne 1 -or $resumed[0].Id -eq $initial){throw 'Reconnect process not proven'}
+                Write-Host 'DUAL_RECONNECT_OBSERVED'
+              }
+              Click 'stop'
+              if(!$worker.WaitForExit(30000)){throw 'WORKER_STOP_TIMEOUT'}
+              if($worker.ExitCode -ne 0){throw "WORKER_EXIT_$($worker.ExitCode)"}
+              Wait-Condition { @(Get-Process -Name 'gst-launch-1.0' -ErrorAction SilentlyContinue).Count -eq 0 } 10 'GST_LEFT_RUNNING'
+              $logs=@(Get-ChildItem (Join-Path $profile 'Logs') -Filter 'Recording_*.txt')
+              if($logs.Count -ne 1 -or (Get-Content $logs[0].FullName -Raw) -notmatch 'Recording stopped by GUI; GStreamer EOS completed\.'){throw 'EOS_NOT_PROVEN'}
+              if($cycle -eq 2 -and @(Get-ChildItem $output -Filter '*.mp4').Count -lt 2){$avFailures++}
+              Wait-Condition { @(Get-ChildItem $output -Filter '*.mp4'|Where-Object Name -Match '_[0-9]{5}\.mp4$').Count -eq 0 } 60 'Final name timeout'
+              python avcheck.py $output $env:SCENARIO $cycle
+              if($LASTEXITCODE){$avFailures++}
+              if($cycle -lt $cycles){
+                $server.Kill()
+                if(!$server.WaitForExit(5000)){throw 'Fixture cleanup'}
+                $server.Dispose();$server=$null
+                $worker.Dispose();$worker=$null
+                $archive=Join-Path $stage 'first-cycle'
+                New-Item -ItemType Directory $archive|Out-Null
+                Move-Item (Join-Path $output '*.mp4') $archive
+                Move-Item $logs[0].FullName $archive
+                Start-Sleep -Seconds 5
+              }
+              }
+              Click 'quit'
+              if(!$gui.WaitForExit(22000) -or $gui.ExitCode -ne 0){throw 'GUI_QUIT_FAILED'}
+              Wait-Condition { @(Get-ChildItem (Join-Path $profile 'Control') -Filter 'namer_*.ready' -ErrorAction SilentlyContinue).Count -eq 0 } 20 'NAMER_NOT_STOPPED'
+              if((Get-FileHash (Join-Path $bin 'gio-2.0-0.dll')).Hash -cne 'C36C06991C920C5A1A2A9AC439C6960AF9215032FB0DEDC1C4DF9750F9FD0D71'){throw 'INSTALLED_RUNTIME_CHANGED'}
+              $rows=Get-Content $submit
+              foreach($line in $rows){
+                if($line -cnotmatch '^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ [A-Z_]+ ms=\d+ a=-?\d+ b=-?\d+$'){throw 'Unapproved fields'}
+              }
+              $all=$rows -join ' '
+              if($all -match 'CI_SYNTHETIC_NO_AUTH|CI_DUMMY_NOT_REAL|127\.0\.0\.1|rtsp|\\|\.mp4|session_'){throw 'Privacy violation'}
+              foreach($event in @('APP_READY','WINDOWS','WORKER','GIO_OK','VIDEO_CHECK','AUDIO_CHECK','AV_READY','CONNECT','GST_EXIT','RECONNECT','EOS_OK','RESOURCES','STOP','END','MP4_CREATED')){
+                if(!$all.Contains(" $event ")){throw "Diagnostic event absent $event"}
+              }
+              Write-Host "C545D_PRIVATE_LOG_PASS rows=$($rows.Count)"
+              if($avFailures){throw "Failed AV checks in $avFailures cycles"}
+              Write-Host "C545D_CONTINUITY_PASS,scenario=$env:SCENARIO,mode=$mode,start=1,dual_rtsp=1,gio_identity=1,stop_eos=1,mp4_decode=1,quit=1,stock_unchanged=1"
+            }catch{
+              # Numeric/coarse synthetic diagnostic only; do not log RTSP URLs or settings.
+              $records=@(Get-ChildItem (Join-Path $profile 'Logs') -Filter 'Recording_*.txt' -File -ErrorAction SilentlyContinue)
+              $body=if($records.Count -eq 1){Get-Content $records[0].FullName -Raw -ErrorAction SilentlyContinue}else{''}
+              Write-Host "C545D_RECOVERY_FAILURE_CONTEXT,mode=$mode,selected=$([int]($body -match 'C545D_CORE_GIO_SELECTED')),fallback=$([int]($body -match 'C545D_CORE_GIO_NOT_ACTIVE')),log_count=$($records.Count),launch=$([int]($body -match 'GStreamer launching')),record_error=$([int]($body -match 'RECORD ERROR|ERROR:')),eos=$([int]($body -match 'GStreamer EOS completed')),returned=$([int]($body -match 'GStreamer returned')),mp4=$(@(Get-ChildItem $output -Filter '*.mp4' -File -ErrorAction SilentlyContinue).Count)"
+              throw
+            }finally{
+              if($gui){if(!$gui.HasExited){$gui.Kill()};$gui.Dispose()}
+              if($worker){if(!$worker.HasExited){$worker.Kill()};$worker.Dispose()}
+              if($server){if(!$server.HasExited){$server.Kill();[void]$server.WaitForExit(5000)};$server.Dispose()}
+            }
+            Remove-Item -LiteralPath $profile -Recurse -Force
+          }
+
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: C545D-12810-Diagnostic
+          path: C545D_Recorder_12810_Diagnostic.zip
+          retention-days: 90
+          if-no-files-found: error
