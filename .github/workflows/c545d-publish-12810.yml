@@ -1,0 +1,125 @@
+name: C545D 1.28.10 verified package publication
+on:
+  push:
+    branches: ['release/candidate-gstreamer-12810-20261213']
+    paths: ['.github/workflows/c545d-publish-12810.yml']
+permissions:
+  contents: read
+  actions: read
+env:
+  GH_REPO: ${{ github.repository }}
+  TAG: c545d-stable-12810-mp4
+  BUILD: fdcf6b54fb2305b36892335f218158ee28244ca2
+  FILE: C545D_Recorder_12810_MP4.zip
+  DIGEST: 557d8148df24edaec3e6e6b0c75ebbcdec015959e3412ad9fea11b690df31ed4
+jobs:
+  verify:
+    if: github.repository == 'taku077/c545d-recorder' && contains(github.event.head_commit.message, '[publish-c545d-12810]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Verify build, recovery, full hour and matched cold decoder control
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          verify_run() {
+            test "$(gh api "repos/$GH_REPO/actions/runs/$1" --jq '.head_sha + ":" + .conclusion')" = "$2:$3"
+          }
+          verify_run 52255893935 5259423765003d4a8327bb980289ba0855b9851c success
+          verify_run 52291380869 "$BUILD" success
+          verify_run 52302888752 34e60b3749d3a90b2a386c85ceee90a2530031c7 failure
+          verify_run 52314548866 2c566c698c1e4eca6e3c5d3532a16b6cc8b5d04d success
+          gh api "repos/$GH_REPO/actions/jobs/161753871012/logs" > hour.log
+          gh api "repos/$GH_REPO/actions/jobs/161793319241/logs" > paired.log
+          python3 - <<'PY'
+          from pathlib import Path
+          def lines(name):
+              return [s.split('Z ',1)[1] for s in Path(name).read_text(encoding='utf-8-sig').splitlines() if 'Z ' in s]
+          h=lines('hour.log')
+          c=lines('paired.log')
+          assert [s for s in h if s.startswith('GATE_FAIL')]==['GATE_FAIL Unexpected audio blocks file=1 second=0']
+          for line in ['CLOSED_FINAL_MP4_COUNT=2','AV file 0 frames 54000 samples 172797952 analyzed_seconds 3599','AV file 1 frames 1145 samples 3660800 analyzed_seconds 76','Audio/timing failures=1','RAW_INTRO 0 607 first_1024_exact_reference True','RAW_INTRO 1 440 first_1024_exact_reference False']:
+              assert line in h,line
+          assert any('start=1' in l or 'worker_ready=1,gio_identity=1' in l for l in h)
+          assert any('record_error=0,eos=1' in l for l in h)
+          assert any('action=quit,phase=PASS' in l for l in h)
+          join,=[l.split() for l in h if l.startswith('BOUNDARY ')]
+          assert abs(float(join[4]))<0.001 and abs(float(join[6]))<0.0001
+          assert 'REFERENCE_COLD_ONLY_FIRST_FRAME_CONFIRMED' in c and 'REFERENCE_AFTER_FIRST 0.0' in c
+          assert 'REFERENCE [440, 440, 440, 440, 440, 440] [18423, 18649, 18576, 18455, 18708, 18422] 440 26459 18511' in c
+          assert 'REFERENCE [450, 440, 440, 440, 440, 440] [14244, 18651, 18576, 18455, 18708, 18422] 440 26811 14655' in c
+          assert any(l.startswith('FIRST_AAC 1 pts 0.004 rms 14655 peak 26811') for l in h)
+          assert any(l.startswith('TONE 1 0 zc 440 wide20ms 49 tele20ms 0 low20ms 0') and l.endswith('startRms [14244, 18651, 18576, 18455, 18708, 18422] startHz [450, 440, 440, 440, 440, 440]') for l in h)
+          print('Matched external decoder startup signature. Original isolated FFT check remains failed. Continuous join verified.')
+          PY
+      - name: Check original ZIP and collect corresponding sources
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh run download 52291380869 --name C545D-12810-MP4-test
+          echo "$DIGEST  $FILE" | sha256sum -c -
+          unzip -tq "$FILE"
+          unzip -p "$FILE" gio-fix/gio-2.0-0.dll | sha256sum | grep '^f853a870c1647dd716f6d5243508c6e82b93ecbb612d9fc09c5d2cec33104570 '
+          unzip -Z1 "$FILE" > filelist
+          if grep -Ei '(^|/)(camera_password.dpapi|settings.json|logs/|.*\.mp4$)' filelist; then exit 1; fi
+          mkdir -p sources/tests
+          curl -fsSL --retry 2 https://codeload.github.com/GNOME/glib/tar.gz/ca20e4ac71864f08e980dc044ac96c06d5482b37 -o sources/glib-2.82.4.tar.gz
+          tar tzf sources/glib-2.82.4.tar.gz > inventory
+          grep -q '/COPYING$' inventory
+          for script in patch_glib_appinfo_weak_backrefs patch_glib_registry_owned_path patch_glib_msvc_gio_sdk_export; do
+            gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GH_REPO/contents/tests/$script.py?ref=66331fc166748db5771fb9fab1003676266aa0e4" > "sources/tests/$script.py"
+          done
+          for file in c545d-final-compact-recovery c545d-stable-continuity; do
+            gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GH_REPO/contents/.github/workflows/$file.yml?ref=$BUILD" > "sources/$file.yml"
+          done
+          curl -fsSL --retry 2 https://gstreamer.freedesktop.org/src/gstreamer/gstreamer-1.28.10.tar.xz -o sources/gstreamer-1.28.10.tar.xz
+          echo '041320e1889a998af84084546dbc4028d977727c4b9e247e67b6716dc0e597f8  sources/gstreamer-1.28.10.tar.xz' | sha256sum -c -
+          tar tJf sources/gstreamer-1.28.10.tar.xz > gst-files
+          grep -q '/COPYING$' gst-files
+          echo 'GLib 2.82.4 with Windows GIO weak reference, UTF16 ownership and export changes. Apply the three scripts and build as in c545d-final-compact-recovery.yml. GStreamer tools unmodified MSVC x64 1.28.10. See COPYING files in archives.' > sources/README.txt
+          zip -q -r C545D-12810-sources.zip sources
+          sha256sum "$FILE" C545D-12810-sources.zip > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: |
+            C545D_Recorder_12810_MP4.zip
+            C545D-12810-sources.zip
+            SHA256SUMS.txt
+          retention-days: 7
+  publish:
+    needs: verify
+    permissions:
+      actions: read
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+      - name: Publish exact assets once and verify downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha256sum -c SHA256SUMS.txt
+          echo "$DIGEST  $FILE" | sha256sum -c -
+          test -z "$(gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" --jq '.[].ref')"
+          cat > notes.md <<'NOTES'
+          Windows x64 用 Tapo C545D 録画ツール。アプリは **C545D_Recorder_12810_MP4.zip** です。SHA256SUMS.txt は検証用、C545D-12810-sources.zip は修正GIO等のソースです。
+
+          [公式 GStreamer 1.28.10 MSVC x86_64](https://gstreamer.freedesktop.org/pkg/windows/1.28.10/msvc/) が必要です。OBS用MinGW版との混在は避けてください。1.28.9の復旧手段と旧録画フォルダーを残し、別フォルダーに展開します。旧版を正常停止してから C545D_Recorder.exe を起動してください。同時起動は避けてください。
+
+          録画中にもMP4の管理情報を更新します。1ファイルあたり約15 MBの予約領域を使います。通信断の直前数秒や開始直後の録画は失われる場合があります。録画欠落ゼロを保証するものではありません。
+
+          [切断・復旧試験](https://github.com/taku077/c545d-recorder/actions/runs/52291380869)で切断前後のMP4を復号できました。[1時間試験](https://github.com/taku077/c545d-recorder/actions/runs/52302888752)は2本とも全編を復号し、連続復号で境界の音声位相と映像との時間差を確認しました。2本目単独の先頭20msのみ440Hzの試験音が450Hzと判定され、元のCIは失敗です。[独立比較](https://github.com/taku077/c545d-recorder/actions/runs/52314548866)でも途中から復号した場合に同じ結果を再現し、連続復号では440Hzを確認しました。
+
+          Windowsの模擬カメラ試験です。Windows 10実機の長時間安定性、実カメラの雑音・無音解消、物理的な撮影時刻の一致は未確認です。旧CIの検証用マニフェストはビルド時の記録として保持しています。
+          NOTES
+          gh release create "$TAG" "$FILE" C545D-12810-sources.zip SHA256SUMS.txt --target "$BUILD" --title "C545D Recorder | GStreamer 1.28.10 MSVC x64" --notes-file notes.md
+          gh release download "$TAG" --dir check
+          (cd check && sha256sum -c SHA256SUMS.txt && echo "$DIGEST  $FILE" | sha256sum -c - && unzip -tq "$FILE")
+          gh release view "$TAG" --json url,isDraft,isPrerelease,assets --jq '{url,isDraft,isPrerelease,files:[.assets[].name]}'
