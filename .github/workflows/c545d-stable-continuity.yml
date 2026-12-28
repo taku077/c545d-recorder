@@ -1,4 +1,4 @@
-name: C545D 1.28.10 MP4 recovery and codec reference
+name: C545D 1.28.10 MP4 real hour and split validation
 on:
   push:
     branches: ['release/candidate-gstreamer-12810-20261213']
@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [restart]
+        scenario: [hour]
         patch: ['10']
     env:
       PATCH: ${{ matrix.patch }}
@@ -33,47 +33,18 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: ${{ matrix.patch == '9' && '47163015642' || '52255893935' }}
-          name: C545D-128${{ matrix.patch }}-core-gio-verified
+          run-id: 52291380869
+          name: C545D-12810-MP4-test
       - name: Verify exact ZIP and SDK, prepare isolated RTSP and independent decoder
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
-          $zip=(Resolve-Path C545D_Recorder_12810_CoreGIO.zip).Path
-          if((Get-FileHash $zip).Hash -cne '3756C59FC03EE6574A57B474FA6EA2A3D4937623F4DDC5041D57DACA3E054395'){throw 'ZIP hash mismatch'}
+          $zip=(Resolve-Path C545D_Recorder_12810_MP4.zip).Path
+          if((Get-FileHash $zip).Hash -cne '557D8148DF24EDAEC3E6E6B0C75EBBCDEC015959E3412AD9FEA11B690DF31ED4'){throw 'ZIP hash mismatch'}
           python -c "import sys,zipfile; sys.exit(int(zipfile.ZipFile(sys.argv[1]).testzip() is not None))" $zip
           if($LASTEXITCODE){throw 'ZIP CRC failed'}
           $out=Join-Path $env:RUNNER_TEMP 'exact-zip'
           Expand-Archive $zip $out
-          $file=Join-Path $out 'Record.ps1'
-          $src=[IO.File]::ReadAllText($file)
-          $anchor="'async-finalize=false','send-keyframe-requests=true'"
-          if($src.Split([string[]]@($anchor),[StringSplitOptions]::None).Count -ne 2){throw 'Mux anchor mismatch'}
-          $replace=@'
-          'async-finalize=false','send-keyframe-requests=true',
-                   'use-robust-muxing=true',
-                   "muxer=$(Gst-Value 'mp4mux reserved-moov-update-period=1000000000 reserved-bytes-per-sec=1024')"
-          '@
-          [IO.File]::WriteAllText($file,$src.Replace($anchor,$replace),[Text.UTF8Encoding]::new($true))
-          $tokens=$null;$errors=$null
-          [void][Management.Automation.Language.Parser]::ParseFile($file,[ref]$tokens,[ref]$errors)
-          if($errors.Count){throw 'Invalid recorder script'}
-          @'
-          Windows x64 / GStreamer MSVC x86_64 1.28.10
-          旧版は残し、別フォルダーに展開してください。録画中のファイルや既存のランタイムに上書きしないでください。
-          対応する公式MSVC版が必要です。OBS用MinGW版との混在を避けてください。
-          旧版を通常停止後、C545D_Recorder.exe を起動します。同時起動は避けてください。
-          初回は専用ランタイムを作成します。既存の設定を利用します。戻す場合は停止して旧版を起動してください。
-          MP4の再生情報を録画中も更新します。通信断直前の未確定部分や開始直後の録画は失われる場合があります。
-          Windows CIの模擬映像で確認する構成です。実カメラの音声や撮影時刻の一致は保証されません。
-          '@ | Set-Content (Join-Path $out 'README_JA.txt') -Encoding utf8BOM
-          $candidate='C545D_Recorder_12810_MP4.zip'
-          Compress-Archive -Path "$out/*" -DestinationPath $candidate
-          Write-Host "CANDIDATE_SHA256=$((Get-FileHash $candidate).Hash)"
-          python -c "import sys,zipfile; sys.exit(int(zipfile.ZipFile(sys.argv[1]).testzip() is not None))" $candidate
-          if($LASTEXITCODE){throw 'Candidate CRC'}
-          $out=Join-Path $env:RUNNER_TEMP 'actual-candidate'
-          Expand-Archive $candidate $out
           python -m pip install --only-binary=:all: av==16.0.1 numpy==2.2.6
           if($LASTEXITCODE){throw 'Decoder install failed'}
           @'
@@ -89,6 +60,7 @@ jobs:
           files=sorted(pathlib.Path(sys.argv[1]).glob('*.mp4'),key=lambda f:f.stat().st_mtime_ns)
           hour=sys.argv[2]=='hour'
           check(len(files)==2 if hour else len(files)>=1,'Unexpected MP4 count')
+          times=[]
           total=0
           with av.open('reference.mp4') as gold:
               res=av.AudioResampler(format='s16',layout='mono',rate=48000)
@@ -124,6 +96,7 @@ jobs:
                   v.thread_type='AUTO'
                   count=samples=blocks=0
                   prev={}
+                  times.append({})
                   intro=True
                   buf=array.array('h')
                   converter=av.AudioResampler(format='s16',layout='mono',rate=48000)
@@ -134,6 +107,7 @@ jobs:
                       if video in prev:
                           delta=ts-prev[video]
                           assess(delta>0 and abs(delta-dt)<0.1,f'PTS file={i} video={video} ts={ts} delta={delta}')
+                      times[i].setdefault(video,[ts,ts])[1]=ts
                       prev[video]=ts
                       if video:
                           count+=1
@@ -158,7 +132,7 @@ jobs:
                           if not intro and len(buf)>=48000:
                               x=buf[:48000]
                               del buf[:48000]
-                              crossings=sum(1 for j in range(1,len(x)) if x[j-1]<0<=x[j])
+                              crossings=crossings_of(np.asarray(x))
                               y=np.array(x,dtype=float).reshape(50,960)
                               rms=np.sqrt(np.mean(y*y,axis=1))
                               mag=np.abs(np.fft.rfft(y*np.hanning(960),n=4800))
@@ -185,6 +159,43 @@ jobs:
                       assess(min(count/15,samples/48000)>10,'Incomplete recovery')
                   total+=samples
           if hour:check(total>=3600*48000,'Missing hour audio')
+
+          # Relate timestamps using video duration on the original 15 fps timeline.
+          # Decode AAC packets continuously as well as independently in the per-file checks.
+          codec=av.CodecContext.create('aac','r')
+          audio=[]
+          length=[]
+          for k,path in enumerate(files):
+              with av.open(str(path)) as obj:
+                  t=obj.streams.audio[0]
+                  if k==0:
+                      codec.extradata=t.codec_context.extradata
+                      codec.open()
+                  else:
+                      check(t.codec_context.extradata==codec.extradata,'AAC config changed')
+                  length.append(0)
+                  for pkt in obj.demux(t):
+                      if not pkt.size: continue
+                      for fr in codec.decode(av.Packet(bytes(pkt))):
+                          signal=fr.to_ndarray().ravel()
+                          audio.append(signal)
+                          length[k]+=len(signal)
+                          if len(audio)>12: audio.pop(0)
+                      if k and length[k]>=5120: break
+          cut=sum(map(len,audio))-length[1]
+          sig=np.concatenate(audio)
+          assess(cut>=4096 and length[1]>=4096,'Short boundary')
+          for p in range(cut-3840,cut+3840,480):
+              z=sig[p:p+960]
+              assess(np.sqrt(np.mean(z*z))>0.1 and np.argmax(abs(np.fft.rfft(z*np.hanning(960),4800)))==44,'Boundary tone')
+          idx=np.arange(-2400,2400)
+          ph=sig[cut-2400:cut+2400]*np.exp(-2j*np.pi*440*idx/48000)
+          error=abs(np.angle(ph[:2400].sum()/ph[2400:].sum()))
+          assess(error<0.15,'Discontinuous tone phase')
+          residual=times[0][False][1]+1/48000*1024-times[0][True][1]-1/15
+          lead=times[1][False][0]-times[1][True][0]
+          print('BOUNDARY',residual,lead,'av_gap_ms',1000*(lead-residual),'phase_error_rad',error,flush=True)
+          assess(abs(lead-residual)<0.005,'AV split time mismatch')
 
           check(not failures,f'Audio/timing failures={len(failures)}')
           '@ | Set-Content avcheck.py -Encoding ascii
@@ -384,9 +395,3 @@ jobs:
           }
 
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: C545D-12810-MP4-test
-          path: C545D_Recorder_12810_MP4.zip
-          retention-days: 90
-          if-no-files-found: error
