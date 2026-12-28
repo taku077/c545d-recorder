@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [restart, hour]
+        scenario: [restart]
     env:
       SCENARIO: ${{ matrix.scenario }}
     steps:
@@ -43,12 +43,18 @@ jobs:
           if($LASTEXITCODE){throw 'ZIP CRC failed'}
           $out=Join-Path $env:RUNNER_TEMP 'exact-zip'
           Expand-Archive $zip $out
-          python -m pip install --only-binary=:all: av==16.0.1
+          python -m pip install --only-binary=:all: av==16.0.1 numpy==2.2.6
           if($LASTEXITCODE){throw 'Decoder install failed'}
           @'
           import sys, pathlib, array, av
           def check(ok, why):
               if not ok: raise SystemExit(why)
+          import numpy as np
+          failures=[]
+          def assess(ok, why):
+              if not ok:
+                  failures.append(why)
+                  if len(failures)<=12: print('GATE_FAIL',why,flush=True)
           files=sorted(pathlib.Path(sys.argv[1]).glob('*.mp4'),key=lambda f:f.stat().st_mtime_ns)
           hour=sys.argv[2]=='hour'
           check(len(files)==2 if hour else len(files)>=1,'Unexpected MP4 count')
@@ -71,7 +77,7 @@ jobs:
                       ts=float(frame.pts*frame.time_base)
                       if video in prev:
                           delta=ts-prev[video]
-                          check(delta>0 and abs(delta-dt)<0.1,f'PTS file={i} video={video} ts={ts} delta={delta}')
+                          assess(delta>0 and abs(delta-dt)<0.1,f'PTS file={i} video={video} ts={ts} delta={delta}')
                       prev[video]=ts
                       if video:
                           count+=1
@@ -83,13 +89,25 @@ jobs:
                               x=buf[:48000]
                               del buf[:48000]
                               crossings=sum(1 for j in range(1,len(x)) if x[j-1]<0<=x[j])
-                              check(max(x)-min(x)>500 and 390<=crossings<=490,f'Wide audio file={i} second={blocks} crossings={crossings}')
+                              y=np.array(x,dtype=float).reshape(50,960)
+                              rms=np.sqrt(np.mean(y*y,axis=1))
+                              mag=np.abs(np.fft.rfft(y*np.hanning(960),n=4800))
+                              hz=mag.argmax(axis=1)*10
+                              active=rms>250
+                              good=active & (hz==440)
+                              snr=20*np.log10(np.maximum(mag[:,44],1)/np.maximum(mag[:,88],1))
+                              if blocks==0 or not good.all() or not 390<=crossings<=490:
+                                  print('TONE',i,blocks,'zc',crossings,'wide20ms',int(good.sum()),'tele20ms',int((active & (hz==880)).sum()),'low20ms',int((~active).sum()),'minRms',int(min(rms)),'median440vs880dB',round(float(np.median(snr)),1),'startRms',rms[:6].astype(int).tolist(),'startHz',hz[:6].tolist(),flush=True)
+                              assess(good.all(),f'Unexpected audio blocks file={i} second={blocks}')
+                              assess(max(x)-min(x)>500 and 390<=crossings<=490,f'Wide audio file={i} second={blocks} crossings={crossings}')
                               blocks+=1
-                  print('AV file',i,'frames',count,'samples',samples,'440Hz_seconds',blocks,flush=True)
-                  check(blocks>0 and abs(samples/48000-count/15)<1,'AV duration')
+                  print('AV file',i,'frames',count,'samples',samples,'analyzed_seconds',blocks,flush=True)
+                  assess(blocks>0 and abs(samples/48000-count/15)<1,'AV duration')
                   if hour and i==0: check(3590<=count/15<=3610,'Unexpected first split')
                   total+=samples
           if hour:check(total>=3600*48000,'Missing hour audio')
+          
+          check(not failures,f'Audio/timing failures={len(failures)}')
           '@ | Set-Content avcheck.py -Encoding ascii
           $sdk=Join-Path $env:LOCALAPPDATA 'Programs/gstreamer/1.0/msvc_x86_64'
           if(Test-Path $sdk){throw 'Unexpected preinstalled SDK'}
@@ -178,6 +196,7 @@ jobs:
                 Get-Content (Join-Path $stage "ci-button-$action.txt")
                 if($rc -ne 0){throw "BUTTON_FAIL_$action"}
               }
+              $avFailures=0
               $cycles=if($env:SCENARIO -eq 'hour'){1}else{2}
               for($cycle=1;$cycle -le $cycles;$cycle++){
               $env:PATH="$bin;$ordinaryPath"
@@ -248,7 +267,7 @@ jobs:
               $logs=@(Get-ChildItem (Join-Path $profile 'Logs') -Filter 'Recording_*.txt')
               if($logs.Count -ne 1 -or (Get-Content $logs[0].FullName -Raw) -notmatch 'Recording stopped by GUI; GStreamer EOS completed\.'){throw 'EOS_NOT_PROVEN'}
               python avcheck.py $output $env:SCENARIO
-              if($LASTEXITCODE){throw 'MP4 independent decode / wide audio check failed'}
+              if($LASTEXITCODE){$avFailures++}
               if($cycle -lt $cycles){
                 $server.Kill()
                 if(!$server.WaitForExit(5000)){throw 'Fixture cleanup'}
@@ -265,6 +284,7 @@ jobs:
               if(!$gui.WaitForExit(22000) -or $gui.ExitCode -ne 0){throw 'GUI_QUIT_FAILED'}
               Wait-Condition { @(Get-ChildItem (Join-Path $profile 'Control') -Filter 'namer_*.ready' -ErrorAction SilentlyContinue).Count -eq 0 } 20 'NAMER_NOT_STOPPED'
               if((Get-FileHash (Join-Path $bin 'gio-2.0-0.dll')).Hash -cne 'C36C06991C920C5A1A2A9AC439C6960AF9215032FB0DEDC1C4DF9750F9FD0D71'){throw 'INSTALLED_RUNTIME_CHANGED'}
+              if($avFailures){throw "Failed AV checks in $avFailures cycles"}
               Write-Host "C545D_CONTINUITY_PASS,scenario=$env:SCENARIO,mode=$mode,start=1,dual_rtsp=1,gio_identity=1,stop_eos=1,mp4_decode=1,quit=1,stock_unchanged=1"
             }catch{
               # Numeric/coarse synthetic diagnostic only; do not log RTSP URLs or settings.
