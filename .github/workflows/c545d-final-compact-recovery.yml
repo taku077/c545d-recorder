@@ -38,7 +38,7 @@ jobs:
           if(Test-Path $sdk){throw 'Unexpected preinstalled SDK'}
           $installer=Join-Path $env:RUNNER_TEMP 'sdk.exe'
           # Fail closed until the published official 1.28.10 installer and checksum have been independently inspected and pinned.
-          $expectedInstallerSha='UNVERIFIED'
+          $expectedInstallerSha='7C43AD886D746267F818E84AEADDAFCA1F7D41099A35EF0762B7BEF181D3DF11'
           if($expectedInstallerSha -cnotmatch '^[0-9A-F]{64}$'){throw '12810_OFFICIAL_INSTALLER_NOT_PINNED'}
           $url='https://gstreamer.freedesktop.org/data/pkg/windows/1.28.10/msvc/gstreamer-1.0-msvc-x86_64-1.28.10.exe'
           $checksum=Join-Path $env:RUNNER_TEMP 'sdk.sha256sum'
