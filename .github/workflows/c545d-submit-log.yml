@@ -475,7 +475,7 @@ jobs:
               if((Get-FileHash (Join-Path $bin 'gio-2.0-0.dll')).Hash -cne 'C36C06991C920C5A1A2A9AC439C6960AF9215032FB0DEDC1C4DF9750F9FD0D71'){throw 'INSTALLED_RUNTIME_CHANGED'}
               $rows=Get-Content $submit
               foreach($line in $rows){
-                if($line -cnotmatch '^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ [A-Z_]+ ms=\d+ a=-?\d+ b=-?\d+$'){throw 'Unapproved fields'}
+                if($line -cnotmatch '^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ (?:APP_READY|WINDOWS|PS|WORKER|SETTINGS|RUNTIME_CHECK|STOCK_CHECK|OVERLAY_CHECK|PLUGINS|GIO_OK|FALLBACK|GST_CORE|GST_PARSER|VIDEO_CHECK|VIDEO_FAIL|AUDIO_CHECK|AUDIO_FAIL|AV_READY|OUTPUT_FAIL|BUILD_PIPELINE|CONNECT|GST_EXIT|STOP|CANCEL|EOS_OK|RECONNECT|ERROR|END|MP4_CREATED|MP4_RENAMED|WATCH_ERROR|RESOURCES|NAMER_END) ms=\d+ a=-?\d+ b=-?\d+$'){throw 'Unapproved fields'}
               }
               $all=$rows -join ' '
               if($all -match 'CI_SYNTHETIC_NO_AUTH|CI_DUMMY_NOT_REAL|127\.0\.0\.1|rtsp|\\|\.mp4|session_'){throw 'Privacy violation'}
