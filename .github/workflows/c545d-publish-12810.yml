@@ -30,8 +30,8 @@ jobs:
           verify_run 52291380869 "$BUILD" success
           verify_run 52302888752 34e60b3749d3a90b2a386c85ceee90a2530031c7 failure
           verify_run 52314548866 2c566c698c1e4eca6e3c5d3532a16b6cc8b5d04d success
-          gh api "repos/$GH_REPO/actions/jobs/161753871012/logs" > hour.log
-          gh api "repos/$GH_REPO/actions/jobs/161793319241/logs" > paired.log
+          gh api --allow-escape-sequences "repos/$GH_REPO/actions/jobs/161753871012/logs" > hour.log
+          gh api --allow-escape-sequences "repos/$GH_REPO/actions/jobs/161793319241/logs" > paired.log
           python3 - <<'PY'
           from pathlib import Path
           def lines(name):
