@@ -194,6 +194,7 @@ jobs:
           assess(error<0.15,'Discontinuous tone phase')
           residual=times[0][False][1]+1/48000*1024-times[0][True][1]-1/15
           lead=times[1][False][0]-times[1][True][0]
+          print('BOUNDARY_PCM',length,'PTS',times,flush=True)
           print('BOUNDARY',residual,lead,'av_gap_ms',1000*(lead-residual),'phase_error_rad',error,flush=True)
           assess(abs(lead-residual)<0.005,'AV split time mismatch')
 
@@ -359,25 +360,20 @@ jobs:
               Wait-Condition { @(Get-Process -Name 'gst-launch-1.0' -ErrorAction SilentlyContinue).Count -eq 0 } 10 'GST_LEFT_RUNNING'
               $logs=@(Get-ChildItem (Join-Path $profile 'Logs') -Filter 'Recording_*.txt')
               if($logs.Count -ne 1 -or (Get-Content $logs[0].FullName -Raw) -notmatch 'Recording stopped by GUI; GStreamer EOS completed\.'){throw 'EOS_NOT_PROVEN'}
-              if($cycle -eq 2 -and @(Get-ChildItem $output -Filter '*.mp4').Count -lt 2){$avFailures++}
-              python avcheck.py $output $env:SCENARIO $cycle
-              if($LASTEXITCODE){$avFailures++}
-              if($cycle -lt $cycles){
-                $server.Kill()
-                if(!$server.WaitForExit(5000)){throw 'Fixture cleanup'}
-                $server.Dispose();$server=$null
-                $worker.Dispose();$worker=$null
-                $archive=Join-Path $stage 'first-cycle'
-                New-Item -ItemType Directory $archive|Out-Null
-                Move-Item (Join-Path $output '*.mp4') $archive
-                Move-Item $logs[0].FullName $archive
-                Start-Sleep -Seconds 5
-              }
+              Wait-Condition {
+                $mp4=@(Get-ChildItem $output -Filter '*.mp4' -File)
+                $mp4.Count -eq 2 -and @($mp4|Where-Object {$_.Name -match '_[0-9]{5}\.mp4$'}).Count -eq 0
+              } 90 'FINAL_NAMES_NOT_CONFIRMED'
               }
               Click 'quit'
               if(!$gui.WaitForExit(22000) -or $gui.ExitCode -ne 0){throw 'GUI_QUIT_FAILED'}
               Wait-Condition { @(Get-ChildItem (Join-Path $profile 'Control') -Filter 'namer_*.ready' -ErrorAction SilentlyContinue).Count -eq 0 } 20 'NAMER_NOT_STOPPED'
               if((Get-FileHash (Join-Path $bin 'gio-2.0-0.dll')).Hash -cne 'C36C06991C920C5A1A2A9AC439C6960AF9215032FB0DEDC1C4DF9750F9FD0D71'){throw 'INSTALLED_RUNTIME_CHANGED'}
+              $final=@(Get-ChildItem $output -Filter '*.mp4' -File)
+              if($final.Count -ne 2){throw 'Missing closed outputs'}
+              Write-Host "CLOSED_FINAL_MP4_COUNT=$($final.Count)"
+              python avcheck.py $output $env:SCENARIO 1
+              if($LASTEXITCODE){$avFailures++}
               if($avFailures){throw "Failed AV checks in $avFailures cycles"}
               Write-Host "C545D_CONTINUITY_PASS,scenario=$env:SCENARIO,mode=$mode,start=1,dual_rtsp=1,gio_identity=1,stop_eos=1,mp4_decode=1,quit=1,stock_unchanged=1"
             }catch{
