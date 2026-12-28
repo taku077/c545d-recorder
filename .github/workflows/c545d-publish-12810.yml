@@ -113,13 +113,15 @@ jobs:
 
           [公式 GStreamer 1.28.10 MSVC x86_64](https://gstreamer.freedesktop.org/pkg/windows/1.28.10/msvc/) が必要です。OBS用MinGW版との混在は避けてください。1.28.9の復旧手段と旧録画フォルダーを残し、別フォルダーに展開します。旧版を正常停止してから C545D_Recorder.exe を起動してください。同時起動は避けてください。
 
+          [配布記録・ビルド元](https://github.com/taku077/c545d-recorder/blob/e1607b9801b1f1022d92ea884cf8c248b0fad270/docs/RELEASE_12810_MP4.md) にタグを付けています。GitHub生成の Source code はアプリ本体ではありません。
+
           録画中にもMP4の管理情報を更新します。1ファイルあたり約15 MBの予約領域を使います。通信断の直前数秒や開始直後の録画は失われる場合があります。録画欠落ゼロを保証するものではありません。
 
           [切断・復旧試験](https://github.com/taku077/c545d-recorder/actions/runs/52291380869)で切断前後のMP4を復号できました。[1時間試験](https://github.com/taku077/c545d-recorder/actions/runs/52302888752)は2本とも全編を復号し、連続復号で境界の音声位相と映像との時間差を確認しました。2本目単独の先頭20msのみ440Hzの試験音が450Hzと判定され、元のCIは失敗です。[独立比較](https://github.com/taku077/c545d-recorder/actions/runs/52314548866)でも途中から復号した場合に同じ結果を再現し、連続復号では440Hzを確認しました。
 
           Windowsの模擬カメラ試験です。Windows 10実機の長時間安定性、実カメラの雑音・無音解消、物理的な撮影時刻の一致は未確認です。旧CIの検証用マニフェストはビルド時の記録として保持しています。
           NOTES
-          gh release create "$TAG" "$FILE" C545D-12810-sources.zip SHA256SUMS.txt --target "$BUILD" --title "C545D Recorder | GStreamer 1.28.10 MSVC x64" --notes-file notes.md
+          gh release create "$TAG" "$FILE" C545D-12810-sources.zip SHA256SUMS.txt --target e1607b9801b1f1022d92ea884cf8c248b0fad270 --title "C545D Recorder | GStreamer 1.28.10 MSVC x64" --notes-file notes.md
           gh release download "$TAG" --dir check
           (cd check && sha256sum -c SHA256SUMS.txt && echo "$DIGEST  $FILE" | sha256sum -c - && unzip -tq "$FILE")
           gh release view "$TAG" --json url,isDraft,isPrerelease,assets --jq '{url,isDraft,isPrerelease,files:[.assets[].name]}'
