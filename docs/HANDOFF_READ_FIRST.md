@@ -1,6 +1,6 @@
 # C545D — 他のAIを含む引き継ぎの入口
 
-更新: 2026-12-21 JST（資料整備のみ）。最初にこのページと [AGENTS.md](../AGENTS.md) を読む。**次期版 PR #62 は開発保留。現行安定運用版の音声問題は未解決。** 引き継ぎは開発再開の承認ではない。
+更新: 2026-12-28 JST（現行安定版更新候補の進捗追記）。最初にこのページと [AGENTS.md](../AGENTS.md) を読む。**次期版 PR #62 は開発保留。現行安定運用版の音声問題は未解決。** 引き継ぎは開発再開の承認ではない。
 
 ## 最短で現状を確認する
 1. [ACTIVE_HANDOFF.md](ACTIVE_HANDOFF.md) ／ [ACTIVE_HANDOFF_CONFIG.json](ACTIVE_HANDOFF_CONFIG.json) を読み、ライブの各ブランチ/PR HEADに照合する。自動生成先は既存のまま。資料とライブに差があればライブを優先。
@@ -14,7 +14,7 @@
 - 12/04所有者報告：1.28.9 MSVC + 専用GIO runtimeで録画/1h分割/停止/再開合格、実プロセスのGIOモジュールパス上ファイルのSHA256一致。最新の連続稼働状態は未確認。P5長期安定性未確定、P6公開判断は別。
 - 12/18以降、所有者は映像に明らかな飛びが見えない一方、音声が雑音混じりで途切れると報告。OBS GStreamer Sourceによる比較では持続的なジー・バリバリ音が現行録画ツールよりひどいと報告。OBS動作確認は原因の特定ではなく、カメラマイク劣化・カメラ符号化/RTSP経路・受信処理・再生などの切分けは未完。GIO修正が直接DSP/音声処理を変更した証拠はないが、間接影響も排除できず、根因は未確定。既存のCIは音声サンプル保持の完全比較ではない。既存の源泉監査は詳細文書の12/18項参照。
 - OBS用MinGWと現行MSVCの同一フォルダー混在が一時発生、再導入後に主要DLLの存在/不在を確認し分離。現行ツールの別の専用runtimeからgst-launchが稼働していたことは報告済み。公式MSVC再導入後の実機録画・全DLL/依存/環境/音声への無影響は独立再検証していない。OBSは専用プロセス環境で起動してSourceが認識された。運用構成は秘密情報を除き必要時に所有者の許可を得て確認。録画停止・再インストール・DLL置換を要求しない。
-- 1.28.10更新準備 [別ブランチ](https://github.com/taku077/c545d-recorder/tree/release/candidate-gstreamer-12810-20261213) は配布・ハッシュ・互換性・実行検証を確認してから。現行版は1.28.9であり、安易に更新しない。
+- **12/28 所有者承認：現行安定版の1.28.10更新作業を開始。** 公式Windows MSVC x64配布・公式SHA256を確認し、既存候補ブランチで [Windows CI 52250879831](https://github.com/taku077/c545d-recorder/actions/runs/52250879831) を開始。現行1.28.9の代替候補であり、合格・配布・実機適用は未確定。 [更新候補専用の最新引き継ぎ・検証条件](https://github.com/taku077/c545d-recorder/blob/release/candidate-gstreamer-12810-20261213/docs/STABLE_12810_QUALIFICATION.md) を確認し、ライブCI結果を照合。現行1.28.9・OBS/MinGW・PR62は変更しない。
 
 ## B. 次期版（開発保留、製品未適用）
 - [PR #62](https://github.com/taku077/c545d-recorder/pull/62) draft/open。ブランチ `investigate/c545d-status-only-monitor-20261120`、12/21確認HEAD `31a6db5b44f05a9abe730578064e0e587ecb178a`。
